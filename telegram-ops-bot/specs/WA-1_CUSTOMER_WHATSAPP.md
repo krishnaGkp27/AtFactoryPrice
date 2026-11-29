@@ -68,8 +68,10 @@ owner's items arrive promptly.
 Meta's business verification runs alongside and does not block the pilot or
 the first customers. An unverified business may write first to 250 new people
 in 24 hours and hold two numbers; replies to a customer who wrote do not
-count. Verification lifts that to 2,000 people and 20 numbers. Meta states "as
-little as 10 minutes and as long as 14 business days"; forum posts this month
+count. Verification raises the cap on numbers to 20 at once. It makes the
+business eligible for 2,000 people: Meta then looks at message quality and
+approves or denies the rise. Meta states "as little as 10 minutes and as long
+as 14 business days" for the verification itself; forum posts this month
 report longer.
 
 ### 3a. Stage 1 in detail
@@ -182,10 +184,12 @@ Your invoice INV-2611-014 from AtFactoryPrice.
 | Writes STOP | "You will get no more messages here. Write START to come back." Nothing further is sent, paid or free. |
 | Taps a button on an old message | The request is checked again as if tapped now. An order already open answers "You already have an open request for this." |
 
-To try at build: Meta's picture-card row (2 to 10 cards, each a picture, 160
-characters and a button) for the shades of a design. One message would then
-show every shade with its picture. Meta's pages disagree on whether it may be
-sent as an ordinary reply, so the plan does not depend on it.
+Not used: Meta's picture-card row (2 to 10 cards, each a picture, 160
+characters and a button), which could show every shade of a design in one
+message. Meta's pages disagree on what it is: its documentation files it with
+ordinary replies, and its pricing page lists it as a marketing template, which
+costs about eight times as much for Nigeria. It may be tried in the pilot only
+by sending one and reading the price category Meta reports for it.
 
 ## 5. What cannot be the same
 
