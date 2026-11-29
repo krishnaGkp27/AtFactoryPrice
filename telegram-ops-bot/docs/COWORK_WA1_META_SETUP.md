@@ -21,7 +21,7 @@ WhatsApp address is live.
 | 2 | The legal company name, exactly as on the registration certificate | A1, A2 |
 | 3 | The registered address and business phone, as on the documents | A1, A2 |
 | 4 | The website address, and an email on that website's domain if you have one. The website should show the legal name beside the brand. | A1, A2 |
-| 5 | Scans in colour, whole page, current: the registration certificate, the tax certificate, and a utility bill or bank statement in the company's name. They are in your Drive: download them to this computer first, or pick them from Drive yourself at the upload step. | A2 |
+| 5 | The company papers as soft copies, in your Drive under the plain names of `docs/WA-1_DOCUMENTS_NEEDED.pdf`: `1 CAC Certificate of Incorporation`, and one of `2 Bank statement first page` or `3 Utility bill`. Kept ready in case Meta asks: `4 CAC status report`, `5 TIN certificate`. Download them to this computer first, or pick them from Drive yourself at the upload step. | A2 |
 | 6 | Your own WhatsApp phone and one staff phone, in your hand | A4 |
 | 7 | The Railway login | A6 |
 | 8 | Part B only: the new SIM in a phone that can receive an SMS or a call; a 6-digit PIN of your choosing, written down somewhere safe; the square logo (512 to 1,024 pixels); a Visa or Mastercard that can pay in dollars; a phone number customers can call | B |
@@ -83,12 +83,19 @@ does not wait for it, but the release to every customer does.
    is missing or greyed out, note what the page says and go on to A3: Meta
    often enables it only after a WhatsApp account exists. Come back to A2
    after A4.
-2. Walk the owner through the steps. He selects the business, confirms the
-   details, and chooses how to receive the code (text, call, or email on
-   the website's domain).
-3. OWNER uploads the documents (item 5): one proving the legal name, one
-   proving the address or phone. OWNER types the code. OWNER submits.
-   Warn him first: details cannot be edited after submitting.
+2. Walk the owner through the steps. Meta asks for the legal business
+   name, address, phone number and website, then looks for a matching
+   record. He picks the matching record, or "My business isn't listed" /
+   "None of these match" when there is none. Then he chooses how to confirm
+   that he acts for the company: a code by email, a phone call, a text, a
+   WhatsApp message, or domain verification. The business phone must be in
+   his hand if he chooses a call or a text.
+3. If Meta asks for official documents, OWNER uploads them (item 5): the
+   certificate of incorporation for the legal name, and the bank statement
+   or the bill for the address or the phone. OWNER types the code. OWNER
+   submits. Warn him first, in Meta's words: "If you edit your business
+   details, then you need to complete the verification process again."
+   Meta says a decision may take up to 14 business days.
 REPORT: submitted or not, the date, and the status the page shows.
 
 WORK A3 — the developer app.

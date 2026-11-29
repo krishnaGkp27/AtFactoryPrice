@@ -1,9 +1,13 @@
 # WA-1 — customers and linked marketers on WhatsApp
 
-**Status: PLAN for final sign-off, 29-Nov-2026. Nothing is built.**
-Third version. It replaces the plan of 23-Nov-2026 and the first rewrite of
-29-Nov, which two independent reviewers (one against the code, one against
-Meta's pages) corrected the same day. Section 18 lists what changed.
+**Status: SIGNED OFF by the owner on 29-Nov-2026 with the defaults of section
+13. The items of D13 are approved one at a time, the protected files last.
+The invoice is dropped for now. The build has started: section 20 is the log.
+Nothing has run on live WhatsApp yet.**
+
+Third version of the plan. It replaces the plan of 23-Nov-2026 and the first
+rewrite of 29-Nov, which two independent reviewers (one against the code, one
+against Meta's pages) corrected the same day. Section 18 lists what changed.
 
 Owner, 19-Nov-2026: "I would like to migrate to WhatsApp to show them more
 trust and credibility." 23-Nov-2026: "release the feature as we have in the
@@ -69,6 +73,38 @@ Meta's WhatsApp Cloud API, connected directly to the bot. No provider in
 between (Twilio adds USD 0.005 to every message each way, 360dialog EUR 49 a
 month per number), and no unofficial library (ruled out in August: it risks a
 ban).
+
+**Twilio, asked by the owner on 29-Nov-2026 ("if Twilio will help me to reduce
+the time or cost, then definitely I will go with it"): it reduces neither.**
+Twilio's own pages, read that day:
+
+- "You must complete business verification on Meta before you can move into
+  production." The business still creates its own Meta business portfolio and
+  WhatsApp account, through Twilio's sign-up, and Meta's verification with the
+  company papers is still the business's own step. Twilio adds that Meta's
+  processing "can take several weeks". Going direct, the pilot may start before
+  verification (section 4).
+- "Twilio's per-message fee for WhatsApp is $0.005, inbound or outbound", on
+  top of Meta's own charges, plus USD 0.001 for a message that fails. A visit
+  is about ten bot messages and seven to ten taps from the customer, so 300
+  visits a month is about USD 25 to 30 to Twilio on top of the USD 13.40 to
+  Meta (section 11).
+- Its sandbox is "for testing and discovery purposes only" and reaches only
+  people who have first joined it. Meta gives a free test number and test
+  account for the same purpose, with no payment method needed.
+- The build time is in the screens, the recognising of a person, the queue and
+  the tests (section 4a). A provider would replace only the wire format of
+  sending and receiving, a small part of the 19 days, and its own formats
+  would take that place.
+
+The one thing only a provider's sign-up gives: keeping one number in the
+WhatsApp Business app and on the API at the same time (Meta calls it
+coexistence, section 13 D3). The plan gives the bot its own new number, so it
+does not apply. Whether Twilio offers it was not checked.
+
+Not checked: whether Twilio or another partner offers Meta's partner-led
+verification for a business like this one. Twilio's page says the business
+verifies itself.
 
 | Piece | State today |
 |---|---|
@@ -491,6 +527,25 @@ The invoice number reads `INV-2026-0014`.
 | D12 | A monthly cap of 4,000 delivered messages | Yes | About USD 20; one cell changes it |
 | D13 | The sheet change of section 8, the rule change and the files of section 9 | Needs a yes | Project rule |
 
+**The owner's sign-off, 29-Nov-2026:** "Go with the default, and you can make
+changes in the files starting it last. Then keep on asking me one by one. I
+will give you the approval." and "Let us drop the invoice part for now. We'll
+look into it later."
+
+Read as: D1 to D12 stand as their defaults. D13 is approved item by item, each
+asked on its own, the protected files last. Section 12 stays out.
+
+| # | D13 item | State |
+|---|---|---|
+| 1 | Migration 006: the four database tables of section 8 | Asked 29-Nov-2026 |
+| 2 | The identity sheet: columns P and Q, the minted id in column A, the two header cells in `schemaMapper.js` | Not yet asked |
+| 3 | `server.js`: the raw-body reader for `/wa/webhook`, and `GET /privacy` | Not yet asked |
+| 4 | `docs/BUSINESS_RULES.md`: section 16's wording and the new section | Not yet asked |
+| 5 | `src/events/approvalEvents.js`: the seven notices (a test pins today's wording first) | Not yet asked |
+| 6 | `src/controllers/telegramController.js`: the `wal:` block, the `act:` case, the `pu:` handlers | Not yet asked |
+
+Nothing in this table is changed before its own yes.
+
 ## 14. Message templates to submit
 
 Drafted for the owner's approval. Utility templates, language English (`en`),
@@ -511,11 +566,11 @@ tells admins to phone the customer.
 
 | # | Item | Needed for | When |
 |---|---|---|---|
-| 1 | The answers to section 13 | The build | Now |
+| 1 | The answers to section 13 | The build | **Given 29-Nov-2026** (section 13) |
 | 2 | The Facebook account that will own the business, with two-factor on. Meta advises a second person with full control, added by the owner. | The Meta set-up | Now |
-| 3 | The legal company name, registered address and business phone, exactly as on the documents, or the name of the file in Drive | Meta's verification | Now |
-| 4 | Registration certificate, a bill or bank statement, the tax certificate. Uploaded by the owner. | Meta's verification | Now |
-| 5 | The website address to give Meta, an email on that domain, and the legal name shown beside the brand on the website | Verification and the display-name review | Now |
+| 3 | The legal company name, registered address and business phone, exactly as on the documents, or the name of the file in Drive | Meta's verification | **Partly given 29-Nov-2026:** the legal name is Black Panther Investment Management Limited, registered in Nigeria; the business phone was given in chat. It is the number behind the website's WhatsApp buttons today, so it is in use on WhatsApp and stays as it is; the bot gets its own new SIM (D3). Still owed: the registered address and the CAC registration number, exactly as printed. |
+| 4 | The company papers of section 15a, placed in Drive by the owner and uploaded to Meta by the owner | Meta's verification | Now |
+| 5 | The website address to give Meta, an email on that domain, and the legal name shown beside the brand on the website (section 15a) | Verification and the display-name review | Now |
 | 6 | Part A of the script: 1 to 2 hours | The test number and five Railway variables | Now |
 | 7 | Rough numbers: how many customers and marketers will use it, how many orders a month | Sizing the cap | Now |
 | 8 | Which kind the marketers are (section 2) | D1 | Now |
@@ -547,6 +602,76 @@ and there is no privacy page. Meta's reviewers compare the website with what
 is typed into the business details, and the display name must show a clear
 link to the legal name. The name, address and phone on the website are the
 website workstream, which is outside the bot's folder.
+
+### 15a. What Meta's verification asks for
+
+From Meta's own Help Centre articles "How to verify your business in Meta
+Business Suite" and "Official documents to upload to verify your business",
+read on 29-Nov-2026. This replaces the list of 23-Nov, which followed
+partners' guides; `docs/WA-1_DOCUMENTS_NEEDED.pdf` is rebuilt to match.
+
+**The form.** Meta's words: "Provide your business details, including the
+legal business name, address, phone number and website. Check that the
+details you enter exactly match the details of your legal business entity.
+Also make sure your business website loads and is HTTPS compliant."
+
+| Field | For this company |
+|---|---|
+| Legal business name | Black Panther Investment Management Limited, letter for letter as on the CAC certificate |
+| Address | The registered address, as on the CAC record (owed) |
+| Phone number | The business phone the owner gave on 29-Nov (the number on the website's WhatsApp buttons). It must be able to receive a call or a text if that is the way chosen to confirm. |
+| Website | The company website, on https, loading, and showing the legal name |
+
+Then Meta looks for a matching record. "If no matching record is found … you
+may be asked to upload official documents." Then one way to confirm the
+connection is chosen: "email, phone, text message, WhatsApp message or domain
+verification". With email, Meta "may also" ask for proof that the company
+owns the website's domain; domain verification is a DNS record or a tag on
+the website. A decision "may take up to 14
+business days". "If you edit your business details, then you need to complete
+the verification process again", so the details are typed once, correctly.
+Only a person with full control of the business portfolio can start it.
+
+**The documents Meta accepts.** They must "validate the legal name of your
+business and your business's official mailing address or phone number", be
+"not expired" and "issued by the relevant authorities". English is accepted.
+Personal details Meta does not need may be covered.
+
+| Meta's type | For a Nigerian company | Proves |
+|---|---|---|
+| Certificate / Articles of Incorporation | CAC Certificate of Incorporation | The legal name |
+| Business registration or licence document | CAC status report (check that the copy prints the registered address) | The legal name and the address |
+| Government-issued business tax document ("Self-filed tax documents are not accepted") | The TIN certificate issued by the tax authority | The legal name |
+| Business bank statement | A company account statement, first page | The legal name and the address |
+| Utility bill ("accepted only for Business Address and Phone number. The Legal Business Name must be on the utility bill.") | An electricity or telephone bill in the company's name | The address or the phone, never the name |
+
+Needed at the least: one paper for the legal name and one that shows that name
+together with the address or the phone. The rest are kept ready in case Meta
+refuses one.
+
+**Optional, and not part of verification:** the WhatsApp profile (about line,
+description, address up to 256 characters, email, websites, picture). Only
+the display name and the business category are asked when the number is
+added.
+
+**The name customers will see.** The legal name is not "AtFactoryPrice".
+Meta's display-name rule: "A WhatsApp Business Platform display name must have
+a clear relationship with the business's legal name", and where it is not
+obvious the relationship must be "clearly mentioned on external websites".
+So before the display name is reviewed the website must say it in words, for
+example in the footer and on the contact page: "AtFactoryPrice is a brand of
+Black Panther Investment Management Limited". A business-name or trademark
+certificate for "AtFactoryPrice" helps if one exists; Meta's document list
+does not name it. Decision D10 stands with this as its condition.
+
+**The website today**, from the website files in this repository, read on
+29-Nov-2026: the legal name appears on no page; there is no privacy page
+(the policies folder holds cancellation, refund and return only); the
+WhatsApp buttons carry the business phone; the files name
+`atfactoryprice.com` as the site's address, while the bot runs on
+`ops.atfactoryprice.live`. Owed from the owner: which address is the public
+website. Adding the legal-name line to the website is the website workstream,
+outside the bot's folder, and needs the owner's word.
 
 ## 16. Meta set-up: what Part B must do
 
@@ -625,7 +750,17 @@ Against the first rewrite of 29-Nov-2026, after the review:
 
 ## 19. Sources
 
-Meta, read 29-Nov-2026:
+Meta's Help Centre, read 29-Nov-2026:
+[how to verify a business](https://www.facebook.com/business/help/2058515294227817),
+[about business verification](https://www.facebook.com/business/help/1095661473946872),
+"Official documents to upload to verify your business" (linked from the first),
+[display name guidelines](https://www.facebook.com/business/help/757569725593362).
+Twilio's documentation, read 29-Nov-2026:
+[self sign-up](https://www.twilio.com/docs/whatsapp/self-sign-up),
+[sandbox](https://www.twilio.com/docs/whatsapp/sandbox),
+[the WhatsApp API](https://www.twilio.com/docs/whatsapp/api).
+
+Meta's developer pages, read 29-Nov-2026:
 [pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing),
 [messaging limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/messaging-limits),
 [about the platform (rate limits)](https://developers.facebook.com/documentation/business-messaging/whatsapp/about-the-platform),
@@ -647,3 +782,41 @@ Meta, read 29-Nov-2026:
 Providers: [Twilio](https://www.twilio.com/en-us/whatsapp/pricing),
 [360dialog](https://360dialog.com/pricing). Telegram:
 [bot FAQ](https://core.telegram.org/bots/faq).
+
+## 20. Build log
+
+Each step is one commit. A step that needs an item of D13 (section 13) waits
+for that item's own yes. Nothing here has run on live WhatsApp; the first
+live proof is the test number of Part A of the set-up script.
+
+| Step | What | Needs | State |
+|---|---|---|---|
+| 1 | The wire layer (below) | Nothing: new files only | Shipped 29-Nov-2026 |
+| 2 | The four database tables, with in-memory twins for the tests | D13 item 1 | Asked 29-Nov-2026 |
+| 3 | The sender's queue: one queue per person, kept in the database; the next message on the delivery report or after about 5 seconds; Meta's per-person limit waited out; the 24-hour window; the monthly cap | Step 2 | |
+| 4 | The address Meta calls and the privacy page | D13 item 3 | |
+| 5 | Consent: the opt-in question and its record, STOP and START, the pilot switch | Step 2 | |
+| 6 | Recognising a person: the account rows, the match, the admins' card and the WhatsApp Numbers list, the two Add Employee guards | D13 items 2 and 6 | |
+| 7 | Allocations and the pin follow the customer: one resolver, seven places | Asked with D13 item 2, because it changes what the allocation sheet's id column holds for new rows | |
+| 8 | The shared collection service and the screens of section 5 | Steps 3 to 7 | |
+| 9 | The picture bridge | Step 3 | |
+| 10 | The one answer to the customer | D13 item 5 | |
+| 11 | Business Rules section 16 | D13 item 4 | |
+
+### Step 1: the wire layer (29-Nov-2026)
+
+New files, called by nothing yet: no address, no database, no screen.
+
+| File | What it is |
+|---|---|
+| `src/services/whatsapp/limits.js` | Meta's field limits as read on its pages on 29-Nov-2026, and the one helper that cuts a label to them |
+| `src/services/whatsapp/payloads.js` | The message bodies: text, picture, file, three reply buttons, a list of ten rows, a link button, Meta's share-contact button, a template, a read receipt. Display text is cut to the limit; structure (a fourth button, an eleventh row, a repeated id) is refused, because Meta refuses a whole message for one field over its limit and a repaired structure would hide a design or mis-route a tap. A phone number always goes out with its plus sign and country code. |
+| `src/services/whatsapp/webhook.js` | The address check, the proof that a call is Meta's (HMAC-SHA256 of the raw bytes, keyed with the app secret), and one call turned into a flat list of events with a once-only key each. With no secret set nothing is accepted. A person is identified by Meta's id; the phone number may be absent. A number is taken only from the answer to Meta's share-contact button. A delivery report says whether Meta charged the message. |
+| `src/services/whatsapp/graphClient.js` | The calls to Meta: send, read receipt, upload a picture or a file, register a number with its PIN, read the number's state. Each failure is named in the bot's own words and says whether trying again can help. The token and the PIN appear in no error. It replaces the August sender. The Graph version is one setting, `v27.0`. |
+| `test/helpers/fakeMeta.js` | A stand-in for Meta's API for the tests. It refuses what Meta refuses and keeps its own copy of the limits, so a wrong number in the bot's copy cannot agree with itself. It accepts a message first and reports it afterwards, as the live platform does, closes the 24-hour window, expires a picture id after 30 days, and builds signed incoming calls in Meta's shapes. |
+
+Proven offline by the tests under `test/unit/services/whatsapp/`: every
+message kind is accepted by the stand-in; a message over any limit is
+refused; a forged, altered or unsigned call is refused; each of Meta's
+failure codes is named. Not proven, and only provable live: that Meta's
+platform behaves as its pages say.
