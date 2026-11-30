@@ -149,7 +149,7 @@ this month report longer.
 | Part | Days |
 |---|---|
 | The address Meta calls: the handshake, the signature check on the raw bytes, bodies of up to 3 MB holding many events, each event stored before the answer goes back and handled once even when Meta sends it twice, delivery reports with their charged / free mark, Meta's account and template events passed to admins on Telegram as one line each | 1.5 |
-| The sender: text, picture, file, three buttons, a list, a link button, the share-contact button, a template. One queue per person, kept in the database so it survives a restart. The next message goes when the one before is reported delivered or read, or after about 5 seconds. Meta's limit of one message in six seconds to a person is waited out (retry after 1, 4, 16, 64 seconds). Every label is cut to Meta's limits by one helper. | 2 |
+| The sender: text, picture, file, three buttons, a list, a link button, the share-contact button, a template. One queue per person, kept in the database so it survives a restart. The next message goes when the one before is reported delivered or read, or after about 5 seconds. Meta's limit of one message in six seconds to a person is waited out (retry after 1, 4, 16, 64 and 256 seconds: Meta says to retry "until successful", and a full burst of 45 takes 270 seconds to pay back). A send that got no answer is never repeated blindly: its delivery report is looked for first, by the queue's own id carried on every message. Every label is cut to Meta's limits by one helper. | 2 |
 | Recognising a person (section 7): the account rows, the match, the admins' card and list on Telegram, unlink, the guards that keep a WhatsApp account out of staff screens, allocations and the pin that follow the customer (section 8) | 3.5 |
 | The opt-in question and its record, STOP and START, the stop action for admins, the pilot switch, the 24-hour window, the monthly cap, the hourly cap on unknown numbers | 1 |
 | The database tables with in-memory twins for the tests (section 8) | 0.75 |
@@ -185,7 +185,7 @@ Reply STOP at any time to end them.
 **2. After Agree, for a linked person.**
 
 ```
-Hello Amib International.
+Hello Sample Textiles Ltd.
 
 [My Collection]
 ```
@@ -302,8 +302,8 @@ profile with name, logo, address and a contact number.
    Marketers sheet (column C) and the Contacts sheet's `whatsapp` column,
    in one normal form (`src/utils/phone.js`).
 4. Admins get a card on Telegram, through the admin feed so the Notifications
-   switch applies: `WhatsApp +234 806 256 2752 wrote "Hi" and agreed · matches
-   Amib International by phone` with `Link to Amib International` · `Another
+   switch applies: `WhatsApp +234 800 000 0001 wrote "Hi" and agreed · matches
+   Sample Textiles Ltd by phone` with `Link to Sample Textiles Ltd` · `Another
    customer` · `A marketer` · `Ignore`. When two live customers share the
    number there is no one-tap link: the card says so and the admin picks. At
    most ten such cards an hour (`WHATSAPP_UNKNOWN_CARDS_PER_HOUR`), one per
@@ -387,7 +387,7 @@ With no database the WhatsApp side answers nothing and tells admins once.
 | `src/flows/whatsappAccountsFlow.js` | The admins' card and the WhatsApp Numbers list (`wal:`) |
 | `src/services/customerCollection.js` | What a person may see and still order, shared by Telegram and WhatsApp |
 | `src/services/customerNotices.js` | The answer in customer wording, for either app |
-| `test/helpers/fakeMeta.js` | The stand-in for Meta's API |
+| `test/helpers/fakeMeta.js` | A stand-in for Meta's API for the tests. It refuses what Meta refuses and keeps its own copy of the limits, so a wrong number in the bot's copy cannot agree with itself. By default it behaves as the live platform does: it accepts a message first and reports it afterwards, fails a free-form message outside the 24-hour window, refuses more than Meta allows to one person, sends only an approved template, expires a picture id after 30 days, and keeps one record per person. It can lose Meta's answer on purpose, and it builds signed incoming calls in Meta's shapes. |
 | `scripts/wa-register-number.js` | The one-off call that registers the real number with its PIN |
 | `web/privacy.html` | The privacy page, with a "how to have your data deleted" section |
 | Migration 006 | The four tables |
@@ -712,6 +712,7 @@ Found by the platform reviewer; the script is corrected to match.
   screens today. The script tells Claude to stop when a screen differs.
 - From 2027 Meta adds a new id for the WhatsApp account, and from 2028 calls
   must name it in place of the phone number id.
+- How Meta answers a send to an id it has retired. No saved page says.
 - **The owner's word needed, outside this build:** a request waiting at the
   Dispatch step is reminded to nobody, and the customer has no "where is my
   request" view. It exists on Telegram today and matters more once WhatsApp
@@ -791,7 +792,7 @@ live proof is the test number of Part A of the set-up script.
 
 | Step | What | Needs | State |
 |---|---|---|---|
-| 1 | The wire layer (below) | Nothing: new files only | Shipped 29-Nov-2026 |
+| 1 | The wire layer (below) | Nothing: new files only | Shipped 29-Nov-2026. Reviewed 29-Nov, re-checked 30-Nov-2026. |
 | 2 | The four database tables, with in-memory twins for the tests | D13 item 1 | Asked 29-Nov-2026 |
 | 3 | The sender's queue: one queue per person, kept in the database; the next message on the delivery report or after about 5 seconds; Meta's per-person limit waited out; the 24-hour window; the monthly cap | Step 2 | |
 | 4 | The address Meta calls and the privacy page | D13 item 3 | |
@@ -803,20 +804,109 @@ live proof is the test number of Part A of the set-up script.
 | 10 | The one answer to the customer | D13 item 5 | |
 | 11 | Business Rules section 16 | D13 item 4 | |
 
-### Step 1: the wire layer (29-Nov-2026)
+### Step 1: the wire layer (29-Nov-2026; reviewed 29-Nov, re-checked 30-Nov)
 
 New files, called by nothing yet: no address, no database, no screen.
 
 | File | What it is |
 |---|---|
-| `src/services/whatsapp/limits.js` | Meta's field limits as read on its pages on 29-Nov-2026, and the one helper that cuts a label to them |
-| `src/services/whatsapp/payloads.js` | The message bodies: text, picture, file, three reply buttons, a list of ten rows, a link button, Meta's share-contact button, a template, a read receipt. Display text is cut to the limit; structure (a fourth button, an eleventh row, a repeated id) is refused, because Meta refuses a whole message for one field over its limit and a repaired structure would hide a design or mis-route a tap. A phone number always goes out with its plus sign and country code. |
-| `src/services/whatsapp/webhook.js` | The address check, the proof that a call is Meta's (HMAC-SHA256 of the raw bytes, keyed with the app secret), and one call turned into a flat list of events with a once-only key each. With no secret set nothing is accepted. A person is identified by Meta's id; the phone number may be absent. A number is taken only from the answer to Meta's share-contact button. A delivery report says whether Meta charged the message. |
-| `src/services/whatsapp/graphClient.js` | The calls to Meta: send, read receipt, upload a picture or a file, register a number with its PIN, read the number's state. Each failure is named in the bot's own words and says whether trying again can help. The token and the PIN appear in no error. It replaces the August sender. The Graph version is one setting, `v27.0`. |
-| `test/helpers/fakeMeta.js` | A stand-in for Meta's API for the tests. It refuses what Meta refuses and keeps its own copy of the limits, so a wrong number in the bot's copy cannot agree with itself. It accepts a message first and reports it afterwards, as the live platform does, closes the 24-hour window, expires a picture id after 30 days, and builds signed incoming calls in Meta's shapes. |
+| `src/services/whatsapp/limits.js` | Meta's field limits as read on its pages on 29-Nov-2026, and the one helper that cuts a label to them. A letter, a flag or a joined emoji is kept whole or left out. Labels that would read the same after the cut are cut where they differ instead, so two long design codes can still be told apart. |
+| `src/services/whatsapp/payloads.js` | The message bodies: text, picture, file, three reply buttons, a list of ten rows, a link button, Meta's share-contact button, a template, a read receipt. Display text is cut to the limit; structure (a fourth button, an eleventh row, a repeated id, two choices that read the same) is refused, because Meta refuses a whole message for one field over its limit and a repaired structure would hide a design or mis-route a tap. The caller says who a message is for in one of three ways: a phone number written with its plus sign and country code (`phone`), the digits Meta itself handed over (`waId`), or one of Meta's ids (`userId`). Bare digits with nothing said about them are refused, never repaired into an address: nothing says where their country code is. A picture is never sent as a file. |
+| `src/services/whatsapp/webhook.js` | The address check, the proof that a call is Meta's (HMAC-SHA256 of the raw bytes, keyed with the app secret), and one call turned into a flat list of events with a once-only key each. With no secret set, or one that only looks set (white space, characters that are never shown), nothing is accepted. A person is identified by Meta's id. The phone number may be absent; when present it is always Meta's own digits. A contact that names somebody else is never lent to a message. A number is taken only from the answer to Meta's share-contact button. A report about a group names no phone number. A delivery report says whether the message is of a kind Meta bills; Meta charges it only when it is delivered, so the count of charged messages is kept per message. At most 2,000 events are read from one call, and one unreadable update never costs the others. |
+| `src/services/whatsapp/graphClient.js` | The calls to Meta: send, read receipt, upload a picture or a file, register a number with its PIN, read the number's state. Each failure is named in the bot's own words and says two things, never both: whether trying again can help, and whether the call may have gone through although no answer came back. A connection that was never made is worth another try. An answer that never came, or a gateway error that names no code of Meta's, is unclear. The token and the PIN are cut out of every error, also when Meta's own text repeats them, repeats a long piece of the token, or writes the PIN with spaces between its digits. A set-up that cannot work (no token, a token with a character that cannot be sent, an address that is not https, a network function that is not one) says why and calls nothing. It replaces the August sender. The Graph version is one setting, `v27.0`. |
+| `test/helpers/fakeMeta.js` | A stand-in for Meta's API for the tests. It refuses what Meta refuses and keeps its own copy of the limits, so a wrong number in the bot's copy cannot agree with itself. It accepts a message first and reports it afterwards, as the live platform does, closes the 24-hour window, holds Meta's per-person limit as Meta's own worked example reads, expires a picture id after 30 days, and builds signed incoming calls in Meta's shapes. It keeps one record per person and refuses, loudly, a test that names one person's id with another's number. A SIM that changed hands and an id Meta has retired each have their own fixture. |
+| `test/helpers/noNetwork.js` | Loaded first by every WhatsApp test file. It replaces the machine's real network call with one that fails, so no test, and no mistake in a test, can reach Meta. Each file ends by checking that it was never used. |
 
-Proven offline by the tests under `test/unit/services/whatsapp/`: every
-message kind is accepted by the stand-in; a message over any limit is
-refused; a forged, altered or unsigned call is refused; each of Meta's
-failure codes is named. Not proven, and only provable live: that Meta's
-platform behaves as its pages say.
+Proven offline by the 253 tests under `test/unit/services/whatsapp/`:
+every message kind is accepted by the stand-in; each of the stand-in's 67
+limit and shape rules refuses a hand-made message that breaks it; a forged,
+altered, almost-right or unsigned call is refused; each of the 50 failure
+codes the bot knows is named as on Meta's page. Not proven, and only
+provable live: that Meta's platform behaves as its pages say.
+
+**Reviewed on 29-Nov by three independent reviewers** (against Meta's saved
+pages, for security, and for logic and honest tests): 36 findings, 3 of them
+major.
+
+| Found | Now |
+|---|---|
+| A recipient was built by keeping every digit of whatever it was given: one of Meta's ids, or a number typed without its country code, became a phone number nobody chose | The caller says what it holds: a number with its plus sign, Meta's own digits, or one of Meta's ids. Anything else is refused, never repaired. |
+| A send that got no answer, or a gateway's 502, was marked "worth another try": the same message could have reached a customer twice | Such a send is marked as possibly delivered and not worth a blind second try. A test loses Meta's answer on purpose and finds the message again by its delivery report. |
+| Meta's own error text went into the bot's errors as it stood | The access token and the PIN are cut out of it and it is kept short |
+| A delivery report was read as "charged" on the `sent` report | It is read as "of a kind Meta bills". Meta charges on delivery, and puts the price on one report of a message. |
+| The stand-in let more through than Meta: any number of messages to one person, free-form text outside the 24 hours, a template that is not approved, a body with no content type | It refuses or fails them as Meta's pages say, by default |
+| The stand-in gave one person two different ids, and built Meta's changed-number notice in a shape Meta does not send | One record per person; the notice as on Meta's page |
+| Two long design codes that start alike became two identical rows | They are cut where they differ; two rows that still read the same are refused |
+| A label could end in half a flag or half a joined emoji | A letter is kept whole or left out |
+| Several tests claimed more than they checked | Each claim is now asserted |
+
+**Re-checked on 30-Nov by three further reviewers.** They were given the code
+and the 36 findings and told to prove each one closed or still open: 21
+closed, 2 closed in another way than first suggested, 13 closed only in part.
+They added 29 points of their own, none of them major. All of it is closed in
+the second commit of this step.
+
+| Found by the re-check | Now |
+|---|---|
+| Bare digits were still taken for a phone number when they came as a number, or under the name `phone` | Refused. Only digits named as Meta's own are taken without a plus sign. |
+| A report about a group gave the group's id as a phone number | It names no number |
+| A gateway error with no code of Meta's was read as Meta's verdict; a connection that was never made was read as "may have gone through" | The first is unclear. The second is worth another try. |
+| The client used the machine's real network call when it was handed something that was not a network function | It calls nothing and says why |
+| A piece of the token, or the PIN written with spaces between its digits, could still appear in an error | Cut out as well |
+| Two rows with the same title were refused although their headings or second lines differ; two that differ only by a character that is never shown were let through | Rows are compared as a customer sees them: heading, title and second line, without the characters that are never shown |
+| A picture link with `?v=2` after its name passed as a file | The link's path is read; it is refused |
+| A title, a file name or a callback value that was not text was printed as `[object Object]` or `true` | It is treated as missing, or refused |
+| The stand-in offered a second, more lenient reading of Meta's per-person limit, and gave every send an acceptance word that Meta gives to templates only | One reading, Meta's own worked example; the word for templates only |
+| The stand-in quietly merged two people when a test named one's id with another's number | It refuses. A SIM that changed hands has its own fixture. |
+
+**Every line was then changed on purpose.** 1,379 small changes (a `<` for a
+`<=`, a check taken out, a constant altered, two lines swapped) were made to
+the five files, one at a time, and the tests run against each. 1,349 made a
+test fail. Where one did not and should have, a test was added. The 30 left
+were each read, and none changes an outcome: a guard that a later line
+repeats, a bound that no input can reach, a refusal that only changes its
+words, a shortcut that only saves time.
+
+**One real call left the build machine during the re-check.** A reviewer's
+probe handed the client something that was not a network function. The
+client of that moment fell back to the machine's real one, and one request
+left for Meta's server with a made-up token and the example id from Meta's
+documentation. It was answered with an authorisation refusal. Whether Meta
+or the build machine's own gateway gave that answer cannot be told; the
+machine's network was open, so it most likely reached Meta. With a made-up
+token no message could be sent, and no account of the business was involved.
+The request named a real customer's phone number, which the probe had copied
+from an older example in this repository. Two locks now stand against a
+repeat: the client calls
+nothing when it is handed something that is not a network function, and
+every WhatsApp test file switches the real network off before anything else
+is loaded. The WhatsApp files use made-up numbers only.
+
+**Decided against a reviewer's suggestion:**
+
+- A message with no callback data is still sent; the client only reports
+  that its delivery report cannot be matched. The queue of step 3 sets it on
+  every message.
+- The lenient reading of the per-person limit was removed, not kept as an
+  option. Meta's own worked example ("a burst of 20 requires a ~2-minute
+  wait") matches the strict reading only.
+- Two rows are the same when heading, title and second line together read
+  the same, not when the titles alone do.
+
+**Carried to later steps:**
+
+- Every phone number in an incoming event is Meta's own digits. Later code
+  hands it to the builders as `waId`, never as `phone`.
+- The answer to the share-contact button carries two things: Meta's digits
+  for the number, and the number as the card wrote it. Only the first is
+  ever used as an address.
+- Step 3: the queue puts its own id in every message's callback data; it
+  never repeats an unclear send before looking for its report; it counts a
+  charged message once, when it is billable and delivered or read; its tests
+  run under the stand-in's one reading of Meta's per-person limit.
+- Step 9: the picture bridge keeps a picture's longest edge at 4,096 pixels.
+  The wire layer does not open the bytes.
+- Not on Meta's pages: how an emoji is counted against a character limit
+  (the bot counts the larger way); whether Meta takes a media id as the
+  header of a link button (the bot sends a link only); how Meta answers a
+  send to an id it has retired (the stand-in refuses it, as its own choice).
