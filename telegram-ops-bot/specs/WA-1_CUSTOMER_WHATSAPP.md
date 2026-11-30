@@ -712,6 +712,12 @@ Found by the platform reviewer; the script is corrected to match.
   screens today. The script tells Claude to stop when a screen differs.
 - From 2027 Meta adds a new id for the WhatsApp account, and from 2028 calls
   must name it in place of the phone number id.
+- Who runs the register script. It must run where the Railway variables can
+  be read, and the build machine cannot read them. The set-up script
+  therefore has the owner run it with the Railway command line (work B2,
+  step 4). If he has none on his computer, the same call can get a button
+  for admins on the WhatsApp Numbers screen of step 6; that is asked with
+  D13 item 6.
 - How Meta answers a send to an id it has retired. No saved page says.
 - **The owner's word needed, outside this build:** a request waiting at the
   Dispatch step is reminded to nobody, and the customer has no "where is my
@@ -801,7 +807,7 @@ live proof is the test number of Part A of the set-up script.
 | 7 | Allocations and the pin follow the customer: one resolver, seven places | Asked with D13 item 2, because it changes what the allocation sheet's id column holds for new rows | |
 | 8 | The shared collection service and the screens of section 5 | Steps 3 to 7 | |
 | 9 | The picture bridge | Step 3 | |
-| 10 | The one answer to the customer | D13 item 5 | |
+| 10 | The one answer to the customer | D13 item 5 | Today's seven notices are pinned by a test (30-Nov-2026, below). The change itself waits for the yes. |
 | 11 | Business Rules section 16 | D13 item 4 | |
 
 ### Step 1: the wire layer (29-Nov-2026; reviewed 29-Nov, re-checked 30-Nov)
@@ -910,3 +916,10 @@ is loaded. The WhatsApp files use made-up numbers only.
   (the bot counts the larger way); whether Meta takes a media id as the
   header of a link button (the bot sends a link only); how Meta answers a
   send to an id it has retired (the stand-in refuses it, as its own choice).
+
+### Built ahead, because they need no approval (30-Nov-2026)
+
+| File | What it is |
+|---|---|
+| `scripts/wa-register-number.js` | The one call that registers the real number with its 6-digit PIN (section 16, work B2 of the set-up script). A dry run by default: it reads the number's state from Meta and says what `--commit` would do. A number that already reads CONNECTED is left alone. With `--commit` it makes one call and never a second: when no clear answer comes back it says UNCLEAR and to read the state first, because the PIN may already be set and Meta allows 10 tries in 72 hours. The PIN comes from the Railway variable only. An argument with digits in it stops the script before anything is called and is not printed back. Neither the PIN nor the token is ever printed. Not run: there is no production number yet. 22 tests, against the stand-in. |
+| `test/characterization/supplyNoticesLinkedCustomer.test.js` | What a linked customer on Telegram is told today, word for word, at each of the seven notices a supply request can send: Dispatch confirmed, Dispatch rejected, approved and assigned, the supplier declined, the supplier accepted, an admin rejected, a failure. One request with one decline is five messages, each naming a member of staff, and the rejection card names the store. This is the pin that section 9 requires before `approvalEvents.js` is touched (D13 item 5); the customer wording of step 10 will change these lines on purpose, in the same commit as this test. |

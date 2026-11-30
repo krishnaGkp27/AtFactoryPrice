@@ -3,7 +3,10 @@
 Written 23-Nov-2026 for WA-1 (`specs/WA-1_CUSTOMER_WHATSAPP.md`). Part B was
 corrected on 29-Nov-2026 after a review against Meta's pages: the number must
 be registered with a PIN, the ids from Part A belong to Meta's test accounts,
-and the templates and the card belong on the production account.
+and the templates and the card belong on the production account. Work B2
+step 4 was corrected on 30-Nov-2026: the registration command is run by the
+owner with the Railway command line, because Claude Code's own machine
+cannot read the Railway variables.
 
 **How to use it.** Log in to Facebook in your browser yourself. Then open
 Claude with browser control (Claude in Chrome, Cowork, or Claude Code with
@@ -194,11 +197,24 @@ WORK B2 — Railway: the production ids and the PIN.
    is needed again if the number is ever moved or its name changed.
 3. In business.facebook.com, System users, "afp-bot": assign the PRODUCTION
    WhatsApp account to it with full control, if it is not already listed.
-4. Tell the owner to tell Claude Code "ids and PIN are in". Claude Code runs
-   the registration from the bot. Wait until it reports the number's status
-   as CONNECTED. Typing the SMS code alone does not make the number usable.
-REPORT: the two values replaced, the PIN variable present, the number
-CONNECTED or not.
+4. Typing the SMS code alone does not make the number usable: Meta wants
+   one more call, the registration. It is one command, run where the Railway
+   variables can be read. Claude Code's own machine cannot read them, so the
+   OWNER runs it on his computer, in the bot's folder, with the Railway
+   command line:
+     railway run node scripts/wa-register-number.js
+   This first run registers nothing. It reads the number's state from Meta
+   and says whether the PIN variable is ready. Then, once:
+     railway run node scripts/wa-register-number.js --commit
+   The command never prints the PIN or the token, and the PIN is never typed
+   on the command line. A number that already reads CONNECTED is left alone.
+   If the answer is UNCLEAR, do NOT run --commit again: run the command with
+   no argument and read the status first. Meta allows 10 registrations per
+   number in 72 hours. Copy the command's lines into the report.
+   If the owner has no Railway command line on his computer, STOP and tell
+   Claude Code: the same call can get a button in the bot, for admins only.
+REPORT: the two values replaced, the PIN variable present, what the command
+answered, the number CONNECTED or not.
 
 WORK B3 — connect Meta to the bot.
 1. In the app open WhatsApp, Configuration. Set the Callback URL to
