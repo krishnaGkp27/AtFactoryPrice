@@ -68,7 +68,6 @@ const PL_MAX_ROWS = 6000;
 const SESSION_AWAIT_WAREHOUSE   = 'add_stock:awaiting_warehouse';
 const SESSION_AWAIT_NEW_WH_NAME = 'add_stock:awaiting_new_warehouse_name';
 const SESSION_AWAIT_FILE        = 'add_stock:awaiting_file';
-const SESSION_CONFLICT_BLOCKED  = 'add_stock:conflict_blocked';
 
 // ─── public surface ────────────────────────────────────────────────────────
 
@@ -76,8 +75,8 @@ async function start({ bot, chatId, userId }) {
   if (!auth.isAdmin(userId)) {
     await bot.sendMessage(chatId,
       '🔒 *Add stock* is admin-only.\n\n' +
-      'Ask an admin to add for you, OR use *📤 Bulk Receive (CSV/XLSX)* ' +
-      'from the Stock menu (open to all employees, dual-admin gated).',
+      'Ask an admin to add for you, OR use the *🔄 Lenient* mode of *📦 Add Stock (CSV)* ' +
+      '(open to all employees, dual-admin gated).',
       { parse_mode: 'Markdown' });
     return;
   }
@@ -237,7 +236,9 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     } catch (_) { /* refused as written — say it plainly below */ }
     const { parse_mode: _dropped, ...plainOpts } = opts;
     try {
-      await bot.sendMessage(chatId, text.replace(/[*_`]/g, ''), plainOpts);
+      // Asterisks and backticks are only markup; an underscore is part of a
+      // name (a store `Old_store`) and is left where it is.
+      await bot.sendMessage(chatId, text.replace(/[*`]/g, ''), plainOpts);
     } catch (e) {
       logger?.error?.(`[addStockFlow] could not show the upload result: ${e.message}`);
     }
@@ -265,6 +266,16 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     const standing = dup
       ? stockImportService.receiptStanding(dup, await stockImportService.getInventorySnapshot())
       : null;
+    if (dup && standing.state === 'settling') {
+      // PL-3c — a receipt of the last few minutes with no stock under it:
+      // this file is being added right now, or an attempt a moment ago may
+      // still land. A second request now could put the container in twice.
+      await statusEdit(
+        `🚫 This file is being added right now, or an attempt a few minutes ago has not settled (receipt \`${dup.grn_id}\`).\n` +
+        `Do not send it again. Look at 🛂 Approvals in ${standing.waitMinutes} minute(s).`,
+        { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
+      return true;
+    }
     if (dup && standing.state !== 'orphan') {
       await statusEdit(
         `🚫 This file was already imported as \`${dup.grn_id}\` on ${(dup.received_at || '').split('T')[0]}.\n` +
@@ -296,7 +307,7 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
       await statusEdit(
         '🚫 This .xlsx is not a packing list in the layout the bot reads ' +
         '(header row `S. | Carton No. | BALE …`, one row per bale). Nothing was added.\n' +
-        'For plain tables use *📤 Bulk Receive (CSV/XLSX)* or the CSV template.',
+        'Send the list in that layout, or as a CSV (PackageNo, ThanNo, Design, Yards).',
         { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
       return true;
     }
@@ -388,6 +399,16 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     return true;
   }
 
+  // PL-3c — one number written two ways inside the file (746 and 0746): the
+  // file's own checks compare the text as written, the sheet does not.
+  const clashes = stockImportService.spellingClashes(verdict.bales.map((b) => b.packageNo));
+  if (clashes.length) {
+    await _auditOutcome(userId, 'file_duplicates', { warehouse: session.warehouse, numbers: clashes.length });
+    await statusEdit(_formatSpellingClashes(clashes),
+      { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
+    return true;
+  }
+
   // PL-3 — is any bale number of this file already in the stock sheet?
   let existing;
   try {
@@ -403,7 +424,9 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     session.warehouse, verdict.bales, existing);
 
   if (!scan.ok) {
-    _setSession(userId, { type: SESSION_CONFLICT_BLOCKED, warehouse: session.warehouse });
+    // The door stays open for the corrected file (PL-3c): the session used
+    // to move to a "blocked" state in which a file sent straight away was
+    // answered by another flow, while the card said "send the file again".
     await _auditOutcome(userId, 'conflict_blocked', {
       warehouse: session.warehouse,
       rowCount: verdict.summary.totalThans,
@@ -489,8 +512,8 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
 }
 
 /**
- * Handle text replies during the typing-new-warehouse step OR reminders
- * during awaiting-file / conflict-blocked stages.
+ * Handle text replies during the typing-new-warehouse step OR the reminder
+ * while a file is awaited.
  */
 async function handleTextMessage({ bot, chatId, userId, text, session }) {
   if (!session) return false;
@@ -518,13 +541,6 @@ async function handleTextMessage({ bot, chatId, userId, text, session }) {
     await bot.sendMessage(chatId,
       `📎 Waiting for the .xlsx or .csv file for *${session.warehouse}*. Send it as a document attachment, or tap Cancel.`,
       { parse_mode: 'Markdown', reply_markup: _cancelOnlyKeyboard() });
-    return true;
-  }
-
-  if (session.type === SESSION_CONFLICT_BLOCKED) {
-    await bot.sendMessage(chatId,
-      'The last file was stopped: a bale number in it is already in the stock sheet. Tap 🔄 Try again to send a corrected file, or ❌ Cancel.',
-      { reply_markup: _retryKeyboard() });
     return true;
   }
 
@@ -612,8 +628,7 @@ async function _renderWarehousePicker(bot, chatId, userId) {
   _setSession(userId, { type: SESSION_AWAIT_WAREHOUSE, warehouses });
   const text = '🏭 *Add stock — which warehouse?*\n\n' +
     'Strict mode: a bale number that is already in the stock sheet, in any warehouse, sold or not, ' +
-    'stops the whole file. A design that is already there does not.\n' +
-    'For the lenient model (batch-aware via bale-uid) use *📤 Bulk Receive (CSV/XLSX)* from the Stock menu.';
+    'stops the whole file. A design that is already there does not.';
   try {
     await bot.sendMessage(chatId, text, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
   } catch (err) {
@@ -711,6 +726,21 @@ function _formatInFileDuplicates(dupCartons) {
     `This packing list has the same bale number on more than one row: \`${_code(stockImportService.foldBaleNumbers(numbers, 20))}\``,
     'One number, one bale: a bale number may be in the stock sheet only once.',
     '',
+    'Give each bale its own number, in the file and on the bale itself, then send the file again.',
+  ].join('\n');
+}
+
+/** PL-3c — the card for a file that writes one bale number in more than one way. */
+function _formatSpellingClashes(clashes) {
+  const shown = clashes.slice(0, 8).map((c) => `  • ${c.spellings.map((sp) => `\`${_code(sp)}\``).join(' and ')}`);
+  return [
+    '🚫 *Import blocked. Nothing was added.*',
+    '',
+    `This file writes ${clashes.length === 1 ? 'one bale number' : `${fmtQty(clashes.length)} bale numbers`} in more than one way:`,
+    ...shown,
+    ...(clashes.length > 8 ? [`  _…and ${fmtQty(clashes.length - 8)} more_`] : []),
+    '',
+    'To the stock sheet these are one number, and a bale number may be in the sheet only once.',
     'Give each bale its own number, in the file and on the bale itself, then send the file again.',
   ].join('\n');
 }
@@ -827,6 +857,7 @@ module.exports = {
     _formatRepeatNotes,
     _formatConflictReport,
     _formatInFileDuplicates,
+    _formatSpellingClashes,
     SESSION_AWAIT_FILE,
     SESSION_AWAIT_NEW_WH_NAME,
     MAX_WAREHOUSE_NAME_LEN,

@@ -31,17 +31,44 @@ function _norm(v) { return (v ?? '').toString().trim(); }
 
 /**
  * The form in which two bale numbers are compared. Letter case and the
- * spaces around a number do not make a different bale, and neither do
- * leading zeros on a plain number: the sheet stores `0746` as the number 746
- * (cells are written the way a person types them), so a file that says 0746
- * would land on top of bale 746.
+ * spaces around a number do not make a different bale, and neither does
+ * another way of writing one number: the sheet stores what is written the
+ * way a person types it, so `0746`, `746.0` and `7.46E2` all land as the
+ * number 746, on top of bale 746. (`+746` is kept as text by the formula
+ * guard; it is folded too, because to a person it is the same number.)
  * @param {*} v
  * @returns {string} '' when there is no number
  */
 function baleKey(v) {
   const s = _norm(v).toLowerCase();
   if (/^\d+$/.test(s)) return s.replace(/^0+(?=\d)/, '');
+  if (/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/.test(s)) {
+    const n = Number(s);
+    // Beyond 15 digits a number no longer says which digits it had.
+    if (Number.isFinite(n) && Math.abs(n) < 1e15) return String(n);
+  }
   return s;
+}
+
+/**
+ * PL-3c — one bale number written in more than one way inside ONE file
+ * (`746` and `0746`, `A12` and `a12`). The file's own checks compare the
+ * text as written, so both would pass, and the sheet would hold two bales
+ * under one number.
+ * @param {Array<string|number>} packageNos
+ * @returns {Array<{key: string, spellings: string[]}>}
+ */
+function spellingClashes(packageNos) {
+  const byKey = new Map();
+  for (const p of packageNos || []) {
+    const key = baleKey(p);
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, new Set());
+    byKey.get(key).add(_norm(p));
+  }
+  return [...byKey.entries()]
+    .filter(([, set]) => set.size > 1)
+    .map(([key, set]) => ({ key, spellings: [...set] }));
 }
 
 /**
@@ -195,6 +222,13 @@ function foldBaleNumbers(packageNos, maxParts = 12) {
 
 /** How long a receipt header with no stock under it is taken for a failed attempt. */
 const ORPHAN_RECEIPT_DAYS = 7;
+/**
+ * PL-3c — how long a receipt header with no stock under it may still be an
+ * attempt IN PROGRESS, or one whose rows Google is yet to apply. Google
+ * gives one request up to 180 seconds; the bot's own retries and its write
+ * governor can add a few minutes before that request is even sent.
+ */
+const SETTLE_MINUTES = 10;
 
 /**
  * PL-3b — a receipt (GoodsReceipts row) already carries this file's hash:
@@ -206,16 +240,22 @@ const ORPHAN_RECEIPT_DAYS = 7;
  * not be repeated and the file could not be sent again.
  *
  *   - `landed`: stock rows carry this receipt's id. The file IS in the sheet.
- *   - `orphan`: no stock row carries it and it is a few days old at most: an
- *     attempt that added nothing. The upload / approval goes on and the
- *     executor uses this header instead of writing a second one.
- *   - `old`: no stock row carries it and it is older. Not second-guessed:
- *     treated as imported, as before.
+ *   - `settling` (PL-3c): no stock row carries it and it is younger than
+ *     `SETTLE_MINUTES`. Its stock write may be running this very moment
+ *     (another request for the same file), or it failed a moment ago and
+ *     Google may still apply the rows. Nothing is added and nobody is told
+ *     "it failed": wait, then look again. `waitMinutes` says how long.
+ *   - `orphan`: no stock row carries it, the settling time is over and it is
+ *     a few days old at most: an attempt that added nothing. The upload /
+ *     approval goes on and the executor uses this header instead of writing
+ *     a second one.
+ *   - `old`: no stock row carries it and it is older (or carries no usable
+ *     date). Not second-guessed: treated as imported, as before.
  *
  * @param {{grn_id: string, received_at?: string}} grn
  * @param {Array<object>} inventoryRows  inventoryRepository.getAll()
  * @param {number} [now]  epoch ms
- * @returns {{state: 'landed'|'orphan'|'old', rows: number}}
+ * @returns {{state: 'landed'|'settling'|'orphan'|'old', rows: number, waitMinutes?: number}}
  */
 function receiptStanding(grn, inventoryRows, now = Date.now()) {
   const id = _norm(grn && grn.grn_id);
@@ -223,8 +263,11 @@ function receiptStanding(grn, inventoryRows, now = Date.now()) {
   if (rows > 0) return { state: 'landed', rows };
   const at = Date.parse(_norm(grn && grn.received_at));
   const age = now - at;
-  const recent = Number.isFinite(at) && age < ORPHAN_RECEIPT_DAYS * 86400000 && age > -86400000;
-  return { state: recent ? 'orphan' : 'old', rows: 0 };
+  // No date, or a date a day ahead of this clock: nothing to reason from.
+  if (!Number.isFinite(at) || age <= -86400000) return { state: 'old', rows: 0 };
+  const settle = SETTLE_MINUTES * 60000;
+  if (age < settle) return { state: 'settling', rows: 0, waitMinutes: Math.max(1, Math.ceil((settle - Math.max(age, 0)) / 60000)) };
+  return { state: age < ORPHAN_RECEIPT_DAYS * 86400000 ? 'orphan' : 'old', rows: 0 };
 }
 
 /**
@@ -240,6 +283,8 @@ module.exports = {
   detectInventoryConflicts,
   foldBaleNumbers,
   receiptStanding,
+  spellingClashes,
   ORPHAN_RECEIPT_DAYS,
+  SETTLE_MINUTES,
   getInventorySnapshot,
 };

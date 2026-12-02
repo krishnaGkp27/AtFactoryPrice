@@ -19,7 +19,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers, receiptStanding, ORPHAN_RECEIPT_DAYS,
+  baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers, receiptStanding, spellingClashes,
+  ORPHAN_RECEIPT_DAYS, SETTLE_MINUTES,
 } = require('../../../src/services/stockImportService');
 
 const row = (packageNo, design, warehouse, status = 'available', extra = {}) => ({
@@ -40,6 +41,35 @@ test('two spellings of one number are one bale: spaces, letter case, leading zer
   assert.equal(baleKey(''), '');
   assert.equal(baleKey(null), '');
   assert.equal(baleKey(undefined), '');
+});
+
+test('what the sheet would type as one number is one bale: 746.0, 7.46E2, +746', () => {
+  for (const spelling of ['746.0', '746.', '7.46E2', '7.46e2', '+746', ' 0746 ', '746.000']) {
+    assert.equal(baleKey(spelling), '746', spelling);
+  }
+  assert.equal(baleKey('746.5'), '746.5', 'a different number stays different');
+  assert.equal(baleKey('1e3'), '1000');
+  assert.equal(baleKey('.5'), '0.5');
+  assert.equal(baleKey('-746'), '-746');
+  // Not numbers: left as written.
+  assert.equal(baleKey('7E'), '7e');
+  assert.equal(baleKey('1.2.3'), '1.2.3');
+  assert.equal(baleKey('746/1'), '746/1');
+  assert.equal(baleKey('12345678901234567890'), '12345678901234567890', 'too long to be told apart as a number');
+  assert.equal(baleKey('1e400'), '1e400');
+  // …and the scan uses it both ways.
+  assert.equal(findExistingBaleNumbers(['746.0'], [row('746', 'X', 'Lagos')]).length, 1);
+  assert.equal(findExistingBaleNumbers(['746'], [row('7.46E2', 'X', 'Lagos')]).length, 1);
+});
+
+test('one number written in more than one way inside a file is named with its spellings', () => {
+  assert.deepEqual(spellingClashes(['746', '0746', 746, 'A12', 'a12', '9', '746.0', '', null]), [
+    { key: '746', spellings: ['746', '0746', '746.0'] },
+    { key: 'a12', spellings: ['A12', 'a12'] },
+  ]);
+  assert.deepEqual(spellingClashes(['746', '746', 746, ' 746 ']), [], 'the same spelling many times is not a clash (thans of one bale)');
+  assert.deepEqual(spellingClashes([]), []);
+  assert.deepEqual(spellingClashes(null), []);
 });
 
 /* ── which numbers are already in the sheet ───────────────────────────── */
@@ -182,4 +212,18 @@ test('a receipt with stock rows under it is in the sheet; one with none is a fai
   assert.equal(receiptStanding(grn('not a date'), [], NOW).state, 'old');
   assert.equal(receiptStanding(grn('2026-12-05T12:00:00Z'), [], NOW).state, 'old', 'a date days ahead is not trusted');
   assert.equal(receiptStanding({ grn_id: '', received_at: '2026-12-02T11:00:00Z' }, [{ grnId: '' }], NOW).state, 'orphan', 'a receipt with no id matches no row');
+});
+
+test('a receipt of the last ten minutes with no stock under it may still be on its way: settling, with the minutes left', () => {
+  const NOW = Date.parse('2026-12-02T12:00:00Z');
+  const grn = (received_at) => ({ grn_id: 'GRN-1', received_at });
+  assert.equal(SETTLE_MINUTES, 10);
+  assert.deepEqual(receiptStanding(grn('2026-12-02T12:00:00Z'), [], NOW), { state: 'settling', rows: 0, waitMinutes: 10 });
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:56:30Z'), [], NOW), { state: 'settling', rows: 0, waitMinutes: 7 });
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:50:01Z'), [], NOW), { state: 'settling', rows: 0, waitMinutes: 1 });
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:50:00Z'), [], NOW), { state: 'orphan', rows: 0 }, 'ten minutes old: the wait is over');
+  // A clock a little ahead (the bot and the sheet's writer are one machine, but a restart can step it): still settling, never "old".
+  assert.deepEqual(receiptStanding(grn('2026-12-02T12:00:30Z'), [], NOW), { state: 'settling', rows: 0, waitMinutes: 10 });
+  // Stock under it decides before any clock.
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:59:00Z'), [{ grnId: 'GRN-1' }], NOW), { state: 'landed', rows: 1 });
 });

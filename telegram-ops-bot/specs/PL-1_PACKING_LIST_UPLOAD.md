@@ -102,16 +102,19 @@ in that warehouse, the owner ruled:
 | A design that is already in the chosen warehouse | Stopped the whole file | A note on the summary card |
 
 "In the sheet" is read as the whole Inventory sheet. Two numbers are the
-same bale when they differ only by spaces, letter case or leading zeros
-(`0746` is `746`: the sheet stores what is written the way a person types
-it, so `0746` would land as the number 746).
+same bale when they differ only by spaces, letter case or the way one number
+is written (`0746`, `746.0` and `7.46E2` are `746`: the sheet stores what is
+written the way a person types it, so each would land as the number 746). A
+file that writes one number in two ways (`746` and `0746`) is stopped too:
+its own checks compare the text as written, the sheet does not.
 
 - **At the upload** (`stockImportService.detectInventoryConflicts`,
   `addStockFlow`): the card says how many numbers are in the sheet already,
   folds them into runs (`746–759, 761`), names the first eight with
   warehouse, design, shade, container and thans available, and says what to
-  do. Nothing is queued. When every number of the file is there, the card
-  says the file looks entered already.
+  do. Nothing is queued, and the door stays open: the corrected file can be
+  sent straight away. When every number of the file is there, the card says
+  the file looks entered already.
 - **At the approval** (`inventoryService`, `bulk_receive_goods`): a request
   raised through this door carries `uniqueBaleNumbers`. The executor reads
   the sheet afresh and, when one number of the request is there, writes
@@ -199,7 +202,7 @@ without anybody being told. All four are closed in the executor
 | What could happen | Before | Now |
 |---|---|---|
 | Google answers 503 after it has written the rows | The client sent the same rows again: the container twice, the reply "Changes applied" | The append is sent once (`appendRows … { retry503: false }`). On any failure the sheet is read and the rows are looked for by their ids (`inventoryRepository.appendBale`, `confirm`): all there = it went through |
-| The stock write fails after the receipt header was written | The header stayed with nothing under it, and its file hash answered "already imported" for ever: the approval could not be repeated and the file could not be sent again | The reply says `Nothing was added … tap ✅ Approve again`. A receipt of the last 7 days with NO stock row under it is a failed attempt (`stockImportService.receiptStanding`): the door lets the file in again and the executor uses that header instead of writing a second one. A receipt WITH stock under it refuses in true words (`already in the stock sheet as GRN-… (N rows)`); an older empty one is left alone, as before |
+| The stock write fails after the receipt header was written | The header stayed with nothing under it, and its file hash answered "already imported" for ever: the approval could not be repeated and the file could not be sent again | The reply says `Nothing was added … tap ✅ Approve again in 10 minutes`. A receipt with NO stock row under it is read by its age (`stockImportService.receiptStanding`): younger than 10 minutes it is *settling* (see PL-3c), up to 7 days it is a failed attempt — the door lets the file in again and the executor uses that header instead of writing a second one. A receipt WITH stock under it and its books written refuses in true words (`already in the stock sheet as GRN-… (N rows)`); an older empty one is left alone, as before |
 | One completely empty row inside the stock | Google appends after the table that starts at A1, so the rows would be INSERTED at the gap and every row below would move. The bot skips empty rows when it reads, so nobody would see it | `inventoryRepository.firstGapRow` is checked at the door and again right before the write: the card names the row and nothing is added |
 | Two thans of one bale get the same internal id | The generator's four-character tail repeats now and then (it did in July, `BAL-20260713-864-bjwg` twice) | Ids minted in one call are unique within it |
 
@@ -209,25 +212,94 @@ and names the receipt to look for. Nothing is ever re-sent by the bot.
 
 Not done, and why:
 
-- A bot that stops between the stock write and the end of the approval
-  leaves the stock in, the request waiting and no Transactions row. The
-  reply to a second Approve is true (`already in the stock sheet as GRN-…`)
-  and the other admin rejects the leftover request. Finishing the books by
-  itself is a separate piece of work.
 - The staged rows still live on the bot's own disk (see above): a restart
   between Submit and Approve still means sending the file again. Keeping
   them in the database needs a table, which needs the owner's word.
-- Two approvals of two requests for one container in the same second are
-  not serialised. One after the other, the second is refused.
-- Whether Google's table detection really stops at an empty row could not
-  be tried from here; the check follows Google's documented rule and the
-  Contacts incident of 14-Aug (SHEET-FIX-1).
+- Whether Google's table detection really stops at an empty row, and
+  whether Google can apply an append after it answered with an error,
+  could not be tried from here; both checks follow Google's documented
+  rules and the Contacts incident of 14-Aug (SHEET-FIX-1).
+
+## PL-3c — what the review found (02-Dec-2026)
+
+Three independent reviewers went over PL-3 and PL-3b before the deploy: the
+code, a rehearsal of the owner's exact taps with the real file, and the two
+upload files against the supplier's sheet. The files were confirmed correct.
+The code and the screens had gaps, closed here.
+
+**The write could still happen twice** (two findings, one of them made by
+PL-3b itself):
+
+- Two requests for one file, the second approved while the first one's
+  write was in flight: the first's receipt header was in the sheet with no
+  stock under it yet, so the second took it for a leftover and wrote the
+  container again. Every bulk receive now runs under ONE lock
+  (`inventoryService`, `runBulkReceive` behind
+  `mutex.runExclusive('bulk_receive_goods')`): the second waits, then sees
+  what the first wrote.
+- After a failed write the bot looked at the sheet once and said "approve
+  again". Had Google applied the rows after that look, the next tap wrote
+  them again. A receipt younger than `SETTLE_MINUTES` (10) with no stock
+  under it is now **settling**: an Approve adds nothing and says how many
+  minutes are left, and the door does not take the file. Google gives one
+  request 180 seconds; the bot's retries and its write governor add to it.
+- When the receipts cannot be read at approval, nothing is written (it used
+  to go on "optimistically" and could write a second receipt).
+
+**A run that stopped after the stock write could not be closed.** Stock in,
+no Transactions row, request waiting; the reply said "have the other admin
+reject it", and the container then stood as rejected. An Approve that finds
+the whole stock of this file under its receipt and NO Transactions row for
+it now finishes the books (`finishBulkReceiveBooks`) and closes the request
+as approved; nothing is added. With the books written it is a second
+request and is refused; with only part of the stock there, nothing is
+written and the reply says the two do not match.
+
+**Screens that pointed the wrong way:**
+
+- After Submit the first (summary) card kept live buttons. A tap answered
+  "This upload session has expired … Nothing was submitted. Please re-upload
+  the file and submit again", or "Cancelled.", while the request was with
+  the second admin — and following it made a second request. The summary
+  card now loses its buttons when the container card takes over, and for an
+  hour after a Submit any older card of that upload answers
+  `✅ This upload is already submitted (R-XXXX) and is with the second admin`.
+- The container card says "Pick or type a container", but typed words were
+  only read after ✏️ Type new container; before that they went to the chips
+  card, whose 🏠 Menu button ended the upload. A label typed while that card
+  is on screen is now taken.
+- A label that does not look like the ones in the sheet (`Jul26`: three
+  letters, two digits) is flagged on the card. Said, never refused.
+- The second admin's card for a whole container told him to "review the
+  source file" he had no link to. The request now carries what the staged
+  rows hold per design (`stagedByDesign`), and the card lists it.
+- A stopped file left the door in a state where the corrected file was
+  answered by another flow; the door now stays open (see PL-3).
+- One number written two ways inside a file is stopped (see PL-3).
+- The plain-text last resort keeps underscores in names.
+
+Still open after this (owner's word, or outside this change):
+
+- The mode card before the door (in the controller) still says Strict
+  blocks a design, and the Lenient mode still welcomes a repeated number.
+- The words of a failed approval ("Approved but execution failed …") and
+  the photo notice's tile name ("🖼 Upload Design Photo"; the tile is
+  📷 Upload Product Photo) live in `approvalEvents.js`.
+- 💲 Update Price stamps a design in every container, sold rows included:
+  pricing 44200 for the new container re-prices March's and July's.
+- In the photo step a second photo of one design sent before the first is
+  approved replaces it instead of becoming page 2.
 
 Tests: `test/unit/repositories/inventoryAppendConfirm.test.js`,
 `test/unit/repositories/sheetsClient.appendOnce.test.js`, the `retry503`
-case in `sheetsClient.writeGovernor.test.js`, `receiptStanding` in
-`test/unit/services/stockImportService.test.js`, and the section "the one
-big write" of `test/characterization/addStockPackingList.test.js`.
+case in `sheetsClient.writeGovernor.test.js`, `receiptStanding`,
+`spellingClashes` and the number spellings in
+`test/unit/services/stockImportService.test.js`, and the sections "the one
+big write" and "after the review" of
+`test/characterization/addStockPackingList.test.js` (two approvals at one
+moment, rows that arrive late, the books finished, the unreadable receipts,
+the staged container that fails once, the fresh read, the stale buttons,
+the typed label).
 
 Tests: `test/unit/services/stockImportService.test.js` (the rule and the
 number comparison), `test/characterization/addStockPackingList.test.js`

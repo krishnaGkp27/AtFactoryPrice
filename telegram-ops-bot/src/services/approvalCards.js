@@ -1367,7 +1367,21 @@ function buildReceiveDetail(aj) {
       lines.push(`  • ${design}: ${d.pkgs.size} bale${d.pkgs.size === 1 ? '' : 's'}, ${fmtQty(d.yards)} yds`);
     }
   } else if (aj.stagedCount) {
-    lines.push(`⚠️ ${aj.stagedCount} rows staged locally (too large for the queue row) — review the source file before approving.`);
+    // PL-3c — a whole container's rows wait in a staged file, so the card
+    // had nothing to show and told the approver to "review the source file"
+    // he was given no link to. The request now carries what the file holds
+    // per design (written at Submit, from the very rows that are staged).
+    const staged = Array.isArray(aj.stagedByDesign) ? aj.stagedByDesign : [];
+    if (staged.length) {
+      lines.push('Designs:');
+      staged.slice(0, 12).forEach((d) => {
+        lines.push(`  • ${d.design}: ${fmtQty(d.bales)} bale${Number(d.bales) === 1 ? '' : 's'}, ${fmtQty(d.thans)} thans, ${fmtQty(d.yards)} yds`);
+      });
+      if (staged.length > 12) lines.push(`  …+${staged.length - 12} more designs`);
+      lines.push(`ℹ️ ${fmtQty(aj.stagedCount)} rows wait in a staged file (too many for this card). Check the store, the container and these totals against the packing list before approving.`);
+    } else {
+      lines.push(`⚠️ ${aj.stagedCount} rows staged locally (too large for the queue row) — review the source file before approving.`);
+    }
   }
   if (aj.supplier) lines.push(`Supplier: ${aj.supplier}`);
   if (aj.arrivalBatch) lines.push(`Container: ${aj.arrivalBatch}`);

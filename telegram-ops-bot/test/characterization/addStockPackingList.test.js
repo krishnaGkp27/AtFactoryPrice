@@ -302,11 +302,15 @@ test('a bale number that is already in the sheet stops the whole file: on the sh
     assert.match(card, /New bales: give each a number the sheet does not hold, in the file and on the bale itself\./, label);
     assert.deepEqual(lastButtons(bot), ['🔄 Try again|addstock:retry', '❌ Cancel|addstock:cancel'], label);
     assert.deepEqual(await queue(), [], label);
-    // A typed word afterwards says why, and 🔄 Try again asks for the file again, the warehouse kept.
+    // The door stays open: a typed word is answered by it, 🔄 Try again asks for the file again…
+    assert.equal((sessionStore.get(A) || {}).type, 'add_stock:awaiting_file', label);
     await type(bot, 'why?');
-    assert.match(lastText(bot), /The last file was stopped: a bale number in it is already in the stock sheet\./, label);
+    assert.match(lastText(bot), /📎 Waiting for the \.xlsx or \.csv file for \*Lagos\*\./, label);
     await tap(bot, 'addstock:retry');
     assert.match(lastText(bot), /\*Target:\* Lagos/, label);
+    // …and a corrected file sent straight away is taken and scanned, as the card says.
+    await sendFile(bot, packingList(SMALL.slice(1)), 'corrected.xlsx');
+    assert.match(lastText(bot), /✅ \*No bale number of this file is in the stock sheet/, label);
   }
 });
 
@@ -522,7 +526,11 @@ test('a list in another layout is not read: the supplier\'s sheet of December 20
   const bot = createFakeBot();
   await openDoor(bot);
   await sendFile(bot, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
-  assert.match(lastText(bot), /^🚫 This \.xlsx is not a packing list in the layout the bot reads \(header row `S\. \| Carton No\. \| BALE …`, one row per bale\)\. Nothing was added\./);
+  assert.match(lastText(bot), /^🚫 This \.xlsx is not a packing list in the layout the bot reads \(header row `S\. \| Carton No\. \| BALE …`, one row per bale\)\. Nothing was added\.\nSend the list in that layout, or as a CSV \(PackageNo, ThanNo, Design, Yards\)\./);
+  assert.ok(!/Bulk Receive \(CSV\/XLSX\)/.test(lastText(bot)), 'no pointer to a tile that does not exist under that name');
+  // The door stays open: the right file sent next is taken without another tap.
+  await sendFile(bot, packingList(SMALL));
+  assert.match(lastText(bot), /✅ \*No bale number of this file is in the stock sheet/);
   assert.deepEqual(await queue(), []);
 });
 
@@ -554,8 +562,13 @@ test('a whole container is kept beside the request until it is approved; if that
   const bot = createFakeBot();
   const req = await submit(bot);
   assert.deepEqual([req.aj.bales.length, req.aj.stagedCount, req.aj.totalThans, req.aj.uniqueBaleNumbers], [0, 450, 450, true]);
+  assert.deepEqual(req.aj.stagedByDesign, [{ design: '7003', bales: 90, thans: 450, yards: 13500 }]);
   assert.ok(fs.existsSync(req.aj.balesStagedPath), 'the rows wait in a file on the bot\'s own disk');
-  assert.match(texts(bot, B).pop(), /450 rows staged locally/);
+  // The second admin's card says what the staged file holds, per design.
+  const asked = texts(bot, B).pop().replace(/\\/g, ''); // the card escapes its punctuation for Telegram
+  assert.match(asked, /Designs:\n {2}• 7003: 90 bales, 450 thans, 13,500 yds/);
+  assert.match(asked, /450 rows wait in a staged file \(too many for this card\)\. Check the store, the container and these totals against the packing list before approving\./);
+  assert.ok(!/review the source file/.test(asked));
 
   // The bot restarted before the second admin approved: the copy is gone.
   fs.unlinkSync(req.aj.balesStagedPath);
@@ -607,7 +620,8 @@ test('a card Telegram refuses as Markdown is sent again as plain text, with its 
   await sendFile(bot, packingList(SMALL));
   const shown = bot.callsTo('sendMessage').map((c) => c.args).pop();
   assert.match(shown.text, /^🚫 Import blocked\. Nothing was added\./);
-  assert.ok(shown.text.includes('• Bale 5001: in Oldstore, design 6500'), shown.text);
+  assert.ok(shown.text.includes('• Bale 5001: in Old_store, design 6500'), shown.text);
+  assert.ok(!/[*`]/.test(shown.text), 'no markup left to trip on');
   assert.equal(shown.opts.parse_mode, undefined, 'plain text');
   assert.deepEqual(shown.opts.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['addstock:retry', 'addstock:cancel']);
   assert.notEqual(lastText(bot), '⏳ Parsing file…');
@@ -638,6 +652,12 @@ function failNextStockAppend({ landed, message = 'socket hang up', code }) {
   return { seen, restore: () => { sheetsClient.appendRows = real; } };
 }
 const receipts = () => sheets.readRange('GoodsReceipts', 'A2:Z');
+/** Make every receipt this many minutes old (the settling time is 10 minutes). */
+const ageReceipts = (minutes) => {
+  const rows = sheets._store.get(goodsReceiptsRepo.SHEET);
+  for (let i = 1; i < rows.length; i += 1) rows[i][6] = new Date(Date.now() - minutes * 60000).toISOString();
+};
+const minutesAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 test('the stock write fails and nothing went in: the reply says so, and the same request is approved again', async () => {
   reset();
@@ -652,13 +672,27 @@ test('the stock write fails and nothing went in: the reply says so, and the same
   assert.equal((await stockOf('Dec26')).length, 0);
   const said = texts(bot, B).join('\n');
   assert.ok(said.includes('Nothing was added: Google Sheets did not take the rows (socket hang up). The request is still waiting:'
-    + ' tap ✅ Approve again in a minute, from 🛂 Approvals. Do not send the file again.'), said);
+    + ' tap ✅ Approve again in 10 minutes, from 🛂 Approvals (a tap before that adds nothing). Do not send the file again.'), said);
   assert.ok(!/Changes applied/.test(said));
   assert.equal((await queue())[0].status, 'pending');
   const [header] = await receipts();
   assert.equal((await receipts()).length, 1, 'the receipt header of the failed attempt stays');
 
-  // Approved again: the rows go in under the SAME receipt, not a second one.
+  // A tap before the ten minutes adds nothing: the rows of a write that
+  // answered with an error may still be on their way.
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 0);
+  assert.match(texts(bot, B).join('\n'), /Nothing was added now\. Receipt GRN-[\w-]+ for this file was written a few minutes ago and has no stock under it yet: its rows may still be on their way\. Tap ✅ Approve again in 10 minute\(s\), from 🛂 Approvals\. Do not send the file again\./);
+  assert.equal((await queue())[0].status, 'pending');
+  // …and the file is not taken at the door either.
+  const early = createFakeBot();
+  await openDoor(early);
+  await sendFile(early, packingList(SMALL));
+  assert.match(lastText(early), /^🚫 This file is being added right now, or an attempt a few minutes ago has not settled \(receipt `GRN-[\w-]+`\)\.\nDo not send it again\. Look at 🛂 Approvals in 10 minute\(s\)\./);
+  assert.equal((await queue()).length, 1);
+
+  // After the ten minutes: the rows go in under the SAME receipt, not a second one.
+  ageReceipts(11);
   await tap(bot, `approve:${req.id}`, B);
   const added = await stockOf('Dec26');
   assert.equal(added.length, 13);
@@ -706,7 +740,7 @@ test('a receipt with no stock under it is a failed attempt: the file may be sent
   const hash = bulkValidator.fileHash(file);
   // The bot stopped between the receipt header and the stock rows.
   const orphan = [...goodsReceiptsRepo.HEADERS].map(() => '');
-  Object.assign(orphan, { 0: 'GRN-20261202-DEAD0001', 1: 'Lagos', 2: 'SAMPLE MILLS PVT LTD', 5: A, 6: new Date().toISOString(), 7: 3, 8: 413, 11: 'received', 12: 'bulk_xlsx', 13: hash });
+  Object.assign(orphan, { 0: 'GRN-20261202-DEAD0001', 1: 'Lagos', 2: 'SAMPLE MILLS PVT LTD', 5: A, 6: minutesAgo(30), 7: 3, 8: 413, 11: 'received', 12: 'bulk_xlsx', 13: hash });
   sheets._store.set(goodsReceiptsRepo.SHEET, [goodsReceiptsRepo.HEADERS, orphan]);
 
   const bot = createFakeBot();
@@ -801,13 +835,14 @@ test('a leftover receipt with other totals is not used: nothing is added until s
   reset();
   const file = packingList(SMALL);
   const other = [...goodsReceiptsRepo.HEADERS].map(() => '');
-  Object.assign(other, { 0: 'GRN-20261202-0THER001', 1: 'Lagos', 6: new Date().toISOString(), 7: 2, 8: 263, 11: 'received', 13: bulkValidator.fileHash(file) });
+  Object.assign(other, { 0: 'GRN-20261202-0THER001', 1: 'Lagos', 6: minutesAgo(30), 7: 2, 8: 263, 11: 'received', 13: bulkValidator.fileHash(file) });
   sheets._store.set(goodsReceiptsRepo.SHEET, [goodsReceiptsRepo.HEADERS, other]);
   const bot = createFakeBot();
   const req = await submitSmall(bot);
   await tap(bot, `approve:${req.id}`, B);
   assert.equal((await stockOf('Dec26')).length, 0);
-  assert.ok(texts(bot, B).join('\n').includes('Nothing was added. An earlier attempt left receipt GRN-20261202-0THER001 for this file with other totals (2 bales, 263 yards, Lagos).'));
+  assert.ok(texts(bot, B).join('\n').includes('Nothing was added. An earlier attempt left receipt GRN-20261202-0THER001 for this file with other totals (2 bales, 263 yards, Lagos).'
+    + ' It has no stock under it and needs a look before this is approved (GoodsReceipts row 2).'));
   assert.equal((await receipts()).length, 1);
   assert.equal((await queue())[0].status, 'pending');
 
@@ -848,4 +883,286 @@ test('when the stock sheet cannot be checked for an empty row, the file is not s
     assert.deepEqual(lastButtons(bot), ['🔄 Try again|addstock:retry', '❌ Cancel|addstock:cancel']);
     assert.notEqual((sessionStore.get(A) || {}).type, 'bulk_receive_flow', 'not submit-ready');
   } finally { inventoryRepository.firstGapRow = real; }
+});
+
+/* ── after the review of 02-Dec (PL-3c) ───────────────────────────────── */
+
+const inventoryService = require(path.join(SRC, 'services/inventoryService'));
+const transactionsRepository = require(path.join(SRC, 'repositories/transactionsRepository'));
+
+test('two requests for one container approved in the same moment: one goes in, the other waits its turn and is told it is in', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  const rows = sheets._store.get('ApprovalQueue');
+  const twin = [...rows[1]];
+  twin[0] = 'twin-request-0002';
+  rows.push(twin);
+  // The stock write takes a while, as it does against Google.
+  const real = sheetsClient.appendRows;
+  sheetsClient.appendRows = async (name, r, opts) => {
+    if (name === 'Inventory') await new Promise((res) => { setTimeout(res, 80); });
+    return real(name, r, opts);
+  };
+  let results;
+  try {
+    results = await Promise.all([
+      inventoryService.executeApprovedAction(req.id, B),
+      inventoryService.executeApprovedAction('twin-request-0002', B),
+    ]);
+  } finally { sheetsClient.appendRows = real; }
+  assert.equal((await stockOf('Dec26')).length, 13, 'once');
+  assert.equal((await receipts()).length, 1);
+  assert.deepEqual(results.map((r) => r.ok !== false), [true, false]);
+  assert.match(results[1].message, /^This file is already in the stock sheet as GRN-[\w-]+ \(13 rows\)\. Nothing was added again\./,
+    'the second saw what the first wrote: it ran after it, not beside it');
+});
+
+test('the rows of a failed write arrive late: after the settling time the books are finished and nothing is added twice', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  // Google answers with an error and has NOT written the rows when the bot looks…
+  let late = null;
+  const real = sheetsClient.appendRows;
+  sheetsClient.appendRows = async (name, rows, opts) => {
+    if (name === 'Inventory' && !late) { late = rows; throw new Error('Deadline exceeded'); }
+    return real(name, rows, opts);
+  };
+  try {
+    await tap(bot, `approve:${req.id}`, B);
+  } finally { sheetsClient.appendRows = real; }
+  assert.equal((await stockOf('Dec26')).length, 0);
+  // …and writes them a moment later.
+  await real('Inventory', late);
+  inventoryRepository.invalidateCache();
+  assert.equal((await stockOf('Dec26')).length, 13);
+
+  // A tap inside the ten minutes still adds nothing; after them the stock is found under the receipt.
+  ageReceipts(11);
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 13, 'not 26');
+  assert.equal((await queue())[0].status, 'approved');
+  const [header] = await receipts();
+  assert.equal((await transactionsRepository.findBySaleRef(header[0])).length, 1, 'the books are written once');
+});
+
+test('the run stops after the stock write (the Transactions row is refused): the next Approve finishes the books', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  const real = sheetsClient.appendRows;
+  let refused = false;
+  sheetsClient.appendRows = async (name, rows, opts) => {
+    if (name === 'Transactions' && !refused) { refused = true; throw new Error('Quota exceeded for quota metric Write requests'); }
+    return real(name, rows, opts);
+  };
+  try {
+    await tap(bot, `approve:${req.id}`, B);
+  } finally { sheetsClient.appendRows = real; }
+  assert.equal(refused, true);
+  assert.equal((await stockOf('Dec26')).length, 13, 'the stock is in');
+  assert.equal((await queue())[0].status, 'pending', 'and the request is still waiting');
+  const [header] = await receipts();
+  assert.equal((await transactionsRepository.findBySaleRef(header[0])).length, 0);
+
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 13, 'nothing is added again');
+  assert.equal((await receipts()).length, 1);
+  const booked = await transactionsRepository.findBySaleRef(header[0]);
+  assert.equal(booked.length, 1);
+  assert.deepEqual([booked[0].action, Number(booked[0].qty)], ['bulk_receive_goods', 413]);
+  assert.equal((await queue())[0].status, 'approved');
+  assert.ok(texts(bot, B).some((t) => /approved by 888\. Changes applied\./.test(t)));
+  assert.ok(texts(bot, A).some((t) => /📸 New container \*Dec26\* landed/.test(t)), 'the photo notice follows, as after a first-time approval');
+
+  // A third tap, or a twin request, finds the books written: refused.
+  const rows = sheets._store.get('ApprovalQueue');
+  const twin = [...rows[1]];
+  twin[0] = 'twin-request-0003';
+  twin[4] = 'pending';
+  rows.push(twin);
+  await tap(bot, 'approve:twin-request-0003', B);
+  assert.equal((await stockOf('Dec26')).length, 13);
+  assert.equal((await transactionsRepository.findBySaleRef(header[0])).length, 1);
+});
+
+test('the receipts cannot be read at the approval: nothing is added, and no second receipt is written blind', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  const realRead = sheetsClient.readRange;
+  sheetsClient.readRange = async (name, range) => {
+    if (name === 'GoodsReceipts') throw new Error('read timed out');
+    return realRead(name, range);
+  };
+  try {
+    await tap(bot, `approve:${req.id}`, B);
+  } finally { sheetsClient.readRange = realRead; }
+  assert.equal((await stockOf('Dec26')).length, 0);
+  assert.equal((await receipts()).length, 0);
+  assert.ok(texts(bot, B).join('\n').includes('Nothing was added: the receipts sheet could not be read (read timed out), so the bot cannot tell whether this file is in already. Tap ✅ Approve again in a minute, from 🛂 Approvals.'));
+  assert.equal((await queue())[0].status, 'pending');
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 13);
+});
+
+test('a whole container whose write fails keeps its staged rows and goes in once on the next Approve', async () => {
+  reset();
+  const big = Array.from({ length: 90 }, (_, i) => [6001 + i, 'SA/9003', i + 1, 7003, (i % 4) + 1, 5, [30, 30, 30, 30, 30]]);
+  const bot = createFakeBot();
+  await openDoor(bot);
+  await sendFile(bot, packingList(big), 'container.xlsx');
+  await tap(bot, 'br:submit');
+  await tap(bot, 'br:ct_new');
+  await type(bot, 'Dec26');
+  await tap(bot, 'br:submit');
+  const req = (await queue()).pop();
+  assert.ok(fs.existsSync(req.aj.balesStagedPath));
+  const fault = failNextStockAppend({ landed: false });
+  try {
+    await tap(bot, `approve:${req.id}`, B);
+  } finally { fault.restore(); }
+  assert.deepEqual(fault.seen, [{ rows: 450, opts: { retry503: false } }]);
+  assert.equal((await stockOf('Dec26')).length, 0);
+  assert.ok(fs.existsSync(req.aj.balesStagedPath), 'the rows are still there for the next attempt');
+
+  ageReceipts(11);
+  await tap(bot, `approve:${req.id}`, B);
+  const added = await stockOf('Dec26');
+  assert.equal(added.length, 450);
+  assert.equal(new Set(added.map((r) => r[17])).size, 450, 'one id per row');
+  assert.equal((await receipts()).length, 1);
+  assert.equal(fs.existsSync(req.aj.balesStagedPath), false, 'and are removed once they are in');
+});
+
+test('the approval reads the sheet afresh: a number that came in a second ago stops it, cache or no cache', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  await inventoryRepository.getAll(); // the five-second cache now holds the sheet WITHOUT bale 5002
+  sheets._store.get('Inventory').push(stockRow('5002', '6500', 'IDUMOTA', 'sold')); // written by another door; the cache is not told
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 0);
+  assert.ok(texts(bot, B).join('\n').includes('Nothing was added. 1 of 3 bale number(s) of this request are already in the stock sheet (5002; in IDUMOTA).'));
+});
+
+test('a request that did not come through the strict door carries no rule mark', async () => {
+  reset();
+  const bot = createFakeBot();
+  await openDoor(bot);
+  await sendFile(bot, packingList(SMALL));
+  // The same upload session as the lenient door builds it: without the strict door's mark.
+  const session = sessionStore.get(A);
+  delete session._strict;
+  session.arrivalBatch = 'Dec26';
+  sessionStore.set(A, session);
+  await tap(bot, 'br:submit');
+  const [req] = await queue();
+  assert.equal(req.aj.action, 'bulk_receive_goods');
+  assert.equal('uniqueBaleNumbers' in req.aj, false);
+  assert.ok(lastButtons(bot).includes('📤 Upload another|br:more'), 'and keeps its own "Upload another"');
+});
+
+test('one bale number written two ways inside a file stops it: 746 and 0746, A12 and a12', async () => {
+  reset();
+  const csv = ['PackageNo,ThanNo,Design,Shade,Yards', '746,1,7001,1,30', '0746,1,7001,1,30', 'A12,1,7001,1,30', 'a12,1,7001,2,30', '900,1,7001,1,30'].join('\n');
+  const bot = createFakeBot();
+  await openDoor(bot);
+  await sendFile(bot, Buffer.from(csv), 'stock.csv');
+  const card = lastText(bot);
+  assert.match(card, /^🚫 \*Import blocked\. Nothing was added\.\*/);
+  assert.match(card, /This file writes 2 bale numbers in more than one way:/);
+  assert.match(card, /• `746` and `0746`/);
+  assert.match(card, /• `A12` and `a12`/);
+  assert.match(card, /To the stock sheet these are one number/);
+  assert.deepEqual(await queue(), []);
+
+  // The same in a packing list: a number cell and a text cell.
+  const twoWays = [...SMALL.slice(0, 3), ['05001', 'SA/9002', 9, 7002, 4, 1, [30]]];
+  const second = createFakeBot();
+  await openDoor(second);
+  await sendFile(second, packingList(twoWays));
+  assert.match(lastText(second), /This file writes one bale number in more than one way:\n {2}• `5001` and `05001`/);
+  assert.deepEqual(await queue(), []);
+});
+
+test('after Submit no older card can say "Nothing was submitted" or "Cancelled"', async () => {
+  reset();
+  const bot = createFakeBot();
+  await openDoor(bot);
+  await sendFile(bot, packingList(SMALL));
+  const summaryCardId = bot.callsTo('editMessageText').pop().args.opts.message_id;
+
+  // The first Submit opens the container card; the summary card stays, without its buttons.
+  await controller.handleCallbackQuery(bot, cb('br:submit', A, summaryCardId));
+  const stripped = bot.callsTo('editMessageReplyMarkup').pop();
+  assert.deepEqual([stripped.args.replyMarkup, stripped.args.opts.message_id], [{ inline_keyboard: [] }, summaryCardId]);
+  await tap(bot, 'br:ct_new');
+  await type(bot, 'Dec26');
+  await tap(bot, 'br:submit');
+  assert.match(lastText(bot), /⏳ Submitted for 2nd admin approval\./);
+  assert.equal((await queue()).length, 1);
+
+  // Late taps on older cards of this upload: the truth, and the cards are left alone.
+  for (const stale of ['br:submit', 'br:cancel', 'br:ct_new', 'br:retry']) {
+    const before = bot.callsTo('editMessageText').length;
+    await tap(bot, stale);
+    const said = lastText(bot);
+    assert.match(said, /^✅ This upload is already submitted \(R-[0-9A-Z]{4}\) and is with the second admin\. Nothing more to tap here\./, stale);
+    assert.ok(!/Nothing was submitted|Cancelled/.test(said), stale);
+    assert.equal(bot.callsTo('editMessageText').length, before, `${stale}: no card is rewritten`);
+  }
+  assert.equal((await queue()).length, 1, 'and nothing more is queued');
+  // A new upload afterwards is a new session: its buttons work as usual.
+  await openDoor(bot);
+  await sendFile(bot, packingList(SMALL.slice(2)), 'another.xlsx');
+  await tap(bot, 'br:cancel');
+  assert.match(lastText(bot), /^❌ Cancelled\./);
+});
+
+test('the container card says "Pick or type a container": a typed label is taken, and an odd one is flagged', async () => {
+  reset();
+  const bot = createFakeBot();
+  await openDoor(bot);
+  await sendFile(bot, packingList(SMALL));
+  // Before the container card is on screen, typed words are not a label.
+  await type(bot, 'Dec26');
+  assert.equal((sessionStore.get(A) || {}).arrivalBatch, undefined);
+
+  await tap(bot, 'br:submit'); // the container card
+  await type(bot, 'Dec26'); // typed without ✏️ Type new container
+  assert.match(lastText(bot), /\*Container:\* `Dec26`/);
+  assert.ok(!/labelled like/.test(lastText(bot)), 'the usual shape carries no warning');
+  assert.ok(lastButtons(bot).includes('✅ Submit for approval|br:submit'));
+
+  for (const odd of ['dec26', 'Dec 26', 'December26', 'Dec2026']) {
+    await tap(bot, 'br:ct_new');
+    await type(bot, odd);
+    assert.ok(lastText(bot).includes(`⚠️ The containers in the sheet are labelled like \`Jul26\`: three letters and two digits, no space. \`${odd}\` is not.`), odd);
+    assert.ok(lastButtons(bot).includes('✅ Submit for approval|br:submit'), 'said, not refused');
+  }
+});
+
+test('only part of a file is under its receipt: nothing is finished and nothing is added until someone has looked', async () => {
+  reset();
+  const bot = createFakeBot();
+  const req = await submitSmall(bot);
+  // Five of the thirteen rows are in the sheet under a receipt for this file; no Transactions row.
+  const part = [...goodsReceiptsRepo.HEADERS].map(() => '');
+  Object.assign(part, { 0: 'GRN-20261202-PART0001', 1: 'Lagos', 6: minutesAgo(30), 7: 3, 8: 413, 11: 'received', 13: req.aj.fileHash });
+  sheets._store.set(goodsReceiptsRepo.SHEET, [goodsReceiptsRepo.HEADERS, part]);
+  const five = Array.from({ length: 5 }, (_, i) => {
+    const r = stockRow('5001', '7001', 'Lagos', 'available', 'Dec26');
+    r[5] = i + 1; r[17] = `U-part-${i}`; r[19] = 'GRN-20261202-PART0001';
+    return r;
+  });
+  addStock(five);
+
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26')).length, 5, 'nothing is added');
+  assert.equal((await transactionsRepository.findBySaleRef('GRN-20261202-PART0001')).length, 0, 'and no books are written for a part');
+  assert.ok(texts(bot, B).join('\n').includes('Nothing was added. Receipt GRN-20261202-PART0001 for this file has 5 stock row(s) under it in Lagos,'
+    + ' and this request is 13 row(s) for Lagos. The two do not match: this needs a look at the sheet before anything else is done.'));
+  assert.equal((await queue())[0].status, 'pending');
 });

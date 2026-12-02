@@ -380,6 +380,413 @@ async function _linkPendingAccount(telegramId, linkSpec, approvedBy) {
   }
 }
 
+/**
+ * The `bulk_receive_goods` executor: a whole file of stock (CSV / packing
+ * list) goes into the Inventory sheet under one receipt.
+ *
+ * Called by `executeApprovedActionInner` under the one `bulk_receive_goods`
+ * lock (PL-3c): never two at a time.
+ *
+ * @param {{aj: object, item: object, requestId: string, approvedBy: string}} ctx
+ * @returns {Promise<{ok: false, message: string}|{ok: true, bundleReport: object}>}
+ *   `ok: false` = nothing more is written and the request stays waiting.
+ */
+async function runBulkReceive({ aj, item, requestId, approvedBy }) {
+  // P2.5 — Bulk Receive from a CSV/XLSX upload. The actionJSON already
+  // carries the validated, normalised bale list (the validator ran at
+  // submit time in bulkReceiveFlow). All we do here is:
+  //   1. Re-check file_hash duplicate (race condition guard: two admins
+  //      could approve two pending uploads of the same file).
+  //   2. Append the GRN header with source + file_hash provenance.
+  //   3. Append bales via inventoryRepository.appendBale (composite-key
+  //      stamping happens server-side per row — see P1).
+  //   4. Drop Stock_Ledger rows.
+  //   5. If po_id is set, push to procurementOrdersRepo and recompute.
+  const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
+
+  const fileHash = String(aj.fileHash || '').trim();
+  const stockImport = require('./stockImportService');
+  // PL-3b — a receipt header this file's earlier attempt left behind with
+  // no stock under it (the header is written before the stock rows). It is
+  // used again below, so a failed attempt can be approved again.
+  let reuseGrn = null;
+  if (fileHash) {
+    let dup;
+    try {
+      dup = await goodsReceiptsRepo.getByFileHash(fileHash);
+    } catch (e) {
+      // PL-3c — the receipts cannot be read, so nobody knows whether this
+      // file is in already. This used to go on "optimistically" and could
+      // write a second receipt (or a second container). It stops instead.
+      logger.warn(`bulk_receive_goods: the receipts could not be read, nothing written: ${e.message}`);
+      return {
+        ok: false,
+        message: `Nothing was added: the receipts sheet could not be read (${String(e.message || e).slice(0, 120)}),`
+          + ' so the bot cannot tell whether this file is in already. Tap ✅ Approve again in a minute, from 🛂 Approvals.',
+      };
+    }
+    if (dup) {
+      const stockNow = await inventoryRepository.getAll(true);
+      const standing = stockImport.receiptStanding(dup, stockNow);
+      if (standing.state === 'landed') {
+        // PL-3c — the stock of this very file is in. When its books were
+        // never written (the earlier run stopped after the stock write: a
+        // refused Transactions row, a restart), the request could never be
+        // closed: the reply said "reject it", and the container then stood
+        // as REJECTED with no Transactions row. Finish the books instead.
+        // A file whose books exist is a second request: refused.
+        const under = stockNow.filter((r) => String(r.grnId || '').trim() === String(dup.grn_id).trim());
+        const booked = (await transactionsRepository.findBySaleRef(dup.grn_id)).length > 0;
+        const whole = under.length === Number(aj.totalThans || 0)
+          && String(dup.warehouse || '').trim().toLowerCase() === String(aj.warehouse || '').trim().toLowerCase();
+        if (booked) {
+          return {
+            ok: false,
+            message: `This file is already in the stock sheet as ${dup.grn_id} (${standing.rows} rows). Nothing was added again.`
+              + ' If this request still shows as waiting, have the other admin reject it.',
+          };
+        }
+        if (!whole) {
+          // Some of it is in, or it is in another store: neither "in" nor
+          // "not in". Nothing is written until someone has looked.
+          return {
+            ok: false,
+            message: `Nothing was added. Receipt ${dup.grn_id} for this file has ${standing.rows} stock row(s) under it in ${dup.warehouse || 'no store'},`
+              + ` and this request is ${Number(aj.totalThans || 0)} row(s) for ${aj.warehouse}. The two do not match: this needs a look at the sheet before anything else is done.`,
+          };
+        }
+        return finishBulkReceiveBooks({ aj, item, grn: dup, under, fileHash });
+      }
+      if (standing.state === 'settling') {
+        // PL-3c — a receipt of the last few minutes with no stock under it:
+        // its write may be running, or Google may still apply the rows of a
+        // write that answered with an error. Adding now could add twice.
+        return {
+          ok: false,
+          message: `Nothing was added now. Receipt ${dup.grn_id} for this file was written a few minutes ago and has no stock under it yet:`
+            + ` its rows may still be on their way. Tap ✅ Approve again in ${standing.waitMinutes} minute(s), from 🛂 Approvals. Do not send the file again.`,
+        };
+      }
+      if (standing.state === 'old') {
+        return {
+          ok: false,
+          message: `File already imported as ${dup.grn_id} (hash ${fileHash}). Refusing to duplicate.`,
+        };
+      }
+      reuseGrn = dup;
+    }
+  }
+
+  // PL-1 — whole-container uploads stage their rows to disk (the
+  // ApprovalQueue cell can't hold 3k+ rows). Re-read + hash-verify here;
+  // fail CLOSED if the staged file vanished (bot redeploy between submit
+  // and approval) — the operator simply re-uploads the packing list.
+  let thans = Array.isArray(aj.bales) ? aj.bales : [];
+  if (!thans.length && aj.balesStagedPath) {
+    const fs = require('fs');
+    const crypto = require('crypto');
+    let payload;
+    try {
+      payload = fs.readFileSync(aj.balesStagedPath, 'utf8');
+    } catch (_) {
+      return { ok: false, message: 'Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.' };
+    }
+    const sha = crypto.createHash('sha256').update(payload).digest('hex');
+    if (aj.stagedSha256 && sha !== aj.stagedSha256) {
+      return { ok: false, message: 'Staged container file failed integrity check. Please re-upload the packing list and submit again.' };
+    }
+    try {
+      thans = JSON.parse(payload);
+    } catch (_) {
+      return { ok: false, message: 'Staged container file is corrupted. Please re-upload the packing list and submit again.' };
+    }
+  }
+  if (!thans.length) return { ok: false, message: 'No thans in payload.' };
+  let bulkCollisionLines = [];
+  if (aj.uniqueBaleNumbers) {
+    // PL-3 (owner, 02-Dec-2026: "only the bale number as primary key …
+    // There shouldn't be any new bale number in the sheet with
+    // duplicates") — a request raised through the strict Add Stock door.
+    // The door scanned the sheet at upload; this is the same rule from a
+    // FRESH read, because a number may have entered the sheet between
+    // Submit and Approve (another request, another door, a second copy of
+    // this file). One number already there stops the WHOLE request:
+    // nothing is written, nothing is left out without a word.
+    const stockImport = require('./stockImportService');
+    const already = stockImport.findExistingBaleNumbers(
+      thans.map((b) => b.packageNo), await inventoryRepository.getAll(true));
+    if (already.length) {
+      const totalNumbers = new Set(thans.map((b) => stockImport.baleKey(b.packageNo))).size;
+      const where = [...new Set(already.flatMap((d) => d.places.map((pl) => pl.warehouse || 'no warehouse')))];
+      return {
+        ok: false,
+        message: `Nothing was added. ${already.length} of ${totalNumbers} bale number(s) of this request are already in the stock sheet`
+          + ` (${stockImport.foldBaleNumbers(already.map((d) => d.packageNo), 10)}; in ${where.slice(0, 4).join(', ')}).`
+          + ' A bale number may be in the sheet only once. Reject this request: the file is corrected and sent again.',
+      };
+    }
+  } else {
+    // TRF-INT3 (owner rule 1) — same intake gate as receive_goods: a than
+    // whose bale number is already LIVE (available/in_transit) in this
+    // warehouse is refused before any totals or the GRN header are written.
+    const pkB = (v) => String(v ?? '').trim();
+    const bulkConflicts = await inventoryRepository.liveBaleConflicts(thans.map((b) => b.packageNo), aj.warehouse);
+    bulkCollisionLines = [...bulkConflicts.values()].map((c) =>
+      `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}) — NOT added`);
+    thans = thans.filter((b) => !bulkConflicts.has(pkB(b.packageNo)));
+    if (!thans.length) {
+      return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${bulkCollisionLines.join('\n')}` };
+    }
+  }
+  const totalThans = thans.length;
+  const totalYards = thans.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
+  // Bale count = distinct PackageNo. The validator already enforces
+  // (PackageNo, ThanNo) uniqueness and per-bale uniformity, so this
+  // is just a final tally for the GRN header.
+  const distinctBales = new Set(thans.map((b) => b.packageNo));
+  const totalBales = distinctBales.size;
+
+  // PL-3b — where would the rows land? Google appends after the table that
+  // starts at A1; one empty row inside the stock ends that table, and the
+  // rows would be INSERTED there, moving every row below. Checked before
+  // anything is written.
+  const gapRow = await inventoryRepository.firstGapRow();
+  if (gapRow) {
+    return {
+      ok: false,
+      message: `Nothing was added. Row ${gapRow} of the Inventory sheet is completely empty, with stock below it:`
+        + ' new rows would be inserted at that gap, in the middle of the sheet, not at the bottom.'
+        + ' That row has to be closed first (ask before deleting anything). Then approve again.',
+    };
+  }
+
+  let grn;
+  if (reuseGrn) {
+    const sameReceipt = Number(reuseGrn.total_bales) === totalBales
+      && Math.abs(Number(reuseGrn.total_yards) - totalYards) < 0.01
+      && String(reuseGrn.warehouse || '').trim().toLowerCase() === String(aj.warehouse || '').trim().toLowerCase();
+    if (!sameReceipt) {
+      return {
+        ok: false,
+        message: `Nothing was added. An earlier attempt left receipt ${reuseGrn.grn_id} for this file with other totals`
+          + ` (${reuseGrn.total_bales} bales, ${reuseGrn.total_yards} yards, ${reuseGrn.warehouse}). It has no stock under it and needs a look before this is approved`
+          + ` (GoodsReceipts row ${reuseGrn.rowIndex}).`,
+      };
+    }
+    grn = reuseGrn;
+    logger.warn(`bulk_receive_goods: receipt ${grn.grn_id} has no stock under it (an earlier attempt added nothing) — using it again`);
+  } else {
+    grn = await goodsReceiptsRepo.append({
+      warehouse: aj.warehouse,
+      supplier: aj.supplier || '',
+      supplier_id: aj.supplier_id || '',
+      po_id: aj.po_id || '',
+      received_by: item.user,
+      total_bales: totalBales,
+      total_yards: totalYards,
+      photo_file_id: '',
+      notes: aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`,
+      status: 'received',
+      source: aj.source || 'bulk_csv',
+      file_hash: fileHash,
+      // FILE-C1: persist the clickable Drive link + readable filename so
+      // the admin can open the source slip / CSV straight from the sheet.
+      source_url: aj.sourceUrl || '',
+      source_filename: aj.sourceFilename || '',
+    });
+  }
+
+  // FILE-C1: best-effort enrichment — once we have a real grn_id,
+  // stamp the Drive file's description with "{grn_id} | {supplier} |
+  // {warehouse}" so an operator browsing Drive sees the context
+  // without opening the sheet. Renames are avoided so any URL stored
+  // elsewhere stays valid. Failures are logged and swallowed.
+  if (aj.driveFileId) {
+    try {
+      const driveBackup = require('./vision/driveBackup');
+      const desc = `${grn.grn_id} | ${aj.supplier || 'no supplier'} | ${aj.warehouse} | ${grn.received_at || ''}`;
+      await driveBackup.updateDescription(aj.driveFileId, desc);
+    } catch (e) {
+      logger.warn(`bulk_receive_goods: drive description stamp failed (continuing): ${e.message}`);
+    }
+  }
+
+  const baleRows = thans.map((b) => ({
+    packageNo: b.packageNo,
+    design: b.design,
+    shade: b.shade || '',
+    thanNo: parseInt(b.thanNo, 10) > 0 ? parseInt(b.thanNo, 10) : 1,
+    yards: parseFloat(b.yards) || 0,
+    netMtrs: parseFloat(b.netMtrs) || 0,
+    netWeight: parseFloat(b.netWeight) || 0,
+    warehouse: aj.warehouse,
+    pricePerYard: 0,
+    dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
+    // ISC-1 R9 — Inventory column Q is retired: field kept, cell never written.
+    productType: '',
+    grnId: grn.grn_id,
+    // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
+    arrivalBatch: aj.arrivalBatch || '',
+    // BULK-INDENT — supplier indent + CS number from the upload file, so
+    // container rows match hand-entered rows (Indent / CSNo columns).
+    indent: b.indent || '',
+    csNo: b.csNo || '',
+  }));
+  // PL-3b — the rows go in ONE write, sent once and checked (appendBale,
+  // `confirm`): a 503 is never re-sent blindly, and when the call fails
+  // the sheet says whether the rows are there. All there = it went
+  // through. Otherwise nothing more is written, the staged rows and the
+  // receipt header stay for the next attempt, and the reply says what is true.
+  let persisted;
+  try {
+    persisted = await stockEngine.intakeBale(baleRows,
+      { event: 'intake', approvalId: requestId, adminId: approvedBy }, { confirm: true });
+  } catch (err) {
+    if (!err || err.code !== 'INVENTORY_APPEND') throw err;
+    const why = String((err.cause && err.cause.message) || err.message || '').replace(/\s+/g, ' ').slice(0, 160);
+    logger.error(`bulk_receive_goods: the stock rows of ${grn.grn_id} did not go in (${err.landed} of ${err.expected} found): ${why}`);
+    if (err.landed === 0) {
+      // "In N minutes" is enforced: until then the receipt just written
+      // reads as `settling` and a tap adds nothing (the rows of a write
+      // that answered with an error may still arrive).
+      return {
+        ok: false,
+        message: `Nothing was added: Google Sheets did not take the rows (${why}). The request is still waiting:`
+          + ` tap ✅ Approve again in ${stockImport.SETTLE_MINUTES} minutes, from 🛂 Approvals (a tap before that adds nothing). Do not send the file again.`,
+      };
+    }
+    return {
+      ok: false,
+      message: err.landed == null
+        ? `The rows were sent, but the bot could not confirm whether they are in the sheet (${why}).`
+          + ` Do not approve again and do not send the file again: look at the Inventory sheet for receipt ${grn.grn_id} first.`
+        : `Only ${err.landed} of ${err.expected} rows are in the sheet under receipt ${grn.grn_id} (${why}).`
+          + ' Do not approve again and do not send the file again: this needs a look at the sheet.',
+    };
+  }
+  // PL-1 — staged rows are in the sheet now; drop the temp file.
+  if (aj.balesStagedPath) {
+    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* best-effort */ }
+  }
+
+
+  await transactionsRepository.append({
+    user: item.user, action: 'bulk_receive_goods',
+    design: persisted[0]?.design || '', color: persisted[0]?.shade || '',
+    qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
+    saleRefId: grn.grn_id,
+  });
+
+  let poUpdate = null;
+  if (aj.po_id) {
+    try {
+      const procurementRepo = require('../repositories/procurementOrdersRepository');
+      // Aggregate by (design, shade). qty_bales counts DISTINCT
+      // PackageNos (because a PO line is sized in bales, not thans);
+      // qty_yards aggregates across all thans of those bales.
+      const byKey = new Map();
+      for (const b of persisted) {
+        const key = `${b.design}|${b.shade || ''}`;
+        const acc = byKey.get(key) || {
+          design: b.design, shade: b.shade || '',
+          qty_bales: 0, qty_yards: 0,
+          _bales: new Set(),
+        };
+        acc._bales.add(b.packageNo);
+        acc.qty_yards += parseFloat(b.yards) || 0;
+        byKey.set(key, acc);
+      }
+      const aggregated = Array.from(byKey.values()).map((a) => ({
+        design: a.design, shade: a.shade,
+        qty_bales: a._bales.size, qty_yards: a.qty_yards,
+      }));
+      poUpdate = await procurementRepo.applyReceived(aj.po_id, aggregated);
+      await procurementRepo.recomputeStatus(aj.po_id);
+    } catch (e) {
+      await auditLogRepository.append('po_receive_link_failed',
+        { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
+    }
+  }
+
+  // CAT-C1 — fresh-photo checklist for the landed container: which of its
+  // designs still lack an active (design, batch) catalogue photo. Consumed
+  // by approvalEvents to broadcast ONE card to env admins.
+  let photoChecklist = null;
+  if (aj.arrivalBatch) {
+    try {
+      const designAssetsService2 = require('./designAssetsService');
+      const landedDesigns = [...new Set(thans.map((b) => String(b.design || '').trim()).filter(Boolean))];
+      const missing = await designAssetsService2.listDesignsMissingBatchPhoto(landedDesigns, aj.arrivalBatch);
+      if (missing.length) photoChecklist = { batch: aj.arrivalBatch, missingDesigns: missing };
+    } catch (e) {
+      logger.warn(`CAT-C1 photo checklist skipped: ${e.message}`);
+    }
+  }
+
+  return {
+    ok: true,
+    bundleReport: {
+      grnId: grn.grn_id,
+      baleCount: totalBales,
+      thanCount: persisted.length,
+      totalYards,
+      poId: aj.po_id || '', poUpdate,
+      source: aj.source || 'bulk_csv', fileHash, fileName: aj.fileName || '',
+      photoChecklist,
+      // TRF-INT3 — colliding lines the gate refused (owner rule 1).
+      collisions: bulkCollisionLines,
+    },
+  };
+}
+
+/**
+ * PL-3c — the stock of a bulk receive is in the sheet under its receipt, but
+ * the run stopped before its books: write the Transactions row the first run
+ * never wrote, drop the staged file, and hand back what the first run would
+ * have. Nothing is added to the stock.
+ *
+ * @param {{aj: object, item: object, grn: object, under: Array<object>, fileHash: string}} ctx
+ *   `under` = the stock rows that carry the receipt's id
+ * @returns {Promise<{ok: true, bundleReport: object}>}
+ */
+async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash }) {
+  const totalYards = under.reduce((sum, r) => sum + (parseFloat(r.yards) || 0), 0);
+  await transactionsRepository.append({
+    user: item.user, action: 'bulk_receive_goods',
+    design: under[0]?.design || '', color: under[0]?.shade || '',
+    qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
+    saleRefId: grn.grn_id,
+  });
+  if (aj.balesStagedPath) {
+    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* already gone */ }
+  }
+  let photoChecklist = null;
+  if (aj.arrivalBatch) {
+    try {
+      const designs = [...new Set(under.map((r) => String(r.design || '').trim()).filter(Boolean))];
+      const missing = await require('./designAssetsService').listDesignsMissingBatchPhoto(designs, aj.arrivalBatch);
+      if (missing.length) photoChecklist = { batch: aj.arrivalBatch, missingDesigns: missing };
+    } catch (e) {
+      logger.warn(`CAT-C1 photo checklist skipped: ${e.message}`);
+    }
+  }
+  logger.warn(`bulk_receive_goods: the stock of ${grn.grn_id} was in already (${under.length} rows) with no Transactions row — books finished, nothing added`);
+  return {
+    ok: true,
+    bundleReport: {
+      grnId: grn.grn_id,
+      baleCount: new Set(under.map((r) => String(r.packageNo).trim())).size,
+      thanCount: under.length,
+      totalYards,
+      poId: aj.po_id || '', poUpdate: null,
+      source: aj.source || 'bulk_csv', fileHash, fileName: aj.fileName || '',
+      photoChecklist,
+      collisions: [],
+      booksFinished: true,
+    },
+  };
+}
+
 async function executeApprovedAction(requestId, approvedBy, enrichment) {
   // ANL-2 — the approval TAP was already tracked at decision time; this
   // records whether the executor (the thing that actually mutates sheets)
@@ -1249,306 +1656,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
                      // TRF-INT3 — colliding lines the gate refused (owner rule 1).
                      collisions: collisionLines };
   } else if (aj.action === 'bulk_receive_goods') {
-    // P2.5 — Bulk Receive from a CSV/XLSX upload. The actionJSON already
-    // carries the validated, normalised bale list (the validator ran at
-    // submit time in bulkReceiveFlow). All we do here is:
-    //   1. Re-check file_hash duplicate (race condition guard: two admins
-    //      could approve two pending uploads of the same file).
-    //   2. Append the GRN header with source + file_hash provenance.
-    //   3. Append bales via inventoryRepository.appendBale (composite-key
-    //      stamping happens server-side per row — see P1).
-    //   4. Drop Stock_Ledger rows.
-    //   5. If po_id is set, push to procurementOrdersRepo and recompute.
-    const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
-
-    const fileHash = String(aj.fileHash || '').trim();
-    const stockImport = require('./stockImportService');
-    // PL-3b — a receipt header this file's earlier attempt left behind with
-    // no stock under it (the header is written before the stock rows). It is
-    // used again below, so a failed attempt can be approved again.
-    let reuseGrn = null;
-    if (fileHash) {
-      let dup = null;
-      try {
-        dup = await goodsReceiptsRepo.getByFileHash(fileHash);
-      } catch (e) {
-        // Read failure is non-fatal — fall through and rely on the
-        // optimistic write below; the worst case is a re-import which
-        // will surface in audit, and the operator can revert.
-        logger.warn(`bulk_receive_goods: file_hash dedup read failed (continuing): ${e.message}`);
-      }
-      if (dup) {
-        const standing = stockImport.receiptStanding(dup, await inventoryRepository.getAll(true));
-        if (standing.state === 'landed') {
-          return {
-            ok: false,
-            message: `This file is already in the stock sheet as ${dup.grn_id} (${standing.rows} rows). Nothing was added again.`
-              + ' If this request still shows as waiting, have the other admin reject it.',
-          };
-        }
-        if (standing.state === 'old') {
-          return {
-            ok: false,
-            message: `File already imported as ${dup.grn_id} (hash ${fileHash}). Refusing to duplicate.`,
-          };
-        }
-        reuseGrn = dup;
-      }
-    }
-
-    // PL-1 — whole-container uploads stage their rows to disk (the
-    // ApprovalQueue cell can't hold 3k+ rows). Re-read + hash-verify here;
-    // fail CLOSED if the staged file vanished (bot redeploy between submit
-    // and approval) — the operator simply re-uploads the packing list.
-    let thans = Array.isArray(aj.bales) ? aj.bales : [];
-    if (!thans.length && aj.balesStagedPath) {
-      const fs = require('fs');
-      const crypto = require('crypto');
-      let payload;
-      try {
-        payload = fs.readFileSync(aj.balesStagedPath, 'utf8');
-      } catch (_) {
-        return { ok: false, message: 'Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.' };
-      }
-      const sha = crypto.createHash('sha256').update(payload).digest('hex');
-      if (aj.stagedSha256 && sha !== aj.stagedSha256) {
-        return { ok: false, message: 'Staged container file failed integrity check. Please re-upload the packing list and submit again.' };
-      }
-      try {
-        thans = JSON.parse(payload);
-      } catch (_) {
-        return { ok: false, message: 'Staged container file is corrupted. Please re-upload the packing list and submit again.' };
-      }
-    }
-    if (!thans.length) return { ok: false, message: 'No thans in payload.' };
-    let bulkCollisionLines = [];
-    if (aj.uniqueBaleNumbers) {
-      // PL-3 (owner, 02-Dec-2026: "only the bale number as primary key …
-      // There shouldn't be any new bale number in the sheet with
-      // duplicates") — a request raised through the strict Add Stock door.
-      // The door scanned the sheet at upload; this is the same rule from a
-      // FRESH read, because a number may have entered the sheet between
-      // Submit and Approve (another request, another door, a second copy of
-      // this file). One number already there stops the WHOLE request:
-      // nothing is written, nothing is left out without a word.
-      const stockImport = require('./stockImportService');
-      const already = stockImport.findExistingBaleNumbers(
-        thans.map((b) => b.packageNo), await inventoryRepository.getAll(true));
-      if (already.length) {
-        const totalNumbers = new Set(thans.map((b) => stockImport.baleKey(b.packageNo))).size;
-        const where = [...new Set(already.flatMap((d) => d.places.map((pl) => pl.warehouse || 'no warehouse')))];
-        return {
-          ok: false,
-          message: `Nothing was added. ${already.length} of ${totalNumbers} bale number(s) of this request are already in the stock sheet`
-            + ` (${stockImport.foldBaleNumbers(already.map((d) => d.packageNo), 10)}; in ${where.slice(0, 4).join(', ')}).`
-            + ' A bale number may be in the sheet only once. Reject this request: the file is corrected and sent again.',
-        };
-      }
-    } else {
-      // TRF-INT3 (owner rule 1) — same intake gate as receive_goods: a than
-      // whose bale number is already LIVE (available/in_transit) in this
-      // warehouse is refused before any totals or the GRN header are written.
-      const pkB = (v) => String(v ?? '').trim();
-      const bulkConflicts = await inventoryRepository.liveBaleConflicts(thans.map((b) => b.packageNo), aj.warehouse);
-      bulkCollisionLines = [...bulkConflicts.values()].map((c) =>
-        `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}) — NOT added`);
-      thans = thans.filter((b) => !bulkConflicts.has(pkB(b.packageNo)));
-      if (!thans.length) {
-        return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${bulkCollisionLines.join('\n')}` };
-      }
-    }
-    const totalThans = thans.length;
-    const totalYards = thans.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
-    // Bale count = distinct PackageNo. The validator already enforces
-    // (PackageNo, ThanNo) uniqueness and per-bale uniformity, so this
-    // is just a final tally for the GRN header.
-    const distinctBales = new Set(thans.map((b) => b.packageNo));
-    const totalBales = distinctBales.size;
-
-    // PL-3b — where would the rows land? Google appends after the table that
-    // starts at A1; one empty row inside the stock ends that table, and the
-    // rows would be INSERTED there, moving every row below. Checked before
-    // anything is written.
-    const gapRow = await inventoryRepository.firstGapRow();
-    if (gapRow) {
-      return {
-        ok: false,
-        message: `Nothing was added. Row ${gapRow} of the Inventory sheet is completely empty, with stock below it:`
-          + ' new rows would be inserted at that gap, in the middle of the sheet, not at the bottom.'
-          + ' That row has to be closed first (ask before deleting anything). Then approve again.',
-      };
-    }
-
-    let grn;
-    if (reuseGrn) {
-      const sameReceipt = Number(reuseGrn.total_bales) === totalBales
-        && Math.abs(Number(reuseGrn.total_yards) - totalYards) < 0.01
-        && String(reuseGrn.warehouse || '').trim().toLowerCase() === String(aj.warehouse || '').trim().toLowerCase();
-      if (!sameReceipt) {
-        return {
-          ok: false,
-          message: `Nothing was added. An earlier attempt left receipt ${reuseGrn.grn_id} for this file with other totals`
-            + ` (${reuseGrn.total_bales} bales, ${reuseGrn.total_yards} yards, ${reuseGrn.warehouse}). It has no stock under it and needs a look before this is approved.`,
-        };
-      }
-      grn = reuseGrn;
-      logger.warn(`bulk_receive_goods: receipt ${grn.grn_id} has no stock under it (an earlier attempt added nothing) — using it again`);
-    } else {
-      grn = await goodsReceiptsRepo.append({
-        warehouse: aj.warehouse,
-        supplier: aj.supplier || '',
-        supplier_id: aj.supplier_id || '',
-        po_id: aj.po_id || '',
-        received_by: item.user,
-        total_bales: totalBales,
-        total_yards: totalYards,
-        photo_file_id: '',
-        notes: aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`,
-        status: 'received',
-        source: aj.source || 'bulk_csv',
-        file_hash: fileHash,
-        // FILE-C1: persist the clickable Drive link + readable filename so
-        // the admin can open the source slip / CSV straight from the sheet.
-        source_url: aj.sourceUrl || '',
-        source_filename: aj.sourceFilename || '',
-      });
-    }
-
-    // FILE-C1: best-effort enrichment — once we have a real grn_id,
-    // stamp the Drive file's description with "{grn_id} | {supplier} |
-    // {warehouse}" so an operator browsing Drive sees the context
-    // without opening the sheet. Renames are avoided so any URL stored
-    // elsewhere stays valid. Failures are logged and swallowed.
-    if (aj.driveFileId) {
-      try {
-        const driveBackup = require('./vision/driveBackup');
-        const desc = `${grn.grn_id} | ${aj.supplier || 'no supplier'} | ${aj.warehouse} | ${grn.received_at || ''}`;
-        await driveBackup.updateDescription(aj.driveFileId, desc);
-      } catch (e) {
-        logger.warn(`bulk_receive_goods: drive description stamp failed (continuing): ${e.message}`);
-      }
-    }
-
-    const baleRows = thans.map((b) => ({
-      packageNo: b.packageNo,
-      design: b.design,
-      shade: b.shade || '',
-      thanNo: parseInt(b.thanNo, 10) > 0 ? parseInt(b.thanNo, 10) : 1,
-      yards: parseFloat(b.yards) || 0,
-      netMtrs: parseFloat(b.netMtrs) || 0,
-      netWeight: parseFloat(b.netWeight) || 0,
-      warehouse: aj.warehouse,
-      pricePerYard: 0,
-      dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
-      // ISC-1 R9 — Inventory column Q is retired: field kept, cell never written.
-      productType: '',
-      grnId: grn.grn_id,
-      // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
-      arrivalBatch: aj.arrivalBatch || '',
-      // BULK-INDENT — supplier indent + CS number from the upload file, so
-      // container rows match hand-entered rows (Indent / CSNo columns).
-      indent: b.indent || '',
-      csNo: b.csNo || '',
-    }));
-    // PL-3b — the rows go in ONE write, sent once and checked (appendBale,
-    // `confirm`): a 503 is never re-sent blindly, and when the call fails
-    // the sheet says whether the rows are there. All there = it went
-    // through. Otherwise nothing more is written, the staged rows and the
-    // receipt header stay for the next attempt, and the reply says what is true.
-    let persisted;
-    try {
-      persisted = await stockEngine.intakeBale(baleRows,
-        { event: 'intake', approvalId: requestId, adminId: approvedBy }, { confirm: true });
-    } catch (err) {
-      if (!err || err.code !== 'INVENTORY_APPEND') throw err;
-      const why = String((err.cause && err.cause.message) || err.message || '').replace(/\s+/g, ' ').slice(0, 160);
-      logger.error(`bulk_receive_goods: the stock rows of ${grn.grn_id} did not go in (${err.landed} of ${err.expected} found): ${why}`);
-      if (err.landed === 0) {
-        return {
-          ok: false,
-          message: `Nothing was added: Google Sheets did not take the rows (${why}). The request is still waiting:`
-            + ' tap ✅ Approve again in a minute, from 🛂 Approvals. Do not send the file again.',
-        };
-      }
-      return {
-        ok: false,
-        message: err.landed == null
-          ? `The rows were sent, but the bot could not confirm whether they are in the sheet (${why}).`
-            + ` Do not approve again and do not send the file again: look at the Inventory sheet for receipt ${grn.grn_id} first.`
-          : `Only ${err.landed} of ${err.expected} rows are in the sheet under receipt ${grn.grn_id} (${why}).`
-            + ' Do not approve again and do not send the file again: this needs a look at the sheet.',
-      };
-    }
-    // PL-1 — staged rows are in the sheet now; drop the temp file.
-    if (aj.balesStagedPath) {
-      try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* best-effort */ }
-    }
-
-
-    await transactionsRepository.append({
-      user: item.user, action: 'bulk_receive_goods',
-      design: persisted[0]?.design || '', color: persisted[0]?.shade || '',
-      qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
-      saleRefId: grn.grn_id,
-    });
-
-    let poUpdate = null;
-    if (aj.po_id) {
-      try {
-        const procurementRepo = require('../repositories/procurementOrdersRepository');
-        // Aggregate by (design, shade). qty_bales counts DISTINCT
-        // PackageNos (because a PO line is sized in bales, not thans);
-        // qty_yards aggregates across all thans of those bales.
-        const byKey = new Map();
-        for (const b of persisted) {
-          const key = `${b.design}|${b.shade || ''}`;
-          const acc = byKey.get(key) || {
-            design: b.design, shade: b.shade || '',
-            qty_bales: 0, qty_yards: 0,
-            _bales: new Set(),
-          };
-          acc._bales.add(b.packageNo);
-          acc.qty_yards += parseFloat(b.yards) || 0;
-          byKey.set(key, acc);
-        }
-        const aggregated = Array.from(byKey.values()).map((a) => ({
-          design: a.design, shade: a.shade,
-          qty_bales: a._bales.size, qty_yards: a.qty_yards,
-        }));
-        poUpdate = await procurementRepo.applyReceived(aj.po_id, aggregated);
-        await procurementRepo.recomputeStatus(aj.po_id);
-      } catch (e) {
-        await auditLogRepository.append('po_receive_link_failed',
-          { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
-      }
-    }
-
-    // CAT-C1 — fresh-photo checklist for the landed container: which of its
-    // designs still lack an active (design, batch) catalogue photo. Consumed
-    // by approvalEvents to broadcast ONE card to env admins.
-    let photoChecklist = null;
-    if (aj.arrivalBatch) {
-      try {
-        const designAssetsService2 = require('./designAssetsService');
-        const landedDesigns = [...new Set(thans.map((b) => String(b.design || '').trim()).filter(Boolean))];
-        const missing = await designAssetsService2.listDesignsMissingBatchPhoto(landedDesigns, aj.arrivalBatch);
-        if (missing.length) photoChecklist = { batch: aj.arrivalBatch, missingDesigns: missing };
-      } catch (e) {
-        logger.warn(`CAT-C1 photo checklist skipped: ${e.message}`);
-      }
-    }
-
-    bundleReport = {
-      grnId: grn.grn_id,
-      baleCount: totalBales,
-      thanCount: persisted.length,
-      totalYards,
-      poId: aj.po_id || '', poUpdate,
-      source: aj.source || 'bulk_csv', fileHash, fileName: aj.fileName || '',
-      photoChecklist,
-      // TRF-INT3 — colliding lines the gate refused (owner rule 1).
-      collisions: bulkCollisionLines,
-    };
+    // PL-3c — the work is `runBulkReceive` (below `executeApprovedAction`),
+    // and it runs under ONE lock for every bulk receive, whatever the
+    // request: two requests for one container, approved a moment apart, used
+    // to read the sheet before either had written and both wrote. The second
+    // now waits for the first to finish and then sees what it wrote.
+    const out = await mutex.runExclusive('bulk_receive_goods',
+      () => runBulkReceive({ aj, item, requestId, approvedBy }));
+    if (!out || out.ok === false) return out;
+    bundleReport = out.bundleReport;
   } else if (aj.action === 'record_office_expense') {
     // BR-OPS C1 — flip the eager pending rows on BranchOpsLog to
     // approved. All inputs (items, branch, manager) were snapshotted

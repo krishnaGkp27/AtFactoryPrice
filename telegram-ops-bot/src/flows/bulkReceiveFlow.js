@@ -401,6 +401,12 @@ async function showPreviewStep(bot, chatId, userId) {
       lines.push('');
       lines.push(`⚠️ \`${session.arrivalBatch}\` is already a container in the sheet (${fmtQty(held)} thans on record). `
         + 'This file will be ADDED to it. For a new container tap ✏️ Type new container.');
+    } else if (!LABEL_SHAPE.test(session.arrivalBatch)) {
+      // PL-3c — the label is written into the sheet as typed, and the sheet
+      // keeps one shape for it (`Mar26`, `Jul26`). Said, never refused.
+      lines.push('');
+      lines.push(`⚠️ The containers in the sheet are labelled like \`Jul26\`: three letters and two digits, no space. \`${session.arrivalBatch}\` is not. `
+        + 'To change it tap ✏️ Type new container.');
     }
     rows.push([{ text: '✅ Submit for approval', callback_data: 'br:submit' }]);
   } else {
@@ -411,6 +417,26 @@ async function showPreviewStep(bot, chatId, userId) {
   rows.push([{ text: '🔄 Re-upload different file', callback_data: session._strict ? 'addstock:retry' : 'br:retry' }]);
   rows.push(cancelRow());
   await render(bot, chatId, userId, lines.join('\n'), rows);
+}
+
+/** PL-3c — the shape the container labels in the sheet have: `Mar26`, `Jul26`, `Dec26`. */
+const LABEL_SHAPE = /^[A-Z][a-z]{2}\d{2}$/;
+
+/**
+ * PL-3c — who submitted what a moment ago. After Submit the session is
+ * gone, and a late tap on an older card of the same upload used to answer
+ * "This upload session has expired … Nothing was submitted. Please re-upload
+ * the file and submit again", or "Cancelled.", while the request was with
+ * the second admin. Following that advice makes a second request for one
+ * container. In memory only: after a restart the old answer is back.
+ */
+const RECENT_SUBMIT_MS = 60 * 60 * 1000;
+const _recentSubmits = new Map(); // userId -> { ref, at }
+function recentSubmit(userId) {
+  const hit = _recentSubmits.get(String(userId));
+  if (!hit) return null;
+  if (Date.now() - hit.at > RECENT_SUBMIT_MS) { _recentSubmits.delete(String(userId)); return null; }
+  return hit;
 }
 
 /**
@@ -473,7 +499,19 @@ async function submit(bot, chatId, userId) {
     fs.mkdirSync(dir, { recursive: true });
     const stagedPath = path.join(dir, `pl-${sha.slice(0, 16)}.json`);
     fs.writeFileSync(stagedPath, payload);
-    balesField = { bales: [], balesStagedPath: stagedPath, stagedSha256: sha, stagedCount: mappedBales.length };
+    // PL-3c — what the staged rows hold per design, for the approver's card.
+    const byDesign = new Map();
+    for (const b of mappedBales) {
+      const key = String(b.design || '?');
+      const d = byDesign.get(key) || { design: key, pkgs: new Set(), thans: 0, yards: 0 };
+      d.pkgs.add(String(b.packageNo));
+      d.thans += 1;
+      d.yards += Number(b.yards) || 0;
+      byDesign.set(key, d);
+    }
+    const stagedByDesign = [...byDesign.values()]
+      .map((d) => ({ design: d.design, bales: d.pkgs.size, thans: d.thans, yards: Math.round(d.yards * 100) / 100 }));
+    balesField = { bales: [], balesStagedPath: stagedPath, stagedSha256: sha, stagedCount: mappedBales.length, stagedByDesign };
   }
 
   const aj = {
@@ -535,6 +573,7 @@ async function submit(bot, chatId, userId) {
 
   session.step = 'submitted';
   sessionStore.set(userId, session);
+  _recentSubmits.set(String(userId), { ref: require('../services/approvalCards').shortRequestRef(requestId), at: Date.now() });
   await render(bot, chatId, userId,
     `⏳ Submitted for ${approverLabel} approval.\nRequest: \`${requestId}\`\nHash: \`${aj.fileHash}\``,
     session._strict
@@ -608,6 +647,18 @@ async function handleCallback(bot, callbackQuery) {
 }
 
 async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
+  const live = sessionStore.get(userId);
+  const liveUpload = !!live && live.type === 'bulk_receive_flow';
+  // PL-3c — an older card of an upload that was SUBMITTED a moment ago. The
+  // request is with the second admin: say so, and leave the card as it is.
+  const sent = !liveUpload && data !== 'br:more' ? recentSubmit(userId) : null;
+  if (sent) {
+    await bot.sendMessage(chatId,
+      `✅ This upload is already submitted (${sent.ref}) and is with the second admin. Nothing more to tap here.\n`
+      + 'To see it: 📨 My Requests. To stop it: the second admin taps ❌ Reject on it.',
+      { reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
+    return true;
+  }
   if (data === 'br:cancel') {
     sessionStore.clear(userId, 'cancelled');
     await editOrSend(bot, chatId, messageId, '❌ Cancelled.',
@@ -687,6 +738,14 @@ async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
   }
   if (data === 'br:submit') {
     if (!session.arrivalBatch) {
+      // PL-3c — the strict door's summary card stays on screen as the
+      // record of what the file holds, WITHOUT its buttons: the container
+      // card below is the one to tap from here on.
+      if (session._strict && !session.flowMessageId) {
+        try {
+          await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: messageId });
+        } catch (_) { /* the card is gone or already bare */ }
+      }
       await showPreviewStep(bot, chatId, userId);
       return true;
     }
@@ -704,7 +763,14 @@ async function handleText(bot, msg) {
   const userId = String(msg.from.id);
   const chatId = msg.chat.id;
   const session = sessionStore.get(userId);
-  if (!session || session.type !== 'bulk_receive_flow' || session.step !== 'await_container') return false;
+  if (!session || session.type !== 'bulk_receive_flow') return false;
+  // PL-3c — the container card says "Pick or type a container". A label
+  // typed while that card is on screen is taken, without ✏️ Type new
+  // container first: before, the words went to the chips card, whose 🏠 Menu
+  // button then ended the upload.
+  const cardAsksForLabel = session.step === 'await_submit' && !session.arrivalBatch
+    && !!session.flowMessageId && !!session.summary;
+  if (session.step !== 'await_container' && !cardAsksForLabel) return false;
   const raw = String(msg.text || '').trim();
   // Keep labels short, single-line, and free of markdown/callback hazards.
   const label = raw.replace(/[`*_\[\]()\n\r|]/g, '').trim().slice(0, 24);

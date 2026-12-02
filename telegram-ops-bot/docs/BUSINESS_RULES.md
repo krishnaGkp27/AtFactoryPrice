@@ -42,7 +42,8 @@ what, why (incident), where enforced.
   `bale_uid` goes on telling those rows apart. The rule is about what
   enters from now on.
 - Two numbers are one bale when they differ only by spaces, letter case or
-  leading zeros (`0746` is `746`).
+  the way one number is written (`0746`, `746.0` are `746`). A file that
+  writes one number two ways is stopped as well.
 - This tightens rule 5 ("sold is free") at the door it is enforced at.
   Enforced so far: the **Strict** Add Stock door (`stockImportService`,
   `addStockFlow`) and its approval (`inventoryService`,
