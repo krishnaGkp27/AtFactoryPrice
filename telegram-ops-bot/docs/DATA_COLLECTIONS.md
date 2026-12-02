@@ -237,7 +237,7 @@ controller inline flows, approvalEvents capture points, intent-parser typed surf
 
 ### Add Stock (strict CSV / packing list)
 
-**What:** Admin-only strict bulk receive: pick warehouse first, upload CSV or auto-detected supplier packing-list .xlsx, block on R1/R2 bale/design conflicts, then hand off to the dual-admin bulk pipeline.
+**What:** Admin-only strict bulk receive: pick warehouse first, upload CSV or a packing-list .xlsx in the layout the bot reads, stop the file when one of its bale numbers is already anywhere in the stock sheet (PL-3, 02-Dec-2026; a design never stops a file), then hand off to the dual-admin bulk pipeline, which applies the same rule again at approval.
 **Who:** Admin-only (gated at start and every callback)
 **Entry:** 'Add stock' under the Add Stock (CSV) sub-menu or typed 'Add stock'; namespace addstock:* (submit reuses br:submit)
 **Lands in:** Inventory + GoodsReceipts on approval; ApprovalQueue; AuditLog gets add_stock outcome entries (conflict_blocked / preview_ready) + _strict marker; Drive archive deliberately skipped in v1
@@ -246,7 +246,7 @@ controller inline flows, approvalEvents capture points, intent-parser typed surf
 | Field | Input | Notes |
 |---|---|---|
 | Target warehouse | 🟡 mixed | Index chips of merged registry, or 'New warehouse' typed name (≤40 chars) — BYPASSES warehouseFlow's canonicalization, dedup and dual-admin registration |
-| Stock file | 📎 file | .csv or packing-list .xlsx auto-converted to than rows (up to 6000); warehouse injected from pick; hash dedup; full validation + R1 (bale exists) / R2 (design exists) blocking conflict scan |
+| Stock file | 📎 file | .csv or packing-list .xlsx auto-converted to than rows (up to 6000); warehouse injected from pick; hash dedup; full validation + the bale-number scan of the whole stock sheet (any warehouse, any status → the file is stopped; a design already there is a note) |
 | Submit confirmation | 🟢 tap | Emits br:submit; session mutated to bulk_receive_flow shape |
 
 **Refine:** Submit bounces to the bulk preview card just to pick a container (chips should be on the strict preview); typed 'New warehouse' silently creates an unregistered/unvalidated warehouse, breaking the WH-C1 single-path decision; no Drive archive means weakest forensics on the biggest whole-container uploads

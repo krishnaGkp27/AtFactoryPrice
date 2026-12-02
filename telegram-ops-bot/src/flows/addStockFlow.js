@@ -3,8 +3,19 @@
  *
  * Sits ALONGSIDE upstream's Bulk Receive Goods (P2.5) — does NOT replace it.
  * Coexistence:
- *   - "Add stock" (this flow)    → strict R1/R2 inventory conflict block
+ *   - "Add stock" (this flow)    → the stock sheet is scanned first (below)
  *   - "📤 Bulk Receive (CSV/XLSX)" (upstream) → unchanged, lenient model
+ *
+ * What the scan stops (PL-3, owner 02-Dec-2026 — specs/PL-1_PACKING_LIST_UPLOAD.md;
+ * BUSINESS_RULES §1c): "only the bale number as primary key … There shouldn't
+ * be any new bale number in the sheet with duplicates."
+ *   - a bale # of the file that is already ANYWHERE in the stock sheet (any
+ *     warehouse, sold or not) stops the whole file;
+ *   - the same bale # twice in one packing list stops the whole file;
+ *   - a design is not a key: one that is already in the chosen warehouse is
+ *     a NOTE on the summary card.
+ * The request carries `uniqueBaleNumbers`, so the executor applies the same
+ * rule again at approval.
  *
  * Stages (admin-only):
  *   1. start                       → render warehouse picker
@@ -14,7 +25,7 @@
  *                                    inject warehouse if CSV omits it,
  *                                    reject if CSV warehouse mismatches picked,
  *                                    validate via upstream bulkValidator,
- *                                    run R1/R2 inventory scan,
+ *                                    scan the stock sheet (bale # already there),
  *                                    block-and-report OR hand off to upstream
  *                                    submit() by mutating session to type
  *                                    'bulk_receive_flow' + step 'await_submit'
@@ -160,6 +171,22 @@ async function handleCallback(bot, callbackQuery) {
 }
 
 /**
+ * PL-3 — back to this door's file step from the shared container card: the
+ * next file is scanned by this door again. Used by bulkReceiveFlow when a
+ * strict upload taps a retry button.
+ */
+async function reopenFileStep({ bot, chatId, userId, warehouse }) {
+  if (!auth.isAdmin(userId) || !warehouse) {
+    sessionStore.clear(userId);
+    await bot.sendMessage(chatId, '⌛ This upload has ended. Open 📦 Add Stock (CSV) to start again.',
+      { reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
+    return;
+  }
+  _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
+  await _promptForFile(bot, chatId, warehouse);
+}
+
+/**
  * Called from telegramController.handleFileMessage when a document arrives
  * during an active add_stock:awaiting_file session.
  */
@@ -168,7 +195,7 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
 
   const doc = msg.document;
   if (!doc) {
-    await bot.sendMessage(chatId, '📎 Please send a *.csv file* as a document attachment (not as text or photo).',
+    await bot.sendMessage(chatId, '📎 Please send the *.xlsx or .csv file* as a document attachment (not as text or photo).',
       { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
     return true;
   }
@@ -192,11 +219,27 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
   // EDITS this message instead of stacking new ones (each stacked card
   // parked bale lists and conflicts permanently in the chat).
   const statusMsg = await bot.sendMessage(chatId, '⏳ Parsing file…');
+  // The outcome must reach the screen. A card Telegram refuses (a name from
+  // the sheet or the file with a `_` or `*` in it breaks the Markdown) used
+  // to be dropped twice, and the admin stayed on "Parsing file…" with no
+  // button while the session was already submit-ready. Last resort: the same
+  // words as plain text, with the same buttons.
   const statusEdit = async (text, opts = {}) => {
     try {
       await bot.editMessageText(text, { chat_id: chatId, message_id: statusMsg.message_id, ...opts });
-    } catch (_) {
-      await bot.sendMessage(chatId, text, opts).catch(() => {});
+      return;
+    } catch (e) {
+      if (isNotModified(e)) return;
+    }
+    try {
+      await bot.sendMessage(chatId, text, opts);
+      return;
+    } catch (_) { /* refused as written — say it plainly below */ }
+    const { parse_mode: _dropped, ...plainOpts } = opts;
+    try {
+      await bot.sendMessage(chatId, text.replace(/[*_`]/g, ''), plainOpts);
+    } catch (e) {
+      logger?.error?.(`[addStockFlow] could not show the upload result: ${e.message}`);
     }
   };
 
@@ -245,13 +288,25 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     }
     if (!pl) {
       await statusEdit(
-        '🚫 This .xlsx is not a recognizable supplier packing list.\n' +
+        '🚫 This .xlsx is not a packing list in the layout the bot reads ' +
+        '(header row `S. | Carton No. | BALE …`, one row per bale). Nothing was added.\n' +
         'For plain tables use *📤 Bulk Receive (CSV/XLSX)* or the CSV template.',
         { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
       return true;
     }
     if (!pl.thans.length) {
       await statusEdit('🚫 Packing list recognized but contains no sellable bales.',
+        { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
+      return true;
+    }
+    // PL-3 — one number, one bale. The reader used to keep the first row of
+    // a repeated number and drop the rest with a warning line; a real bale
+    // then never reached the sheet.
+    if (pl.summary.dupCartons.length) {
+      await _auditOutcome(userId, 'file_duplicates', {
+        warehouse: session.warehouse, numbers: [...new Set(pl.summary.dupCartons)].length,
+      });
+      await statusEdit(_formatInFileDuplicates(pl.summary.dupCartons),
         { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
       return true;
     }
@@ -327,7 +382,7 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     return true;
   }
 
-  // STRICT R1+R2 inventory scan.
+  // PL-3 — is any bale number of this file already in the stock sheet?
   let existing;
   try {
     existing = await stockImportService.getInventorySnapshot();
@@ -346,9 +401,9 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     await _auditOutcome(userId, 'conflict_blocked', {
       warehouse: session.warehouse,
       rowCount: verdict.summary.totalThans,
-      r1: scan.r1.length, r2: scan.r2.length,
+      duplicates: scan.duplicates.length,
     });
-    await statusEdit(_formatConflictReport(session.warehouse, scan, verdict.summary),
+    await statusEdit(_formatConflictReport(scan, verdict.summary, { showLines: !plSummary }),
       { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
     return true;
   }
@@ -377,7 +432,9 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     bales: verdict.bales,
     startedAt: new Date().toISOString(),
     ttlMs: SESSION_TTL_MS,
-    // Marker so the audit log can show this came through the strict flow.
+    // The mark of the strict door. bulkReceiveFlow.submit reads it and puts
+    // `uniqueBaleNumbers` on the request, so the executor applies the bale
+    // number rule again at approval (PL-3).
     _strict: { source: plSummary ? 'packing_list' : 'add_stock', conflictScanPassed: true },
   });
 
@@ -386,11 +443,11 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     baleCount: verdict.summary.totalBales,
     thanCount: verdict.summary.totalThans,
     totalYards: verdict.summary.totalYards,
-    crossWarehouseNotes: scan.crossWarehouseBaleNotes.length,
+    repeatDesigns: scan.repeatDesigns.length,
   });
 
   const previewText = (plSummary ? _formatPlBlock(plSummary) + '\n\n' : '')
-    + _formatPreview(session.warehouse, verdict.summary, scan.crossWarehouseBaleNotes, hash);
+    + _formatPreview(session.warehouse, verdict.summary, hash, scan);
   await statusEdit(previewText,
     {
       parse_mode: 'Markdown',
@@ -433,14 +490,14 @@ async function handleTextMessage({ bot, chatId, userId, text, session }) {
 
   if (session.type === SESSION_AWAIT_FILE) {
     await bot.sendMessage(chatId,
-      `📎 Waiting for a .csv file for *${session.warehouse}*. Send it as a document attachment, or tap Cancel.`,
+      `📎 Waiting for the .xlsx or .csv file for *${session.warehouse}*. Send it as a document attachment, or tap Cancel.`,
       { parse_mode: 'Markdown', reply_markup: _cancelOnlyKeyboard() });
     return true;
   }
 
   if (session.type === SESSION_CONFLICT_BLOCKED) {
     await bot.sendMessage(chatId,
-      'Last upload was blocked by conflicts. Tap 🔄 Try again to re-upload, or ❌ Cancel.',
+      'The last file was stopped: a bale number in it is already in the stock sheet. Tap 🔄 Try again to send a corrected file, or ❌ Cancel.',
       { reply_markup: _retryKeyboard() });
     return true;
   }
@@ -528,7 +585,8 @@ async function _renderWarehousePicker(bot, chatId, userId) {
 
   _setSession(userId, { type: SESSION_AWAIT_WAREHOUSE, warehouses });
   const text = '🏭 *Add stock — which warehouse?*\n\n' +
-    'Strict mode: this flow blocks duplicate bale # or design # in the chosen warehouse.\n' +
+    'Strict mode: a bale number that is already in the stock sheet, in any warehouse, sold or not, ' +
+    'stops the whole file. A design that is already there does not.\n' +
     'For the lenient model (batch-aware via bale-uid) use *📤 Bulk Receive (CSV/XLSX)* from the Stock menu.';
   try {
     await bot.sendMessage(chatId, text, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
@@ -541,8 +599,10 @@ async function _renderWarehousePicker(bot, chatId, userId) {
 
 async function _promptForFile(bot, chatId, warehouse) {
   await bot.sendMessage(chatId,
-    `📎 *Send the inventory CSV* as a file attachment now.\n\n` +
+    `📎 *Send the file* as a document now: the packing list (.xlsx), or the inventory CSV.\n\n` +
     `*Target:* ${warehouse}\n\n` +
+    '*Packing list (.xlsx):* one row per bale, in the layout the bot reads (header `S. | Carton No. | BALE …`). A sheet in any other layout is refused, and nothing is added.\n' +
+    '*CSV:* as below.\n\n' +
     '*One row = one than.* A bale with N thans uses N consecutive rows sharing the same `PackageNo`.\n\n' +
     'Required columns: `PackageNo`, `ThanNo`, `Design`, `Yards`\n' +
     'Optional: `Shade`, `Supplier`, `NetMtrs`, `NetWeight`, `Notes`, `Color`, `Warehouse` _(auto-set to ' + warehouse + ' if omitted)_',
@@ -604,50 +664,96 @@ function _formatPlBlock(pl) {
   if (pl.yardMismatch.length) {
     lines.push(`⚠️ Yard-total mismatches (cell sums used): ${pl.yardMismatch.length}`);
   }
-  if (pl.dupCartons.length) {
-    lines.push(`⚠️ Duplicate cartons in file (first kept): ${pl.dupCartons.join(', ')}`);
-  }
   if (pl.noYardCells.length) {
     lines.push(`⚠️ Skipped, no yardage cells: ${pl.noYardCells.join(', ')}`);
   }
   return lines.join('\n');
 }
 
-function _formatConflictReport(warehouse, scan, summary) {
-  const parts = [`🚫 *Import blocked* — conflicts found in ${summary.totalBales} bale(s) / ${summary.totalThans} than(s)\n`];
+/** A value inside a Markdown code span: a backtick would end the span. */
+function _code(v) { return String(v ?? '').replace(/`/g, "'"); }
 
-  if (scan.r1.length) {
-    parts.push(`*Rule R1: Bale # already exists in ${warehouse}* (${scan.r1.length})`);
-    for (const c of scan.r1.slice(0, 15)) {
-      parts.push(`  • Bale \`${c.packageNo}\` (row ${c.csvLine}) — already in ${warehouse} as ` +
-        `design \`${c.existing.design}\`/shade \`${c.existing.shade}\`` +
-        (c.existing.dateReceived ? ` (rcvd ${c.existing.dateReceived})` : '') +
-        ` — ${c.existing.availableThans}/${c.existing.totalThans} thans available`);
-    }
-    if (scan.r1.length > 15) parts.push(`  _…and ${scan.r1.length - 15} more_`);
-    parts.push('');
+/**
+ * PL-3 — the card for a packing list that carries one bale number on more
+ * than one row.
+ */
+function _formatInFileDuplicates(dupCartons) {
+  const numbers = [...new Set((dupCartons || []).map((c) => String(c).trim()).filter(Boolean))];
+  return [
+    '🚫 *Import blocked. Nothing was added.*',
+    '',
+    `This packing list has the same bale number on more than one row: \`${_code(stockImportService.foldBaleNumbers(numbers, 20))}\``,
+    'One number, one bale: a bale number may be in the stock sheet only once.',
+    '',
+    'Give each bale its own number, in the file and on the bale itself, then send the file again.',
+  ].join('\n');
+}
+
+/**
+ * PL-3 — the card for a file that is stopped: bale numbers that are already
+ * in the stock sheet.
+ * @param {object} scan     stockImportService.detectInventoryConflicts(...)
+ * @param {object} summary  the validator's summary of the file
+ * @param {{showLines?: boolean}} [opts]  false for a packing list, whose
+ *   row numbers are the converted than rows, not the lines of the file
+ */
+function _formatConflictReport(scan, summary, opts = {}) {
+  const dups = (scan && scan.duplicates) || [];
+  const all = dups.length >= summary.totalBales;
+  const parts = [
+    '🚫 *Import blocked. Nothing was added.*',
+    '',
+    all
+      ? `*Every bale number of this file* (${fmtQty(dups.length)}) is already in the stock sheet. This file, or one like it, looks entered already.`
+      : `*${fmtQty(dups.length)} of ${fmtQty(summary.totalBales)}* bale number(s) in this file are already in the stock sheet.`,
+    'A bale number may be in the sheet only once: it is the only key of a bale.',
+    '',
+    `Numbers: \`${_code(stockImportService.foldBaleNumbers(dups.map((d) => d.packageNo), 14))}\``,
+    '',
+  ];
+  for (const d of dups.slice(0, 8)) {
+    const where = d.places.map((pl) => {
+      const bits = [`*${pl.warehouse || 'no warehouse'}*`, `design \`${_code(pl.design || '—')}\``];
+      if (pl.shade) bits.push(`shade \`${_code(pl.shade)}\``);
+      if (pl.arrivalBatch) bits.push(`container \`${_code(pl.arrivalBatch)}\``);
+      else if (pl.dateReceived) bits.push(`received ${pl.dateReceived}`);
+      bits.push(`${fmtQty(pl.availableThans)} of ${fmtQty(pl.totalThans)} thans available`);
+      return bits.join(', ');
+    }).join('; ');
+    const line = opts.showLines !== false && d.csvLine ? ` (file line ${d.csvLine})` : '';
+    parts.push(`  • Bale \`${_code(d.packageNo)}\`${line}: in ${where}`);
   }
-
-  if (scan.r2.length) {
-    parts.push(`*Rule R2: Design already exists in ${warehouse}* (${scan.r2.length})`);
-    for (const c of scan.r2.slice(0, 15)) {
-      parts.push(`  • Design \`${c.design}\` (row ${c.csvLine}) — ${c.existing.baleCount} bale(s) ` +
-        `(${c.existing.availableThans}/${c.existing.totalThans} thans available, rcvd ${c.existing.dateRange})`);
-    }
-    if (scan.r2.length > 15) parts.push(`  _…and ${scan.r2.length - 15} more_`);
-    parts.push('');
-  }
-
-  parts.push('*Nothing was added.* Please:');
-  parts.push('  1. Verify the CSV against existing ' + warehouse + ' stock');
-  parts.push('  2. Fix the duplicates / typos');
-  parts.push('  3. Re-upload');
+  if (dups.length > 8) parts.push(`  _…and ${fmtQty(dups.length - 8)} more_`);
+  parts.push('');
+  parts.push('*What to do*');
+  parts.push('  • Bales that are entered already: take their rows out of the file.');
+  parts.push('  • New bales: give each a number the sheet does not hold, in the file and on the bale itself.');
+  parts.push('Then send the file again.');
   return parts.join('\n');
 }
 
-function _formatPreview(warehouse, s, crossNotes, hash) {
+/**
+ * PL-3 — the note of a file that is NOT stopped: designs that are already in
+ * the warehouse. The design is not a key, so this never stops a file.
+ */
+function _formatRepeatNotes(warehouse, scan) {
+  const lines = [];
+  const designs = (scan && scan.repeatDesigns) || [];
+  if (designs.length) {
+    lines.push('');
+    lines.push(`ℹ️ ${designs.length} design(s) in this file are already in *${warehouse}*. That does not stop a file: the bale number is the only key. Give this container its own label at the next step.`);
+    for (const c of designs.slice(0, 8)) {
+      lines.push(`  • Design \`${_code(c.design)}\`: ${fmtQty(c.existing.baleCount)} bale(s) on record, ` +
+        `${fmtQty(c.existing.availableThans)} of ${fmtQty(c.existing.totalThans)} thans available`);
+    }
+    if (designs.length > 8) lines.push(`  _…and ${designs.length - 8} more_`);
+  }
+  return lines;
+}
+
+function _formatPreview(warehouse, s, hash, scan) {
   const lines = [
-    '✅ *Conflict scan passed — review and submit*',
+    '✅ *No bale number of this file is in the stock sheet — review and submit*',
     '',
     `*Warehouse:* ${warehouse}`,
     `*Supplier:*  ${s.suppliers[0] || '_none_'}`,
@@ -659,15 +765,7 @@ function _formatPreview(warehouse, s, crossNotes, hash) {
   if (s.totalNetMtrs > 0) lines.push(`*Net m:*      ${fmtQty(s.totalNetMtrs, { maxFraction: 2 })}`);
   if (s.totalNetWeight > 0) lines.push(`*Net kg:*     ${fmtQty(s.totalNetWeight, { maxFraction: 2 })}`);
   lines.push(`*Hash:*      \`${hash}\``);
-
-  if (crossNotes && crossNotes.length) {
-    lines.push('');
-    lines.push(`ℹ️ ${crossNotes.length} bale #(s) also exist in *other* warehouses (treated as separate physical bales — not a conflict):`);
-    for (const n of crossNotes.slice(0, 8)) {
-      lines.push(`  • Bale \`${n.packageNo}\` also in: ${n.existingWarehouses.join(', ')}`);
-    }
-    if (crossNotes.length > 8) lines.push(`  _…and ${crossNotes.length - 8} more_`);
-  }
+  lines.push(..._formatRepeatNotes(warehouse, scan));
 
   lines.push('');
   lines.push(`_${s.totalThans} thans across ${s.totalBales} bale${s.totalBales === 1 ? '' : 's'} will be appended on dual-admin approval._`);
@@ -685,8 +783,12 @@ module.exports = {
   handleCallback,
   handleDocument,
   handleTextMessage,
+  reopenFileStep,
   _internals: {
     _enforceWarehouseColumn,
+    _formatRepeatNotes,
+    _formatConflictReport,
+    _formatInFileDuplicates,
     SESSION_AWAIT_FILE,
     SESSION_AWAIT_NEW_WH_NAME,
     MAX_WAREHOUSE_NAME_LEN,

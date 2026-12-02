@@ -24,6 +24,33 @@ what, why (incident), where enforced.
 - Enforced: `inventoryRepository` (uid plumbing), `transferService`
   (uid-scoped transitions), spec `specs/TRF-INT_BALE_INTEGRITY.md`.
 
+**Amended 02-Dec-2026 (PL-3) — no NEW bale number duplicates one in the sheet.**
+
+> "I want only the bale number as primary key to address the bale and it's
+> items inside. There shouldn't be any new bale number in the sheet with
+> duplicates."
+
+- A bale that ENTERS the stock sheet carries a number that is on no row of
+  it: any warehouse, on the shelf, on the road or sold out. A file with one
+  such number is stopped whole, at the upload and again at the approval.
+  Nothing is left out silently, and the bot renumbers nothing: the new bale
+  gets a number the sheet does not hold, in the file and on the bale.
+- The **design is not a key** and never stops an entry (the same design
+  comes in container after container; the container label tells the
+  arrivals apart, rule 6b).
+- Numbers that already repeat in the sheet stay as they are, and
+  `bale_uid` goes on telling those rows apart. The rule is about what
+  enters from now on.
+- Two numbers are one bale when they differ only by spaces, letter case or
+  leading zeros (`0746` is `746`).
+- This tightens rule 5 ("sold is free") at the door it is enforced at.
+  Enforced so far: the **Strict** Add Stock door (`stockImportService`,
+  `addStockFlow`) and its approval (`inventoryService`,
+  `bulk_receive_goods` with `uniqueBaleNumbers`). **Not yet** (owner's word
+  needed on each): the Lenient mode of the same tile, 📥 Receive Goods and
+  📷 Photo Receive, which still follow rule 5.
+- Spec: `specs/PL-1_PACKING_LIST_UPLOAD.md` §PL-3.
+
 ## 1b · One live number, one design — guaranteed at sheet entry
 
 **Locked 23-Aug-2026 (owner, during CARD-4).**
@@ -203,6 +230,9 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
 - Enforced: `inventoryService` receive executors (`liveBaleConflicts`),
   `goodsReceiptFlow` submit gate, `transferFlow` search notes,
   `baleAuditReport` boot scan (DMs admins until duplicates are resolved).
+- **02-Dec-2026:** at the Strict Add Stock door a sold number is no longer
+  free, and a number in another warehouse stops the file too: see the
+  amendment to rule 1 (PL-3). The doors named above still follow this rule.
 
 ## 6 · Every stock action is warehouse-pinned
 
@@ -1475,6 +1505,7 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 20-Nov-2026 | A return whose sold rows carried no rate was approved with NO credit to the buyer; the only remedy was posting it by hand. Owner: *"Go with all your recommendations"* — the admin who approves enters the missing rate, and the credit posts with the return. An entered rate never replaces a rate on the sale record; no credit only as an admin's deliberate choice (`⏭ No credit for these`), never by default | RET-8 (`specs/RET-8_RETURN_RATE_AND_CARD.md`; `src/services/returnRate.js`, `src/flows/returnRateStep.js`; §6d RET-3 bullet) |
 | 23-Nov-2026 | The supply request's store screen read `🏭 Kano office · 273t` beside `🏭 IDUMOTA · 201B + 4t`: a than-selling store's stock printed every than as t, sealed bales included. Owner: *"Make sure the bales which are open will always show in Thans plus the bales which are closed … will be treated as bales with suffix B … for Kano office, showing both in B and T."* A store's AVAILABLE stock counts a closed bale (every than of it available there) as B and an opened bale's thans as t, in every store; the supply request store chips + Total, Check Stock and the Stock-by-shade ✅ Available section obey it; what a customer took is unchanged | §6c amendment (TV-9, `unitDisplayService.countQty` `holding: true`) |
 | 27-Nov-2026 | An admin who added a customer was sent the approval card and refused on it (`You cannot approve your own request — a second admin must review it`); an employee's customer took one admin. Owner: *"I want to make a toggle for admin to add customer through one admin approval or 2 admin. I need it on urgent basis and make it default to 1 admin for now."* Settings `ADD_CUSTOMER_APPROVALS`: 1 = one admin is enough (an admin approves their own customer entry); 2 = two admins (employee: two different admins; admin: one other; Quick Add closed) | §12b amendment (ACA-1, `services/customerApprovals.js`) |
+| 02-Dec-2026 | The December container (595 bales, 200 of them design 44200) would have been refused: the Strict Add Stock door stopped a whole file for a DESIGN that was already in the chosen warehouse, a rule older than container labels. Asked whether to stop a file only for a bale number still live there, the owner ruled on the key itself: *"I want only the bale number as primary key to address the bale and it's items inside. There shouldn't be any new bale number in the sheet with duplicates."* A number already on any row of the sheet stops the file (upload and approval); a design never does. Found on the way: the approval dropped colliding bales without a word, and a "Re-upload" button moved a strict upload into the lenient door | §1 amendment (PL-3: `stockImportService`, `addStockFlow`, `inventoryService` `uniqueBaleNumbers`; `specs/PL-1_PACKING_LIST_UPLOAD.md`) |
 | 23-Nov-2026 | The main menu's 🛒 Sales & Marketing opened a screen of three groups (Orders · Marketers · Designs, 20 tiles) and the Supply Request sat two taps further in (📝 Orders → 🏭 Supply Request). Owner: *"I want to change the navigation if the user taps on sales and marketing, goes to the second image … distribute among other tiles in any other second most relevant place"*; on the chart: *"Go with all your recommendations"* | §15 amendment (NAV-3) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

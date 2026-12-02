@@ -5793,8 +5793,9 @@ async function runS30() {
 }
 
 // ---------------------------------------------------------------------------
-// S31 — TCSI-2: strict Add-stock flow (R1/R2 inventory conflict scan +
-//       warehouse-column injection on top of upstream bulkValidator)
+// S31 — TCSI-2 / PL-3: strict Add-stock flow (the bale number scan of the
+//       stock sheet + warehouse-column injection on top of upstream
+//       bulkValidator)
 // ---------------------------------------------------------------------------
 function runS31() {
   const { detectInventoryConflicts } = require('../src/services/stockImportService');
@@ -5833,43 +5834,44 @@ function runS31() {
     fail('S31.1 upstream bulkValidator accepts strict-flow CSV', JSON.stringify(verdict));
   }
 
-  // S17.2 conflict scan: empty inventory → ok=true
+  // S31.2 the scan of a clean file: nothing in the sheet → ok
   const cleanScan = detectInventoryConflicts('Idumota', verdict.bales, []);
-  if (cleanScan.ok && cleanScan.r1.length === 0 && cleanScan.r2.length === 0) {
+  if (cleanScan.ok && cleanScan.duplicates.length === 0 && cleanScan.repeatDesigns.length === 0) {
     pass('S31.2 detectInventoryConflicts: clean import → ok=true');
   } else {
     fail('S31.2 detectInventoryConflicts: clean import → ok=true', JSON.stringify(cleanScan));
   }
 
-  // S17.3 R1: same bale # already in same warehouse → block (collapsed
-  //       to ONE conflict per bale even if incoming has 5 thans)
+  // S31.3 PL-3 (owner 02-Dec-2026: the bale number is the only key) — a bale
+  //       number already in the sheet stops the file (ONE finding per bale
+  //       even if the incoming bale has 5 thans)
   const existingR1 = [
     { packageNo: '5503', design: '77001', shade: '2', warehouse: 'Idumota',
       status: 'available', thanNo: 1, dateReceived: '2026-05-12' },
   ];
   const scanR1 = detectInventoryConflicts('Idumota', verdict.bales, existingR1);
-  if (!scanR1.ok && scanR1.r1.length === 1 && scanR1.r1[0].packageNo === '5503'
-      && scanR1.r1[0].existing.design === '77001') {
-    pass('S31.3 R1: same bale# in same warehouse blocks (one conflict per bale, not per than)');
+  if (!scanR1.ok && scanR1.duplicates.length === 1 && scanR1.duplicates[0].packageNo === '5503'
+      && scanR1.duplicates[0].places[0].design === '77001') {
+    pass('S31.3 a bale# already in the sheet stops the file (one finding per bale, not per than)');
   } else {
-    fail('S31.3 R1: same bale# in same warehouse blocks', JSON.stringify(scanR1));
+    fail('S31.3 a bale# already in the sheet stops the file', JSON.stringify(scanR1));
   }
 
-  // S17.4 R1 NOT triggered when bale exists in DIFFERENT warehouse
+  // S31.4 the same number in ANOTHER warehouse, sold out, stops it too:
+  //       no new bale number may duplicate one in the sheet
   const existingCross = [
     { packageNo: '5503', design: '99999', shade: '1', warehouse: 'Lagos',
-      status: 'available', thanNo: 1, dateReceived: '2026-05-12' },
+      status: 'sold', thanNo: 1, dateReceived: '2026-05-12' },
   ];
   const scanCross = detectInventoryConflicts('Idumota', verdict.bales, existingCross);
-  if (scanCross.ok && scanCross.r1.length === 0
-      && scanCross.crossWarehouseBaleNotes.length === 1
-      && scanCross.crossWarehouseBaleNotes[0].existingWarehouses.includes('Lagos')) {
-    pass('S31.4 cross-warehouse bale# = note only, not a conflict');
+  if (!scanCross.ok && scanCross.duplicates.length === 1
+      && scanCross.duplicates[0].places[0].warehouse === 'Lagos') {
+    pass('S31.4 a bale# in another warehouse, sold out, stops the file too');
   } else {
-    fail('S31.4 cross-warehouse bale# = note only', JSON.stringify(scanCross));
+    fail('S31.4 a bale# in another warehouse, sold out, stops the file too', JSON.stringify(scanCross));
   }
 
-  // S17.5 R2: same design in same warehouse → block (strict — even sold-out)
+  // S31.5 a design is not a key: one already in the warehouse is a NOTE
   const existingR2SoldOut = [
     { packageNo: '9999', design: '77007', shade: '4', warehouse: 'Idumota',
       status: 'sold', thanNo: 1, dateReceived: '2026-04-01' },
@@ -5877,23 +5879,24 @@ function runS31() {
       status: 'sold', thanNo: 2, dateReceived: '2026-04-01' },
   ];
   const scanR2 = detectInventoryConflicts('Idumota', verdict.bales, existingR2SoldOut);
-  if (!scanR2.ok && scanR2.r2.length === 1 && scanR2.r2[0].design === '77007'
-      && scanR2.r2[0].existing.availableThans === 0) {
-    pass('S31.5 R2: design in same warehouse blocks even when sold-out (strict)');
+  if (scanR2.ok && scanR2.duplicates.length === 0 && scanR2.repeatDesigns.length === 1
+      && scanR2.repeatDesigns[0].design === '77007'
+      && scanR2.repeatDesigns[0].existing.availableThans === 0) {
+    pass('S31.5 a design already in the warehouse never stops a file: a note');
   } else {
-    fail('S31.5 R2: design in same warehouse blocks even when sold-out', JSON.stringify(scanR2));
+    fail('S31.5 a design already in the warehouse never stops a file', JSON.stringify(scanR2));
   }
 
-  // S17.6 combined R1+R2
+  // S31.6 both in one scan: the number stops the file, the design is noted
   const existingMix = [
     { packageNo: '5503', design: '77007', shade: '4', warehouse: 'Idumota',
       status: 'available', thanNo: 1, dateReceived: '2026-05-12' },
   ];
   const scanMix = detectInventoryConflicts('Idumota', verdict.bales, existingMix);
-  if (!scanMix.ok && scanMix.r1.length === 1 && scanMix.r2.length === 1) {
-    pass('S31.6 combined R1+R2 reported in one scan');
+  if (!scanMix.ok && scanMix.duplicates.length === 1 && scanMix.repeatDesigns.length === 1) {
+    pass('S31.6 number and design reported in one scan (the number stops, the design is noted)');
   } else {
-    fail('S31.6 combined R1+R2 reported in one scan', JSON.stringify(scanMix));
+    fail('S31.6 number and design reported in one scan', JSON.stringify(scanMix));
   }
 
   // S17.7 warehouse-column injection — CSV omits Warehouse, picker

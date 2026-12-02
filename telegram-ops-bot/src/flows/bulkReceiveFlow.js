@@ -393,14 +393,42 @@ async function showPreviewStep(bot, chatId, userId) {
   if (chipRow.length) rows.push(chipRow);
   rows.push([{ text: '✏️ Type new container', callback_data: 'br:ct_new' }]);
   if (session.arrivalBatch) {
+    // PL-3 — a tap on an old container's chip files a NEW container under
+    // the old label, and nothing downstream can tell the two arrivals apart
+    // again. Say what the label already holds before Submit is tapped.
+    const held = await thansUnderLabel(session.arrivalBatch);
+    if (held > 0) {
+      lines.push('');
+      lines.push(`⚠️ \`${session.arrivalBatch}\` is already a container in the sheet (${fmtQty(held)} thans on record). `
+        + 'This file will be ADDED to it. For a new container tap ✏️ Type new container.');
+    }
     rows.push([{ text: '✅ Submit for approval', callback_data: 'br:submit' }]);
   } else {
     lines.push('');
     lines.push('⚠️ _Pick or type a container before submitting._');
   }
-  rows.push([{ text: '🔄 Re-upload different file', callback_data: 'br:retry' }]);
+  // A file that came through the strict door goes back to the strict door.
+  rows.push([{ text: '🔄 Re-upload different file', callback_data: session._strict ? 'addstock:retry' : 'br:retry' }]);
   rows.push(cancelRow());
   await render(bot, chatId, userId, lines.join('\n'), rows);
+}
+
+/**
+ * PL-3 — how many than rows of the stock sheet already carry this container
+ * label (any status, letter case ignored). 0 when the label is new, and 0
+ * when the sheet cannot be read: the line this feeds is a warning, never a gate.
+ * @param {string} label
+ * @returns {Promise<number>}
+ */
+async function thansUnderLabel(label) {
+  const want = String(label || '').trim().toUpperCase();
+  if (!want) return 0;
+  try {
+    const all = await inventoryRepository.getAll();
+    return all.filter((r) => String(r.arrivalBatch || '').trim().toUpperCase() === want).length;
+  } catch (_) {
+    return 0;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +505,10 @@ async function submit(bot, chatId, userId) {
     // ARRIVAL-BATCH C1 — container label stamped on every appended bale row.
     arrivalBatch: session.arrivalBatch || '',
   };
+  // PL-3 — a file that came through the strict Add Stock door: the executor
+  // re-checks at approval that none of its bale numbers is in the stock
+  // sheet, and adds nothing when one is.
+  if (session._strict) aj.uniqueBaleNumbers = true;
 
   // ALWAYS_APPROVAL_ACTIONS — risk.evaluate returns 'approval_required'
   // for both admins and employees; the approval queue + requireApproval
@@ -505,7 +537,9 @@ async function submit(bot, chatId, userId) {
   sessionStore.set(userId, session);
   await render(bot, chatId, userId,
     `⏳ Submitted for ${approverLabel} approval.\nRequest: \`${requestId}\`\nHash: \`${aj.fileHash}\``,
-    [[{ text: '📤 Upload another', callback_data: 'br:more' }], [{ text: '🏠 Menu', callback_data: 'act:__back__' }]]);
+    session._strict
+      ? [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]]
+      : [[{ text: '📤 Upload another', callback_data: 'br:more' }], [{ text: '🏠 Menu', callback_data: 'act:__back__' }]]);
   sessionStore.clear(userId);
 }
 
@@ -617,6 +651,12 @@ async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
     return true;
   }
   if (data === 'br:retry') {
+    // PL-3 — a strict upload must not fall into this (lenient) file step,
+    // where the next file would skip the bale number scan.
+    if (session._strict) {
+      await require('./addStockFlow').reopenFileStep({ bot, chatId, userId, warehouse: session.warehouse });
+      return true;
+    }
     session.fileName = ''; session.fileExt = ''; session.fileHash = '';
     session.archivedPath = ''; session.summary = null; session.bales = null;
     session.step = 'await_file';

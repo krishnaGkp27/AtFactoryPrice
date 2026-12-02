@@ -1304,16 +1304,41 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
     }
     if (!thans.length) return { ok: false, message: 'No thans in payload.' };
-    // TRF-INT3 (owner rule 1) — same intake gate as receive_goods: a than
-    // whose bale number is already LIVE (available/in_transit) in this
-    // warehouse is refused before any totals or the GRN header are written.
-    const pkB = (v) => String(v ?? '').trim();
-    const bulkConflicts = await inventoryRepository.liveBaleConflicts(thans.map((b) => b.packageNo), aj.warehouse);
-    const bulkCollisionLines = [...bulkConflicts.values()].map((c) =>
-      `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}) — NOT added`);
-    thans = thans.filter((b) => !bulkConflicts.has(pkB(b.packageNo)));
-    if (!thans.length) {
-      return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${bulkCollisionLines.join('\n')}` };
+    let bulkCollisionLines = [];
+    if (aj.uniqueBaleNumbers) {
+      // PL-3 (owner, 02-Dec-2026: "only the bale number as primary key …
+      // There shouldn't be any new bale number in the sheet with
+      // duplicates") — a request raised through the strict Add Stock door.
+      // The door scanned the sheet at upload; this is the same rule from a
+      // FRESH read, because a number may have entered the sheet between
+      // Submit and Approve (another request, another door, a second copy of
+      // this file). One number already there stops the WHOLE request:
+      // nothing is written, nothing is left out without a word.
+      const stockImport = require('./stockImportService');
+      const already = stockImport.findExistingBaleNumbers(
+        thans.map((b) => b.packageNo), await inventoryRepository.getAll(true));
+      if (already.length) {
+        const totalNumbers = new Set(thans.map((b) => stockImport.baleKey(b.packageNo))).size;
+        const where = [...new Set(already.flatMap((d) => d.places.map((pl) => pl.warehouse || 'no warehouse')))];
+        return {
+          ok: false,
+          message: `Nothing was added. ${already.length} of ${totalNumbers} bale number(s) of this request are already in the stock sheet`
+            + ` (${stockImport.foldBaleNumbers(already.map((d) => d.packageNo), 10)}; in ${where.slice(0, 4).join(', ')}).`
+            + ' A bale number may be in the sheet only once. Reject this request: the file is corrected and sent again.',
+        };
+      }
+    } else {
+      // TRF-INT3 (owner rule 1) — same intake gate as receive_goods: a than
+      // whose bale number is already LIVE (available/in_transit) in this
+      // warehouse is refused before any totals or the GRN header are written.
+      const pkB = (v) => String(v ?? '').trim();
+      const bulkConflicts = await inventoryRepository.liveBaleConflicts(thans.map((b) => b.packageNo), aj.warehouse);
+      bulkCollisionLines = [...bulkConflicts.values()].map((c) =>
+        `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}) — NOT added`);
+      thans = thans.filter((b) => !bulkConflicts.has(pkB(b.packageNo)));
+      if (!thans.length) {
+        return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${bulkCollisionLines.join('\n')}` };
+      }
     }
     const totalThans = thans.length;
     const totalYards = thans.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);

@@ -22,8 +22,11 @@ given."
    - carry Indent + CS No (BULK-INDENT) + Shade; supplier from letterhead
    - reconcile: sum(than yards) == bale Net Yards per row
 4. Validate via bulkRowValidator (maxRows raised to 6000 for this mode) +
-   strict R1/R2 scan. **Any same-warehouse collision blocks the whole
-   file** (owner default); cross-warehouse duplicates stay notes.
+   the scan of the stock sheet. The rule of that scan was replaced on
+   02-Dec-2026: see **PL-3** below (a bale number already in the sheet
+   stops the whole file; a design never does). Until then: any
+   same-warehouse collision of a bale number OR a design blocked the whole
+   file, and the same number in another warehouse was a note.
 5. Preview = short summary: bales / thans / yards / designs / corrections /
    collision result → required Container label step → Submit.
 6. Submit queues ONE `bulk_receive_goods` approval for the whole container.
@@ -72,3 +75,124 @@ reader's layout changes.
 `packingListImportService` itself: the empty file is recognised and adds
 nothing, typed bales become the right thans, and the committed file equals
 what the script builds.
+
+## PL-3 — the bale number is the only key (02-Dec-2026)
+
+Owner, with the December container in hand (invoice SA/2026/600 and 601:
+595 bales for sale, 85,478 yards, eight designs): "I wish to upload the
+packaging list that I have received for the new goods … make it ready for
+me for a one-time upload."
+
+The door would have refused it. Its rule R2 stopped a whole file when a
+design in it was already in the chosen warehouse, sold out or not, and 200
+of the 595 bales are design 44200, which came in March and in July as well.
+Asked whether the door should stop a file only for a bale number still live
+in that warehouse, the owner ruled:
+
+> "I want only the bale number as primary key to address the bale and it's
+> items inside. There shouldn't be any new bale number in the sheet with
+> duplicates."
+
+### The rule
+
+| The scan finds | Before | Now |
+|---|---|---|
+| A bale number of the file on ANY row of the stock sheet: any warehouse, on the shelf, on the road or sold out | Stopped the file only in the chosen warehouse; elsewhere a note | Stops the whole file |
+| The same bale number on two rows of one packing list | First row kept, the rest dropped with a warning line | Stops the whole file |
+| A design that is already in the chosen warehouse | Stopped the whole file | A note on the summary card |
+
+"In the sheet" is read as the whole Inventory sheet. Two numbers are the
+same bale when they differ only by spaces, letter case or leading zeros
+(`0746` is `746`: the sheet stores what is written the way a person types
+it, so `0746` would land as the number 746).
+
+- **At the upload** (`stockImportService.detectInventoryConflicts`,
+  `addStockFlow`): the card says how many numbers are in the sheet already,
+  folds them into runs (`746–759, 761`), names the first eight with
+  warehouse, design, shade, container and thans available, and says what to
+  do. Nothing is queued. When every number of the file is there, the card
+  says the file looks entered already.
+- **At the approval** (`inventoryService`, `bulk_receive_goods`): a request
+  raised through this door carries `uniqueBaleNumbers`. The executor reads
+  the sheet afresh and, when one number of the request is there, writes
+  NOTHING and says which numbers. Before, a colliding bale was left out
+  without a word while the reply said "Changes applied". This also stops
+  the second of two requests for one container. A request without the mark
+  (the Lenient mode, or one queued before 02-Dec-2026) keeps the older gate.
+- Nothing is renumbered by the bot. A new bale whose number is taken needs
+  a number the sheet does not hold, in the file and on the bale itself.
+- The design is not a key. The note asks for the container's own label;
+  the container card says so when the label picked is ALREADY a container
+  in the sheet ("This file will be ADDED to it"), because one tap on an
+  old container's chip would file the new arrival under the old label.
+- No Settings switch: the owner's rule has no "off".
+
+### Also closed in this change
+
+- "Re-upload different file" on the container card sent a strict upload
+  into the Lenient file step, where the next file skipped the scan. A
+  strict upload now returns to this door (`addStockFlow.reopenFileStep`),
+  and after Submit there is no "Upload another" into the Lenient door.
+- A result card Telegram refused as Markdown (a name with a `_` in it) was
+  dropped twice and left the admin on "Parsing file…". It is now sent again
+  as plain text with its buttons.
+- The prompts no longer call every file a .csv, and no longer promise that
+  a supplier's sheet is read "as it is".
+
+### Not covered yet — the owner's word needed
+
+The rule is general ("any new bale number"), and three other doors can
+still bring a number in twice:
+
+- the **Lenient** mode of the same tile. Its card (in the controller, an
+  ask-first file) still reads "Same bale # is welcomed as a new physical
+  bale", and the mode card still says Strict blocks a design;
+- 📥 **Receive Goods** and 📷 **Photo Receive**: BUSINESS_RULES §5, a
+  number live in that warehouse is refused, a sold one is free.
+
+### The supplier changed its layout
+
+This list has no Carton column (the bale number is under `BALE NO`), writes
+the colour number under `No of COL`, has six than columns and no SHADE
+column. The reader does not take it. For this container the sheet was
+rewritten once, outside the bot, into the layout of
+`docs/PACKING_LIST_TEMPLATE.xlsx`, every figure the supplier's own, and
+checked against the supplier's sheet bale by bale and against the invoice.
+Reading the new layout as it is waits for the owner's word.
+
+What the December list holds, said here because it will come again:
+
+- The sample bale (indent `ZSHIPMENT`) is left out and named on the card.
+- **17 lengths in 15 bales are typed as a sum of two pieces** (`=30+30`,
+  `=30+19`): bales 753, 1011, 1019, 1020, 1216, 4418, 4419, 4960, 4970,
+  4980, 4985, 5006, 5033, 5063 and 5107. The cell shows the total (60, 49).
+  In ten of them the supplier's own than count includes both pieces; in
+  five it does not. The owner chose the lengths as the cell shows them
+  (2,865 thans; the card says "Than-count corrections: 10"; the warehouse
+  measures, ✏️ Edit Bale corrects). The same list with every piece as its
+  own than (2,882 thans, no length above 40 yards) was prepared beside it,
+  because the question was put to him before the formulas were read.
+- Bale 1020 holds three colours: the supplier typed the colour as `2+6+5`
+  and the sheet shows 13. The file carries the text `2+6+5`, which the
+  stock card, the bale card, the typed sell line and the supply request's
+  shade picker all show as they would a number.
+- In July the supplier wrote some of these designs with a letter
+  (`9059-C`, `9060-A`); this list writes `9059` and `9060` with colour
+  numbers. The list's own codes were kept. The two spellings are two
+  designs to the bot until the owner says otherwise.
+- The 79 bales of ready-made garments on the third sheet are counted in
+  pieces and are not stock the bot knows.
+
+A whole container is more than one approval row can carry, so its rows wait
+in a file on the bot's own disk between Submit and the second admin's
+Approve. A restart in between loses that file; the approval then says
+"re-upload the packing list" and writes nothing. Submit and Approve belong
+in one sitting, and nothing is deployed in between.
+
+Tests: `test/unit/services/stockImportService.test.js` (the rule and the
+number comparison), `test/characterization/addStockPackingList.test.js`
+(the door through the real controller: the cards, the container label, the
+second admin, the stock sheet; a number in the sheet as a stop in every
+status and warehouse; a design as a note; the rule again at the approval;
+two requests for one container; the old-label warning; the strict re-upload;
+the unread layout; the lost file; the plain-text last resort).

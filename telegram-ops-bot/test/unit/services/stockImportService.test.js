@@ -1,0 +1,165 @@
+'use strict';
+
+/**
+ * PL-3 (owner, 02-Dec-2026) — what the strict Add Stock door finds in the
+ * stock sheet, and what stops a file.
+ *
+ * The owner: "I want only the bale number as primary key to address the bale
+ * and it's items inside. There shouldn't be any new bale number in the sheet
+ * with duplicates."
+ *
+ * So a bale number that is on any row of the sheet stops the file, whatever
+ * the warehouse and whatever is sold; a design never does. Before that day
+ * the door stopped a file for a design that was already in the chosen
+ * warehouse, which refused every container after the first (44200 came in
+ * March, in July and again in December).
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers,
+} = require('../../../src/services/stockImportService');
+
+const row = (packageNo, design, warehouse, status = 'available', extra = {}) => ({
+  packageNo, design, shade: '1', warehouse, status, dateReceived: '2026-07-27', arrivalBatch: 'Jul26', ...extra,
+});
+const than = (packageNo, design, rowNum) => ({ packageNo, thanNo: 1, design, shade: '1', _rowNum: rowNum });
+
+/* ── the form in which two numbers are compared ───────────────────────── */
+
+test('two spellings of one number are one bale: spaces, letter case, leading zeros', () => {
+  assert.equal(baleKey(' 746 '), '746');
+  assert.equal(baleKey(746), '746');
+  assert.equal(baleKey('0746'), '746', 'the sheet stores 0746 as the number 746');
+  assert.equal(baleKey('000'), '0');
+  assert.equal(baleKey('SE-746'), 'se-746');
+  assert.equal(baleKey('se-746 '), 'se-746');
+  assert.equal(baleKey('A007'), 'a007', 'zeros inside a lettered number are part of it');
+  assert.equal(baleKey(''), '');
+  assert.equal(baleKey(null), '');
+  assert.equal(baleKey(undefined), '');
+});
+
+/* ── which numbers are already in the sheet ───────────────────────────── */
+
+test('a number is found on any row of the sheet: any warehouse, any status', () => {
+  const stock = [
+    row('746', '9059-C', 'Lagos', 'sold'),
+    row('747', '9059-C', 'IDUMOTA', 'available'),
+    row('748', '9059-C', 'Kano office', 'in_transit'),
+    row('749', '9059-C', 'Lagos', 'damaged'),
+    row('750', '9059-C', '', 'available'),
+  ];
+  const found = findExistingBaleNumbers(['746', '747', '748', '749', '750', '751'], stock);
+  assert.deepEqual(found.map((d) => d.packageNo), ['746', '747', '748', '749', '750']);
+  assert.deepEqual(found.map((d) => d.places[0].warehouse), ['Lagos', 'IDUMOTA', 'Kano office', 'Lagos', '']);
+});
+
+test('one entry per number, one place per warehouse, with the than counts', () => {
+  const stock = [
+    row('746', '9059-C', 'Lagos', 'sold', { shade: '2', arrivalBatch: 'Jul26' }),
+    row('746', '9059-C', 'Lagos', 'available'),
+    row('746', '9059-C', 'lagos ', 'sold'),
+    row('746', 'OTHER', 'IDUMOTA', 'available', { arrivalBatch: '' }),
+  ];
+  const [d, ...rest] = findExistingBaleNumbers([746, '746', ' 746 '], stock);
+  assert.deepEqual(rest, [], 'the same number given three times is one finding');
+  assert.equal(d.packageNo, '746');
+  assert.deepEqual(d.places, [
+    { warehouse: 'Lagos', design: '9059-C', shade: '2', arrivalBatch: 'Jul26', dateReceived: '2026-07-27', totalThans: 3, availableThans: 1 },
+    { warehouse: 'IDUMOTA', design: 'OTHER', shade: '1', arrivalBatch: '', dateReceived: '2026-07-27', totalThans: 1, availableThans: 1 },
+  ]);
+});
+
+test('a number written with leading zeros meets the number without them, both ways', () => {
+  assert.equal(findExistingBaleNumbers(['0746'], [row('746', 'X', 'Lagos')]).length, 1);
+  assert.equal(findExistingBaleNumbers(['746'], [row('0746', 'X', 'Lagos')]).length, 1);
+  assert.equal(findExistingBaleNumbers(['se-746'], [row('SE-746', 'X', 'Lagos')]).length, 1);
+  assert.equal(findExistingBaleNumbers(['7460'], [row('746', 'X', 'Lagos')]).length, 0, 'a longer number is another bale');
+  assert.equal(findExistingBaleNumbers(['74'], [row('746', 'X', 'Lagos')]).length, 0);
+});
+
+test('nothing asked, or nothing in the sheet: nothing found', () => {
+  assert.deepEqual(findExistingBaleNumbers([], [row('1', 'X', 'Lagos')]), []);
+  assert.deepEqual(findExistingBaleNumbers(null, null), []);
+  assert.deepEqual(findExistingBaleNumbers(['', null, '  '], [row('', 'X', 'Lagos')]), [], 'a row with no number matches nothing');
+  assert.deepEqual(findExistingBaleNumbers(['5'], []), []);
+});
+
+/* ── the scan of a file ───────────────────────────────────────────────── */
+
+test('a clean file: nothing found, nothing stopped, no notes', () => {
+  const scan = detectInventoryConflicts('Lagos', [than('5001', '7001', 2)], [row('9001', '9006', 'Lagos')]);
+  assert.deepEqual(scan, { ok: true, duplicates: [], repeatDesigns: [] });
+});
+
+test('a bale number that is in the sheet stops the file, whatever its status and wherever it is', () => {
+  const cases = [
+    ['available', 'Lagos'], ['in_transit', 'Lagos'], ['sold', 'Lagos'], ['returned', 'Lagos'],
+    ['available', 'IDUMOTA'], ['sold', 'Kano office'],
+  ];
+  for (const [status, warehouse] of cases) {
+    const scan = detectInventoryConflicts('Lagos', [than('746', '9059', 2)], [row('746', '9059-C', warehouse, status)]);
+    assert.equal(scan.ok, false, `${status} in ${warehouse}`);
+    assert.deepEqual(scan.duplicates.map((d) => [d.packageNo, d.csvLine, d.places[0].warehouse]), [['746', 2, warehouse]], `${status} in ${warehouse}`);
+  }
+});
+
+test('one finding per bale, not per than, and it names the first line of the file', () => {
+  const stock = [row('746', '9059-C', 'Lagos', 'sold'), row('746', '9059-C', 'Lagos', 'sold')];
+  const file = [than('746', '9059', 9), than('746', '9059', 7), than('746', '9059', 8), than('747', '9059', 10)];
+  const scan = detectInventoryConflicts('Lagos', file, stock);
+  assert.equal(scan.duplicates.length, 1);
+  assert.equal(scan.duplicates[0].csvLine, 7);
+  assert.equal(scan.duplicates[0].places[0].totalThans, 2);
+});
+
+test('a design never stops a file: one that is already in the warehouse is a note', () => {
+  const stock = [row('5989', '44200', 'Lagos', 'sold'), row('6001', '44200', 'Lagos'), row('6001', '44200', 'Lagos', 'sold')];
+  const scan = detectInventoryConflicts('Lagos', [than('4141', '44200', 2), than('4141', '44200', 3)], stock);
+  assert.equal(scan.ok, true);
+  assert.deepEqual(scan.duplicates, []);
+  assert.deepEqual(scan.repeatDesigns, [{
+    csvLine: 2, design: '44200',
+    existing: { baleCount: 2, totalThans: 3, availableThans: 1, dateRange: '2026-07-27' },
+  }]);
+});
+
+test('the design note looks at the chosen warehouse only, letter case and spaces ignored', () => {
+  const stock = [row('1', ' ab-12 ', 'lagos ', 'sold'), row('2', 'AB-12', 'IDUMOTA')];
+  assert.equal(detectInventoryConflicts('Lagos', [than('9', 'AB-12', 2)], stock).repeatDesigns.length, 1);
+  assert.equal(detectInventoryConflicts('Kano office', [than('9', 'AB-12', 2)], stock).repeatDesigns.length, 0);
+  assert.equal(detectInventoryConflicts('Kano office', [than('9', 'AB-12', 2)], stock).ok, true);
+});
+
+test('a file with both: the number stops it, the design is still only a note', () => {
+  const stock = [row('746', '44200', 'IDUMOTA', 'sold')];
+  const scan = detectInventoryConflicts('IDUMOTA', [than('746', '44200', 2), than('4141', '44200', 3)], stock);
+  assert.equal(scan.ok, false);
+  assert.deepEqual(scan.duplicates.map((d) => d.packageNo), ['746']);
+  assert.deepEqual(scan.repeatDesigns.map((d) => d.design), ['44200']);
+});
+
+test('thans with no bale number, and an empty file, find nothing', () => {
+  assert.deepEqual(detectInventoryConflicts('Lagos', [than('', '7001', 2)], [row('', '7001', 'IDUMOTA')]).duplicates, []);
+  assert.deepEqual(detectInventoryConflicts('Lagos', [], [row('1', 'X', 'Lagos')]), { ok: true, duplicates: [], repeatDesigns: [] });
+  assert.deepEqual(detectInventoryConflicts('Lagos', null, null), { ok: true, duplicates: [], repeatDesigns: [] });
+});
+
+/* ── a short list of numbers for a card ───────────────────────────────── */
+
+test('consecutive numbers are folded into runs, in order, each number once', () => {
+  assert.equal(foldBaleNumbers([748, 746, '747', 761, 1216, '746']), '746–748, 761, 1216');
+  assert.equal(foldBaleNumbers(['0746', '747']), '746–747');
+  assert.equal(foldBaleNumbers([5]), '5');
+  assert.equal(foldBaleNumbers([]), '');
+  assert.equal(foldBaleNumbers(['SE-9', 3, 'A1']), '3, SE-9, A1', 'lettered numbers are listed as they are, after the plain ones');
+});
+
+test('a long list is cut, and says how many numbers it left out', () => {
+  const odd = Array.from({ length: 10 }, (_, i) => 1 + i * 2); // 1, 3, … 19: ten runs of one
+  assert.equal(foldBaleNumbers(odd, 3), '1, 3, 5 +7 more');
+  assert.equal(foldBaleNumbers([1, 2, 3, 10, 11, 20, 21, 22, 23], 2), '1–3, 10–11 +4 more');
+});
