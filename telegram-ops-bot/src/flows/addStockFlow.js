@@ -259,7 +259,13 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
   const hash = bulkValidator.fileHash(buffer);
   try {
     const dup = await goodsReceiptsRepo.getByFileHash(hash);
-    if (dup) {
+    // PL-3b — a receipt header with no stock under it is an attempt that
+    // added nothing (the header is written before the stock rows): the file
+    // is not in the sheet, and may be sent again.
+    const standing = dup
+      ? stockImportService.receiptStanding(dup, await stockImportService.getInventorySnapshot())
+      : null;
+    if (dup && standing.state !== 'orphan') {
       await statusEdit(
         `🚫 This file was already imported as \`${dup.grn_id}\` on ${(dup.received_at || '').split('T')[0]}.\n` +
         `_Hash:_ \`${hash}\``,
@@ -404,6 +410,26 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
       duplicates: scan.duplicates.length,
     });
     await statusEdit(_formatConflictReport(scan, verdict.summary, { showLines: !plSummary }),
+      { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
+    return true;
+  }
+
+  // PL-3b — where would the rows land? One completely empty row inside the
+  // stock, and Google inserts them there instead of at the bottom (see
+  // inventoryRepository.firstGapRow). Said here, before anything is queued;
+  // the executor checks again right before it writes.
+  let gapRow;
+  try {
+    gapRow = await inventoryRepository.firstGapRow();
+  } catch (err) {
+    logger?.error?.(`[addStockFlow] gap check failed: ${err.message}`);
+    await statusEdit(`🚫 Could not check the stock sheet: ${err.message}`,
+      { reply_markup: _retryKeyboard() });
+    return true;
+  }
+  if (gapRow) {
+    await _auditOutcome(userId, 'sheet_gap', { warehouse: session.warehouse, row: gapRow });
+    await statusEdit(_formatSheetGap(gapRow),
       { parse_mode: 'Markdown', reply_markup: _retryKeyboard() });
     return true;
   }
@@ -686,6 +712,18 @@ function _formatInFileDuplicates(dupCartons) {
     'One number, one bale: a bale number may be in the stock sheet only once.',
     '',
     'Give each bale its own number, in the file and on the bale itself, then send the file again.',
+  ].join('\n');
+}
+
+/** PL-3b — the card when the stock sheet has an empty row inside it. */
+function _formatSheetGap(row) {
+  return [
+    '🚫 *Not sent. Nothing was added.*',
+    '',
+    `Row *${fmtQty(row)}* of the Inventory sheet is completely empty, with stock below it.`,
+    'New rows would be inserted at that gap, in the middle of the sheet, not at the bottom, and every row below would move.',
+    '',
+    'That row has to be closed first. Ask before deleting anything in the sheet. Then send the file again.',
   ].join('\n');
 }
 

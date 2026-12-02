@@ -44,12 +44,23 @@ function quotaExhaustedError(err, label, kind = 'reads') {
   return e;
 }
 
-async function withRetry(fn, label = 'sheets', kind = 'reads') {
+/**
+ * @param {Function} fn
+ * @param {string} [label]
+ * @param {'reads'|'writes'} [kind]
+ * @param {{retry503?: boolean}} [opts]  `retry503: false` — a 503 is NOT
+ *   sent again. A 503 does not say whether Google applied the request: for a
+ *   read or an update of fixed cells sending it again is harmless, for an
+ *   APPEND it can write the same rows twice. A quota refusal (429) is still
+ *   retried: Google refused it, so nothing was written.
+ */
+async function withRetry(fn, label = 'sheets', kind = 'reads', opts = {}) {
+  const retryable = opts.retry503 === false ? isQuotaError : isRetryableError;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       return await fn();
     } catch (err) {
-      if (attempt < MAX_RETRIES && isRetryableError(err)) {
+      if (attempt < MAX_RETRIES && retryable(err)) {
         const delay = BASE_DELAY_MS * Math.pow(2, attempt) + Math.random() * 1000;
         logger.warn(`[${label}] Quota/rate error (attempt ${attempt + 1}/${MAX_RETRIES}), retrying in ${Math.round(delay)}ms...`);
         await _governor.sleep(delay);
@@ -135,11 +146,11 @@ function acquireWriteSlot(label) {
  * a 429 — is metered: a retry storm must not re-create the burst the
  * governor exists to prevent.
  */
-async function governedWrite(fn, label) {
+async function governedWrite(fn, label, opts = {}) {
   return withRetry(async () => {
     await acquireWriteSlot(label);
     return fn();
-  }, label, 'writes');
+  }, label, 'writes', opts);
 }
 
 async function getSheets() {
@@ -275,7 +286,7 @@ async function readRangeUnformatted(sheetName, range) {
  * It also drops a silent 26-column ceiling: `A:Z` cannot address column
  * AA, and Inventory is already at 23 columns.
  */
-async function appendRows(sheetName, rows) {
+async function appendRows(sheetName, rows, opts = {}) {
   const s = await getSheets();
   return governedWrite(async () => {
     await s.spreadsheets.values.append({
@@ -285,7 +296,9 @@ async function appendRows(sheetName, rows) {
       insertDataOption: 'INSERT_ROWS',
       requestBody: { values: sanitizeRows(rows) },
     });
-  }, `appendRows(${sheetName})`);
+    // `retry503: false` — the caller checks what landed before it sends the
+    // rows again (inventoryRepository.appendBale, `confirm`).
+  }, `appendRows(${sheetName})`, { retry503: opts.retry503 });
 }
 
 async function updateRange(sheetName, range, values) {

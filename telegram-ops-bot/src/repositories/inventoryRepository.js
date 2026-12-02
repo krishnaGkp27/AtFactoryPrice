@@ -498,15 +498,29 @@ async function applyBaleEdit({ updates = [], appends = [] } = {}) {
  * Returns the bale objects with their generated ids attached. Cache is
  * invalidated atomically.
  *
+ * `opts.confirm` (PL-3b) — for a write too large to lose or to repeat (a
+ * whole container). The append is sent ONCE: a 503 is not re-sent blindly,
+ * because it does not say whether Google applied the rows. When the call
+ * fails, the sheet is read again and the rows are looked for by their ids:
+ *   - all there: the write landed after all, and this returns as a success;
+ *   - none, some, or the look itself failed: an error with code
+ *     `INVENTORY_APPEND` and `landed` (0, a count, or null for "could not
+ *     look") — the caller says what is true and decides.
+ *
  * @param {Array<object>} bales
+ * @param {{confirm?: boolean}} [opts]
  * @returns {Promise<Array<object>>}
  */
-async function appendBale(bales) {
+async function appendBale(bales, opts = {}) {
   if (!Array.isArray(bales) || !bales.length) return [];
   await ensureHeader();
   const nowIso = new Date().toISOString();
+  // The generator's 4-character tail repeats now and then among the thans
+  // of one bale (same number, same day): it did on the July container. An
+  // id minted here is unique within the call; a caller's own id is kept.
+  const taken = new Set(bales.map((b) => b.baleUid).filter(Boolean));
   const prepared = bales.map((b) => {
-    const baleUid = b.baleUid || idGenerator.baleUid(b.packageNo);
+    const baleUid = b.baleUid || mintUniqueUid(b.packageNo, taken);
     const addedAt = b.addedAt || nowIso;
     // ISC-1 R9 — productType is no longer stamped here: column Q is retired
     // and toRow writes it blank; readers default to 'fabric' in parseRow.
@@ -520,13 +534,55 @@ async function appendBale(bales) {
     };
   });
   const rows = prepared.map(toRow);
-  await sheets.appendRows(SHEET, rows);
+  if (!opts.confirm) {
+    await sheets.appendRows(SHEET, rows);
+    invalidateCache();
+    return prepared;
+  }
+  try {
+    await sheets.appendRows(SHEET, rows, { retry503: false });
+  } catch (err) {
+    invalidateCache();
+    let landed; // how many of the rows are in the sheet; null = the sheet could not be read
+    try {
+      const want = new Set(prepared.map((p) => p.baleUid));
+      const cells = await sheets.readRange(SHEET, 'R2:R');
+      landed = (cells || []).filter((r) => want.has(str((r || [])[0]))).length;
+    } catch (_) { landed = null; }
+    if (landed === prepared.length) return prepared; // Google applied the rows and then answered with an error
+    const e = new Error(`Inventory append failed: ${err && err.message ? err.message : err}`);
+    e.code = 'INVENTORY_APPEND';
+    e.landed = landed;
+    e.expected = prepared.length;
+    e.cause = err;
+    throw e;
+  }
   invalidateCache();
   // Intake is the row's BIRTH, not a transition: there is no previous state
   // to log, `state_since` already carries the intake date, and GoodsReceipts
   // is the intake record. Logging it here would add one AuditLog row per
   // than of every container for no new information.
   return prepared;
+}
+
+/**
+ * PL-3b — the first completely empty row that has stock BELOW it, or null.
+ *
+ * New rows are appended with `values.append` anchored at A1 (sheetsClient,
+ * SHEET-FIX-1), and Google appends after the TABLE that starts at A1: the
+ * unbroken block of rows from the header down. One empty row inside the
+ * stock ends that block, so a container would be inserted at the gap, in
+ * the middle of the sheet, and every row below would move down. The bot
+ * itself skips empty rows when it reads, so nobody would see the gap.
+ * @returns {Promise<number|null>} the sheet row number (2 = first data row)
+ */
+async function firstGapRow() {
+  const rows = await sheets.readRange(SHEET, 'A2:W');
+  const filled = (r) => Array.isArray(r) && r.some((c) => str(c) !== '');
+  let last = -1;
+  for (let i = (rows || []).length - 1; i >= 0; i -= 1) { if (filled(rows[i])) { last = i; break; } }
+  for (let i = 0; i < last; i += 1) { if (!filled(rows[i])) return i + 2; }
+  return null;
 }
 
 /**
@@ -1291,6 +1347,7 @@ module.exports = {
   transitionBales,
   ensureRowUids,
   liveBaleConflicts,
+  firstGapRow, // PL-3b
   appendThans,
   appendBale,
   backfillLegacyBales, // ISC-1 2c

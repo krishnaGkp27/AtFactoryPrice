@@ -189,6 +189,46 @@ Approve. A restart in between loses that file; the approval then says
 "re-upload the packing list" and writes nothing. Submit and Approve belong
 in one sitting, and nothing is deployed in between.
 
+## PL-3b — the one big write (02-Dec-2026)
+
+A container is 2,865 rows in ONE append to the stock sheet. A review of
+that write before the December upload found four ways it could go wrong
+without anybody being told. All four are closed in the executor
+(`inventoryService`, `bulk_receive_goods`), for both modes of the tile.
+
+| What could happen | Before | Now |
+|---|---|---|
+| Google answers 503 after it has written the rows | The client sent the same rows again: the container twice, the reply "Changes applied" | The append is sent once (`appendRows … { retry503: false }`). On any failure the sheet is read and the rows are looked for by their ids (`inventoryRepository.appendBale`, `confirm`): all there = it went through |
+| The stock write fails after the receipt header was written | The header stayed with nothing under it, and its file hash answered "already imported" for ever: the approval could not be repeated and the file could not be sent again | The reply says `Nothing was added … tap ✅ Approve again`. A receipt of the last 7 days with NO stock row under it is a failed attempt (`stockImportService.receiptStanding`): the door lets the file in again and the executor uses that header instead of writing a second one. A receipt WITH stock under it refuses in true words (`already in the stock sheet as GRN-… (N rows)`); an older empty one is left alone, as before |
+| One completely empty row inside the stock | Google appends after the table that starts at A1, so the rows would be INSERTED at the gap and every row below would move. The bot skips empty rows when it reads, so nobody would see it | `inventoryRepository.firstGapRow` is checked at the door and again right before the write: the card names the row and nothing is added |
+| Two thans of one bale get the same internal id | The generator's four-character tail repeats now and then (it did in July, `BAL-20260713-864-bjwg` twice) | Ids minted in one call are unique within it |
+
+When the write fails and the sheet cannot be read either, the reply says
+`could not confirm … Do not approve again and do not send the file again`
+and names the receipt to look for. Nothing is ever re-sent by the bot.
+
+Not done, and why:
+
+- A bot that stops between the stock write and the end of the approval
+  leaves the stock in, the request waiting and no Transactions row. The
+  reply to a second Approve is true (`already in the stock sheet as GRN-…`)
+  and the other admin rejects the leftover request. Finishing the books by
+  itself is a separate piece of work.
+- The staged rows still live on the bot's own disk (see above): a restart
+  between Submit and Approve still means sending the file again. Keeping
+  them in the database needs a table, which needs the owner's word.
+- Two approvals of two requests for one container in the same second are
+  not serialised. One after the other, the second is refused.
+- Whether Google's table detection really stops at an empty row could not
+  be tried from here; the check follows Google's documented rule and the
+  Contacts incident of 14-Aug (SHEET-FIX-1).
+
+Tests: `test/unit/repositories/inventoryAppendConfirm.test.js`,
+`test/unit/repositories/sheetsClient.appendOnce.test.js`, the `retry503`
+case in `sheetsClient.writeGovernor.test.js`, `receiptStanding` in
+`test/unit/services/stockImportService.test.js`, and the section "the one
+big write" of `test/characterization/addStockPackingList.test.js`.
+
 Tests: `test/unit/services/stockImportService.test.js` (the rule and the
 number comparison), `test/characterization/addStockPackingList.test.js`
 (the door through the real controller: the cards, the container label, the

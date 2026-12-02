@@ -1262,20 +1262,37 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
 
     const fileHash = String(aj.fileHash || '').trim();
+    const stockImport = require('./stockImportService');
+    // PL-3b — a receipt header this file's earlier attempt left behind with
+    // no stock under it (the header is written before the stock rows). It is
+    // used again below, so a failed attempt can be approved again.
+    let reuseGrn = null;
     if (fileHash) {
+      let dup = null;
       try {
-        const dup = await goodsReceiptsRepo.getByFileHash(fileHash);
-        if (dup) {
-          return {
-            ok: false,
-            message: `File already imported as ${dup.grn_id} (hash ${fileHash}). Refusing to duplicate.`,
-          };
-        }
+        dup = await goodsReceiptsRepo.getByFileHash(fileHash);
       } catch (e) {
         // Read failure is non-fatal — fall through and rely on the
         // optimistic write below; the worst case is a re-import which
         // will surface in audit, and the operator can revert.
         logger.warn(`bulk_receive_goods: file_hash dedup read failed (continuing): ${e.message}`);
+      }
+      if (dup) {
+        const standing = stockImport.receiptStanding(dup, await inventoryRepository.getAll(true));
+        if (standing.state === 'landed') {
+          return {
+            ok: false,
+            message: `This file is already in the stock sheet as ${dup.grn_id} (${standing.rows} rows). Nothing was added again.`
+              + ' If this request still shows as waiting, have the other admin reject it.',
+          };
+        }
+        if (standing.state === 'old') {
+          return {
+            ok: false,
+            message: `File already imported as ${dup.grn_id} (hash ${fileHash}). Refusing to duplicate.`,
+          };
+        }
+        reuseGrn = dup;
       }
     }
 
@@ -1348,24 +1365,54 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const distinctBales = new Set(thans.map((b) => b.packageNo));
     const totalBales = distinctBales.size;
 
-    const grn = await goodsReceiptsRepo.append({
-      warehouse: aj.warehouse,
-      supplier: aj.supplier || '',
-      supplier_id: aj.supplier_id || '',
-      po_id: aj.po_id || '',
-      received_by: item.user,
-      total_bales: totalBales,
-      total_yards: totalYards,
-      photo_file_id: '',
-      notes: aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`,
-      status: 'received',
-      source: aj.source || 'bulk_csv',
-      file_hash: fileHash,
-      // FILE-C1: persist the clickable Drive link + readable filename so
-      // the admin can open the source slip / CSV straight from the sheet.
-      source_url: aj.sourceUrl || '',
-      source_filename: aj.sourceFilename || '',
-    });
+    // PL-3b — where would the rows land? Google appends after the table that
+    // starts at A1; one empty row inside the stock ends that table, and the
+    // rows would be INSERTED there, moving every row below. Checked before
+    // anything is written.
+    const gapRow = await inventoryRepository.firstGapRow();
+    if (gapRow) {
+      return {
+        ok: false,
+        message: `Nothing was added. Row ${gapRow} of the Inventory sheet is completely empty, with stock below it:`
+          + ' new rows would be inserted at that gap, in the middle of the sheet, not at the bottom.'
+          + ' That row has to be closed first (ask before deleting anything). Then approve again.',
+      };
+    }
+
+    let grn;
+    if (reuseGrn) {
+      const sameReceipt = Number(reuseGrn.total_bales) === totalBales
+        && Math.abs(Number(reuseGrn.total_yards) - totalYards) < 0.01
+        && String(reuseGrn.warehouse || '').trim().toLowerCase() === String(aj.warehouse || '').trim().toLowerCase();
+      if (!sameReceipt) {
+        return {
+          ok: false,
+          message: `Nothing was added. An earlier attempt left receipt ${reuseGrn.grn_id} for this file with other totals`
+            + ` (${reuseGrn.total_bales} bales, ${reuseGrn.total_yards} yards, ${reuseGrn.warehouse}). It has no stock under it and needs a look before this is approved.`,
+        };
+      }
+      grn = reuseGrn;
+      logger.warn(`bulk_receive_goods: receipt ${grn.grn_id} has no stock under it (an earlier attempt added nothing) — using it again`);
+    } else {
+      grn = await goodsReceiptsRepo.append({
+        warehouse: aj.warehouse,
+        supplier: aj.supplier || '',
+        supplier_id: aj.supplier_id || '',
+        po_id: aj.po_id || '',
+        received_by: item.user,
+        total_bales: totalBales,
+        total_yards: totalYards,
+        photo_file_id: '',
+        notes: aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`,
+        status: 'received',
+        source: aj.source || 'bulk_csv',
+        file_hash: fileHash,
+        // FILE-C1: persist the clickable Drive link + readable filename so
+        // the admin can open the source slip / CSV straight from the sheet.
+        source_url: aj.sourceUrl || '',
+        source_filename: aj.sourceFilename || '',
+      });
+    }
 
     // FILE-C1: best-effort enrichment — once we have a real grn_id,
     // stamp the Drive file's description with "{grn_id} | {supplier} |
@@ -1403,7 +1450,35 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       indent: b.indent || '',
       csNo: b.csNo || '',
     }));
-    const persisted = await stockEngine.intakeBale(baleRows, { event: 'intake', approvalId: requestId, adminId: approvedBy });
+    // PL-3b — the rows go in ONE write, sent once and checked (appendBale,
+    // `confirm`): a 503 is never re-sent blindly, and when the call fails
+    // the sheet says whether the rows are there. All there = it went
+    // through. Otherwise nothing more is written, the staged rows and the
+    // receipt header stay for the next attempt, and the reply says what is true.
+    let persisted;
+    try {
+      persisted = await stockEngine.intakeBale(baleRows,
+        { event: 'intake', approvalId: requestId, adminId: approvedBy }, { confirm: true });
+    } catch (err) {
+      if (!err || err.code !== 'INVENTORY_APPEND') throw err;
+      const why = String((err.cause && err.cause.message) || err.message || '').replace(/\s+/g, ' ').slice(0, 160);
+      logger.error(`bulk_receive_goods: the stock rows of ${grn.grn_id} did not go in (${err.landed} of ${err.expected} found): ${why}`);
+      if (err.landed === 0) {
+        return {
+          ok: false,
+          message: `Nothing was added: Google Sheets did not take the rows (${why}). The request is still waiting:`
+            + ' tap ✅ Approve again in a minute, from 🛂 Approvals. Do not send the file again.',
+        };
+      }
+      return {
+        ok: false,
+        message: err.landed == null
+          ? `The rows were sent, but the bot could not confirm whether they are in the sheet (${why}).`
+            + ` Do not approve again and do not send the file again: look at the Inventory sheet for receipt ${grn.grn_id} first.`
+          : `Only ${err.landed} of ${err.expected} rows are in the sheet under receipt ${grn.grn_id} (${why}).`
+            + ' Do not approve again and do not send the file again: this needs a look at the sheet.',
+      };
+    }
     // PL-1 — staged rows are in the sheet now; drop the temp file.
     if (aj.balesStagedPath) {
       try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* best-effort */ }

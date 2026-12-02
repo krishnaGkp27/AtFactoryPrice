@@ -193,6 +193,40 @@ function foldBaleNumbers(packageNos, maxParts = 12) {
   return shown.map((p) => p.text).join(', ') + (hidden ? ` +${hidden} more` : '');
 }
 
+/** How long a receipt header with no stock under it is taken for a failed attempt. */
+const ORPHAN_RECEIPT_DAYS = 7;
+
+/**
+ * PL-3b — a receipt (GoodsReceipts row) already carries this file's hash:
+ * what stands behind it?
+ *
+ * The receipt header is written BEFORE the stock rows. When the stock write
+ * then fails, the header stays behind with nothing under it, and the hash
+ * check used to answer "already imported" for ever after: the approval could
+ * not be repeated and the file could not be sent again.
+ *
+ *   - `landed`: stock rows carry this receipt's id. The file IS in the sheet.
+ *   - `orphan`: no stock row carries it and it is a few days old at most: an
+ *     attempt that added nothing. The upload / approval goes on and the
+ *     executor uses this header instead of writing a second one.
+ *   - `old`: no stock row carries it and it is older. Not second-guessed:
+ *     treated as imported, as before.
+ *
+ * @param {{grn_id: string, received_at?: string}} grn
+ * @param {Array<object>} inventoryRows  inventoryRepository.getAll()
+ * @param {number} [now]  epoch ms
+ * @returns {{state: 'landed'|'orphan'|'old', rows: number}}
+ */
+function receiptStanding(grn, inventoryRows, now = Date.now()) {
+  const id = _norm(grn && grn.grn_id);
+  const rows = id ? (inventoryRows || []).filter((r) => _norm(r && r.grnId) === id).length : 0;
+  if (rows > 0) return { state: 'landed', rows };
+  const at = Date.parse(_norm(grn && grn.received_at));
+  const age = now - at;
+  const recent = Number.isFinite(at) && age < ORPHAN_RECEIPT_DAYS * 86400000 && age > -86400000;
+  return { state: recent ? 'orphan' : 'old', rows: 0 };
+}
+
 /**
  * Thin wrapper around inventoryRepository.getAll so tests can stub easily.
  */
@@ -205,5 +239,7 @@ module.exports = {
   findExistingBaleNumbers,
   detectInventoryConflicts,
   foldBaleNumbers,
+  receiptStanding,
+  ORPHAN_RECEIPT_DAYS,
   getInventorySnapshot,
 };

@@ -68,6 +68,33 @@ test('withRetry: a quota refusal that outlives the retries becomes one plain sen
   assert.equal(v, 'ok');
 });
 
+test('retry503: false — a 503 is not sent again (it does not say whether the rows were written); a quota refusal still is', async () => {
+  fakeClock();
+  const unavailable = new Error('The service is currently unavailable.');
+  unavailable.code = 503;
+  let calls = 0;
+  await assert.rejects(
+    withRetry(async () => { calls += 1; throw unavailable; }, 'appendRows(Inventory)', 'writes', { retry503: false }),
+    (e) => e === unavailable);
+  assert.equal(calls, 1, 'once, and the caller checks the sheet');
+
+  // The default is unchanged: a 503 is retried.
+  calls = 0;
+  await withRetry(async () => { calls += 1; if (calls < 3) throw unavailable; return 'ok'; }, 'readRange(Inventory)');
+  assert.equal(calls, 3);
+
+  // Google refused a 429 outright, so nothing was written: retried in both modes.
+  const quota = new Error('Quota exceeded'); quota.code = 429;
+  calls = 0;
+  const out = await withRetry(async () => { calls += 1; if (calls < 3) throw quota; return 'done'; }, 'appendRows(Inventory)', 'writes', { retry503: false });
+  assert.deepEqual([out, calls], ['done', 3]);
+
+  // governedWrite hands the option on.
+  calls = 0;
+  await assert.rejects(governedWrite(async () => { calls += 1; throw unavailable; }, 'appendRows(Inventory)', { retry503: false }), (e) => e === unavailable);
+  assert.equal(calls, 1);
+});
+
 test('the message names writes for a write and reads for a read', () => {
   const e = quotaExhaustedError(new Error('x'), 'appendRows(Transactions)', 'writes');
   assert.match(e.message, /^Google Sheets is rate-limiting writes right now — wait one minute, then tap again\./);

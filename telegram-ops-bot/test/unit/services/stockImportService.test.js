@@ -19,7 +19,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers,
+  baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers, receiptStanding, ORPHAN_RECEIPT_DAYS,
 } = require('../../../src/services/stockImportService');
 
 const row = (packageNo, design, warehouse, status = 'available', extra = {}) => ({
@@ -162,4 +162,24 @@ test('a long list is cut, and says how many numbers it left out', () => {
   const odd = Array.from({ length: 10 }, (_, i) => 1 + i * 2); // 1, 3, … 19: ten runs of one
   assert.equal(foldBaleNumbers(odd, 3), '1, 3, 5 +7 more');
   assert.equal(foldBaleNumbers([1, 2, 3, 10, 11, 20, 21, 22, 23], 2), '1–3, 10–11 +4 more');
+});
+
+/* ── PL-3b: a receipt that already carries the file's hash ────────────── */
+
+test('a receipt with stock rows under it is in the sheet; one with none is a failed attempt while it is fresh, and left alone when it is old', () => {
+  const NOW = Date.parse('2026-12-02T12:00:00Z');
+  const grn = (received_at) => ({ grn_id: 'GRN-1', received_at });
+  const rows = [{ grnId: 'GRN-1' }, { grnId: ' GRN-1 ' }, { grnId: 'GRN-2' }, { grnId: '' }];
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:00:00Z'), rows, NOW), { state: 'landed', rows: 2 });
+  assert.deepEqual(receiptStanding(grn('2020-01-01T00:00:00Z'), rows, NOW), { state: 'landed', rows: 2 }, 'stock under it decides, whatever its age');
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:00:00Z'), [{ grnId: 'GRN-2' }], NOW), { state: 'orphan', rows: 0 });
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:00:00Z'), [], NOW), { state: 'orphan', rows: 0 });
+  assert.deepEqual(receiptStanding(grn('2026-12-02T11:00:00Z'), null, NOW), { state: 'orphan', rows: 0 });
+  assert.equal(ORPHAN_RECEIPT_DAYS, 7);
+  assert.equal(receiptStanding(grn('2026-11-25T12:00:01Z'), [], NOW).state, 'orphan', 'just inside seven days');
+  assert.equal(receiptStanding(grn('2026-11-25T11:59:59Z'), [], NOW).state, 'old', 'just outside');
+  assert.equal(receiptStanding(grn(''), [], NOW).state, 'old', 'no date: not second-guessed');
+  assert.equal(receiptStanding(grn('not a date'), [], NOW).state, 'old');
+  assert.equal(receiptStanding(grn('2026-12-05T12:00:00Z'), [], NOW).state, 'old', 'a date days ahead is not trusted');
+  assert.equal(receiptStanding({ grn_id: '', received_at: '2026-12-02T11:00:00Z' }, [{ grnId: '' }], NOW).state, 'orphan', 'a receipt with no id matches no row');
 });

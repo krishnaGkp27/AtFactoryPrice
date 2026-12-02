@@ -206,10 +206,11 @@ async function transition(packageNos, fromStatus, toStatus, toWarehouse, opts, a
 
 /* ── births: intake ───────────────────────────────────────────────────── */
 
-async function intakeBale(baleRows, auth) {
+async function intakeBale(baleRows, auth, opts = {}) {
   assertAuthority('intakeBale', auth);
   if (auth.event !== 'intake') throw new Error(`stockEngine.intakeBale: event must be 'intake', got '${auth.event}'`);
-  const persisted = await inventoryRepository.appendBale(baleRows);
+  // PL-3b — `opts.confirm`: a whole container is written once and checked (see appendBale).
+  const persisted = await inventoryRepository.appendBale(baleRows, { confirm: !!opts.confirm });
   await shadow(baleRows, auth, {
     businessDay: require('./baleMovementLog').businessDay(baleRows && baleRows[0] && baleRows[0].dateReceived),
   });
