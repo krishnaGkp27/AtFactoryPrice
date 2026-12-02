@@ -271,6 +271,41 @@ function receiptStanding(grn, inventoryRows, now = Date.now()) {
 }
 
 /**
+ * PL-3c — the note of a bulk receipt. Its last part names the request the
+ * receipt belongs to, so a later Approve can tell its OWN earlier run from
+ * another request for the same file.
+ * @param {{fileName?: string}} aj
+ * @param {number} totalThans
+ * @param {string} requestId
+ * @returns {string}
+ */
+function receiptNote(aj, totalThans, requestId) {
+  const head = aj && aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`;
+  return requestId ? `${head} · req ${requestId}` : head;
+}
+
+/** The request a receipt belongs to, from its note; '' for a receipt written before 02-Dec-2026. */
+function receiptRequestId(grn) {
+  const m = _norm(grn && grn.notes).match(/· req ([A-Za-z0-9-]+)$/);
+  return m ? m[1] : '';
+}
+
+/**
+ * PL-3c — do the stock rows under a receipt add up to what its header says
+ * (bales and yards)? The header records what its run meant to write.
+ * @param {{total_bales: number, total_yards: number}} grn
+ * @param {Array<object>} under  the stock rows that carry the receipt's id
+ * @returns {{whole: boolean, bales: number, yards: number}}
+ */
+function receiptStock(grn, under) {
+  const bales = new Set((under || []).map((r) => baleKey(r.packageNo))).size;
+  const yards = Math.round((under || []).reduce((sum, r) => sum + (Number(r.yards) || 0), 0) * 100) / 100;
+  const whole = bales > 0 && bales === Number(grn && grn.total_bales)
+    && Math.abs(yards - Number(grn && grn.total_yards)) < 0.01;
+  return { whole, bales, yards };
+}
+
+/**
  * Thin wrapper around inventoryRepository.getAll so tests can stub easily.
  */
 async function getInventorySnapshot() {
@@ -283,6 +318,9 @@ module.exports = {
   detectInventoryConflicts,
   foldBaleNumbers,
   receiptStanding,
+  receiptNote,
+  receiptRequestId,
+  receiptStock,
   spellingClashes,
   ORPHAN_RECEIPT_DAYS,
   SETTLE_MINUTES,

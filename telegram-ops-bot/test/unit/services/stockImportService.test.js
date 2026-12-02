@@ -20,6 +20,7 @@ const assert = require('node:assert/strict');
 
 const {
   baleKey, findExistingBaleNumbers, detectInventoryConflicts, foldBaleNumbers, receiptStanding, spellingClashes,
+  receiptNote, receiptRequestId, receiptStock,
   ORPHAN_RECEIPT_DAYS, SETTLE_MINUTES,
 } = require('../../../src/services/stockImportService');
 
@@ -226,4 +227,31 @@ test('a receipt of the last ten minutes with no stock under it may still be on i
   assert.deepEqual(receiptStanding(grn('2026-12-02T12:00:30Z'), [], NOW), { state: 'settling', rows: 0, waitMinutes: 10 });
   // Stock under it decides before any clock.
   assert.deepEqual(receiptStanding(grn('2026-12-02T11:59:00Z'), [{ grnId: 'GRN-1' }], NOW), { state: 'landed', rows: 1 });
+});
+
+/* ── PL-3c: whose receipt, and is its stock all there ─────────────────── */
+
+test('a receipt\'s note names its request, and the request is read back from it', () => {
+  assert.equal(receiptNote({ fileName: 'list.xlsx' }, 2865, 'ab12cd34-ef56'), 'bulk: list.xlsx · 2865 thans · req ab12cd34-ef56');
+  assert.equal(receiptNote({}, 13, 'ab12'), 'bulk: 13 thans · req ab12');
+  assert.equal(receiptNote({ fileName: 'list.xlsx' }, 13, ''), 'bulk: list.xlsx · 13 thans');
+  assert.equal(receiptRequestId({ notes: 'bulk: list.xlsx · 2865 thans · req ab12cd34-ef56' }), 'ab12cd34-ef56');
+  assert.equal(receiptRequestId({ notes: 'bulk: list.xlsx · 2865 thans · req ab12cd34-ef56 ' }), 'ab12cd34-ef56');
+  // A receipt written before receipts named their request, or by another door: nobody's.
+  assert.equal(receiptRequestId({ notes: 'bulk: list.xlsx · 2865 thans' }), '');
+  assert.equal(receiptRequestId({ notes: 'a file called · req.xlsx · 5 thans' }), '');
+  assert.equal(receiptRequestId({ notes: '' }), '');
+  assert.equal(receiptRequestId(null), '');
+});
+
+test('the stock under a receipt is whole when its bales and yards are what the header says', () => {
+  const under = [
+    { packageNo: '5001', yards: 30 }, { packageNo: '5001', yards: 30 }, { packageNo: ' 5002', yards: 28.5 },
+  ];
+  assert.deepEqual(receiptStock({ total_bales: 2, total_yards: 88.5 }, under), { whole: true, bales: 2, yards: 88.5 });
+  assert.deepEqual(receiptStock({ total_bales: 3, total_yards: 88.5 }, under), { whole: false, bales: 2, yards: 88.5 }, 'a bale is missing');
+  assert.deepEqual(receiptStock({ total_bales: 2, total_yards: 118.5 }, under), { whole: false, bales: 2, yards: 88.5 }, 'a than is missing');
+  assert.deepEqual(receiptStock({ total_bales: 0, total_yards: 0 }, []), { whole: false, bales: 0, yards: 0 }, 'nothing under it is never whole');
+  assert.equal(receiptStock({ total_bales: '2', total_yards: '88.50' }, under).whole, true, 'the header comes back from the sheet as text');
+  assert.equal(receiptStock(null, under).whole, false);
 });

@@ -106,6 +106,21 @@ async function handleCallback(bot, callbackQuery) {
 
   try {
     if (data === 'addstock:cancel') {
+      // PL-3c — an older card's ❌ Cancel, tapped when no upload of this door
+      // is open: nothing is cancelled, and it must not say so. If an upload
+      // was submitted in the last hour, say where it is.
+      const open = sessionStore.get(userId);
+      const ours = !!open && (String(open.type || '').startsWith('add_stock:')
+        || (open.type === 'bulk_receive_flow' && !!open._strict));
+      if (!ours) {
+        const bulkReceiveFlow = require('./bulkReceiveFlow');
+        const sent = bulkReceiveFlow.recentSubmit(userId);
+        await bot.answerCallbackQuery(callbackQuery.id);
+        await bot.sendMessage(chatId,
+          sent ? bulkReceiveFlow.alreadySubmittedText(sent) : 'No upload is open here, so there is nothing to cancel.',
+          { reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
+        return true;
+      }
       sessionStore.clear(userId, 'cancelled');
       await bot.answerCallbackQuery(callbackQuery.id, { text: 'Cancelled.' });
       await _editToPlainText(bot, callbackQuery.message, '❌ Add-stock cancelled. No stock was added.',
@@ -120,9 +135,8 @@ async function handleCallback(bot, callbackQuery) {
         await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired. Type "Add stock" to restart.', show_alert: true });
         return true;
       }
-      _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
       await bot.answerCallbackQuery(callbackQuery.id);
-      await _promptForFile(bot, chatId, warehouse);
+      await _openFileStep(bot, chatId, userId, warehouse);
       return true;
     }
 
@@ -144,20 +158,18 @@ async function handleCallback(bot, callbackQuery) {
         await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired. Type "Add stock" to restart.', show_alert: true });
         return true;
       }
-      _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
       await bot.answerCallbackQuery(callbackQuery.id, { text: `→ ${warehouse}` });
       await _editToPlainText(bot, callbackQuery.message, `🏭 Target warehouse: *${warehouse}*`, { parse_mode: 'Markdown' });
-      await _promptForFile(bot, chatId, warehouse);
+      await _openFileStep(bot, chatId, userId, warehouse);
       return true;
     }
 
     // Legacy name-based pick (cards sent before the whi: upgrade).
     if (data.startsWith('addstock:wh:')) {
       const warehouse = data.slice('addstock:wh:'.length);
-      _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
       await bot.answerCallbackQuery(callbackQuery.id, { text: `→ ${warehouse}` });
       await _editToPlainText(bot, callbackQuery.message, `🏭 Target warehouse: *${warehouse}*`, { parse_mode: 'Markdown' });
-      await _promptForFile(bot, chatId, warehouse);
+      await _openFileStep(bot, chatId, userId, warehouse);
       return true;
     }
   } catch (err) {
@@ -181,8 +193,19 @@ async function reopenFileStep({ bot, chatId, userId, warehouse }) {
       { reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
     return;
   }
+  await _openFileStep(bot, chatId, userId, warehouse);
+}
+
+/**
+ * The door now waits for a file for `warehouse`. The prompt's message id is
+ * kept, so its ❌ Cancel can be taken off once a file has been accepted
+ * (PL-3c: after Submit that button answered "Cancelled." while the request
+ * was with the second admin).
+ */
+async function _openFileStep(bot, chatId, userId, warehouse) {
   _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
-  await _promptForFile(bot, chatId, warehouse);
+  const sent = await _promptForFile(bot, chatId, warehouse);
+  if (sent && sent.message_id) _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse, promptMessageId: sent.message_id });
 }
 
 /**
@@ -191,6 +214,9 @@ async function reopenFileStep({ bot, chatId, userId, warehouse }) {
  */
 async function handleDocument({ bot, chatId, userId, msg, session }) {
   if (!session || session.type !== SESSION_AWAIT_FILE) return false;
+  // PL-3c — a file has come: the door's fifteen minutes start again, so a
+  // stop card's "send the file again" holds for a corrected file as well.
+  _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse: session.warehouse, promptMessageId: session.promptMessageId });
 
   const doc = msg.document;
   if (!doc) {
@@ -495,6 +521,14 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
     repeatDesigns: scan.repeatDesigns.length,
   });
 
+  // The file is accepted: the "Send the file" prompt above has done its
+  // work, and its ❌ Cancel must not outlive the upload (see _openFileStep).
+  if (session.promptMessageId) {
+    try {
+      await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: session.promptMessageId });
+    } catch (_) { /* the prompt is gone or already bare */ }
+  }
+
   const previewText = (plSummary ? _formatPlBlock(plSummary) + '\n\n' : '')
     + _formatPreview(session.warehouse, verdict.summary, hash, scan);
   await statusEdit(previewText,
@@ -531,9 +565,8 @@ async function handleTextMessage({ bot, chatId, userId, text, session }) {
         { reply_markup: _cancelOnlyKeyboard() });
       return true;
     }
-    _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse: name });
     await bot.sendMessage(chatId, `🏭 Target warehouse: *${name}* (new)`, { parse_mode: 'Markdown' });
-    await _promptForFile(bot, chatId, name);
+    await _openFileStep(bot, chatId, userId, name);
     return true;
   }
 
@@ -639,7 +672,7 @@ async function _renderWarehousePicker(bot, chatId, userId) {
 }
 
 async function _promptForFile(bot, chatId, warehouse) {
-  await bot.sendMessage(chatId,
+  return bot.sendMessage(chatId,
     `📎 *Send the file* as a document now: the packing list (.xlsx), or the inventory CSV.\n\n` +
     `*Target:* ${warehouse}\n\n` +
     '*Packing list (.xlsx):* one row per bale, in the layout the bot reads (header `S. | Carton No. | BALE …`). A sheet in any other layout is refused, and nothing is added.\n' +

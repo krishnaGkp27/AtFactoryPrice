@@ -1605,6 +1605,16 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     }
     // BKP-3 — the release of a backup: what is handed over, and to whom.
     if (aj.action === 'release_backup') return buildBackupReleaseCard(aj, { decided: opts.decided });
+    // PL-3c — a bulk receive. The card an admin is SENT lists the totals and
+    // the designs; this copy (🛂 Approvals, the hourly reminder) showed the
+    // store, the container and the supplier only, and it is the one an admin
+    // approves from after a failed attempt.
+    if (aj.action === 'bulk_receive_goods') {
+      const total = aj.totalBales
+        ? `\nTotal: ${fmtQty(aj.totalBales)} bales / ${fmtQty(aj.totalThans)} thans · ${fmtQty(aj.totalYards, { maxFraction: 2 })} yds`
+        : '';
+      return `${actionLabel(aj.action)}\nWarehouse: ${aj.warehouse || '—'}${total}${buildReceiveDetail(aj)}`;
+    }
   } catch (_) { /* fall through to generic */ }
   const parts = [actionLabel(aj.action)];
   // CUR-1 S-CUR rule 5 — `price` / `amount` print RAW (bare) here, which is

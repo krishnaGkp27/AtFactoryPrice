@@ -243,17 +243,28 @@ PL-3b itself):
   under it is now **settling**: an Approve adds nothing and says how many
   minutes are left, and the door does not take the file. Google gives one
   request 180 seconds; the bot's retries and its write governor add to it.
+- The hold is renewed on EVERY attempt (second re-check): when a receipt
+  with no stock under it is used again, this attempt's time is written on
+  it BEFORE the stock rows are sent (`goodsReceiptsRepository.claimForAttempt`,
+  columns G and K in one write). Counted from the first writing only, the
+  hold did nothing for a second failed write. If the receipt cannot be
+  marked, nothing is written.
 - When the receipts cannot be read at approval, nothing is written (it used
   to go on "optimistically" and could write a second receipt).
 
 **A run that stopped after the stock write could not be closed.** Stock in,
-no Transactions row, request waiting; the reply said "have the other admin
-reject it", and the container then stood as rejected. An Approve that finds
-the whole stock of this file under its receipt and NO Transactions row for
-it now finishes the books (`finishBulkReceiveBooks`) and closes the request
-as approved; nothing is added. With the books written it is a second
-request and is refused; with only part of the stock there, nothing is
-written and the reply says the two do not match.
+request waiting; the reply said "have the other admin reject it", and the
+container then stood as rejected. A receipt's note now ends with the
+request it belongs to (`· req <id>`, `stockImportService.receiptNote`), so
+an Approve can tell its OWN earlier run from another request for the same
+file. What it finds under the receipt decides:
+
+| Under the receipt | The request | Result |
+|---|---|---|
+| Bales and yards are not what the header says | any | Nothing written: "the two do not match … needs a look" |
+| Whole | another request's receipt (or one from before 02-Dec) | Refused as a second copy; when that other request's books are unwritten the reply names it: "Approve R-XXXX to finish it" |
+| Whole, no Transactions row | its own | The books are finished (`finishBulkReceiveBooks`) and the request closes as approved; nothing is added |
+| Whole, Transactions row there | its own | Nothing is written; the request closes as approved (only its status was missing) |
 
 **Screens that pointed the wrong way:**
 
@@ -261,18 +272,26 @@ written and the reply says the two do not match.
   "This upload session has expired … Nothing was submitted. Please re-upload
   the file and submit again", or "Cancelled.", while the request was with
   the second admin — and following it made a second request. The summary
-  card now loses its buttons when the container card takes over, and for an
-  hour after a Submit any older card of that upload answers
-  `✅ This upload is already submitted (R-XXXX) and is with the second admin`.
+  card now loses its buttons when the container card takes over, the "Send
+  the file" prompt loses its ❌ Cancel when the file is accepted, and for an
+  hour after a Submit the cards of THAT upload (by message id, not by
+  person) answer `✅ This upload was submitted (R-XXXX). Nothing more to tap
+  here.` A later upload that ran out of time still gets the plain truth.
+  ❌ Cancel on an old card with no upload open says there is nothing to
+  cancel.
 - The container card says "Pick or type a container", but typed words were
   only read after ✏️ Type new container; before that they went to the chips
   card, whose 🏠 Menu button ended the upload. A label typed while that card
-  is on screen is now taken.
+  is on screen is now taken, also as a correction of one already set.
 - A label that does not look like the ones in the sheet (`Jul26`: three
-  letters, two digits) is flagged on the card. Said, never refused.
+  letters, two digits) is flagged on the card. Said, never refused. The
+  prompt's own example now has that shape.
 - The second admin's card for a whole container told him to "review the
   source file" he had no link to. The request now carries what the staged
-  rows hold per design (`stagedByDesign`), and the card lists it.
+  rows hold per design (`stagedByDesign`), and the card lists it — the card
+  he is sent, and the copy under 🛂 Approvals and in the hourly reminder
+  (`approvalCards.buildCardFromActionJSON`), which showed no figures.
+- A file arriving renews the door's fifteen minutes.
 - A stopped file left the door in a state where the corrected file was
   answered by another flow; the door now stays open (see PL-3).
 - One number written two ways inside a file is stopped (see PL-3).

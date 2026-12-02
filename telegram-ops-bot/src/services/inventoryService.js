@@ -429,33 +429,40 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
       const stockNow = await inventoryRepository.getAll(true);
       const standing = stockImport.receiptStanding(dup, stockNow);
       if (standing.state === 'landed') {
-        // PL-3c — the stock of this very file is in. When its books were
-        // never written (the earlier run stopped after the stock write: a
-        // refused Transactions row, a restart), the request could never be
-        // closed: the reply said "reject it", and the container then stood
-        // as REJECTED with no Transactions row. Finish the books instead.
-        // A file whose books exist is a second request: refused.
+        // PL-3c — stock rows carry the receipt of this very file. Whose run
+        // wrote them, did it finish, and is it all there?
         const under = stockNow.filter((r) => String(r.grnId || '').trim() === String(dup.grn_id).trim());
+        const stock = stockImport.receiptStock(dup, under);
+        if (!stock.whole) {
+          // Some of it is in: neither "in" nor "not in". Nothing is written
+          // until someone has looked.
+          return {
+            ok: false,
+            message: `Nothing was added. Receipt ${dup.grn_id} for this file says ${dup.total_bales} bales / ${dup.total_yards} yards,`
+              + ` and ${standing.rows} stock row(s) carry it (${stock.bales} bales / ${stock.yards} yards). The two do not match:`
+              + ' this needs a look at the sheet before anything else is done. Do not send the file again.',
+          };
+        }
+        const owner = stockImport.receiptRequestId(dup);
         const booked = (await transactionsRepository.findBySaleRef(dup.grn_id)).length > 0;
-        const whole = under.length === Number(aj.totalThans || 0)
-          && String(dup.warehouse || '').trim().toLowerCase() === String(aj.warehouse || '').trim().toLowerCase();
-        if (booked) {
+        if (owner !== String(requestId)) {
+          // Another request brought this file in (or a receipt from before
+          // receipts named their request): this one is a second copy.
+          const ref = owner ? require('./approvalCards').shortRequestRef(owner) : '';
           return {
             ok: false,
-            message: `This file is already in the stock sheet as ${dup.grn_id} (${standing.rows} rows). Nothing was added again.`
-              + ' If this request still shows as waiting, have the other admin reject it.',
+            message: `This file is already in the stock sheet as ${dup.grn_id} (${standing.rows} rows)${ref ? `, under request ${ref}` : ''}. Nothing was added again.`
+              + (ref && !booked
+                ? ` Approve ${ref} to finish it, and have the other admin reject this one.`
+                : ' If this request still shows as waiting, have the other admin reject it.'),
           };
         }
-        if (!whole) {
-          // Some of it is in, or it is in another store: neither "in" nor
-          // "not in". Nothing is written until someone has looked.
-          return {
-            ok: false,
-            message: `Nothing was added. Receipt ${dup.grn_id} for this file has ${standing.rows} stock row(s) under it in ${dup.warehouse || 'no store'},`
-              + ` and this request is ${Number(aj.totalThans || 0)} row(s) for ${aj.warehouse}. The two do not match: this needs a look at the sheet before anything else is done.`,
-          };
-        }
-        return finishBulkReceiveBooks({ aj, item, grn: dup, under, fileHash });
+        // This request's own earlier run wrote the stock and then stopped: a
+        // refused Transactions row, a refused status write, a restart. The
+        // request could never be closed — the reply said "reject it", and
+        // the container then stood as REJECTED. Finish what is missing and
+        // close it as approved; nothing is added to the stock.
+        return finishBulkReceiveBooks({ aj, item, grn: dup, under, fileHash, writeBooks: !booked });
       }
       if (standing.state === 'settling') {
         // PL-3c — a receipt of the last few minutes with no stock under it:
@@ -573,7 +580,22 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
           + ` (GoodsReceipts row ${reuseGrn.rowIndex}).`,
       };
     }
-    grn = reuseGrn;
+    // The receipt is used again: this attempt's time and request go on it
+    // BEFORE the stock rows are sent, so the settling time holds after this
+    // attempt too (it used to be counted from the first writing only: a
+    // second failed write was not held). If that cannot be written, nothing is.
+    let claimed;
+    try {
+      claimed = await goodsReceiptsRepo.claimForAttempt(reuseGrn.grn_id,
+        { notes: stockImport.receiptNote(aj, totalThans, requestId) });
+    } catch (e) {
+      return {
+        ok: false,
+        message: `Nothing was added: receipt ${reuseGrn.grn_id} could not be marked for this attempt (${String(e.message || e).slice(0, 120)}).`
+          + ' Tap ✅ Approve again in a minute, from 🛂 Approvals.',
+      };
+    }
+    grn = { ...reuseGrn, ...claimed };
     logger.warn(`bulk_receive_goods: receipt ${grn.grn_id} has no stock under it (an earlier attempt added nothing) — using it again`);
   } else {
     grn = await goodsReceiptsRepo.append({
@@ -585,7 +607,8 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
       total_bales: totalBales,
       total_yards: totalYards,
       photo_file_id: '',
-      notes: aj.fileName ? `bulk: ${aj.fileName} · ${totalThans} thans` : `bulk: ${totalThans} thans`,
+      // PL-3c — the note names the request, so a later Approve knows its own run.
+      notes: stockImport.receiptNote(aj, totalThans, requestId),
       status: 'received',
       source: aj.source || 'bulk_csv',
       file_hash: fileHash,
@@ -652,7 +675,8 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
       return {
         ok: false,
         message: `Nothing was added: Google Sheets did not take the rows (${why}). The request is still waiting:`
-          + ` tap ✅ Approve again in ${stockImport.SETTLE_MINUTES} minutes, from 🛂 Approvals (a tap before that adds nothing). Do not send the file again.`,
+          + ` tap ✅ Approve again in ${stockImport.SETTLE_MINUTES} minutes, from 🛂 Approvals (a tap before that adds nothing).`
+          + ' Do not send the file again, and do not reject the request.',
       };
     }
     return {
@@ -741,22 +765,25 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
 
 /**
  * PL-3c — the stock of a bulk receive is in the sheet under its receipt, but
- * the run stopped before its books: write the Transactions row the first run
- * never wrote, drop the staged file, and hand back what the first run would
- * have. Nothing is added to the stock.
+ * this request's own run stopped before the end: write the Transactions row
+ * if the first run never did (`writeBooks`), drop the staged file, and hand
+ * back what the first run would have, so the request is closed as approved.
+ * Nothing is added to the stock.
  *
- * @param {{aj: object, item: object, grn: object, under: Array<object>, fileHash: string}} ctx
+ * @param {{aj: object, item: object, grn: object, under: Array<object>, fileHash: string, writeBooks: boolean}} ctx
  *   `under` = the stock rows that carry the receipt's id
  * @returns {Promise<{ok: true, bundleReport: object}>}
  */
-async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash }) {
+async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash, writeBooks }) {
   const totalYards = under.reduce((sum, r) => sum + (parseFloat(r.yards) || 0), 0);
-  await transactionsRepository.append({
-    user: item.user, action: 'bulk_receive_goods',
-    design: under[0]?.design || '', color: under[0]?.shade || '',
-    qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
-    saleRefId: grn.grn_id,
-  });
+  if (writeBooks) {
+    await transactionsRepository.append({
+      user: item.user, action: 'bulk_receive_goods',
+      design: under[0]?.design || '', color: under[0]?.shade || '',
+      qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
+      saleRefId: grn.grn_id,
+    });
+  }
   if (aj.balesStagedPath) {
     try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* already gone */ }
   }
@@ -770,7 +797,7 @@ async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash }) {
       logger.warn(`CAT-C1 photo checklist skipped: ${e.message}`);
     }
   }
-  logger.warn(`bulk_receive_goods: the stock of ${grn.grn_id} was in already (${under.length} rows) with no Transactions row — books finished, nothing added`);
+  logger.warn(`bulk_receive_goods: the stock of ${grn.grn_id} was in already (${under.length} rows) — ${writeBooks ? 'books finished' : 'books were written too; request closed'}, nothing added`);
   return {
     ok: true,
     bundleReport: {

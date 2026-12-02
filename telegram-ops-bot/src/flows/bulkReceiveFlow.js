@@ -431,12 +431,26 @@ const LABEL_SHAPE = /^[A-Z][a-z]{2}\d{2}$/;
  * container. In memory only: after a restart the old answer is back.
  */
 const RECENT_SUBMIT_MS = 60 * 60 * 1000;
-const _recentSubmits = new Map(); // userId -> { ref, at }
-function recentSubmit(userId) {
+const _recentSubmits = new Map(); // userId -> { ref, at, cards: Set<messageId> }
+/**
+ * The person's last Submit of the past hour. With `messageId`: only when
+ * that message is one of the cards of the SUBMITTED upload — a card of a
+ * later upload that merely timed out must not be told "already submitted".
+ * @param {string|number} userId
+ * @param {number} [messageId]
+ * @returns {{ref: string, at: number, cards: Set<number>}|null}
+ */
+function recentSubmit(userId, messageId) {
   const hit = _recentSubmits.get(String(userId));
   if (!hit) return null;
   if (Date.now() - hit.at > RECENT_SUBMIT_MS) { _recentSubmits.delete(String(userId)); return null; }
+  if (messageId !== undefined && !hit.cards.has(Number(messageId))) return null;
   return hit;
+}
+/** What an older card of a submitted upload answers. True whatever has happened to the request since. */
+function alreadySubmittedText(hit) {
+  return `✅ This upload was submitted (${hit.ref}). Nothing more to tap here.\n`
+    + 'To see where it stands: 📨 My Requests. While it waits, only the second admin can stop it, with ❌ Reject.';
 }
 
 /**
@@ -573,7 +587,11 @@ async function submit(bot, chatId, userId) {
 
   session.step = 'submitted';
   sessionStore.set(userId, session);
-  _recentSubmits.set(String(userId), { ref: require('../services/approvalCards').shortRequestRef(requestId), at: Date.now() });
+  _recentSubmits.set(String(userId), {
+    ref: require('../services/approvalCards').shortRequestRef(requestId),
+    at: Date.now(),
+    cards: new Set([session.flowMessageId, session.summaryMessageId].filter(Boolean).map(Number)),
+  });
   await render(bot, chatId, userId,
     `⏳ Submitted for ${approverLabel} approval.\nRequest: \`${requestId}\`\nHash: \`${aj.fileHash}\``,
     session._strict
@@ -651,11 +669,9 @@ async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
   const liveUpload = !!live && live.type === 'bulk_receive_flow';
   // PL-3c — an older card of an upload that was SUBMITTED a moment ago. The
   // request is with the second admin: say so, and leave the card as it is.
-  const sent = !liveUpload && data !== 'br:more' ? recentSubmit(userId) : null;
+  const sent = !liveUpload && data !== 'br:more' ? recentSubmit(userId, messageId) : null;
   if (sent) {
-    await bot.sendMessage(chatId,
-      `✅ This upload is already submitted (${sent.ref}) and is with the second admin. Nothing more to tap here.\n`
-      + 'To see it: 📨 My Requests. To stop it: the second admin taps ❌ Reject on it.',
+    await bot.sendMessage(chatId, alreadySubmittedText(sent),
       { reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
     return true;
   }
@@ -726,7 +742,7 @@ async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
     session.step = 'await_container';
     sessionStore.set(userId, session);
     await render(bot, chatId, userId,
-      '🚢 *New container*\n\nType the container / arrival-batch label for this stock (e.g. `July26`).',
+      '🚢 *New container*\n\nType the container / arrival-batch label for this stock (e.g. `Jul26`: three letters and two digits).',
       [[{ text: '⬅ Back', callback_data: 'br:ct_back' }], cancelRow()]);
     return true;
   }
@@ -742,6 +758,8 @@ async function _dispatch(bot, callbackQuery, data, userId, chatId, messageId) {
       // record of what the file holds, WITHOUT its buttons: the container
       // card below is the one to tap from here on.
       if (session._strict && !session.flowMessageId) {
+        session.summaryMessageId = messageId;
+        sessionStore.set(userId, session);
         try {
           await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: messageId });
         } catch (_) { /* the card is gone or already bare */ }
@@ -768,7 +786,8 @@ async function handleText(bot, msg) {
   // typed while that card is on screen is taken, without ✏️ Type new
   // container first: before, the words went to the chips card, whose 🏠 Menu
   // button then ended the upload.
-  const cardAsksForLabel = session.step === 'await_submit' && !session.arrivalBatch
+  // A label typed over one that is already set replaces it (a correction).
+  const cardAsksForLabel = session.step === 'await_submit'
     && !!session.flowMessageId && !!session.summary;
   if (session.step !== 'await_container' && !cardAsksForLabel) return false;
   const raw = String(msg.text || '').trim();
@@ -776,7 +795,7 @@ async function handleText(bot, msg) {
   const label = raw.replace(/[`*_\[\]()\n\r|]/g, '').trim().slice(0, 24);
   if (!label) {
     await render(bot, chatId, userId,
-      '🚢 *New container*\n\n⚠️ _That doesn\'t look like a valid label._ Type something like `July26`.',
+      '🚢 *New container*\n\n⚠️ _That doesn\'t look like a valid label._ Type something like `Jul26`.',
       [[{ text: '⬅ Back', callback_data: 'br:ct_back' }], cancelRow()]);
     return true;
   }
@@ -825,5 +844,7 @@ module.exports = {
   handleDocument,
   handleText,
   sendTemplate,
-  _internals: { parseBuffer, listAllowedWarehouses, formatErrorsForChat, UPLOADS_DIR, MAX_FILE_BYTES },
+  recentSubmit,
+  alreadySubmittedText,
+  _internals: { parseBuffer, listAllowedWarehouses, formatErrorsForChat, UPLOADS_DIR, MAX_FILE_BYTES, forgetSubmits: () => _recentSubmits.clear() },
 };

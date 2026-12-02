@@ -225,8 +225,30 @@ async function clearPendingLandedCost(grnId) {
   return true;
 }
 
+/**
+ * PL-3c — a receipt header left with no stock under it is about to be used
+ * by a new attempt: put THIS attempt's time and note on it (columns G and
+ * K, one write) before the stock rows are sent. The ten-minute settling
+ * time is counted from that time, so it holds after every failed attempt,
+ * not only the first; the note names the request the receipt now belongs to.
+ * @param {string} grnId
+ * @param {{notes: string, at?: string}} claim
+ * @returns {Promise<{received_at: string, notes: string}>}
+ */
+async function claimForAttempt(grnId, claim) {
+  const grn = await getById(grnId);
+  if (!grn) throw new Error(`GRN ${grnId} not found`);
+  const at = (claim && claim.at) || new Date().toISOString();
+  const notes = String((claim && claim.notes) || grn.notes || '');
+  await sheets.batchUpdateRanges(SHEET, [
+    { range: `G${grn.rowIndex}`, values: [[at]] },
+    { range: `K${grn.rowIndex}`, values: [[notes]] },
+  ]);
+  return { received_at: at, notes };
+}
+
 module.exports = {
-  getAll, getById, getByWarehouse, getByFileHash, append,
+  getAll, getById, getByWarehouse, getByFileHash, append, claimForAttempt,
   markPendingLandedCost, finalizeLandedCost, clearPendingLandedCost,
   SHEET, HEADERS,
 };
