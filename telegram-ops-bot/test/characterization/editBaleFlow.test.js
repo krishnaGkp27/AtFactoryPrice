@@ -167,3 +167,163 @@ test('an edit proposed on rows that then moved is refused at approval, not writt
   assert.match(bot2.allText(), /changed since this edit was proposed/);
   assert.equal(String(than3[6]), '25', 'nothing written onto the moved row');
 });
+
+/* ── EDB-2: correcting the bale number ───────────────────────────────── */
+
+const AQ = ['requestId', 'user', 'actionJSON', 'riskReason', 'status', 'createdAt', 'resolvedAt'];
+const r2 = (pkg, than, yards, status, wh, date = '2026-02-10', design = '9043-A', batch = 'Feb26', soldTo = '') => [pkg, 'ST/1321', '', design, '6', String(than), String(yards), status, wh,
+  '3500', date, soldTo, soldTo ? '2026-08-18' : '', '', '', '', '', `BAL-20260210-${pkg}-${than}-${wh.length}`, '2026-02-10', '', '', batch, ''];
+function seedNumber(extra = [], queue = []) {
+  fakeSheets._store.set('Inventory', [HEADER,
+    r2('6061', 1, 30, 'sold', 'Kano office', '2026-02-10', '9043-A', 'Feb26', 'Qaribullah'),
+    r2('6061', 2, 30, 'available', 'Kano office'),
+    r2('6061', 3, 25, 'available', 'Kano office'),
+    // Two thans of the same bale sold from Lagos (same received day).
+    r2('6061', 4, 24, 'sold', 'Lagos', '2026-02-10', '9043-A', 'Feb26', 'Ahmad'),
+    r2('6061', 5, 27, 'sold', 'Lagos', '2026-02-10', '9043-A', 'Feb26', 'Ahmad'),
+    // A bale 6016 SOLD out of another warehouse, written with a leading zero.
+    r2('06016', 1, 30, 'sold', 'IDUMOTA', '2026-01-05', '9006', 'Jul26', 'Musa'),
+    ...extra]);
+  fakeSheets._store.set('ApprovalQueue', [AQ, ...queue.map((q) => [q.requestId, '4242', JSON.stringify(q.aj), 'x', 'pending', '2026-12-01T00:00:00Z', ''])]);
+  fakeSheets._store.set('BaleMovements', []);
+  require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+}
+const kbTexts = (bot) => flat(lastCard(bot).args.opts.reply_markup).map((b) => b.text);
+// The number lives in two stores (thans sold from Lagos), so the existing
+// picker asks which physical bale: the Kano one.
+async function pickKano(bot) {
+  const kano = flat(lastCard(bot).args.opts.reply_markup).find((b) => /^Kano office/.test(b.text) && /^edb:g:/.test(b.callback_data));
+  assert.ok(kano, 'the group picker offers the Kano bale');
+  await controller.handleCallbackQuery(bot, cb(kano.callback_data, '777'));
+}
+async function openCard(bot, typed = '6061') {
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg(typed));
+  await pickKano(bot);
+}
+
+test('EDB-2: tile → bale → 🔢 → new number → photo asked at once → Send → the other admin approves → every row renamed', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  assert.match(lastCard(bot).args.text, /To correct the number itself, type both: \*6061 to 6016\*/);
+  await controller.handleMessage(bot, msg('6061'));
+  await pickKano(bot);
+  assert.equal(kbTexts(bot)[0], '🔢 Bale number', 'the number chip is the first row');
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  assert.equal(lastCard(bot).args.text, '✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale. It must not be in the sheet already.');
+  assert.deepEqual(kbTexts(bot), ['⬅ Back to card'], 'no Keep before a change');
+
+  await controller.handleMessage(bot, msg('6106'));
+  assert.equal(lastCard(bot).args.text, '✏️ *Edit Bale 6061*\n\nBale number: 6061 → *6106*\nNow send a picture of the label showing *6106*.', 'the photo is asked straight away');
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'NUM_L' }] });
+  const card = lastCard(bot).args.text;
+  assert.match(card, /Bale number: 6061 → \*6106\*/);
+  assert.match(card, /all 5 thans of this bale, 2 of them at Lagos \(sold\)/);
+  assert.match(card, /📎 Label photo: ✅ attached/);
+  assert.match(card, /_1 change\(s\) pending_/);
+  assert.equal(kbTexts(bot)[0], '🔢 6061 → 6106 ✎');
+  assert.ok(kbTexts(bot).includes('✅ Send for approval (1)'));
+
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  assert.match(lastCard(bot).args.text, /Submitted for approval/);
+  assert.match(lastCard(bot).args.text, /• bale number: 6061 → 6106/);
+  const req = (await approvalQueueRepository.getAllPending()).find((p) => p.actionJSON.action === 'edit_bale');
+  assert.equal(req.actionJSON.edits.number, '6106');
+  assert.equal(req.actionJSON.numberRows.length, 2, 'the Lagos thans ride the request');
+  const adminCard = bot.callsTo('sendMessage').find((c) => String(c.args.chatId) === '888' && /Approval required/.test(c.args.text)).args.text.replace(/\\/g, '');
+  assert.match(adminCard, /bale number: 6061 → 6106/);
+
+  const card2 = await require(path.join(SRC, 'services/approvalCards')).buildCardFromActionJSON(req.actionJSON);
+  assert.match(card2, /\nBale number: 6061 → 6106\nevery than of the bale: 5 rows in 2 stores\n/);
+  assert.match(card2, /Re-checked at approval: refused if the bale moved, or if 6106 is on any row of the sheet by then\.$/);
+
+  const bot2 = createFakeBot();
+  await controller.handleCallbackQuery(bot2, cb(`approve:${req.requestId}`, 888));
+  assert.match(bot2.allText(), /Bale 6061 is now 6106: 5 row\(s\) renumbered\./);
+  assert.match(bot2.allText(), /Type 6106 from now on\./);
+  const sheet = fakeSheets._store.get('Inventory');
+  assert.equal(sheet.filter((x) => x[0] === '6106').length, 5, 'column A on every row of the bale');
+  assert.equal(sheet.filter((x) => x[0] === '6061').length, 0);
+  assert.ok(fakeSheets._store.get('BaleMovements').some((x) => x[2] === '6106' && x[9] === 'renumber' && x[10] === 'was 6061'));
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+});
+
+test('EDB-2: the shortcut "6061 to 6106" goes straight to the photo', async () => {
+  seedNumber();
+  for (const typed of ['6061 to 6106', '6061->6106', '6061 → 6106', '6061=6106']) {
+    const bot = createFakeBot();
+    await openCard(bot, typed);
+    assert.match(lastCard(bot).args.text, /Bale number: 6061 → \*6106\*\nNow send a picture of the label showing \*6106\*/, typed);
+    assert.equal(sessionStore.get('777').edits.number, '6106');
+  }
+});
+
+test('EDB-2: a number in the sheet is refused on the number screen (0-padded, sold, another warehouse), the step stays open', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot);
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  for (const typed of ['6016', '06016', '#6016']) {
+    await controller.handleMessage(bot, msg(typed));
+    assert.equal(lastCard(bot).args.text,
+      '⚠️ 6016 is already in the sheet: IDUMOTA, design 9006, shade 6, container Jul26, sold. A bale number is used once.\n\n✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale. It must not be in the sheet already.', typed);
+    assert.equal(sessionStore.get('777').step, 'number');
+  }
+  await controller.handleMessage(bot, msg('60A1'));
+  assert.match(lastCard(bot).args.text, /^⚠️ A bale number is digits only, 2 to 7 of them, e\.g\. 6016\./);
+  await controller.handleMessage(bot, msg('06061'));
+  assert.match(lastCard(bot).args.text, /The bale number stays \*6061\* — that is the number it has now\./);
+  assert.equal(sessionStore.get('777').edits.number, undefined);
+});
+
+test('EDB-2: the two holds — on the road, and a waiting request naming the bale', async () => {
+  seedNumber([], [{ requestId: 'TRF0AAAA', aj: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', lines: [{ design: '9043-A', shade: '6', qty: 1, bales: ['6061'] }] } }]);
+  let bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  assert.match(lastCard(bot).args.text, /^⚠️ Bale 6061 is on the road \(transfer R-TRF0\)\. Correct its number after it is received\./);
+  assert.equal(sessionStore.get('777').step, 'number');
+
+  seedNumber([], [{ requestId: 'SALEBBBB', aj: { action: 'sale_bundle', warehouse: 'Lagos', items: [{ type: 'than', packageNo: '6061', thanNo: 4, warehouse: 'Lagos' }] } }]);
+  bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  assert.match(lastCard(bot).args.text, /^⚠️ Request R-SALE \(.+\) is waiting and names bale 6061\. Approve or reject it first, then correct the number\./);
+
+  // A than of the bale on the road (status in_transit on the sheet).
+  seedNumber();
+  fakeSheets._store.get('Inventory').find((x) => x[0] === '6061' && x[5] === '4')[7] = 'in_transit';
+  require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  assert.match(lastCard(bot).args.text, /^⚠️ Bale 6061 is on the road\. Correct its number after it is received\./);
+});
+
+test('EDB-2: photo not required → the card; Keep removes the change', async () => {
+  seedNumber();
+  const orig = settingsRepository.getAll;
+  settingsRepository.getAll = async () => ({ EDIT_BALE_PHOTO_REQUIRED: '0' });
+  try {
+    const bot = createFakeBot();
+    await openCard(bot, '6061 to 6106');
+    assert.match(lastCard(bot).args.text, /Edit Bale 6061\*.*\n.*\nBale number: 6061 → \*6106\*\n/);
+    assert.ok(kbTexts(bot).includes('✅ Send for approval (1)'));
+    await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+    assert.ok(kbTexts(bot).includes('↩ Keep 6061'));
+    await controller.handleCallbackQuery(bot, cb('edb:nk', '777'));
+    assert.doesNotMatch(lastCard(bot).args.text, /Bale number:/);
+    assert.equal(kbTexts(bot)[0], '🔢 Bale number');
+    assert.ok(!kbTexts(bot).some((t) => /Send for approval/.test(t)));
+  } finally { settingsRepository.getAll = orig; }
+});
+
+test('EDB-2: an edit with no number change keeps the old approval card byte for byte', async () => {
+  const approvalCards = require(path.join(SRC, 'services/approvalCards'));
+  const aj = {
+    action: 'edit_bale', packageNo: '6061', design: '9043-A', shade: '6', warehouse: 'Kano office', arrivalBatch: 'Feb26',
+    snapshot: [{ rowIndex: 2, packageNo: '6061', thanNo: 1, yards: 60, status: 'available', design: '9043-A', shade: '6', indent: 'ST/1321' }],
+    edits: { header: {}, yards: { 2: 30 }, add: [] }, label_file_id: 'L',
+  };
+  assert.equal(await approvalCards.buildCardFromActionJSON(aj),
+    '✏️ Edit bale 6061 · 9043-A · #6 · Kano office · 📦 Feb26\n#1: 60 → 30 yd\n1 thans · 60 yd → 1 thans · 30 yd\n📎 Label photo attached\nRe-checked against the live sheet at approval; refused if the bale moved.');
+});

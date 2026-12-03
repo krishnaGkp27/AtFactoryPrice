@@ -97,7 +97,13 @@ async function buildLedger(customerName) {
 
   let moves = [];
   try { moves = await baleMovementsRepository.getAll(); } catch (_) { moves = []; }
-  const mine = moves.filter((m) => wants.has(norm(m.ref)));
+  // EDB-2 — a bale whose number was corrected keeps its earlier rows under
+  // the old number; each row is read as the bale it is about TODAY, so a
+  // supply before the correction and a return after it are one bale. The
+  // correction row itself names no customer and never reaches `mine`.
+  const current = require('./baleRenumber').resolver(moves);
+  const mine = moves.filter((m) => wants.has(norm(m.ref)))
+    .map((m) => ({ ...m, ...current(m) }));
 
   /* ── DEBIT SIDE ────────────────────────────────────────────────────────
    * A ledger must not lose an entry when the goods later come back. The

@@ -1529,6 +1529,13 @@ function buildEditBaleCard(aj) {
   const plan = baleEdit.buildPlan(aj.snapshot || [], aj.edits || {});
   let text = `✏️ Edit bale ${aj.packageNo || '?'} · ${aj.design || '?'}${aj.shade ? ` · #${aj.shade}` : ''} · ${aj.warehouse || '?'}`;
   if (aj.arrivalBatch) text += ` · 📦 ${aj.arrivalBatch}`;
+  // EDB-2 — the bale number itself, and every row it is written on.
+  if (plan.number) {
+    text += `\nBale number: ${plan.number.from} → ${plan.number.to}`;
+    const all = [...(aj.snapshot || []), ...(Array.isArray(aj.numberRows) ? aj.numberRows : [])];
+    const stores = new Set(all.map((r) => String(r.warehouse || '').trim().toUpperCase()).filter(Boolean));
+    text += `\nevery than of the bale: ${all.length} rows${stores.size > 1 ? ` in ${stores.size} stores` : ''}`;
+  }
   const first = (aj.snapshot || [])[0] || {};
   for (const [f, v] of Object.entries(plan.header)) text += `\n${f}: ${first[f] || '—'} → ${v}`;
   for (const c of plan.yardChanges) {
@@ -1538,7 +1545,9 @@ function buildEditBaleCard(aj) {
   text += `\n${plan.before.thans} thans · ${fmtQty(plan.before.yards)} yd → ${plan.after.thans} thans · ${fmtQty(plan.after.yards)} yd`;
   text += aj.label_file_id ? '\n📎 Label photo attached' : '\n⚠️ No label photo';
   if (plan.soldYardsChanged) text += '\n⚠️ Sold yardage changes — customer billed for the old figure; reconcile later (not part of this approval).';
-  text += '\nRe-checked against the live sheet at approval; refused if the bale moved.';
+  text += plan.number
+    ? `\nRe-checked at approval: refused if the bale moved, or if ${plan.number.to} is on any row of the sheet by then.`
+    : '\nRe-checked against the live sheet at approval; refused if the bale moved.';
   return text;
 }
 

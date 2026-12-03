@@ -2406,12 +2406,23 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // EDB-1 — the bale card edited in place, applied as CRUD on the sheet.
     // The service re-reads the bale and refuses if anything moved since the
     // edit was proposed (APC-1), so two admins never sign onto stale rows.
-    const r = await require('./baleEditService').apply(aj, approvedBy);
+    const r = await require('./baleEditService').apply(aj, approvedBy, { requestId });
     if (!r.ok) return { ok: false, message: r.message };
     const { fmtQty } = require('../utils/format');
-    customMessage = `✅ Bale ${aj.packageNo} corrected — ${r.updated} row(s) updated, ${r.appended} than(s) added. `
-      + `Now ${r.plan.after.thans} thans · ${fmtQty(r.plan.after.yards)} yd on the sheet.`
-      + (r.plan.soldYardsChanged ? '\n⚠️ A sold than changed yards — the customer was billed for the old figure; reconcile it in finance.' : '');
+    if (r.number) {
+      // EDB-2 — the bale number itself was corrected.
+      customMessage = `✅ Bale ${r.number.from} is now ${r.number.to}: ${r.renamed} row(s) renumbered.`
+        + (r.updated ? ` ${r.updated} row(s) updated.` : '')
+        + (r.appended ? ` ${r.appended} than(s) added.` : '')
+        + (r.updated || r.appended ? ` Now ${r.plan.after.thans} thans · ${fmtQty(r.plan.after.yards)} yd on the sheet.` : '')
+        + `\nType ${r.number.to} from now on.`
+        + (r.plan.soldYardsChanged ? '\n⚠️ A sold than changed yards — the customer was billed for the old figure; reconcile it in finance.' : '')
+        + (r.historyMissing ? `\n⚠️ The history line for this correction could not be written (BaleMovements). The sheet has the new number; an admin should tell the developer so the history of ${r.number.from} can be joined to ${r.number.to}.` : '');
+    } else {
+      customMessage = `✅ Bale ${aj.packageNo} corrected — ${r.updated} row(s) updated, ${r.appended} than(s) added. `
+        + `Now ${r.plan.after.thans} thans · ${fmtQty(r.plan.after.yards)} yd on the sheet.`
+        + (r.plan.soldYardsChanged ? '\n⚠️ A sold than changed yards — the customer was billed for the old figure; reconcile it in finance.' : '');
+    }
     // The approve reply prints only the generic "approved" line plus the
     // RET-3 tail; that tail is the one channel that reaches approver AND
     // requester, so the edit says what it changed through it.
@@ -2793,21 +2804,31 @@ async function revertSaleBundle(requestId, userId) {
   if (aj.action !== 'sale_bundle' || !Array.isArray(aj.items)) return { ok: false, message: 'Not a sale_bundle or no items.' };
   const customer = aj.customer || '';
   const returnedThans = [];
+  // EDB-2 — a bale whose number was corrected through ✏️ Edit Bale since this
+  // sale carries the new number on every Inventory row, while the sale names
+  // the old one. Look for the number it carries now (the same number when it
+  // was never corrected, or when two bales could fit). One read for the sale.
+  const baleRenumber = require('./baleRenumber');
+  const moves = await require('../repositories/baleMovementsRepository').getAll();
   for (const si of aj.items) {
     // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
     // can never resurrect a same-numbered bale somewhere else.
     const siWh = si.warehouse || aj.warehouse;
+    const pkgNo = (await baleRenumber.currentNumberFor(si, {
+      moves, warehouse: siWh, customer, salesDate: aj.salesDate,
+      at: approvalRow.resolvedAt || approvalRow.createdAt,
+    })).baleNo || si.packageNo;
     if (si.type === 'package') {
-      const sold = await inventoryRepository.findByPackage(si.packageNo, { warehouse: siWh });
+      const sold = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
       const soldThans = sold.filter((t) => t.status === 'sold');
       if (soldThans.length) {
-        const undone = await stockEngine.returnPackage(si.packageNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
+        const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
         returnedThans.push(...undone);
       }
     } else if (si.type === 'than') {
-      const than = await inventoryRepository.findThan(si.packageNo, si.thanNo, { warehouse: siWh });
+      const than = await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh });
       if (than && than.status === 'sold') {
-        const undone = await stockEngine.returnThan(si.packageNo, si.thanNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
+        const undone = await stockEngine.returnThan(pkgNo, si.thanNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
         if (undone) returnedThans.push(undone);
       }
     }

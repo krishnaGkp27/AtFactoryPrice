@@ -337,3 +337,51 @@ test('QTA-2: a RESTARTED sale (sale → restart → the same sale again) stays O
   assert.deepEqual(led.entries.map((e) => [e.day, e.kind]), [['2026-09-25', 'supply'], ['2026-09-30', 'return']]);
   assert.equal(led.net.thans, 0, 'supplied 2 once, returned 2 — never minus two');
 });
+
+/* ── EDB-2: a bale whose number was corrected ───────────────────────── */
+
+const fixRow = (extra = {}) => ({
+  kind: 'renumber', ref: 'was 869', movedOn: '2026-08-05', timestamp: '2026-08-05T09:00:00.000Z',
+  design: '9060-A', baleNo: '896', container: 'Jul26', thans: 2, ...extra,
+});
+
+test('EDB-2: a supply before a renumber and a return after it are ONE bale — the same ledger as without the correction', async () => {
+  const rows = (pkg) => [1, 2].map((thanNo) => ({
+    packageNo: pkg, design: '9060-A', shade: '01', thanNo, yards: 50,
+    status: 'available', warehouse: 'IDUMOTA', arrivalBatch: 'Jul26',
+  }));
+  const sale = (pkg) => ({ kind: 'sale', ref: 'Chief OKSON', movedOn: '2026-08-04', timestamp: '2026-08-04T09:00:00.000Z', design: '9060-A', baleNo: pkg, container: 'Jul26', thans: 2 });
+  const ret = { kind: 'return', ref: 'Chief OKSON', movedOn: '2026-08-06', timestamp: '2026-08-06T09:00:00.000Z', design: '9060-A', baleNo: '896', container: 'Jul26', thans: 2 };
+
+  // Never corrected: the bale was always 896.
+  inventoryRepository.getAll = async () => rows('896');
+  inventoryRepository.getSoldRows = async () => [];
+  baleMovementsRepository.getAll = async () => [sale('896'), ret];
+  const before = await svc.buildLedger('Chief OKSON');
+
+  // Sold as 869, corrected to 896, returned as 896.
+  baleMovementsRepository.getAll = async () => [sale('869'), fixRow(), ret];
+  const after = await svc.buildLedger('Chief OKSON');
+  assert.deepEqual(after.entries, before.entries);
+  assert.deepEqual(after.net, before.net);
+  assert.equal(after.net.thans, 0);
+  assert.equal(after.entries.find((e) => e.kind === 'return').qty, '1 Bale', 'the whole bale came back (roster read under the new number)');
+});
+
+test('EDB-2: a bale still held, sold as 869 and corrected to 896, is supplied once — never twice', async () => {
+  const held = [1, 2].map((thanNo) => ({
+    packageNo: '896', design: '9060-A', shade: '01', thanNo, yards: 50,
+    status: 'sold', soldTo: 'Chief OKSON', soldDate: '2026-08-04', warehouse: 'IDUMOTA', arrivalBatch: 'Jul26',
+  }));
+  inventoryRepository.getAll = async () => held;
+  inventoryRepository.getSoldRows = async () => held;
+  baleMovementsRepository.getAll = async () => [
+    { kind: 'sale', ref: 'Chief OKSON', movedOn: '2026-08-04', timestamp: '2026-08-04T09:00:00.000Z', design: '9060-A', baleNo: '869', container: 'Jul26', thans: 2 },
+    fixRow(),
+  ];
+  const { entries, net } = await svc.buildLedger('Chief OKSON');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].bales, 1);
+  assert.equal(entries[0].thans, 2, 'not 4: the movement row is the same bale as the sold rows');
+  assert.equal(net.thans, 2);
+});

@@ -550,3 +550,57 @@ test('SEN-2: buildReport collapsed vs expanded, and the DM keyboard', () => {
   // One clean check: singular.
   assert.match(sentinel.buildReport({ totalFindings: 1, checks: [result.checks[0], result.checks[1]] }, { expanded: false }), /✅ 1 other check clean$/);
 });
+
+/* ── EDB-2: a corrected bale number ─────────────────────────────────── */
+
+/** The correction row ✏️ Edit Bale writes: 869 is now 896. */
+const fix = (extra = {}) => move({
+  kind: 'renumber', ref: 'was 869', baleNo: '896', movedOn: '2026-08-07',
+  timestamp: '2026-08-07T09:00:00.000Z', fromState: 'sold @ IDUMOTA', toState: 'sold @ IDUMOTA', ...extra,
+});
+const at = (ts) => ({ timestamp: ts });
+
+test('EDB-2 C1: a bale sold as 869 and renumbered to 896 is quiet, exactly as if it had always been 896', () => {
+  const inventory = [invRow({ packageNo: '896' })];
+  const always = checkSoldHaveSaleMovements({ inventory, movements: [move({ baleNo: '896', ...at('2026-08-05T09:00:00.000Z') })] });
+  const corrected = checkSoldHaveSaleMovements({
+    inventory, movements: [move({ current: false, ...at('2026-08-05T09:00:00.000Z') }), fix()],
+  });
+  assert.deepEqual(always, []);
+  assert.deepEqual(corrected, []);
+  // The correction alone is not a sale.
+  assert.equal(checkSoldHaveSaleMovements({ inventory, movements: [fix()] }).length, 1);
+});
+
+test('EDB-2 C4: the old number\'s rows and the correction row are ONE bale with ONE Current row', () => {
+  const movements = [
+    move({ current: false, ...at('2026-08-05T09:00:00.000Z') }),
+    move({ kind: 'dispatch', current: false, ...at('2026-08-06T09:00:00.000Z') }),
+    fix(),
+  ];
+  assert.deepEqual(checkCurrentFlags({ movements }), []);
+  // Before EDB-2 the old number read as a bale with NO Current row.
+  // A second flag (a failed sweep) is still caught, under the number the bale carries now.
+  const two = checkCurrentFlags({ movements: [move({ ...at('2026-08-05T09:00:00.000Z') }), fix()] });
+  assert.equal(two.length, 1);
+  assert.match(two[0], /Bale 896 .*2 Current rows/);
+});
+
+test('EDB-2 C2: a revert approved after the correction returns under the new number — still an approved return', () => {
+  const resolved = [
+    { requestId: 'S1', status: 'approved', resolvedAt: '2026-08-05T09:00:00.000Z', actionJSON: { action: 'sale_bundle', items: [{ packageNo: '869' }] } },
+    { requestId: 'R2', status: 'approved', resolvedAt: '2026-08-09T09:00:00.000Z', actionJSON: { action: 'revert_sale_bundle', saleRefId: 'S1', items: [] } },
+  ];
+  const movements = [
+    move({ current: false, ...at('2026-08-05T09:00:00.000Z') }),
+    fix(),
+    move({ kind: 'return', baleNo: '896', movedOn: '2026-08-09', ...at('2026-08-09T09:00:00.000Z') }),
+  ];
+  assert.deepEqual(checkReturnsAreApproved({ movements, resolved }), []);
+  // Without an approval the return is still accused, under the number it was written with.
+  const drift = checkReturnsAreApproved({ movements, resolved: [] });
+  assert.equal(drift.length, 1);
+  assert.match(drift[0], /Return of Bale 896/);
+  // The correction row is not a return.
+  assert.deepEqual(checkReturnsAreApproved({ movements: [fix()], resolved: [] }), []);
+});

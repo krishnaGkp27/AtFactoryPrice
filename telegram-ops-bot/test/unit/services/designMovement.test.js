@@ -439,3 +439,69 @@ test('QTA-2: a RESTARTED sale (sale → restart → the same sale again) is ONE 
   assert.equal(out.opening.yards, 0, 'received 90, sold 60 — opens at zero, never negative');
   assert.equal(out.closing.book.yards, 30);
 });
+
+/* ── EDB-2: a bale whose number was corrected ───────────────────────── */
+
+test('EDB-2: a returned sale logged under the old number, the bale corrected since — the same ledger, the new number shown', async () => {
+  const run = async (soldAs) => {
+    const leg = (rowIndex, ts, day, from, to, kind, baleNo) => ({
+      rowIndex, timestamp: ts, movedOn: day, baleNo, design: DESIGN, shade: '2', container: 'Aug26', thans: 2,
+      fromState: `${from} @ ${WH}`, toState: `${to} @ ${WH}`, kind, ref: 'OKESON STORES', user: '777',
+    });
+    const moves = [leg(3, '2026-08-05T09:00:00.000Z', '2026-08-05', 'available', 'sold', 'sale', soldAs)];
+    if (soldAs !== 'R9') {
+      moves.push({ ...leg(4, '2026-08-07T09:00:00.000Z', '2026-08-07', 'sold', 'sold', 'renumber', 'R9'), ref: `was ${soldAs}` });
+    }
+    // The return is written after the correction, so under the new number.
+    moves.push(leg(5, '2026-08-10T09:00:00.000Z', '2026-08-10', 'sold', 'available', 'return', 'R9'));
+    stubAll({ inv: [1, 2].map((n) => than('R9', n)), moves });
+    return designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  };
+  const always = await run('R9');
+  const corrected = await run('R1'); // sold as R1, corrected to R9, returned as R9
+  const strip = (out) => out.movements.map((m) => ({ type: m.type, qty: m.qty && m.qty.label, yards: m.qty && m.qty.yards, running: m.running && m.running.label }));
+  assert.deepEqual(strip(corrected), strip(always));
+  assert.deepEqual(corrected.closing.book, always.closing.book);
+  assert.ok(!corrected.movements.some((m) => m.type === 'renumber'), 'the correction is not a line');
+  const sale = corrected.movements.find((m) => m.type === 'sale');
+  assert.equal(sale.qty.yards, 60, 'the bale\'s own yardage, read under its new number');
+  assert.deepEqual(sale.detail.whole_bales.map((b) => b.bale_no), ['R9'], 'the number it carries now');
+});
+
+test('EDB-2: a sale still on file is not counted twice when its movement row carries the old number', async () => {
+  const SOLD_R = { status: 'sold', soldTo: 'OKESON STORES', soldDate: '2026-08-07' };
+  stubAll({
+    inv: [than('A2', 1, SOLD_R), than('A2', 2, SOLD_R), than('A2', 3, SOLD_R), than('B', 1, SOLD_R), than('B', 2)],
+    moves: [
+      { rowIndex: 3, timestamp: '2026-08-07T09:00:00.000Z', movedOn: '2026-08-07', baleNo: 'A', design: DESIGN, shade: '2', container: 'Aug26', thans: 3,
+        fromState: `available @ ${WH}`, toState: `sold @ ${WH}`, kind: 'sale', ref: 'OKESON STORES', user: '777' },
+      { rowIndex: 4, timestamp: '2026-08-08T09:00:00.000Z', movedOn: '2026-08-08', baleNo: 'A2', design: DESIGN, shade: '2', container: 'Aug26', thans: 3,
+        fromState: `sold @ ${WH}`, toState: `sold @ ${WH}`, kind: 'renumber', ref: 'was A', user: '777' },
+    ],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const sales = out.movements.filter((m) => m.type === 'sale');
+  assert.equal(sales.length, 1);
+  assert.equal(sales[0].qty.label, '1B + 1t', 'A2 whole + one loose than of B — the same as the base fixture');
+  assert.deepEqual(sales[0].detail.whole_bales, [{ bale_no: 'A2', thans: 3, yards: 90 }]);
+  assert.equal(out.closing.book.yards, 30);
+});
+
+test('EDB-2: a transfer logged under the old number lands on the bale under its new number', async () => {
+  const gone = [1, 2, 3, 4].map((n) => than('D4', n, { warehouse: 'Lagos', status: 'available' }));
+  stubAll({
+    inv: BASE_INV.concat(gone),
+    moves: [
+      { rowIndex: 5, timestamp: '2026-08-12T10:00:00.000Z', movedOn: '2026-08-12', baleNo: 'D3', design: DESIGN, shade: '2', container: 'Aug26', thans: 4,
+        fromState: `available @ ${WH}`, toState: 'in_transit @ Lagos', kind: 'dispatch', ref: 'TRF-1', user: '777' },
+      { rowIndex: 6, timestamp: '2026-08-20T10:00:00.000Z', movedOn: '2026-08-20', baleNo: 'D4', design: DESIGN, shade: '2', container: 'Aug26', thans: 4,
+        fromState: 'available @ Lagos', toState: 'available @ Lagos', kind: 'renumber', ref: 'was D3', user: '777' },
+    ],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const trf = out.movements.find((m) => m.type === 'transfer_out');
+  assert.equal(trf.qty.yards, 120, 'priced from the bale\'s rows, found under D4');
+  assert.equal(trf.qty.label, '1B');
+  assert.equal(out.closing.book.yards, 30);
+  assert.equal(out.movements.length, out.movements.filter((m) => m.type !== 'renumber').length);
+});

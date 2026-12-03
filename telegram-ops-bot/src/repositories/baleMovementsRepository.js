@@ -23,6 +23,8 @@
  *   H FromState   "available @ IDUMOTA"
  *   I ToState     "in_transit @ Kano office"
  *   J Kind        dispatch | receive | reject | sale | return | repair
+ *                 | renumber (EDB-2: the bale's number was corrected;
+ *                 BaleNo = the new number, Ref = `was <old>`)
  *   K Ref         transfer id, customer — whatever identifies the event
  *   L User        who did it
  *   M Current     'YES' on the bale's most recent row, else blank
@@ -143,6 +145,12 @@ async function appendInner(list) {
   // append so a crash in between leaves zero current rows (recoverable and
   // visibly wrong) rather than two (silently wrong).
   const keys = new Set(list.map((e) => baleKey(e.design, e.baleNo, e.container)));
+  // EDB-2 — a `renumber` row takes over the flag of the number it replaces:
+  // the bale has ONE current row, under the number it carries now.
+  for (const e of list) {
+    const s = e && e.supersedes;
+    if (s && str(s.baleNo)) keys.add(baleKey(s.design, s.baleNo, s.container));
+  }
   try {
     const existing = await getAll();
     const stale = existing.filter((r) => r.current && keys.has(baleKey(r.design, r.baleNo, r.container)));
@@ -178,13 +186,21 @@ async function appendInner(list) {
   return rows.length;
 }
 
-/** Every movement of one bale, oldest first. */
+/**
+ * Every movement of one bale, oldest first. EDB-2 — asked by the number the
+ * bale carries NOW: rows written under an earlier number of the same bale
+ * (before a ✏️ Edit Bale correction) are part of its history.
+ */
 async function historyFor(baleNo, opts = {}) {
   const all = await getAll();
+  const current = require('../services/baleRenumber').resolver(all);
   const n = str(baleNo).toUpperCase();
-  return all.filter((r) => r.baleNo.toUpperCase() === n
-    && (!opts.design || str(r.design).toUpperCase() === str(opts.design).toUpperCase())
-    && (!opts.container || str(r.container).toUpperCase() === str(opts.container).toUpperCase()));
+  return all.filter((r) => {
+    const id = current(r);
+    return id.baleNo.toUpperCase() === n
+      && (!opts.design || str(id.design).toUpperCase() === str(opts.design).toUpperCase())
+      && (!opts.container || str(id.container).toUpperCase() === str(opts.container).toUpperCase());
+  });
 }
 
 /** The current row for each bale (the one carrying the flag). */

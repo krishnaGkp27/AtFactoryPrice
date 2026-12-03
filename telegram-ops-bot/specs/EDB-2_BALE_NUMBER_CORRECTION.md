@@ -1,0 +1,198 @@
+# EDB-2 — ✏️ Edit Bale corrects the bale number, to a number the sheet does not hold
+
+**Status:** SHIPPED 03-Dec-2026 (Telegram). Extends `EDB-1_EDIT_BALE.md`: same
+tile, same session, same `edit_bale` request, same two admins.
+
+## The owner's words (03-Dec-2026)
+
+> "The option which is present for edit bale in the inventory does not change
+> the bale number from the bale which is not visible or available in the
+> sheet. Can you make a rule where an admin can change the bale number, making
+> sure that the destination bale or the final bale number which they are going
+> to change shall not exist in the existing sheet?"
+
+On the proposal (which held back bales with sold thans for a second step):
+
+> "The final conviction of editing the bale would be under one condition and
+> rule: that is, the final bale number should not be present in the existing
+> sheet. Everything else goes fine. Shorten the steps and let me know after
+> your final implementation. Go ahead with all the other recommendations."
+
+Read as: **one rule** about the number; sold bales included from the start;
+the shortest path the door can offer; digits only, the label photo and the
+second admin stay (the recommendations).
+
+## 1 · The rule
+
+A bale's number in the stock sheet may be corrected **only** through ✏️ Edit
+Bale: an admin asks, with the label photo; a second admin approves.
+
+**The new number must be on no row of the Inventory sheet** — any warehouse;
+on the shelf, on the road or sold. It is the PL-3 test
+(`stockImportService.findExistingBaleNumbers`): `0746`, `746.0` and `746` are
+one number. A number whose digits are the new number (`P6016`, `B-6016`)
+counts as present too, because the typed Transfer / Snap / Sell Bale doors
+compare digits.
+
+Checked three times: when the number is typed, at ✅ Send, and at the second
+admin's approval — the last one on a fresh read, under the lock the container
+upload runs under, so an upload and a correction cannot both find the number
+free.
+
+The new number is plain digits, 2 to 7 of them, no leading zero (a leading
+zero is dropped, never refused): what every typed line can read back.
+
+## 2 · What is renumbered
+
+Every row of that ONE bale, in one write — sold thans included, and thans
+that sit in another store — so it stays one bale under the whole-bale grammar
+(§6c). "That one bale" = the rows with the bale's identity
+(`design | number | container`) in the store the admin opened, plus rows with
+the same identity elsewhere **that were received on the same day**. A row
+with the same identity in another store but another received date is another
+physical bale: it keeps its number, and the card says so.
+
+A than added by the same request is appended under the new number. A design
+/ shade / indent change in the same request is stamped on every renumbered
+row (one bale, one identity).
+
+The old number is free afterwards: it is on no row.
+
+## 3 · The two holds
+
+Not rules about the number — states of the moment. The card says which, and
+what to finish first:
+
+| Hold | Card |
+|---|---|
+| A than of the bale is on the road, or an open transfer names it | `Bale 6061 is on the road. Correct its number after it is received.` |
+| A request that is still waiting names the bale (a sale, a return, another edit) | `Request R-4F72 (…) is waiting and names bale 6061. Approve or reject it first, then correct the number.` |
+
+Why they stay: every executor finds its bale by the number written on the
+request. A sale approved after the correction would sell its other items and
+skip this one; a partial receipt would not find the bale. Both are checked
+again at approval. When the open requests cannot be read, nothing is changed
+(`Could not check the open requests just now. Try again in a minute.`).
+
+Also refused, as part of the rule: a number that a waiting stock receipt, or
+another waiting bale edit, already asks for.
+
+## 4 · The steps
+
+Shortest path — four actions, then the second admin:
+
+1. 📦 Inventory → ✏️ Edit Bale
+2. type `6061 to 6016` (also `6061 > 6016`, `6061 = 6016`)
+3. send the label photo — the bot asks for it at once
+4. ✅ Send for approval
+
+Or from the card of a bale already open: `🔢 Bale number` → type the number.
+With `EDIT_BALE_PHOTO_REQUIRED = 0` step 3 is skipped and the card opens
+with ✅ Send.
+
+The screens, as printed:
+
+```
+✏️ Bale 6061 — bale number
+Now: 6061
+
+Type the number printed on the bale. It must not be in the sheet already.
+[↩ Keep 6061]   [⬅ Back to card]
+```
+
+- not digits: `⚠️ A bale number is digits only, 2 to 7 of them, e.g. 6016.`
+- the rule: `⚠️ 6016 is already in the sheet: IDUMOTA, design 9006, shade 6, container Jul26, sold. A bale number is used once.`
+- asked for elsewhere: `⚠️ 6016 is already asked for in request R-XXXX (waiting). Decide that one first.`
+- the number it has: `The bale number stays 6061 — that is the number it has now.`
+
+A refusal keeps the number step open: the next number typed is read.
+
+```
+✏️ Edit Bale 6061 · 9006 · #3 · IDUMOTA
+Indent: ST/1321 · 📦 Jul26
+Bale number: 6061 → 6016
+all 7 thans of this bale, 2 of them at Lagos (sold)
+5 thans · 150 yd
+…
+[🔢 6061 → 6016 ✎]
+```
+
+The second admin's card:
+
+```
+✏️ Edit bale 6061 · 9006 · #3 · IDUMOTA · 📦 Jul26
+Bale number: 6061 → 6016
+every than of the bale: 7 rows in 2 stores
+…
+Re-checked at approval: refused if the bale moved, or if 6016 is on any row of the sheet by then.
+```
+
+After approval, to both admins: `✅ Bale 6061 is now 6016: 7 row(s) renumbered. … Type 6016 from now on.`
+
+## 5 · History follows the bale
+
+Inventory is rewritten; history is not (BaleMovements is append-only, §6d).
+The correction is itself one history row:
+
+`BaleNo = 6016 · Kind = renumber · Ref = was 6061` (`was 6061 | 9006` when
+the request also changed the design). FromState = ToState: a correction is
+not a move. The old number's `Current` flag comes down with it.
+
+`services/baleRenumber.resolver(moves)` reads those rows back and answers,
+for any movement row, which bale it is about today. A correction applies
+only to rows written before it, so a freed number later given to another
+bale stays with each bale's own rows (the swap: A 6061→6016, then B
+6099→6061). The readers that join history to stock map every row through it:
+
+- the customer's Supply Ledger (`supplyLedgerService`) — a supply before the
+  correction and a return after it are one bale;
+- the Design Movement Ledger `/movement` (`designMovementService`) — no sale
+  counted twice, transfers attached to the number the bale carries now;
+- 🩺 Data Health (`consistencySentinel`) — C1 (a sold row has its sale
+  movement), the return check, C4 (one Current row per bale);
+- ↩️ Revert this sale (`inventoryService.revertSaleBundle`) — finds the goods
+  of a sale that was approved under the old number.
+
+Also kept: the request itself in 🛂 Approvals → ✅❌ Decided (old number, new
+number, photo, both admins) and the AuditLog `edit_bale` line
+(`numberFrom`, `numberTo`, `rowsRenumbered`).
+
+Printed history is not rewritten: ledger narrations, decided cards and the
+old `bale_uid` text keep the number they were written with.
+
+If the history row cannot be written the correction stands and the reply
+says so (`historyMissing`); the AuditLog line holds what is needed to add it.
+
+## 6 · What was not changed
+
+No new action code (`edit_bale`, already in `ALWAYS_APPROVAL_ACTIONS` and
+`DUAL_ADMIN_ACTIONS`), no new sheet column, no Settings key, no controller /
+`evaluate.js` / `approvalEvents.js` change. The one new write is column A of
+rows that exist, through `inventoryRepository.applyBaleEdit` only. A new
+value `renumber` appears in the BaleMovements `Kind` column.
+`EDIT_BALE_PHOTO_REQUIRED = 0` still lets an edit go without the photo.
+
+## 7 · Not done
+
+- Correcting the number of a bale while it is on the road, or while a
+  request naming it waits (the two holds). Owner's word opens either.
+- A direct swap of two bales' numbers: free one with a spare number first.
+- The Edit Bale finder reads the number exactly as the sheet holds it.
+- A design-only correction through this door still leaves the bale's earlier
+  history under the old design (older than this change); the same
+  `renumber` row can carry it — say the word.
+- After the correction the old number answers "not found" on the typed
+  lines; the Transfer line, Snap Sale and the typed Sell Bale preload fall
+  back to a bale whose number ENDS in the digits typed, as they do for any
+  number that is not in the sheet.
+
+## 8 · Live check (owner)
+
+1. ✏️ Edit Bale → `<a real bale> to <a number not in the sheet>` → photo →
+   ✅ Send. The other admin approves. The sheet shows the new number on
+   every row of the bale; BaleMovements gained one `renumber` row.
+2. Type the new number in chat → the bale card. Type the old one → not found.
+3. Try a number that IS in the sheet (also one that only a SOLD bale holds,
+   and one written with a leading zero) → refused on the number screen.
+4. A bale with a sold than: correct it, then open that customer's Supply
+   Ledger — the supply is listed once, under the new number.

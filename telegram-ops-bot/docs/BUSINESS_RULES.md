@@ -52,6 +52,40 @@ what, why (incident), where enforced.
   📷 Photo Receive, which still follow rule 5.
 - Spec: `specs/PL-1_PACKING_LIST_UPLOAD.md` §PL-3.
 
+**Amended 03-Dec-2026 (EDB-2) — a number recorded wrongly may be CORRECTED, to a number the sheet does not hold.**
+
+> "Can you make a rule where an admin can change the bale number, making
+> sure that the destination bale or the final bale number which they are
+> going to change shall not exist in the existing sheet?"
+>
+> "The final conviction of editing the bale would be under one condition and
+> rule: that is, the final bale number should not be present in the existing
+> sheet. Everything else goes fine."
+
+- The printed number stays the key. What may change is the number the SHEET
+  holds for a bale, when it differs from the label: through ✏️ Edit Bale
+  only (rule 1d) — an admin asks with the label photo, a second admin
+  approves. Nothing else writes column A of a row that exists.
+- **One rule: the new number is on no row of the stock sheet** — any
+  warehouse, on the shelf, on the road or sold. The PL-3 test above decides
+  (`0746`, `746.0` are `746`), and a number whose digits are the new number
+  (`P6016`) counts as present. Checked when typed, at Send, and again at the
+  approval on a fresh read, under the lock the container upload runs under.
+- The new number is plain digits, 2 to 7 of them.
+- Every row of that one bale takes the new number in one write — sold thans
+  and thans in another store included — so it stays one bale. The old number
+  is then free.
+- **Two holds, both temporary** (about the moment, never about the number):
+  a than of the bale is on the road or an open transfer names it; a request
+  that is still waiting names the bale. The card says which, and what to
+  finish first. Opening either needs the owner's word.
+- The bale's history follows it: one `renumber` row in BaleMovements (rule
+  6d), read back by every screen that joins history to stock. Printed
+  history (ledger text, decided cards) keeps the number it was written with.
+- Enforced: `services/baleEditService.js` (`numberProblem`, `numberScope`,
+  `apply`), `flows/editBaleFlow.js`, `services/baleRenumber.js`. Spec:
+  `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
+
 ## 1b · One live number, one design — guaranteed at sheet entry
 
 **Locked 23-Aug-2026 (owner, during CARD-4).**
@@ -133,6 +167,13 @@ what, why (incident), where enforced.
   a shrunk sold than (financial reconciliation later).
 - Enforced: `flows/editBaleFlow.js`, `services/baleEditService.js`,
   `risk/evaluate.js` (ALWAYS + DUAL). Spec: `specs/EDB-1_EDIT_BALE.md`.
+- **Amended 03-Dec-2026 (EDB-2):** the bale NUMBER is editable at this door
+  too, under the one rule of §1 (the new number is on no row of the sheet).
+  Unlike the other header fields it is written on every row of the bale,
+  sold and other-store rows included, and it is refused while a than is on
+  the road ("leave in-transit rows alone" stands). Shortest path: type
+  `6061 to 6016`, send the label photo, ✅ Send.
+  Spec: `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
 
 ## 1e · Hand edits to the Inventory sheet keep the bot's grammar
 
@@ -411,6 +452,16 @@ inventory sheet. but you can add in different sheet."*
   movement ledger (DML-1) ignore it and keep ONE supply. The Postgres
   stock_events shadow, whose event list is closed, records the same state
   change as a `correction`.
+- **`renumber` is a bale's number being corrected (EDB-2, 03-Dec-2026;
+  rule 1).** One row per corrected bale: `BaleNo` = the NEW number, `Ref` =
+  `was 6061` (`was 6061 | 9006` when the same request changed the design),
+  FromState = ToState — nothing moved. It takes the `Current` flag from the
+  old number's rows. It is not a sale, a return, a transfer or a
+  correction of a sale, and no ledger counts it; it is the link every
+  reader of this sheet follows (`services/baleRenumber.resolver`) so the
+  rows written under the old number stay with the bale. It applies only to
+  rows written before it: a freed number given to another bale later keeps
+  that bale's own rows. The older rows are never rewritten.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the
@@ -1508,5 +1559,6 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 27-Nov-2026 | An admin who added a customer was sent the approval card and refused on it (`You cannot approve your own request — a second admin must review it`); an employee's customer took one admin. Owner: *"I want to make a toggle for admin to add customer through one admin approval or 2 admin. I need it on urgent basis and make it default to 1 admin for now."* Settings `ADD_CUSTOMER_APPROVALS`: 1 = one admin is enough (an admin approves their own customer entry); 2 = two admins (employee: two different admins; admin: one other; Quick Add closed) | §12b amendment (ACA-1, `services/customerApprovals.js`) |
 | 02-Dec-2026 | The December container (595 bales, 200 of them design 44200) would have been refused: the Strict Add Stock door stopped a whole file for a DESIGN that was already in the chosen warehouse, a rule older than container labels. Asked whether to stop a file only for a bale number still live there, the owner ruled on the key itself: *"I want only the bale number as primary key to address the bale and it's items inside. There shouldn't be any new bale number in the sheet with duplicates."* A number already on any row of the sheet stops the file (upload and approval); a design never does. Found on the way: the approval dropped colliding bales without a word, and a "Re-upload" button moved a strict upload into the lenient door | §1 amendment (PL-3: `stockImportService`, `addStockFlow`, `inventoryService` `uniqueBaleNumbers`; `specs/PL-1_PACKING_LIST_UPLOAD.md`) |
 | 23-Nov-2026 | The main menu's 🛒 Sales & Marketing opened a screen of three groups (Orders · Marketers · Designs, 20 tiles) and the Supply Request sat two taps further in (📝 Orders → 🏭 Supply Request). Owner: *"I want to change the navigation if the user taps on sales and marketing, goes to the second image … distribute among other tiles in any other second most relevant place"*; on the chart: *"Go with all your recommendations"* | §15 amendment (NAV-3) |
+| 03-Dec-2026 | ✏️ Edit Bale could correct a bale's design, shade, indent and yards but not its NUMBER, and §1 said the number is never modified — a bale recorded under a wrong number could only be put right by hand in the sheet. Owner: *"Can you make a rule where an admin can change the bale number, making sure that the … final bale number which they are going to change shall not exist in the existing sheet?"*; on a proposal that held back bales with sold thans: *"The final conviction of editing the bale would be under one condition and rule: that is, the final bale number should not be present in the existing sheet. Everything else goes fine. Shorten the steps."* One rule (the new number is on no row of the sheet, the PL-3 test), sold bales included, every row of the bale in one write, the label photo and the second admin kept, the path cut to: type `6061 to 6016`, send the photo, Send. Two temporary holds kept on the agent's judgement (a bale on the road; a waiting request that names the bale), each worded as what to finish first. The history is not rewritten: one `renumber` row links old to new and every reader follows it | §1 + §1d amendments, §6d `renumber` (EDB-2: `baleEditService`, `editBaleFlow`, `baleRenumber`; `specs/EDB-2_BALE_NUMBER_CORRECTION.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

@@ -97,6 +97,18 @@ function isRecent(ts, now) {
   return isFinite(ms) && (now - ms) < GRACE_MS;
 }
 
+/**
+ * EDB-2 — the movement rows, each read as the bale it is about TODAY: a
+ * ✏️ Edit Bale correction rewrites the number on every Inventory row of the
+ * bale, while the rows already in BaleMovements keep the old one. Each row
+ * keeps its own `written` identity for checks that compare it with records
+ * written at the same moment (an approved request).
+ */
+function asOfToday(movements) {
+  const current = require('./baleRenumber').resolver(movements);
+  return (movements || []).map((m) => ({ ...m, ...current(m), written: { design: m.design, baleNo: m.baleNo, container: m.container } }));
+}
+
 /* ───────────────────────────── the checks ───────────────────────────── */
 
 /** C1 — sold rows without a matching `sale` movement (post-cutoff). */
@@ -104,7 +116,7 @@ function checkSoldHaveSaleMovements({ inventory, movements, now }) {
   const exact = new Set();
   const blankContainer = new Set(); // design|pkg of sales logged pre-backfill
   const anyContainer = new Set();
-  for (const m of movements) {
+  for (const m of asOfToday(movements)) {
     if (m.kind !== 'sale') continue;
     const { looseKey } = require('./baleIdentity');
     exact.add(baleKey(m.design, m.baleNo, m.container));
@@ -170,14 +182,33 @@ function checkReturnsAreApproved({ movements, resolved, now }) {
     const diff = Math.abs(Date.parse(a) - Date.parse(b));
     return diff <= RETURN_WINDOW_DAYS * 86400000;
   };
+  // EDB-2 — a request names the bale by the number it carried when the
+  // request was raised, and its return row is written under the number the
+  // bale carries when it executes. A revert approved after a ✏️ Edit Bale
+  // correction returns the bale under its NEW number, so every number the
+  // bale has carried counts as the bale's.
+  const today = asOfToday(movements);
+  const aliases = new Map(); // current identity → every number written for it
+  for (const m of today) {
+    const k = baleKey(m.design, m.baleNo, m.container);
+    if (!aliases.has(k)) aliases.set(k, new Set());
+    aliases.get(k).add(upper(m.written.baleNo));
+    aliases.get(k).add(upper(m.baleNo));
+    if (String(m.kind || '').toLowerCase() === 'renumber') {
+      const p = require('./baleRenumber').parseRef(m.ref);
+      if (p) aliases.get(k).add(upper(p.from));
+    }
+  }
   const findings = [];
-  for (const m of movements) {
+  for (const m of today) {
     if (m.kind !== 'return') continue;
     const day = normDay(m.movedOn || m.timestamp);
     if (isIsoDay(day) && day < BMV_CUTOFF) continue;
     if (isRecent(m.timestamp, now)) continue; // queue row flip may lag the movement
-    const days = approvedOn.get(upper(m.baleNo));
-    if (days && [...days].some((d) => near(d, isIsoDay(day) ? day : ''))) continue;
+    const names = aliases.get(baleKey(m.design, m.baleNo, m.container)) || new Set([upper(m.written.baleNo)]);
+    const days = new Set();
+    for (const n of names) for (const d of (approvedOn.get(n) || [])) days.add(d);
+    if (days.size && [...days].some((d) => near(d, isIsoDay(day) ? day : ''))) continue;
     findings.push(`Return of Bale ${m.baleNo} (${m.design}, ${m.ref || 'no customer'}, ${fmtDate.short(day) || '?'}) — no approved return found in the queue`);
   }
   return findings;
@@ -241,7 +272,9 @@ function checkInTransit({ inventory, pending, now }) {
 /** C4 — exactly one Current=YES movement row per bale. */
 function checkCurrentFlags({ movements, now }) {
   const byBale = new Map();
-  for (const m of movements) {
+  // EDB-2 — the rows written under a corrected number and the correction
+  // row itself are ONE bale, whose one Current row is the correction's.
+  for (const m of asOfToday(movements)) {
     const k = baleKey(m.design, m.baleNo, m.container);
     if (!byBale.has(k)) byBale.set(k, { label: `${m.baleNo} (${m.design}${m.container ? ` · ${m.container}` : ''})`, current: 0, newest: '' });
     const b = byBale.get(k);

@@ -337,3 +337,55 @@ test('RET-2: kind defaults to `return` but an admin correction can say so', asyn
     assert.equal(moved[0].kind, 'correction', 'the than-level path takes the same flag');
   });
 });
+
+/* ── EDB-2: a corrected bale number ─────────────────────────────────── */
+
+test('EDB-2: a renumber append clears the OLD number\'s Current row and flags the new one', async () => {
+  const prior = [
+    ['2026-08-02T00:00:00.000Z', '2026-08-02', '6061', 'Rose', 'Red', 'Jul26', 2,
+      'available @ IDUMOTA', 'sold @ IDUMOTA', 'sale', 'ABBA', 'abdul', 'YES'],
+    // Another container's 6061 is another bale: its flag stays.
+    ['2026-08-02T00:00:00.000Z', '2026-08-02', '6061', 'Rose', 'Red', 'Mar26', 2,
+      'available @ Lagos', 'sold @ Lagos', 'sale', 'CJE', 'abdul', 'YES'],
+  ];
+  await withSheets([], prior, async ({ moved, flagClears }) => {
+    const entry = require(path.join(SRC, 'services/baleRenumber')).entryFor({
+      from: '6061', to: '6016', design: 'Rose', container: 'Jul26', state: 'sold @ IDUMOTA', on: '2026-12-03',
+    });
+    const n = await movementsRepo.append([entry]);
+    assert.equal(n, 1);
+    assert.deepEqual(flagClears.map((u) => u.range), ['M2:M2'], 'only the Jul26 6061 row is un-flagged');
+    assert.equal(moved[0].baleNo, '6016');
+    assert.equal(moved[0].kind, 'renumber');
+    assert.equal(moved[0].ref, 'was 6061');
+    assert.equal(moved[0].current, true, 'the correction row carries the flag');
+  });
+});
+
+test('EDB-2: a renumber that also corrects the design clears the flag under the OLD design', async () => {
+  const prior = [['2026-08-02T00:00:00.000Z', '2026-08-02', '6061', 'Rose', 'Red', 'Jul26', 2,
+    'available @ IDUMOTA', 'sold @ IDUMOTA', 'sale', 'ABBA', 'abdul', 'YES']];
+  await withSheets([], prior, async ({ moved, flagClears }) => {
+    const entry = require(path.join(SRC, 'services/baleRenumber')).entryFor({
+      from: '6061', to: '6016', design: 'Lily', fromDesign: 'Rose', container: 'Jul26',
+    });
+    await movementsRepo.append([entry]);
+    assert.deepEqual(flagClears.map((u) => u.range), ['M2:M2']);
+    assert.equal(moved[0].design, 'Lily');
+    assert.equal(moved[0].ref, 'was 6061 | Rose');
+  });
+});
+
+test('EDB-2: historyFor the new number includes the rows written under the old one', async () => {
+  const rows = [
+    ['2026-08-02T00:00:00.000Z', '2026-08-02', '6061', 'Rose', 'Red', 'Jul26', 2, 'available @ IDUMOTA', 'in_transit @ Kano office', 'dispatch', 'TR-1', 'abdul', ''],
+    ['2026-12-03T00:00:00.000Z', '2026-12-03', '6016', 'Rose', 'Red', 'Jul26', 2, 'in_transit @ Kano office', 'in_transit @ Kano office', 'renumber', 'was 6061', 'musa', 'YES'],
+    ['2026-12-04T00:00:00.000Z', '2026-12-04', '6061', 'Rose', 'Red', 'Jul26', 1, 'available @ Lagos', 'sold @ Lagos', 'sale', 'CJE', 'x', 'YES'],
+  ];
+  await withSheets([], rows, async () => {
+    const hist = await movementsRepo.historyFor('6016');
+    assert.deepEqual(hist.map((h) => h.kind), ['dispatch', 'renumber']);
+    const old = await movementsRepo.historyFor('6061');
+    assert.deepEqual(old.map((h) => h.kind), ['sale'], 'the number given to another bale later is that bale\'s');
+  });
+});

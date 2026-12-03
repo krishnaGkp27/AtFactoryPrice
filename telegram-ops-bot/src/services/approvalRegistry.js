@@ -101,6 +101,16 @@ const ENTRIES = Object.freeze({
     twin: { key: () => 'backup', policy: 'refuse', scope: 'open', anyRequester: true },
     oneLine: () => 'the workbook and the database records',
   },
+  // EDB-2 — a bale edit that changes the bale number says so in one line;
+  // any other bale edit keeps the generic line (empty = fall back).
+  edit_bale: {
+    oneLine: (aj) => {
+      const n = aj && aj.edits && aj.edits.number;
+      const to = String(n == null ? '' : n).replace(/\s+/g, '').replace(/^#/, '').replace(/^0+/, '');
+      if (!to || to === String((aj && aj.packageNo) || '').trim()) return '';
+      return [`bale ${aj.packageNo} → ${to}`, aj.design || '', aj.warehouse || ''].filter(Boolean).join(' · ');
+    },
+  },
   register_payment_account: {
     icon: '🏦',
     label: 'Payee account',

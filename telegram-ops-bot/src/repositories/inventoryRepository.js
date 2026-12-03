@@ -467,7 +467,7 @@ async function appendThans(thanRows) {
  * @param {{updates?:Array<{rowIndex:number, cells:object}>, appends?:Array<object>}} edit
  */
 async function applyBaleEdit({ updates = [], appends = [] } = {}) {
-  const COL = { indent: 'B', design: 'D', shade: 'E', yards: 'G', updatedAt: 'P' };
+  const COL = { packageNo: 'A', indent: 'B', design: 'D', shade: 'E', yards: 'G', updatedAt: 'P' }; // EDB-2: A = the bale number
   const ranges = [];
   for (const u of updates) {
     if (!u || !u.rowIndex) continue;

@@ -227,12 +227,19 @@ async function build(q) {
   const W = lower(warehouse);
   const notes = [];
 
-  const [inv, grns, moves, takes] = await Promise.all([
+  const [inv, grns, logged, takes] = await Promise.all([
     inventoryRepository.getAll(),
     goodsReceiptsRepository.getAll().catch(() => []),
     baleMovementsRepository.getAll().catch(() => []),
     stockTakesRepository.getAll().catch(() => []),
   ]);
+  // EDB-2 — every movement row is read as the bale it is about TODAY: rows
+  // written under a number (or design) later corrected by ✏️ Edit Bale join
+  // the bale's current rows, and print the number it carries now. The
+  // correction itself moves nothing and is not a line on this page.
+  const current = require('./baleRenumber').resolver(logged || []);
+  const moves = (logged || []).filter((m) => lower(m.kind) !== 'renumber')
+    .map((m) => ({ ...m, ...current(m) }));
 
   const designRows = (inv || []).filter((r) => upper(r.design) === D);
   const hereRows = designRows.filter((r) => lower(r.warehouse) === W);
