@@ -36,19 +36,46 @@ const MAX_HOPS = 25;
 
 const str = (v) => String(v == null ? '' : v).trim();
 
-/** The Ref cell of a renumber row. */
-function refFor(from, fromDesign) {
+/** The distinct store names of a list, in the order first met. */
+function distinctStores(stores) {
+  const out = [];
+  const seen = new Set();
+  for (const w of Array.isArray(stores) ? stores : []) {
+    const v = str(w);
+    if (!v || seen.has(v.toUpperCase())) continue;
+    seen.add(v.toUpperCase());
+    out.push(v);
+  }
+  return out;
+}
+
+/**
+ * The Ref cell of a renumber row. With `stores` (an array) the correction
+ * is STORE-SCOPED: another bale with the same design | number | container
+ * kept the old number, so only history written in these stores follows the
+ * correction — `was 6061 @ IDUMOTA; Lagos` (`was 6061 @ -` with no store).
+ */
+function refFor(from, fromDesign, stores) {
   const d = str(fromDesign);
-  return d ? `was ${str(from)} | ${d}` : `was ${str(from)}`;
+  const base = d ? `was ${str(from)} | ${d}` : `was ${str(from)}`;
+  if (!Array.isArray(stores)) return base;
+  const list = distinctStores(stores);
+  return `${base} @ ${list.length ? list.join('; ') : '-'}`;
 }
 
 /**
  * Read a Ref cell back. Null when it is not a renumber reference. Tolerant
- * of a hand-edited cell: `Was 6061`, `was 6061|9006`, `was 6061 |`.
+ * of a hand-edited cell: `Was 6061`, `was 6061|9006`, `was 6061 |`,
+ * `was 6061 @ IDUMOTA; Lagos`. `scoped` is true when the Ref names stores
+ * (`@ -` names none: the correction then follows no row).
  */
 function parseRef(ref) {
-  const m = /^was\s+([^\s|]+)\s*(?:\|\s*(.*))?$/i.exec(str(ref));
-  return m ? { from: m[1], fromDesign: str(m[2]) } : null;
+  const m = /^was\s+([^\s|@]+)\s*(?:\|\s*([^@]*?))?\s*(?:@\s*(.*))?$/i.exec(str(ref));
+  if (!m) return null;
+  const scoped = m[3] !== undefined;
+  const tail = str(m[3]);
+  const stores = scoped && tail !== '-' ? distinctStores(tail.split(/[;,]/)) : [];
+  return { from: m[1], fromDesign: str(m[2]), scoped, stores };
 }
 
 const isRenumber = (m) => !!m && str(m.kind).toLowerCase() === KIND;
@@ -66,9 +93,14 @@ const isRenumber = (m) => !!m && str(m.kind).toLowerCase() === KIND;
  * @param {string} [c.state]     the bale's state label, e.g. "available @ IDUMOTA"
  * @param {string} [c.user]      who approved
  * @param {string} [c.on]        business day (YYYY-MM-DD); default today in Lagos
+ * @param {boolean} [c.shared]   another bale with the same design | number |
+ *        container keeps the old number: the correction is scoped to `stores`
+ * @param {Array<string>} [c.stores] the stores the corrected bale's rows sit in
  */
 function entryFor(c = {}) {
   const design = str(c.design);
+  const scoped = !!c.shared;
+  const stores = scoped ? distinctStores(c.stores) : [];
   const fromDesign = str(c.fromDesign);
   const changedDesign = fromDesign && fromDesign.toUpperCase() !== design.toUpperCase();
   const state = str(c.state);
@@ -83,11 +115,15 @@ function entryFor(c = {}) {
     fromState: state,
     toState: state,
     kind: KIND,
-    ref: refFor(c.from, changedDesign ? fromDesign : ''),
+    ref: refFor(c.from, changedDesign ? fromDesign : '', scoped ? stores : undefined),
     user: str(c.user) || 'system',
     // The old number's `Current` flag comes down with this append: the bale
-    // has ONE current row, and it is this one.
-    supersedes: { design: changedDesign ? fromDesign : design, baleNo: str(c.from), container: str(c.container) },
+    // has ONE current row, and it is this one. Store-scoped: only the rows
+    // in these stores (another bale keeps the old number elsewhere).
+    supersedes: {
+      design: changedDesign ? fromDesign : design, baleNo: str(c.from), container: str(c.container),
+      ...(scoped ? { stores } : {}),
+    },
   };
 }
 
@@ -141,14 +177,28 @@ function instantOf(v) {
   if (!s) return NaN;
   let m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i.exec(s);
   if (m) {
-    if (m[8]) return Date.parse(s.replace(' ', 'T'));
-    return Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0),
+    // An out-of-range part is never rolled over into another day.
+    const plain = utc(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0),
       +String(m[7] || '0').slice(0, 3).padEnd(3, '0'));
+    if (m[8]) return Number.isFinite(plain) ? Date.parse(s.replace(' ', 'T')) : NaN;
+    return plain;
   }
   m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
-  if (m) return Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  if (m) return utc(+m[3], +m[2], +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), 0);
   if (/^\d+(\.\d+)?$/.test(s)) return (Number(s) - 25569) * 86400000;
   return Date.parse(s);
+}
+
+/**
+ * Date.UTC for a month counted from 1, or NaN when a part is out of range
+ * (`31/02/2026`, a month-first `12/25/2026`, `25:00`): an unreadable time
+ * leaves the order to the sheet row, never to a rolled-over date.
+ */
+function utc(y, mo, d, h, mi, sec, ms) {
+  if (!(mo >= 1 && mo <= 12)) return NaN;
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (!(d >= 1 && d <= days) || h > 23 || mi > 59 || sec > 59) return NaN;
+  return Date.UTC(y, mo - 1, d, h, mi, sec, ms);
 }
 
 /** The order stamp of a row: its write time and its sheet row. */
@@ -178,20 +228,38 @@ function writtenAfter(s, st) {
   return !hasStamp(st);
 }
 
-/** The corrections in a movement list, indexed by the identity they replace. */
+/**
+ * The corrections in a movement list, indexed by the identity they replace.
+ * `seen` keeps, per design | number, every non-blank container a row of the
+ * log names (a correction's old identity included), with the row's stamp:
+ * the evidence that two bales share a design and a number.
+ */
 function indexOf(moves) {
   const exact = new Map();
   const loose = new Map();
+  const seen = new Map();
+  const see = (design, baleNo, container, stamp) => {
+    const c = str(container).toUpperCase();
+    if (!c || !str(baleNo)) return;
+    const lk = looseId(design, baleNo);
+    if (!seen.has(lk)) seen.set(lk, []);
+    seen.get(lk).push({ c, stamp });
+  };
   for (const m of moves || []) {
+    if (!m) continue;
+    see(m.design, m.baleNo, m.container, stampOf(m.timestamp, m.rowIndex));
     if (!isRenumber(m)) continue;
     const p = parseRef(m.ref);
     if (!p || !str(m.baleNo)) continue;
     const fromDesign = p.fromDesign || str(m.design);
+    see(fromDesign, p.from, m.container, stampOf(m.timestamp, m.rowIndex));
     // A row that names the same bale on both sides changes nothing.
     if (looseId(fromDesign, p.from) === looseId(m.design, m.baleNo)) continue;
     const step = {
       design: str(m.design), baleNo: str(m.baleNo), container: str(m.container),
       fromDesign, from: p.from, stamp: stampOf(m.timestamp, m.rowIndex),
+      // Store-scoped (another bale kept the old number): the stores, upper-cased.
+      scoped: !!p.scoped, stores: p.stores.map((w) => w.toUpperCase()),
     };
     const k = idKey(fromDesign, p.from, m.container);
     if (!exact.has(k)) exact.set(k, []);
@@ -203,39 +271,71 @@ function indexOf(moves) {
   const byStamp = (a, b) => compareStamps(a.stamp, b.stamp);
   for (const list of exact.values()) list.sort(byStamp);
   for (const list of loose.values()) list.sort(byStamp);
-  return { exact, loose, size: exact.size };
+  return { exact, loose, seen, size: exact.size };
 }
 
 /**
  * The corrections of one identity. When the container is blank on one side
  * only (legacy rows written before the container backfill), the corrections
- * of that design and number are taken when they all belong to ONE container;
+ * of that design and number are taken when they all belong to ONE container
+ * and the log shows no bale of that design and number in another container;
  * two containers are two bales and nothing is guessed.
+ *
+ *   - a row WITH a container C follows a correction written with none only
+ *     when every container the log names for that design and number is C,
+ *     and no row naming a container was written before the correction (the
+ *     corrected bale had no container then: such a row is another bale's);
+ *   - a row with NO container follows the corrections of one container C
+ *     only when the log names no other container for that design and number.
  */
 function stepsFor(idx, id) {
   const hit = idx.exact.get(idKey(id.design, id.baleNo, id.container));
   if (hit) return hit;
-  const all = idx.loose.get(looseId(id.design, id.baleNo));
+  const lk = looseId(id.design, id.baleNo);
+  const all = idx.loose.get(lk);
   if (!all) return null;
-  const blank = !str(id.container);
-  const list = all.filter((s) => (blank ? true : !s.container));
-  if (!list.length) return null;
-  const containers = new Set(list.map((s) => s.container.toUpperCase()));
-  return containers.size === 1 ? list : null;
+  const seen = idx.seen.get(lk) || [];
+  const C = str(id.container).toUpperCase();
+  if (!C) {
+    const containers = new Set(all.map((s) => s.container.toUpperCase()));
+    if (containers.size !== 1) return null;
+    const only = [...containers][0];
+    return seen.every((x) => x.c === only) ? all : null;
+  }
+  if (!seen.every((x) => x.c === C)) return null;
+  const list = all.filter((s) => !s.container
+    && !seen.some((x) => compareStamps(x.stamp, s.stamp) < 0));
+  return list.length ? list : null;
 }
+
+/** The stores a movement row (or a looked-up number) sits in, upper-cased. */
+function storesOfRow(m) {
+  if (!m) return [];
+  return [warehouseOf(m.fromState), warehouseOf(m.toState), str(m.warehouse)]
+    .filter(Boolean).map((w) => w.toUpperCase());
+}
+
+/**
+ * Does correction `s` reach a row in these stores? An unscoped correction
+ * reaches every row; a store-scoped one only a row known to sit in one of
+ * its stores (a row whose store is unknown is never guessed into it).
+ */
+const reaches = (s, rowStores) => !s.scoped || rowStores.some((w) => s.stores.includes(w));
 
 /**
  * Build the lookup from the movement rows.
  *
  * @param {Array<object>} moves  baleMovementsRepository rows
- * @returns {(m:{design?:string, baleNo?:string, container?:string, timestamp?:string, rowIndex?:number}) =>
+ * @returns {(m:{design?:string, baleNo?:string, container?:string, timestamp?:string, rowIndex?:number,
+ *            fromState?:string, toState?:string, warehouse?:string}) =>
  *            {design:string, baleNo:string, container:string}}
  *   the identity TODAY of the bale a row was written about. Rows of a bale
  *   that was never corrected come back unchanged. A correction applies only
  *   to rows written before it, so a chain (A→B, later B→C) is followed, a
  *   number corrected back (A→B, later B→A) ends where it should, and a
  *   number freed and later given to another bale stays with each bale's own
- *   rows.
+ *   rows. A store-scoped correction (`was 6061 @ IDUMOTA`) reaches only rows
+ *   whose FromState / ToState (or `warehouse`) names one of its stores.
  */
 function resolver(moves) {
   const idx = indexOf(moves);
@@ -243,11 +343,12 @@ function resolver(moves) {
   if (!idx.size) return same;
   return function current(m) {
     const out = same(m);
+    const rowStores = storesOfRow(m);
     let st = stampOf(m && m.timestamp, m && m.rowIndex);
     for (let hop = 0; hop < MAX_HOPS; hop += 1) {
       const list = stepsFor(idx, out);
       if (!list) break;
-      const next = list.find((s) => writtenAfter(s, st));
+      const next = list.find((s) => reaches(s, rowStores) && writtenAfter(s, st));
       if (!next) break;
       out.design = next.design;
       out.baleNo = next.baleNo;
@@ -262,13 +363,16 @@ function resolver(moves) {
  * some earlier moment (a sale request's items, a decided record).
  *
  * @param {Array<object>} moves
- * @param {{design?:string, baleNo:string, container?:string, at?:string}} was
+ * @param {{design?:string, baleNo:string, container?:string, at?:string, warehouse?:string}} was
  *        `at` — ISO time the number was written down; without it every
- *        correction of that number is followed.
+ *        correction of that number is followed. `warehouse` — the store it
+ *        was written in (a store-scoped correction needs it).
  * @returns {{design:string, baleNo:string, container:string, changed:boolean}}
  */
 function currentNumber(moves, was = {}) {
-  const cur = resolver(moves)({ design: was.design, baleNo: was.baleNo, container: was.container, timestamp: was.at });
+  const cur = resolver(moves)({
+    design: was.design, baleNo: was.baleNo, container: was.container, timestamp: was.at, warehouse: was.warehouse,
+  });
   return { ...cur, changed: numKey(cur.baleNo) !== numKey(was.baleNo) };
 }
 
@@ -291,62 +395,115 @@ const dayOf = (v) => {
  * nothing is guessed and the number comes back unchanged (`ambiguous` says
  * why). Pure: the caller passes the movement rows.
  *
+ * `ctx.customerNames` — every registered spelling of the sale's customer.
+ * When given, a sale row of another customer (or another day, when the
+ * day is known) is never taken for this sale. With `ctx.customer` alone the
+ * name cannot tell an alias from another buyer, so the rows of the number
+ * in that store are still read when none names the customer.
+ *
+ * `touched` — some correction on record replaced this number (any design,
+ * any container, any store): the caller then checks the goods before it
+ * acts on either number.
+ *
  * @param {Array<object>} moves
  * @param {{packageNo:string, design?:string, arrivalBatch?:string, container?:string, warehouse?:string}} item
- * @param {{design?:string, container?:string, warehouse?:string, customer?:string, salesDate?:string, at?:string}} [ctx]
- * @returns {{baleNo:string, design:string, container:string, changed:boolean, ambiguous:boolean}}
+ * @param {{design?:string, container?:string, warehouse?:string, customer?:string, customerNames?:Array<string>,
+ *          salesDate?:string, at?:string}} [ctx]
+ * @returns {{baleNo:string, design:string, container:string, changed:boolean, ambiguous:boolean, touched:boolean}}
  */
 function locate(moves, item = {}, ctx = {}) {
   const baleNo = str(item.packageNo != null ? item.packageNo : item.baleNo);
+  let touched = false;
   const unchanged = (ambiguous = false) => ({
     baleNo, design: str(item.design || ctx.design), container: str(item.arrivalBatch || item.container || ctx.container),
-    changed: false, ambiguous,
+    changed: false, ambiguous, touched,
   });
   const idx = indexOf(moves);
   if (!baleNo || !idx.size) return unchanged();
   // Nothing about this number was ever corrected: nothing to look up.
   const nk = numKey(baleNo);
-  const anyStep = [...idx.loose.values()].some((l) => l.some((s) => numKey(s.from) === nk));
-  if (!anyStep) return unchanged();
+  touched = [...idx.loose.values()].some((l) => l.some((s) => numKey(s.from) === nk));
+  if (!touched) return unchanged();
 
   let design = str(item.design || ctx.design);
   let container = str(item.arrivalBatch || item.container || ctx.container);
   let at = str(ctx.at);
   let row = 0;
+  const whName = str(item.warehouse || ctx.warehouse);
+  let where = { warehouse: whName };
   if (!design || !container) {
-    const wh = lower(item.warehouse || ctx.warehouse);
-    const cust = lower(ctx.customer);
+    const wh = lower(whName);
+    const names = new Set((Array.isArray(ctx.customerNames) ? ctx.customerNames : []).map(lower).filter(Boolean));
+    const strict = names.size > 0;
+    if (lower(ctx.customer)) names.add(lower(ctx.customer));
     const day = ctx.salesDate ? dayOf(ctx.salesDate) : '';
     const bale = (moves || []).filter((m) => lower(m.kind) === 'sale'
       && numKey(m.baleNo) === nk
       && (!design || lower(m.design) === lower(design))
       && (!container || lower(m.container) === lower(container))
       && (!wh || lower(warehouseOf(m.fromState)) === wh));
-    // The customer and the day narrow it down; a name written another way
-    // (an alias) or a day written in another shape must not lose the sale.
-    const exact = bale.filter((m) => (!cust || lower(m.ref) === cust) && (!day || dayOf(m.movedOn) === day));
-    const sales = exact.length ? exact : bale;
+    // The customer and the day narrow it down. With every spelling of the
+    // customer known, a row of another customer or day is not this sale;
+    // with one name only, an alias or a day in another shape must not lose
+    // the sale.
+    const exact = bale.filter((m) => (!names.size || names.has(lower(m.ref))) && (!day || dayOf(m.movedOn) === day));
+    const sales = exact.length || strict ? exact : bale;
     const ids = new Set(sales.map((m) => `${lower(m.design)}|${lower(m.container)}`));
     if (ids.size === 1) {
       const s = sales[sales.length - 1];
       design = str(s.design);
       container = str(s.container);
+      where = { fromState: s.fromState, toState: s.toState, warehouse: whName };
       if (!at) { at = str(s.timestamp); row = Number(s.rowIndex) || 0; }
     } else if (ids.size > 1) {
       return unchanged(true);
     } else if (design) {
       // No sale row (written before the movement log): the corrections of
-      // this design and number decide, when they are of one container.
-      const steps = idx.loose.get(looseId(design, baleNo)) || [];
-      const cs = new Set(steps.map((s) => s.container.toUpperCase()));
-      if (cs.size !== 1) return unchanged(cs.size > 1);
+      // this design and number decide, when they are of one container and
+      // the log shows no bale of this design and number in another one.
+      const steps = stepsFor(idx, { design, baleNo, container: '' });
+      if (!steps) {
+        const cs = new Set((idx.loose.get(looseId(design, baleNo)) || []).map((st) => st.container.toUpperCase()));
+        return unchanged(cs.size > 0);
+      }
       container = steps[0].container;
     } else {
       return unchanged(true);
     }
   }
-  const cur = resolver(moves)({ design, baleNo, container, timestamp: at, rowIndex: row });
-  return { ...cur, changed: numKey(cur.baleNo) !== nk || lower(cur.design) !== lower(design), ambiguous: false };
+  const cur = resolver(moves)({ design, baleNo, container, timestamp: at, rowIndex: row, ...where });
+  return { ...cur, changed: numKey(cur.baleNo) !== nk || lower(cur.design) !== lower(design), ambiguous: false, touched };
+}
+
+/**
+ * Every number a correction on record moved this number to, each followed to
+ * the number that bale carries today, in the order of the log. For a sale
+ * whose bale `locate` cannot single out (written before the movement log,
+ * no design): the caller checks each against the goods sold to the sale's
+ * own customer. A store-scoped correction counts only for an item of one
+ * of its stores; a design on the item narrows it to that design.
+ *
+ * @param {Array<object>} moves
+ * @param {{packageNo:string, design?:string, warehouse?:string}} item
+ * @returns {Array<string>}
+ */
+function successors(moves, item = {}) {
+  const nk = numKey(item.packageNo != null ? item.packageNo : item.baleNo);
+  if (!nk) return [];
+  const design = str(item.design).toUpperCase();
+  const wh = str(item.warehouse).toUpperCase();
+  const cur = resolver(moves);
+  const out = [];
+  for (const m of moves || []) {
+    if (!isRenumber(m)) continue;
+    const p = parseRef(m.ref);
+    if (!p || numKey(p.from) !== nk || !str(m.baleNo)) continue;
+    if (design && (p.fromDesign || str(m.design)).toUpperCase() !== design) continue;
+    if (p.scoped && !(wh && p.stores.some((w) => w.toUpperCase() === wh))) continue;
+    const now = cur(m).baleNo || str(m.baleNo);
+    if (numKey(now) !== nk && !out.includes(now)) out.push(now);
+  }
+  return out;
 }
 
 /**
@@ -355,7 +512,7 @@ function locate(moves, item = {}, ctx = {}) {
  * items. Never throws: an unreadable log hands the number back unchanged,
  * which is exactly what the caller did before EDB-2.
  *
- * @returns {Promise<{baleNo:string, design:string, container:string, changed:boolean, ambiguous:boolean}>}
+ * @returns {Promise<{baleNo:string, design:string, container:string, changed:boolean, ambiguous:boolean, touched:boolean}>}
  */
 async function currentNumberFor(item, ctx = {}) {
   let moves = ctx.moves;
@@ -372,11 +529,11 @@ async function currentNumberFor(item, ctx = {}) {
   } catch (e) {
     logger.warn(`baleRenumber.currentNumberFor: ${e.message}`);
     const baleNo = str(item && item.packageNo);
-    return { baleNo, design: str(item && item.design), container: '', changed: false, ambiguous: true };
+    return { baleNo, design: str(item && item.design), container: '', changed: false, ambiguous: true, touched: true };
   }
 }
 
 module.exports = {
-  KIND, refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor,
-  _internals: { numKey, instantOf, compareStamps },
+  KIND, refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor, successors,
+  _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf },
 };

@@ -505,3 +505,23 @@ test('EDB-2: a transfer logged under the old number lands on the bale under its 
   assert.equal(out.closing.book.yards, 30);
   assert.equal(out.movements.length, out.movements.filter((m) => m.type !== 'renumber').length);
 });
+
+test('EDB-2 review: a STORE-SCOPED correction leaves the other same-identity bale\'s rows where they are', async () => {
+  // Two bales are 9043-B | R1 | Aug26: one in Lagos (corrected to R9), one in
+  // Kano office (keeps R1, both thans sold to OKESON on 07-Aug).
+  const SOLD_K = { status: 'sold', soldTo: 'OKESON STORES', soldDate: '2026-08-07' };
+  const inv = [than('R1', 1, SOLD_K), than('R1', 2, SOLD_K),
+    than('R9', 1, { warehouse: 'Lagos', dateReceived: '2026-08-04' }), than('R9', 2, { warehouse: 'Lagos', dateReceived: '2026-08-04' })];
+  const kanoSale = { rowIndex: 3, timestamp: '2026-08-07T09:00:00.000Z', movedOn: '2026-08-07', baleNo: 'R1', design: DESIGN, shade: '2', container: 'Aug26', thans: 2,
+    fromState: `available @ ${WH}`, toState: `sold @ ${WH}`, kind: 'sale', ref: 'OKESON STORES', user: '777' };
+  const lagosIn = { rowIndex: 4, timestamp: '2026-08-08T09:00:00.000Z', movedOn: '2026-08-08', baleNo: 'R1', design: DESIGN, shade: '2', container: 'Aug26', thans: 2,
+    fromState: `available @ ${WH}`, toState: 'in_transit @ Lagos', kind: 'dispatch', ref: 'TRF-2', user: '777' };
+  const fixRow = { rowIndex: 5, timestamp: '2026-08-20T10:00:00.000Z', movedOn: '2026-08-20', baleNo: 'R9', design: DESIGN, shade: '2', container: 'Aug26', thans: 2,
+    fromState: 'available @ Lagos', toState: 'available @ Lagos', kind: 'renumber', ref: 'was R1 @ Lagos', user: '777' };
+  stubAll({ inv, moves: [kanoSale, lagosIn, fixRow] });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const sale = out.movements.find((m) => m.type === 'sale');
+  assert.deepEqual(sale.detail.whole_bales.map((b) => b.bale_no), ['R1'], 'the Kano sale stays on the Kano bale');
+  const trf = out.movements.find((m) => m.type === 'transfer_out');
+  assert.equal(trf.qty.yards, 60, 'the bale that went to Lagos is priced under the number it carries there now');
+});

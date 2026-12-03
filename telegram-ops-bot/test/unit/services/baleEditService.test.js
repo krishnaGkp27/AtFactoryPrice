@@ -243,12 +243,19 @@ test('numberProblem: the rule first, then a request asking for the number, then 
   const otherEdit = { requestId: 'ED990000', actionJSON: { action: 'edit_bale', packageNo: '1234', warehouse: 'Lagos', edits: { number: '07777' } } };
   assert.equal(svc.numberProblem({ ...base, to: '7777', pending: [otherEdit] }).code, 'incoming');
   const bulkStaged = { requestId: 'BLK10000', actionJSON: { action: 'bulk_receive_goods', balesStagedPath: '/tmp/x.json' } };
-  assert.equal(svc.numberProblem({ ...base, to: '7777', pending: [bulkStaged] }), null, 'a staged file is not read here');
+  assert.equal(svc.numberProblem({ ...base, to: '7777', pending: [bulkStaged] }), null, 'a staged file that is gone reads as none');
 
-  const trf = { requestId: 'TRF00001', actionJSON: { action: 'transfer_stock', from: 'Kano office', lines: [{ bales: ['6061'] }] } };
+  const trf = { requestId: 'TRF00001', actionJSON: { action: 'transfer_stock', from: 'Kano office', stage: 'in_transit', lines: [{ bales: ['6061'] }] } };
   const tr = svc.numberProblem({ ...base, to: '7777', pending: [trf] });
   assert.equal(tr.code, 'transit');
   assert.equal(tr.message, 'Bale 6061 is on the road (transfer R-TRF0). Correct its number after it is received.');
+  // Finding 24 — a transfer only ordered (or the bale already received) is not "on the road".
+  const ordered = { requestId: 'TRF00003', actionJSON: { action: 'transfer_stock', from: 'Kano office', stage: 'requested', lines: [{ bales: ['6061'] }] } };
+  const ord = svc.numberProblem({ ...base, to: '7777', pending: [ordered] });
+  assert.equal(ord.code, 'transit');
+  assert.equal(ord.message, 'Transfer R-TRF0 is open and names bale 6061. Correct its number once that transfer is closed.');
+  const got = { requestId: 'TRF00004', actionJSON: { action: 'transfer_stock', from: 'Kano office', stage: 'in_transit', bales: ['6061'], receivedBales: ['6061'] } };
+  assert.match(svc.numberProblem({ ...base, to: '7777', pending: [got] }).message, /^Transfer R-TRF0 is open and names bale 6061\./);
   const trElsewhere = { requestId: 'TRF00002', actionJSON: { action: 'transfer_stock', from: 'IDUMOTA', lines: [{ bales: ['6061'] }] } };
   assert.equal(svc.numberProblem({ ...base, to: '7777', pending: [trElsewhere] }), null, 'the IDUMOTA 6061 is another bale');
   const onRoad = sc.rows.map((r, i) => (i === 1 ? { ...r, status: 'in_transit' } : r));
@@ -293,7 +300,8 @@ test('apply (number): every row of the bale renamed — sold ones and the other 
   assert.equal(moves.length, 1);
   assert.equal(moves[0][2], '6016');
   assert.equal(moves[0][9], 'renumber');
-  assert.equal(moves[0][10], 'was 6061');
+  // C2 — the IDUMOTA bale 6061 keeps the number, so the row is store-scoped.
+  assert.equal(moves[0][10], 'was 6061 @ Kano office; Lagos');
   assert.equal(moves[0][7], 'available @ Kano office');
   assert.equal(moves[0][8], 'available @ Kano office');
 });
@@ -309,7 +317,7 @@ test('apply (number + design): the design goes on every row, the history row nam
   assert.ok(renamed.every((x) => x[3] === '9043-B'), 'one bale, one identity');
   const moves = sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber');
   assert.equal(moves[0][3], '9043-B');
-  assert.equal(moves[0][10], 'was 6061 | 9043-A');
+  assert.equal(moves[0][10], 'was 6061 | 9043-A @ Kano office; Lagos');
 });
 
 test('apply (number) refuses and writes nothing: taken by now, on the road, a waiting sale, a changed bale', async () => {
@@ -363,4 +371,258 @@ test('apply (number): a history line that cannot be written leaves the rename st
     assert.equal(r.historyMissing, true);
     assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 5);
   } finally { repo.append = orig; }
+});
+
+
+/* ── EDB-2 review: what the review found, closed ─────────────────────── */
+
+const fs = require('fs');
+const os = require('os');
+const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+const mutex = require(path.join(SRC, 'utils/asyncMutex'));
+const MOVE_HEADER = ['Timestamp', 'MovedOn', 'BaleNo', 'Design', 'Shade', 'Container', 'Thans', 'FromState', 'ToState', 'Kind', 'Ref', 'User', 'Current'];
+
+// one than of a bale anywhere: (number, than, warehouse, date, grn)
+const t = (pkg, than, wh, date = '2026-02-10', grn = 'GRN-7', status = 'available') => [pkg, 'ST/1321', '', '9043-A', '6', String(than), '30', status, wh,
+  '3500', date, '', '', '', '', '', '', `BAL-X-${pkg}-${than}-${wh}`, '2026-02-10', grn, '', 'Feb26', ''];
+async function scopeOf(rowsAfterHeader, wh = 'Kano office') {
+  sheets._store.set('Inventory', [HEADER, ...rowsAfterHeader]);
+  inventoryRepository.invalidateCache();
+  const all = await inventoryRepository.getAll(true);
+  const card = all.find((r) => r.warehouse === wh);
+  const sc = svc.numberScope(all, { packageNo: card.packageNo, warehouse: wh, baleKey: baleKey(card) });
+  const label = (r) => `${r.warehouse}#${r.thanNo}`;
+  return { rows: sc.rows.map(label).sort(), left: sc.left.map(label).sort() };
+}
+
+test('numberScope (findings 2, 21): two full bales with one identity, two stores, the same day — only the card’s bale', async () => {
+  const sc = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 2, 'Kano office'), t('6061', 3, 'Kano office'),
+    t('6061', 1, 'Lagos'), t('6061', 2, 'Lagos'), t('6061', 3, 'Lagos')]);
+  assert.deepEqual(sc.rows, ['Kano office#1', 'Kano office#2', 'Kano office#3']);
+  assert.deepEqual(sc.left, ['Lagos#1', 'Lagos#2', 'Lagos#3'], 'a store that repeats a than number is another bale');
+});
+
+test('numberScope (finding 5): thans sold from another store with blank dates join the bale', async () => {
+  const sc = await scopeOf([t('6061', 1, 'Kano office', ''), t('6061', 2, 'Kano office', ''),
+    t('6061', 3, 'Lagos', '', '', 'sold'), t('6061', 4, 'Lagos', '', '', 'sold')]);
+  assert.deepEqual(sc.rows, ['Kano office#1', 'Kano office#2', 'Lagos#3', 'Lagos#4']);
+  assert.deepEqual(sc.left, []);
+  // A blank date on one side only contradicts nothing either.
+  const sc2 = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 2, 'Lagos', '')]);
+  assert.deepEqual(sc2.rows, ['Kano office#1', 'Lagos#2']);
+});
+
+test('numberScope: another receipt, a repeated or missing than number, and two outside stores that clash are left', async () => {
+  let sc = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 2, 'Lagos', '2026-02-10', 'GRN-9')]);
+  assert.deepEqual(sc.left, ['Lagos#2'], 'another receipt is another bale');
+  sc = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 2, 'Lagos'), t('6061', 2, 'Lagos')]);
+  assert.deepEqual(sc.left, ['Lagos#2', 'Lagos#2'], 'a store repeating its own than number');
+  sc = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 0, 'Lagos')]);
+  assert.deepEqual(sc.left, ['Lagos#0'], 'a blank than number counts as a repeat');
+  sc = await scopeOf([t('6061', 1, 'Kano office'), t('6061', 2, 'Lagos'), t('6061', 2, 'IDUMOTA'), t('6061', 3, 'Abuja')]);
+  assert.deepEqual(sc.rows, ['Abuja#3', 'Kano office#1']);
+  assert.deepEqual(sc.left, ['IDUMOTA#2', 'Lagos#2'], 'each fits the card, they clash with each other: both left');
+});
+
+test('buildPlan (finding 6): with a number change a new than is numbered after the bale’s rows in other stores', () => {
+  const snap = [{ rowIndex: 2, packageNo: '6061', thanNo: 1, yards: 30, status: 'sold', design: 'A', shade: '1', indent: 'X' },
+    { rowIndex: 3, packageNo: '6061', thanNo: 2, yards: 30, status: 'available', design: 'A', shade: '1', indent: 'X' }];
+  const others = [{ rowIndex: 9, thanNo: 3, warehouse: 'Lagos' }];
+  assert.deepEqual(svc.buildPlan(snap, { number: '6016', add: [{ yards: 30 }] }, others).adds, [{ thanNo: 4, yards: 30 }]);
+  assert.deepEqual(svc.buildPlan(snap, { add: [{ yards: 30 }] }, others).adds, [{ thanNo: 3, yards: 30 }], 'without a number change: as before');
+});
+
+test('apply (number + add, finding 6 / C5): the new than follows the Lagos thans; the reply’s figures are the whole bale', async () => {
+  seed();
+  const aj = await ajFor({ number: '6016', add: [{ yards: 30 }] }, { label_file_id: 'L' });
+  const r = await svc.apply(aj, '888', { requestId: 'REQ-W' });
+  assert.equal(r.ok, true, r.message);
+  const added = sheets._store.get('Inventory').slice(-1)[0];
+  assert.equal(String(added[5]), '6', 'Kano 1–3 + Lagos 4–5: the new than is 6');
+  assert.deepEqual(r.whole, { thans: 6, yards: 166 }, '30+30+25+24+27 + 30');
+});
+
+test('apply (number, findings 1 / 19): a failed append is finished by the next Approve — once renamed, once recorded', async () => {
+  seed();
+  sheets._store.set('BaleMovements', [MOVE_HEADER]);
+  const aj = await ajFor({ number: '6016', add: [{ yards: 30 }] });
+  const orig = inventoryRepository.applyBaleEdit;
+  inventoryRepository.applyBaleEdit = async (o) => {
+    if (o.appends && o.appends.length) throw new Error('quota 429');
+    return orig(o);
+  };
+  let r;
+  try { r = await svc.apply(aj, '888', { requestId: 'REQ-P' }); } finally { inventoryRepository.applyBaleEdit = orig; }
+  assert.equal(r.ok, false);
+  assert.equal(r.message, 'Bale 6061 is now 6016 in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.');
+  assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 5, 'renamed');
+  assert.equal(sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber').length, 1, 'the history follows the rename at once');
+
+  inventoryRepository.invalidateCache();
+  r = await svc.apply(aj, '888', { requestId: 'REQ-P' });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.resumed, true);
+  assert.equal(r.appended, 1);
+  assert.deepEqual(r.number, { from: '6061', to: '6016' });
+  assert.deepEqual(r.whole, { thans: 6, yards: 166 });
+  const inv = sheets._store.get('Inventory');
+  assert.equal(inv.filter((x) => x[0] === '6016').length, 6);
+  assert.equal(inv.filter((x) => x[0] === '6016' && String(x[5]) === '6').length, 1);
+  assert.equal(sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber').length, 1, 'never written twice');
+
+  // A third Approve (a lost status write) adds nothing more.
+  inventoryRepository.invalidateCache();
+  r = await svc.apply(aj, '888', { requestId: 'REQ-P' });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.appended, 0);
+  assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 6);
+  assert.equal(sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber').length, 1);
+});
+
+test('apply (number): a rename whose history row is missing is finished by the next Approve', async () => {
+  seed();
+  sheets._store.set('BaleMovements', [MOVE_HEADER]);
+  const aj = await ajFor({ number: '6016' });
+  // A run stopped right after the rename: every row of the bale reads 6016, no history.
+  const idx = new Set([...aj.snapshot, ...aj.numberRows].map((x) => x.rowIndex));
+  sheets._store.get('Inventory').forEach((x, i) => { if (idx.has(i + 1)) x[0] = '6016'; });
+  inventoryRepository.invalidateCache();
+  const audit = [];
+  const ar = require(path.join(SRC, 'repositories/auditLogRepository'));
+  const origA = ar.append;
+  ar.append = async (...a) => { audit.push(a); };
+  let r;
+  try { r = await svc.apply(aj, '888', { requestId: 'REQ-H' }); } finally { ar.append = origA; }
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.resumed, true);
+  assert.equal(r.appended, 0);
+  const ren = sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber');
+  assert.equal(ren.length, 1, 'the history row is written now');
+  assert.equal(ren[0][2], '6016');
+  assert.match(ren[0][10], /^was 6061/);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0][1].resumed, true);
+});
+
+test('apply (number, finding 25b): the audit line carries the identity the history row needs', async () => {
+  seed();
+  const aj = await ajFor({ number: '6016', header: { design: '9043-B' } });
+  const audit = [];
+  const ar = require(path.join(SRC, 'repositories/auditLogRepository'));
+  const origA = ar.append;
+  ar.append = async (...a) => { audit.push(a); };
+  try { assert.equal((await svc.apply(aj, '888', { requestId: 'REQ-A' })).ok, true); } finally { ar.append = origA; }
+  const d = audit[0][1];
+  assert.equal(d.design, '9043-B');
+  assert.equal(d.fromDesign, '9043-A');
+  assert.equal(d.container, 'Feb26');
+  assert.equal(d.numberFrom, '6061');
+  assert.equal(d.numberTo, '6016');
+});
+
+test('apply (number, findings 8 / 20): a refusal that can never pass says to reject; a hold does not', async () => {
+  seed();
+  let aj = await ajFor({ number: '6016' });
+  sheets._store.get('Inventory').push(r2('6016', 1, 30, 'available', 'Lagos', '2026-12-02', '9006', 'Dec26'));
+  inventoryRepository.invalidateCache();
+  let r = await svc.apply(aj, '888', { requestId: 'REQ-T' });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /^6016 is already in the sheet: .+\. A bale number is used once\.\nThis request cannot go through now\. Reject it in 🛂 Approvals and raise the correction again with another number\.$/);
+
+  seed([], [{ requestId: 'RCV77770', aj: { action: 'receive_goods', warehouse: 'Lagos', bales: [{ packageNo: '6016' }] } }]);
+  aj = await ajFor({ number: '6016' });
+  r = await svc.apply(aj, '888', { requestId: 'REQ-I' });
+  assert.equal(r.code, 'incoming');
+  assert.match(r.message, /\nThis request cannot go through now\. Reject it in 🛂 Approvals/);
+
+  seed([], [{ requestId: 'SALE7777', aj: { action: 'sale_bundle', warehouse: 'Kano office', items: [{ type: 'than', packageNo: '6061', thanNo: 2 }] } }]);
+  aj = await ajFor({ number: '6016' });
+  r = await svc.apply(aj, '888', { requestId: 'REQ-O' });
+  assert.equal(r.code, 'open_request');
+  assert.doesNotMatch(r.message, /cannot go through/, 'a hold passes by itself: Approve again later is right');
+});
+
+test('apply (number, finding 23): the queue unreadable at approval writes nothing', async () => {
+  seed();
+  const aj = await ajFor({ number: '6016' });
+  const orig = approvalQueueRepository.getAllPending;
+  approvalQueueRepository.getAllPending = async () => { throw new Error('503'); };
+  let r;
+  try { r = await svc.apply(aj, '888', { requestId: 'REQ-Q' }); } finally { approvalQueueRepository.getAllPending = orig; }
+  assert.equal(r.ok, false);
+  assert.equal(r.message, 'Could not check the open requests just now. Try again in a minute.');
+  assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 0);
+});
+
+test('apply (number, finding 3): the queue is read BEFORE the sheet', async () => {
+  seed();
+  const aj = await ajFor({ number: '6016' });
+  const order = [];
+  const origQ = approvalQueueRepository.getAllPending;
+  const origS = inventoryRepository.getAll;
+  approvalQueueRepository.getAllPending = async (...a) => { order.push('queue'); return origQ(...a); };
+  inventoryRepository.getAll = async (...a) => { order.push('sheet'); return origS(...a); };
+  try { assert.equal((await svc.apply(aj, '888', { requestId: 'REQ-R' })).ok, true); } finally {
+    approvalQueueRepository.getAllPending = origQ; inventoryRepository.getAll = origS;
+  }
+  assert.equal(order[0], 'queue');
+  assert.ok(order.indexOf('sheet') > 0);
+});
+
+test('apply (number, finding 23): it waits for the container upload’s lock before it writes', async () => {
+  seed();
+  const aj = await ajFor({ number: '6016' });
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const held = mutex.runExclusive('bulk_receive_goods', () => gate);
+  const run = svc.apply(aj, '888', { requestId: 'REQ-L' });
+  await new Promise((res) => setTimeout(res, 30));
+  assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 0, 'nothing written while the lock is held');
+  release();
+  await held;
+  const r = await run;
+  assert.equal(r.ok, true, r.message);
+  assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 5);
+});
+
+test('numberProblem (findings 4 / 22): a waiting receipt staged to a file is read, both ways of writing the number', async () => {
+  seed();
+  const all = await inventoryRepository.getAll(true);
+  const rows = await kanoBale();
+  const sc = svc.numberScope(all, { packageNo: '6061', warehouse: 'Kano office', baleKey: baleKey(rows[0]) });
+  const base = { from: '6061', scopeRows: sc.rows, allRows: all };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edb2-'));
+  const file = path.join(dir, 'staged.json');
+  fs.writeFileSync(file, JSON.stringify([{ packageNo: '5001', thanNo: 1 }, { packageNo: 'P7777', thanNo: 1 }]));
+  try {
+    const staged = { requestId: 'BLK20000', actionJSON: { action: 'bulk_receive_goods', bales: [], balesStagedPath: file } };
+    const p = svc.numberProblem({ ...base, to: '7777', pending: [staged] });
+    assert.equal(p && p.code, 'incoming');
+    assert.equal(p.message, '7777 is already asked for in request R-BLK2 (waiting). Decide that one first.');
+    assert.equal(svc.numberProblem({ ...base, to: '05001', pending: [staged] }).code, 'incoming');
+    assert.equal(svc.numberProblem({ ...base, to: '7778', pending: [staged] }), null);
+    fs.writeFileSync(file, '{not json');
+    assert.equal(svc.numberProblem({ ...base, to: '7777', pending: [staged] }), null, 'an unreadable file reads as none');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('requestNamesBale (finding 18): a typed price change keeps its bale in filters', async () => {
+  const price = { action: 'update_price', filters: { design: '9043-A', packageNo: '6061' }, price: 1500 };
+  assert.ok(svc.requestNamesBale(price, '6061'));
+  assert.deepEqual(svc.requestNamesBale({ ...price, filters: { ...price.filters, warehouse: 'Lagos' } }, '6061'), { warehouses: ['Lagos'] });
+  seed();
+  const all = await inventoryRepository.getAll(true);
+  const rows = await kanoBale();
+  const sc = svc.numberScope(all, { packageNo: '6061', warehouse: 'Kano office', baleKey: baleKey(rows[0]) });
+  const p = svc.numberProblem({ from: '6061', to: '7777', scopeRows: sc.rows, allRows: all, pending: [{ requestId: 'PRC10000', actionJSON: price }] });
+  assert.equal(p && p.code, 'open_request');
+  const elsewhere = { requestId: 'PRC20000', actionJSON: { ...price, filters: { ...price.filters, warehouse: 'IDUMOTA' } } };
+  assert.equal(svc.numberProblem({ from: '6061', to: '7777', scopeRows: sc.rows, allRows: all, pending: [elsewhere] }), null, 'the IDUMOTA 6061 is another bale');
+});
+
+test('approvalRegistry: the one line of a number change (finding 23)', () => {
+  const reg = require(path.join(SRC, 'services/approvalRegistry'));
+  const e = reg.entryFor('edit_bale');
+  assert.equal(e.oneLine({ action: 'edit_bale', packageNo: '6061', design: '9043-A', warehouse: 'Kano office', edits: { number: '06016' } }), 'bale 6061 → 6016 · 9043-A · Kano office');
+  assert.equal(e.oneLine({ action: 'edit_bale', packageNo: '6061', design: '9043-A', warehouse: 'Kano office', edits: { yards: {} } }), '');
 });

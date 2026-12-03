@@ -73,8 +73,13 @@ what, why (incident), where enforced.
   approval on a fresh read, under the lock the container upload runs under.
 - The new number is plain digits, 2 to 7 of them.
 - Every row of that one bale takes the new number in one write — sold thans
-  and thans in another store included — so it stays one bale. The old number
-  is then free.
+  and thans in another store included — so it stays one bale. A row in
+  another store is a than of the same bale only when its than number is not
+  one the bale already has (and its received date and receipt do not
+  contradict it): a store whose rows repeat a than number holds ANOTHER bale
+  that shares the number — the mistyped-number case itself — and that bale
+  keeps its number, its rows and its history. The old number is then free
+  unless such a bale still holds it.
 - **Two holds, both temporary** (about the moment, never about the number):
   a than of the bale is on the road or an open transfer names it; a request
   that is still waiting names the bale. The card says which, and what to
@@ -82,6 +87,11 @@ what, why (incident), where enforced.
 - The bale's history follows it: one `renumber` row in BaleMovements (rule
   6d), read back by every screen that joins history to stock. Printed
   history (ledger text, decided cards) keeps the number it was written with.
+- A write that fails half-way is finished by the next ✅ Approve of the same
+  request; it never renames twice.
+- ↩️ Revert this sale, for a number a correction ever replaced, un-sells only
+  thans sold to that sale's own customer — a freed number that another bale
+  took later is never un-sold by mistake.
 - Enforced: `services/baleEditService.js` (`numberProblem`, `numberScope`,
   `apply`), `flows/editBaleFlow.js`, `services/baleRenumber.js`. Spec:
   `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
@@ -461,7 +471,11 @@ inventory sheet. but you can add in different sheet."*
   reader of this sheet follows (`services/baleRenumber.resolver`) so the
   rows written under the old number stay with the bale. It applies only to
   rows written before it: a freed number given to another bale later keeps
-  that bale's own rows. The older rows are never rewritten.
+  that bale's own rows. The older rows are never rewritten. When another
+  bale shares the old identity and keeps the number, the row is scoped to
+  the corrected bale's stores (`Ref` = `was 6061 @ IDUMOTA; Lagos`): only
+  history written in those stores follows it, and the other bale keeps its
+  rows and one `Current` row.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the

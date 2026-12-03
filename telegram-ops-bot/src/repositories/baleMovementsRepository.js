@@ -146,20 +146,48 @@ async function appendInner(list) {
   // visibly wrong) rather than two (silently wrong).
   const keys = new Set(list.map((e) => baleKey(e.design, e.baleNo, e.container)));
   // EDB-2 — a `renumber` row takes over the flag of the number it replaces:
-  // the bale has ONE current row, under the number it carries now.
+  // the bale has ONE current row, under the number it carries now. A
+  // STORE-SCOPED correction (`supersedes.stores`: another bale with the same
+  // design | number | container keeps the old number elsewhere) takes it
+  // only from the old identity's rows in its own stores.
+  const scoped = new Map(); // old identity → Set of upper-cased stores
   for (const e of list) {
     const s = e && e.supersedes;
-    if (s && str(s.baleNo)) keys.add(baleKey(s.design, s.baleNo, s.container));
+    if (!s || !str(s.baleNo)) continue;
+    const k = baleKey(s.design, s.baleNo, s.container);
+    if (Array.isArray(s.stores)) {
+      if (!scoped.has(k)) scoped.set(k, new Set());
+      for (const w of s.stores) scoped.get(k).add(str(w).toUpperCase());
+    } else {
+      keys.add(k);
+    }
   }
+  const storeOf = (state) => {
+    const at = str(state).indexOf('@');
+    return at < 0 ? '' : str(str(state).slice(at + 1)).toUpperCase();
+  };
   try {
     const existing = await getAll();
-    const stale = existing.filter((r) => r.current && keys.has(baleKey(r.design, r.baleNo, r.container)));
-    if (stale.length) {
-      await sheets.batchUpdateRanges(SHEET, stale.map((r) => ({
-        range: `${CURRENT_COL}${r.rowIndex}:${CURRENT_COL}${r.rowIndex}`,
-        values: [['']],
-      })));
+    const inScope = (r, k) => scoped.get(k).has(storeOf(r.toState));
+    const stale = existing.filter((r) => {
+      if (!r.current) return false;
+      const k = baleKey(r.design, r.baleNo, r.container);
+      if (keys.has(k)) return true;
+      return scoped.has(k) && inScope(r, k);
+    });
+    // The other bale that keeps the old number keeps one Current row: the
+    // newest of its rows outside the corrected stores, when none has it.
+    const raise = [];
+    for (const k of scoped.keys()) {
+      if (keys.has(k)) continue;
+      const rest = existing.filter((r) => baleKey(r.design, r.baleNo, r.container) === k && !inScope(r, k));
+      if (rest.length && !rest.some((r) => r.current)) raise.push(rest[rest.length - 1]);
     }
+    const writes = [
+      ...stale.map((r) => ({ range: `${CURRENT_COL}${r.rowIndex}:${CURRENT_COL}${r.rowIndex}`, values: [['']] })),
+      ...raise.map((r) => ({ range: `${CURRENT_COL}${r.rowIndex}:${CURRENT_COL}${r.rowIndex}`, values: [[CURRENT_YES]] })),
+    ];
+    if (writes.length) await sheets.batchUpdateRanges(SHEET, writes);
   } catch (_) {
     // A failed flag sweep must not block the movement record itself; the
     // worst case is two rows flagged current for one bale, which reads as

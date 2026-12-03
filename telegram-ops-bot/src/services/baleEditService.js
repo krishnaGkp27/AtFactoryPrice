@@ -95,11 +95,19 @@ function parseYards(v) {
  * The plan from a snapshot + edits. PURE — the card, the approval card and
  * the executor all read the same plan, so they can never disagree.
  * @param {Array<object>} snapshot  snapshotOf(rows)
- * @param {{header?:object, yards?:object, add?:Array<{yards:number}>}} edits
+ * @param {{header?:object, yards?:object, add?:Array<{yards:number}>, number?:string}} edits
+ * @param {Array<object>} [others] EDB-2 — the bale's rows outside the card
+ *   (the request's numberRows); read only when the number changes
  */
-function buildPlan(snapshot, edits = {}) {
+function buildPlan(snapshot, edits = {}, others = []) {
   const snap = Array.isArray(snapshot) ? snapshot : [];
   const first = snap[0] || {};
+  // EDB-2 — the bale number itself (column A). 0746 is 746: no change.
+  let number = null;
+  if (edits.number != null && str(edits.number) !== '') {
+    const n = normaliseNumber(edits.number);
+    if (n.ok && numKey(n.value) !== numKey(first.packageNo)) number = { from: str(first.packageNo), to: n.value };
+  }
   const header = {};
   for (const f of EDITABLE_HEADER) {
     const v = edits.header && edits.header[f];
@@ -114,7 +122,10 @@ function buildPlan(snapshot, edits = {}) {
     if (to == null || to === row.yards) continue;
     yardChanges.push({ rowIndex: row.rowIndex, thanNo: row.thanNo, from: row.yards, to, status: row.status, soldTo: row.soldTo, soldDate: row.soldDate });
   }
-  const maxThan = snap.reduce((m, r) => Math.max(m, r.thanNo), 0);
+  // A number change renames the bale's rows in other stores too (`others`,
+  // the request's numberRows): a new than takes a number none of them has.
+  const numbered = number ? [...snap, ...(Array.isArray(others) ? others : [])] : snap;
+  const maxThan = numbered.reduce((m, r) => Math.max(m, Number(r && r.thanNo) || 0), 0);
   const adds = (edits.add || []).map((a) => parseYards(a && a.yards)).filter((y) => y != null)
     .map((yards, i) => ({ thanNo: maxThan + 1 + i, yards }));
   const beforeYards = snap.reduce((s, r) => s + r.yards, 0);
@@ -122,12 +133,6 @@ function buildPlan(snapshot, edits = {}) {
     - yardChanges.reduce((s, c) => s + c.from, 0) + yardChanges.reduce((s, c) => s + c.to, 0)
     + adds.reduce((s, a) => s + a.yards, 0);
   const round = (n) => Math.round(n * 10) / 10;
-  // EDB-2 — the bale number itself (column A). 0746 is 746: no change.
-  let number = null;
-  if (edits.number != null && str(edits.number) !== '') {
-    const n = normaliseNumber(edits.number);
-    if (n.ok && numKey(n.value) !== numKey(first.packageNo)) number = { from: str(first.packageNo), to: n.value };
-  }
   return {
     header, yardChanges, adds, number,
     before: { thans: snap.length, yards: round(beforeYards) },
@@ -234,11 +239,20 @@ async function apply(aj, approvedBy, opts = {}) {
 
 /**
  * EDB-2 — the rows that are this ONE physical bale in the whole sheet.
- * The card's rows are the bale in its store; a than sold from another store
- * (or moved there) keeps the bale's design | number | container and the day
- * it was received. A row with the same key in another store and another
- * received day is ANOTHER bale that happens to share the number: it keeps it.
- * Every status counts (available, sold, in transit).
+ * The card's rows (its store) are always the bale. A than sold from another
+ * store (or moved there) keeps the bale's design | number | container, so
+ * the same-key rows of every OTHER store are decided store by store, the
+ * whole store's group at once. It joins only when it can be thans of the
+ * same bale:
+ *   - none of its than numbers repeats one of the card's rows, one of
+ *     another joining store, or one of its own (one bale holds each than
+ *     number once; a than number of 0 or blank counts as a repeat);
+ *   - its received dates and receipts do not contradict the card's (a blank
+ *     on either side contradicts nothing).
+ * Otherwise it is ANOTHER bale that shares the number — the mistyped-number
+ * case itself — and it keeps its number (`left`). Two outside stores that
+ * each fit the card but repeat each other's than numbers are both left: the
+ * bot does not guess which is the bale. Every status counts.
  * @param {Array<object>} allRows inventoryRepository.getAll()
  * @param {{packageNo:string, warehouse:string, baleKey:string}} aj
  * @returns {{rows:Array<object>, left:Array<object>}}
@@ -246,14 +260,40 @@ async function apply(aj, approvedBy, opts = {}) {
 function numberScope(allRows, aj) {
   const all = allRows || [];
   const a = aj || {};
-  const mine = all.filter((r) => upper(r.packageNo) === upper(a.packageNo)
-    && upper(r.warehouse) === upper(a.warehouse) && baleKey(r) === a.baleKey);
+  const home = upper(a.warehouse);
+  const same = all.filter((r) => baleKey(r) === a.baleKey);
+  const mine = same.filter((r) => upper(r.warehouse) === home);
+  const thanOf = (r) => Number(r.thanNo) || 0;
+  const mineThans = new Set(mine.map(thanOf).filter(Boolean));
   const dates = new Set(mine.map((r) => str(r.dateReceived)).filter(Boolean));
+  const grns = new Set(mine.map((r) => str(r.grnId)).filter(Boolean));
+  const groups = new Map();
+  for (const r of same) {
+    const w = upper(r.warehouse);
+    if (w === home) continue;
+    if (!groups.has(w)) groups.set(w, []);
+    groups.get(w).push(r);
+  }
+  const fits = (g) => {
+    const ts = g.map(thanOf);
+    if (ts.some((t) => !t) || new Set(ts).size !== ts.length) return false;
+    if (ts.some((t) => mineThans.has(t))) return false;
+    if (dates.size && g.some((r) => str(r.dateReceived) && !dates.has(str(r.dateReceived)))) return false;
+    if (grns.size && g.some((r) => str(r.grnId) && !grns.has(str(r.grnId)))) return false;
+    return true;
+  };
+  const candidates = [...groups.keys()].sort().filter((w) => fits(groups.get(w)));
+  const thansOf = new Map(candidates.map((w) => [w, new Set(groups.get(w).map(thanOf))]));
+  const joined = new Set();
+  for (const w of candidates) {
+    const clash = candidates.some((o) => o !== w && [...thansOf.get(w)].some((t) => thansOf.get(o).has(t)));
+    if (!clash) joined.add(w);
+  }
   const rows = [];
   const left = [];
-  for (const r of all) {
-    if (baleKey(r) !== a.baleKey) continue;
-    if (upper(r.warehouse) === upper(a.warehouse) || dates.has(str(r.dateReceived))) rows.push(r);
+  for (const r of same) {
+    const w = upper(r.warehouse);
+    if (w === home || joined.has(w)) rows.push(r);
     else left.push(r);
   }
   return { rows, left };
@@ -290,6 +330,8 @@ function requestNamesBale(aj, number) {
     }
   };
   see(a.packageNo);
+  // A typed one-bale price change keeps its bale in `filters` (update_price).
+  if (a.filters && typeof a.filters === 'object') see(a.filters.packageNo, a.filters.warehouse);
   for (const it of Array.isArray(a.items) ? a.items : []) if (it) see(it.packageNo, it.warehouse);
   seeList(a.packageNos);
   seeList(a.wholeBales);
@@ -303,6 +345,22 @@ function requestNamesBale(aj, number) {
 }
 
 const RECEIVE_ACTIONS = new Set(['receive_goods', 'bulk_receive_goods']);
+
+/**
+ * The bales a waiting receipt asks for: on the row, or — a large upload —
+ * in its staged file, read the way its executor reads it. A file that is
+ * gone or unreadable reads as none: its executor refuses that request anyway.
+ */
+function receiptBales(aj) {
+  if (Array.isArray(aj.bales) && aj.bales.length) return aj.bales;
+  if (!aj.balesStagedPath) return [];
+  try {
+    const list = JSON.parse(require('fs').readFileSync(aj.balesStagedPath, 'utf8'));
+    return Array.isArray(list) ? list : [];
+  } catch (_) {
+    return [];
+  }
+}
 
 function statusWord(rows) {
   const st = new Set((rows || []).map((r) => str(r.status).toLowerCase() || 'available'));
@@ -365,9 +423,10 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
     const aj = p.actionJSON;
     let asks = false;
     if (RECEIVE_ACTIONS.has(aj.action)) {
-      // A staged file that is not on the row cannot be read here; its own
-      // executor re-checks every number at approval.
-      asks = (Array.isArray(aj.bales) ? aj.bales : []).some((b) => b && numKey(typeof b === 'object' ? b.packageNo : b) === k);
+      asks = receiptBales(aj).some((b) => {
+        const v = b && typeof b === 'object' ? b.packageNo : b;
+        return v != null && str(v) !== '' && (numKey(v) === k || (d && digitsKey(v) === d));
+      });
     } else if (aj.action === 'edit_bale' && aj.edits && aj.edits.number != null) {
       const n = normaliseNumber(aj.edits.number);
       asks = n.ok && numKey(n.value) === k;
@@ -394,7 +453,18 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
   for (const p of others) {
     if (p.actionJSON.action !== 'transfer_stock') continue;
     if (namesThisBale(p.actionJSON)) {
-      return { code: 'transit', requestId: p.requestId, message: `Bale ${from} is on the road (transfer ${shortRequestRef(p.requestId)}). Correct its number after it is received.` };
+      // The wording follows the transfer: only a dispatched load is on the road.
+      const t = p.actionJSON;
+      const ref = shortRequestRef(p.requestId);
+      const received = (Array.isArray(t.receivedBales) ? t.receivedBales : [])
+        .some((b) => numKey(b && typeof b === 'object' ? b.packageNo : b) === numKey(from));
+      const onRoad = str(t.stage).toLowerCase() === 'in_transit' && !received;
+      return {
+        code: 'transit', requestId: p.requestId,
+        message: onRoad
+          ? `Bale ${from} is on the road (transfer ${ref}). Correct its number after it is received.`
+          : `Transfer ${ref} is open and names bale ${from}. Correct its number once that transfer is closed.`,
+      };
     }
   }
 
@@ -425,21 +495,92 @@ function newThanRow(tpl, plan, a, now, packageNo) {
   };
 }
 
+/** The message a refusal at approval carries when the request can never pass. */
+const DEAD_END = '\nThis request cannot go through now. Reject it in 🛂 Approvals and raise the correction again with another number.';
+
+/**
+ * EDB-2 — has this request already renamed the bale (a run that stopped
+ * half-way)? Every row it recorded (the snapshot and numberRows) now carries
+ * the NEW number with the same uid and than number, and none the old one.
+ * @returns {null|Array<object>} the live rows of the bale, in the recorded order
+ */
+function alreadyRenamed(aj, fresh, from, to) {
+  const recorded = [...(Array.isArray(aj.snapshot) ? aj.snapshot : []), ...(Array.isArray(aj.numberRows) ? aj.numberRows : [])];
+  if (!recorded.length) return null;
+  const byIndex = new Map((fresh || []).map((r) => [String(r.rowIndex), r]));
+  const live = [];
+  for (const rec of recorded) {
+    const l = byIndex.get(String(rec.rowIndex));
+    if (!l || numKey(l.packageNo) === numKey(from) || numKey(l.packageNo) !== numKey(to)) return null;
+    if ((Number(l.thanNo) || 0) !== (Number(rec.thanNo) || 0)) return null;
+    if (str(rec.baleUid) && str(l.baleUid) !== str(rec.baleUid)) return null;
+    live.push(l);
+  }
+  return live;
+}
+
+/** C2 — the history row is store-scoped when another bale keeps the old number. */
+function scopeOfRecord(rows, left) {
+  const seen = new Map();
+  for (const r of rows || []) {
+    const w = str(r.warehouse);
+    if (w && !seen.has(upper(w))) seen.set(upper(w), w);
+  }
+  return { shared: (left || []).length > 0, stores: [...seen.values()] };
+}
+
+/** The whole bale after the edit: its renamed rows (yards as written) and the added thans. */
+function wholeOf(rows, plan, adds) {
+  const yards = (rows || []).reduce((s, r) => {
+    const yc = (plan.yardChanges || []).find((c) => String(c.rowIndex) === String(r.rowIndex));
+    return s + (yc ? yc.to : Number(r.yards) || 0);
+  }, 0) + (adds || []).reduce((s, x) => s + (Number(x.yards) || 0), 0);
+  return { thans: (rows || []).length + (adds || []).length, yards: Math.round(yards * 10) / 10 };
+}
+
+async function auditNumber(aj, approvedBy, plan, from, to, renamed, ident, extra = {}) {
+  try {
+    await require('../repositories/auditLogRepository').append('edit_bale', {
+      packageNo: aj.packageNo, warehouse: aj.warehouse, changes: describePlan(plan),
+      label_file_id: aj.label_file_id || '', requestedBy: aj.requestedBy || '',
+      numberFrom: from, numberTo: to, rowsRenumbered: renamed,
+      design: ident.design, fromDesign: ident.fromDesign, container: ident.container,
+      ...extra,
+    }, approvedBy);
+  } catch (e) { logger.warn(`baleEditService.applyNumber: audit append failed — ${e.message}`); }
+}
+
 /**
  * EDB-2 — apply an edit that changes the bale number. Runs under the
- * `bulk_receive_goods` lock (see `apply`). Re-reads the sheet and the queue,
- * re-checks the rule and the holds, then writes every row of the bale in ONE
- * call and records the correction in the bale's history.
+ * `bulk_receive_goods` lock (see `apply`). Reads the queue, then the sheet
+ * (a request that finishes between the two reads is seen by one of them),
+ * re-checks the rule and the holds, renames every row of the bale in ONE
+ * write, records the correction in the bale's history, then adds the new
+ * thans. A run that stopped half-way is FINISHED by the next Approve of the
+ * same request: it never renames twice and never writes the history twice.
  */
 async function applyNumber(aj, approvedBy, opts = {}) {
   const from = str(aj.packageNo);
+  let pending;
+  try {
+    pending = await require('../repositories/approvalQueueRepository').getAllPending();
+  } catch (e) {
+    logger.warn(`baleEditService.applyNumber: queue read failed — ${e.message}`);
+    return { ok: false, message: 'Could not check the open requests just now. Try again in a minute.' };
+  }
   const fresh = await inventoryRepository.getAll(true);
+  const plan = buildPlan(aj.snapshot, aj.edits, aj.numberRows);
+  const to = plan.number.to;
+  const baleRenumber = require('./baleRenumber');
+
+  // b. A run of this request already renamed the bale: finish it.
+  const done = alreadyRenamed(aj, fresh, from, to);
+  if (done) return resumeNumber(aj, approvedBy, { fresh, plan, from, to, live: done, baleRenumber });
+
   const v = await verifySnapshot(aj, fresh);
   if (!v.ok) {
     return { ok: false, message: `Bale ${aj.packageNo} changed since this edit was proposed — ${v.reason}. Open ✏️ Edit Bale again and re-check it against the label.` };
   }
-  const plan = buildPlan(aj.snapshot, aj.edits);
-  const to = plan.number.to;
   const scope = numberScope(fresh, aj);
   const snapIdx = new Set((aj.snapshot || []).map((r) => String(r.rowIndex)));
   const extra = scope.rows.filter((r) => !snapIdx.has(String(r.rowIndex)));
@@ -458,23 +599,22 @@ async function applyNumber(aj, approvedBy, opts = {}) {
   if (scopeReason) {
     return { ok: false, message: `Bale ${from} changed since this edit was proposed — ${scopeReason}. Open ✏️ Edit Bale again and re-check it against the label.` };
   }
-  let pending;
-  try {
-    pending = await require('../repositories/approvalQueueRepository').getAllPending();
-  } catch (e) {
-    logger.warn(`baleEditService.applyNumber: queue read failed — ${e.message}`);
-    return { ok: false, message: 'Could not check the open requests just now. Try again in a minute.' };
-  }
   const problem = numberProblem({
     to, from, scopeRows: scope.rows, allRows: fresh, pending,
     selfRequestId: opts.requestId || '', self: { packageNo: aj.packageNo, warehouse: aj.warehouse },
   });
-  if (problem) return { ok: false, message: problem.message, code: problem.code };
+  if (problem) {
+    const dead = problem.code === 'taken' || problem.code === 'incoming';
+    return { ok: false, message: problem.message + (dead ? DEAD_END : ''), code: problem.code };
+  }
+
+  // The new thans take the next than numbers of the WHOLE bale, as it is now.
+  const base = scope.rows.reduce((m, r) => Math.max(m, Number(r.thanNo) || 0), 0);
+  plan.adds.forEach((x, i) => { x.thanNo = base + 1 + i; });
 
   const now = new Date().toISOString();
   const updates = [];
   let changedRows = 0;
-  let cellCount = 0;
   for (const r of scope.rows) {
     const cells = { packageNo: to };
     // One bale, one identity: the header goes on every row of it.
@@ -485,41 +625,124 @@ async function applyNumber(aj, approvedBy, opts = {}) {
     if (yc) cells.yards = yc.to;
     if (Object.keys(cells).length > 1) changedRows += 1;
     cells.updatedAt = now;
-    cellCount += Object.keys(cells).length;
     updates.push({ rowIndex: r.rowIndex, cells });
   }
   const mineRows = scope.rows.filter((r) => snapIdx.has(String(r.rowIndex)));
   const tpl = mineRows.find((r) => String(r.rowIndex) === String((aj.snapshot[0] || {}).rowIndex)) || mineRows[0] || scope.rows[0];
-  const appends = plan.adds.map((a) => newThanRow(tpl, plan, a, now, to));
-  const res = await inventoryRepository.applyBaleEdit({ updates, appends });
-  if (!res || Number(res.updatedCells) < cellCount) {
-    logger.error(`edit_bale: ${from} → ${to} wrote ${res && res.updatedCells} of ${cellCount} cell(s)`);
-    return { ok: false, message: `The sheet did not take the new number on every row of bale ${from}. Check the bale in the sheet before approving again.` };
-  }
+  const appends = plan.adds.map((x) => newThanRow(tpl, plan, x, now, to));
 
+  // 1. The rename — one write.
+  await inventoryRepository.applyBaleEdit({ updates, appends: [] });
+
+  // 2. The history, at once: the bale is renamed, its past must follow it.
   const first = tpl || {};
+  const ident = {
+    design: plan.header.design || first.design, fromDesign: first.design,
+    container: str(aj.arrivalBatch || first.arrivalBatch),
+  };
   const available = scope.rows.find((r) => str(r.status).toLowerCase() === 'available');
   const at = available || scope.rows[0] || {};
   const state = require('./baleMovementLog').stateLabel(available ? 'available' : at.status, at.warehouse);
-  const written = await require('./baleRenumber').record({
-    from, to,
-    design: plan.header.design || first.design, fromDesign: first.design,
-    container: str(aj.arrivalBatch || first.arrivalBatch),
+  const written = await baleRenumber.record({
+    from, to, ...ident,
     shade: plan.header.shade || first.shade,
     thans: scope.rows.length + appends.length, state, user: approvedBy,
+    ...scopeOfRecord(scope.rows, scope.left),
   });
   const historyMissing = !written;
-  try {
-    await require('../repositories/auditLogRepository').append('edit_bale', {
-      packageNo: aj.packageNo, warehouse: aj.warehouse, changes: describePlan(plan),
-      label_file_id: aj.label_file_id || '', requestedBy: aj.requestedBy || '',
-      numberFrom: from, numberTo: to, rowsRenumbered: scope.rows.length,
-    }, approvedBy);
-  } catch (e) { logger.warn(`baleEditService.applyNumber: audit append failed — ${e.message}`); }
+
+  // 3. The new thans. A failure here is finished by the next Approve.
+  if (appends.length) {
+    try {
+      await inventoryRepository.applyBaleEdit({ updates: [], appends });
+    } catch (e) {
+      logger.error(`edit_bale: ${from} → ${to} renamed, but the new than(s) were not added — ${e.message}`);
+      return { ok: false, message: `Bale ${from} is now ${to} in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.` };
+    }
+  }
+
+  await auditNumber(aj, approvedBy, plan, from, to, scope.rows.length, ident);
   logger.info(`edit_bale: bale ${from} is now ${to} @ ${aj.warehouse} — ${scope.rows.length} row(s) renumbered, ${changedRows} updated, ${appends.length} appended, by ${approvedBy}${historyMissing ? ' (history line NOT written)' : ''}`);
   return {
     ok: true, plan, updated: changedRows, appended: appends.length,
     number: { from, to }, renamed: scope.rows.length, left: scope.left.length, historyMissing,
+    whole: wholeOf(scope.rows, plan, plan.adds),
+  };
+}
+
+/**
+ * Finish a correction a run of this same request began: the rows already
+ * carry the new number (it is this bale's), so the rule is not checked
+ * again. Adds the planned thans still missing, writes the history row if
+ * it is not there, the audit line, and reports as a normal run.
+ */
+async function resumeNumber(aj, approvedBy, { fresh, plan, from, to, live, baleRenumber }) {
+  const recordedIdx = new Set(live.map((r) => String(r.rowIndex)));
+  // The other bale that kept the old identity, if any.
+  const left = (fresh || []).filter((r) => !recordedIdx.has(String(r.rowIndex)) && baleKey(r) === aj.baleKey);
+  const snapIdx = new Set((aj.snapshot || []).map((r) => String(r.rowIndex)));
+  const mineRows = live.filter((r) => snapIdx.has(String(r.rowIndex)));
+  const tpl = mineRows.find((r) => String(r.rowIndex) === String(((aj.snapshot || [])[0] || {}).rowIndex)) || mineRows[0] || live[0];
+  const first = tpl || {};
+  const ident = {
+    design: plan.header.design || first.design,
+    fromDesign: str(((aj.snapshot || [])[0] || {}).design) || first.design,
+    container: str(aj.arrivalBatch || first.arrivalBatch),
+  };
+
+  // The new thans: numbered after the bale's recorded rows, as the first run did.
+  const base = live.reduce((m, r) => Math.max(m, Number(r.thanNo) || 0), 0);
+  plan.adds.forEach((x, i) => { x.thanNo = base + 1 + i; });
+  const have = new Set((fresh || [])
+    .filter((r) => numKey(r.packageNo) === numKey(to) && upper(r.warehouse) === upper(first.warehouse))
+    .map((r) => Number(r.thanNo) || 0));
+  const now = new Date().toISOString();
+  const missing = plan.adds.filter((x) => !have.has(x.thanNo));
+
+  // The history row, unless the first run wrote it.
+  let moves;
+  try {
+    moves = await require('../repositories/baleMovementsRepository').getAllStrict();
+  } catch (e) {
+    logger.warn(`baleEditService.resumeNumber: history read failed — ${e.message}`);
+    return { ok: false, message: `Bale ${from} is already ${to} in the sheet. Could not read its history just now. Tap ✅ Approve again in a minute.` };
+  }
+  const hasRow = moves.some((m) => {
+    if (!baleRenumber.isRenumber(m) || numKey(m.baleNo) !== numKey(to)) return false;
+    const p = baleRenumber.parseRef(m.ref);
+    return !!p && numKey(p.from) === numKey(from)
+      && upper(m.design) === upper(ident.design) && upper(m.container) === upper(ident.container);
+  });
+  let historyMissing = false;
+  if (!hasRow) {
+    const available = live.find((r) => str(r.status).toLowerCase() === 'available');
+    const at = available || live[0] || {};
+    const state = require('./baleMovementLog').stateLabel(available ? 'available' : at.status, at.warehouse);
+    const written = await baleRenumber.record({
+      from, to, ...ident,
+      shade: plan.header.shade || first.shade,
+      thans: live.length + plan.adds.length, state, user: approvedBy,
+      ...scopeOfRecord(live, left),
+    });
+    historyMissing = !written;
+  }
+
+  if (missing.length) {
+    try {
+      await inventoryRepository.applyBaleEdit({ updates: [], appends: missing.map((x) => newThanRow(tpl, plan, x, now, to)) });
+    } catch (e) {
+      logger.error(`edit_bale: resume ${from} → ${to}: the new than(s) were not added — ${e.message}`);
+      return { ok: false, message: `Bale ${from} is now ${to} in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.` };
+    }
+  }
+  await auditNumber(aj, approvedBy, plan, from, to, live.length, ident, { resumed: true });
+  logger.info(`edit_bale: bale ${from} → ${to} finished by a repeat approval — ${missing.length} than(s) added, history ${hasRow ? 'already there' : (historyMissing ? 'NOT written' : 'written')}, by ${approvedBy}`);
+  const changedRows = live.filter((r) => Object.keys(plan.header).length
+    || plan.yardChanges.some((c) => String(c.rowIndex) === String(r.rowIndex))).length;
+  return {
+    ok: true, plan, updated: changedRows, appended: missing.length,
+    number: { from, to }, renamed: live.length, left: left.length, historyMissing, resumed: true,
+    whole: { thans: live.length + plan.adds.length, yards: Math.round((live.reduce((s, r) => s + (Number(r.yards) || 0), 0) + plan.adds.reduce((s, x) => s + x.yards, 0)) * 10) / 10 },
   };
 }
 

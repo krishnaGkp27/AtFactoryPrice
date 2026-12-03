@@ -46,17 +46,29 @@ zero is dropped, never refused): what every typed line can read back.
 
 Every row of that ONE bale, in one write — sold thans included, and thans
 that sit in another store — so it stays one bale under the whole-bale grammar
-(§6c). "That one bale" = the rows with the bale's identity
-(`design | number | container`) in the store the admin opened, plus rows with
-the same identity elsewhere **that were received on the same day**. A row
-with the same identity in another store but another received date is another
-physical bale: it keeps its number, and the card says so.
+(§6c).
 
-A than added by the same request is appended under the new number. A design
-/ shade / indent change in the same request is stamped on every renumbered
-row (one bale, one identity).
+"That one bale" is decided like this (`baleEditService.numberScope`):
 
-The old number is free afterwards: it is on no row.
+- the rows with the bale's identity (`design | number | container`) in the
+  store the admin opened — always;
+- the rows with the same identity in ANOTHER store, store by store, when
+  they can be thans of the same bale: none of their than numbers repeats a
+  than number the bale already has (one bale holds each than number once),
+  and their received date and receipt do not contradict the bale's (a blank
+  on either side contradicts nothing).
+
+A store whose rows repeat a than number is **another bale that shares the
+number** — the mistyped-number case itself: a bale typed in as 6061 while the
+real 6061 sits in another store. It keeps its number, its rows and its
+history, and the card says so (`⚠️ Another bale 6061 of this design at Lagos
+keeps its number.`).
+
+A than added by the same request is appended under the new number and takes
+the next than number of the WHOLE bale. A design / shade / indent change in
+the same request is stamped on every renumbered row (one bale, one identity).
+
+The old number is free afterwards, unless such another bale still holds it.
 
 ## 3 · The two holds
 
@@ -65,8 +77,9 @@ what to finish first:
 
 | Hold | Card |
 |---|---|
-| A than of the bale is on the road, or an open transfer names it | `Bale 6061 is on the road. Correct its number after it is received.` |
-| A request that is still waiting names the bale (a sale, a return, another edit) | `Request R-4F72 (…) is waiting and names bale 6061. Approve or reject it first, then correct the number.` |
+| A than of the bale is on the road | `Bale 6061 is on the road. Correct its number after it is received.` (with the transfer's reference when one names it) |
+| A transfer that is still open names the bale, nothing sent yet | `Transfer R-XXXX is open and names bale 6061. Correct its number once that transfer is closed.` |
+| A request that is still waiting names the bale (a sale, a return, a price change, another edit) | `Request R-4F72 (…) is waiting and names bale 6061. Approve or reject it first, then correct the number.` |
 
 Why they stay: every executor finds its bale by the number written on the
 request. A sale approved after the correction would sell its other items and
@@ -74,8 +87,23 @@ skip this one; a partial receipt would not find the bale. Both are checked
 again at approval. When the open requests cannot be read, nothing is changed
 (`Could not check the open requests just now. Try again in a minute.`).
 
-Also refused, as part of the rule: a number that a waiting stock receipt, or
-another waiting bale edit, already asks for.
+Also refused, as part of the rule: a number that a waiting stock receipt
+(a container file staged for approval included) or another waiting bale edit
+already asks for.
+
+At the approval a refusal by the rule cannot be waited out, so its message
+ends: `This request cannot go through now. Reject it in 🛂 Approvals and
+raise the correction again with another number.`
+
+### If a write fails half-way
+
+The executor writes in this order: the number on every row (one call), the
+history row, then any than the same request adds. If something fails after
+the number is in the sheet, the request stays waiting and **a second ✅
+Approve finishes it**: the executor sees that the rows already carry the new
+number, adds what is missing (the history row, an added than, the audit
+line) and closes the request. It never renames twice and never asks the rule
+again about a number that is already this bale's.
 
 ## 4 · The steps
 
@@ -138,6 +166,12 @@ The correction is itself one history row:
 the request also changed the design). FromState = ToState: a correction is
 not a move. The old number's `Current` flag comes down with it.
 
+When ANOTHER bale shares the old identity and keeps the number (§2), the row
+is scoped to the corrected bale's stores: `Ref = was 6061 @ IDUMOTA; Lagos`.
+Only history written in those stores follows the correction; the other
+bale's rows stay with it, and so does its `Current` flag (if the flag sat on
+a row of the corrected bale, the other bale's newest row takes it).
+
 `services/baleRenumber.resolver(moves)` reads those rows back and answers,
 for any movement row, which bale it is about today. A correction applies
 only to rows written before it, so a freed number later given to another
@@ -151,7 +185,16 @@ bale stays with each bale's own rows (the swap: A 6061→6016, then B
 - 🩺 Data Health (`consistencySentinel`) — C1 (a sold row has its sale
   movement), the return check, C4 (one Current row per bale);
 - ↩️ Revert this sale (`inventoryService.revertSaleBundle`) — finds the goods
-  of a sale that was approved under the old number.
+  of a sale that was approved under the old number. For a number that a
+  correction ever replaced it un-sells only thans **sold to that sale's
+  customer** (under the new number first, then the old), so a freed number
+  that another bale took later can never be un-sold by mistake; an item it
+  cannot find that way is left alone and named in the reply. A number no
+  correction touched reverts exactly as before. When the history cannot be
+  read the revert waits (`Could not read the bale history just now. Nothing
+  was reverted.`).
+- `scripts/list-uncredited-returns.js` (the RET-3 report) — prices a return
+  logged under the old number from the bale's rows under the new one.
 
 Also kept: the request itself in 🛂 Approvals → ✅❌ Decided (old number, new
 number, photo, both admins) and the AuditLog `edit_bale` line
@@ -161,7 +204,8 @@ Printed history is not rewritten: ledger narrations, decided cards and the
 old `bale_uid` text keep the number they were written with.
 
 If the history row cannot be written the correction stands and the reply
-says so (`historyMissing`); the AuditLog line holds what is needed to add it.
+says so (`historyMissing`); the AuditLog line holds what is needed to add it
+(old and new number, design before and after, container).
 
 ## 6 · What was not changed
 

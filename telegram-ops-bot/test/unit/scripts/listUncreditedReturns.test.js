@@ -64,3 +64,24 @@ test('CUR-1: the human listing prints the estimated credit BARE (side B), never 
   assert.doesNotMatch(text, /₦|NGN/);
   assert.deepEqual(renderReport([]), ['Every approved return has a ledger credit. Nothing to backfill.']);
 });
+
+test('EDB-2 (findings 17, 25a): a return logged under the number a correction replaced is priced from the bale it is now', () => {
+  const inv = [
+    { packageNo: '6016', warehouse: 'IDUMOTA', yards: 30, pricePerYard: 1500 },
+    { packageNo: '6016', warehouse: 'IDUMOTA', yards: 30, pricePerYard: 1500 },
+  ];
+  const ret = { kind: 'return', timestamp: '2026-09-01T10:00:00.000Z', rowIndex: 2, movedOn: '2026-09-01', baleNo: '6061',
+    design: '9006', shade: '3', container: 'Mar26', thans: 2, fromState: 'sold @ IDUMOTA', toState: 'available @ IDUMOTA', ref: 'ABBA', user: '555' };
+  const fix = { kind: 'renumber', timestamp: '2026-12-03T09:00:00.000Z', rowIndex: 3, movedOn: '2026-12-03', baleNo: '6016',
+    design: '9006', shade: '3', container: 'Mar26', thans: 2, fromState: 'available @ IDUMOTA', toState: 'available @ IDUMOTA', ref: 'was 6061', user: '777' };
+  const rows = findUncredited({ movements: [ret, fix], ledger: [], inventory: inv });
+  assert.equal(rows.length, 1, 'the correction row is not a return');
+  assert.equal(rows[0].credit, 90000, '60 yd × 1,500');
+  assert.equal(rows[0].baleNo, '6061');
+  assert.equal(rows[0].baleNow, '6016');
+  assert.match(renderReport(rows).join('\n'), /Bale 6061 \(now 6016\)/);
+  // The credit was written under the number of its day: it still counts.
+  assert.deepEqual(findUncredited({ movements: [ret, fix], ledger: [{ txn_id: 'RP-6061', credit: 90000 }], inventory: inv }), []);
+  // A number nobody corrected prints as before.
+  assert.equal(findUncredited({ movements: [ret], ledger: [], inventory: inv })[0].baleNow, undefined);
+});

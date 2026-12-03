@@ -81,11 +81,19 @@ async function start(bot, chatId, userId, messageId = null) {
 
 /* ── resolve the typed number ────────────────────────────────────────── */
 
-/** EDB-2 — "6061 to 6016" (also >, ->, →, =): the bale and its new number. */
+/**
+ * EDB-2 — "6061 to 6016" (also =>, ->, →, ➡, >, =): the bale and its new
+ * number. Longest separators first, so "=>" is never read as "=" then ">".
+ * `chained`: the new number itself holds another separator ("6061 to 6016
+ * to 7000") — one new number is asked for.
+ */
+const RENUMBER_RE = /^\s*(.+?)(?:\s*(?:=>|->|→|➡️?|>|=)\s*|\s+to\s+)(.+?)\s*$/i;
 function splitRenumber(raw) {
-  const m = /^\s*(.+?)(?:\s*(?:->|→|>|=)\s*|\s+to\s+)(.+?)\s*$/i.exec(String(raw || ''));
-  return m ? { old: m[1], want: m[2] } : null;
+  const m = RENUMBER_RE.exec(String(raw || ''));
+  if (!m) return null;
+  return { old: m[1], want: m[2], chained: RENUMBER_RE.test(m[2]) };
 }
+const CHAINED_TEXT = '⚠️ Type one new number after to, e.g. 6061 to 6016.';
 
 async function resolveBale(bot, chatId, userId, raw) {
   const session = sessionStore.get(userId);
@@ -97,7 +105,8 @@ async function resolveBale(bot, chatId, userId, raw) {
   const num = String(raw || '').trim().replace(/\s+/g, '').slice(0, 24);
   if (!num) { await start(bot, chatId, userId); return; }
   let rows = [];
-  try { rows = (await inventoryRepository.getAll()).filter((r) => upper(r.packageNo) === upper(num)); } catch (e) {
+  let all = [];
+  try { all = await inventoryRepository.getAll(); rows = all.filter((r) => upper(r.packageNo) === upper(num)); } catch (e) {
     logger.warn(`editBaleFlow.resolve: ${e.message}`);
   }
   if (!rows.length) {
@@ -108,6 +117,12 @@ async function resolveBale(bot, chatId, userId, raw) {
   }
   const groups = [...baleEdit.groupPhysical(rows).values()];
   if (groups.length === 1) { await loadBale(bot, chatId, userId, groups[0]); return; }
+  // EDB-2 — "6061 to 6016" on a bale whose thans sit in two stores: when
+  // every group is the SAME bale (numberScope), there is nothing to ask.
+  if (session._wantNumber) {
+    const one = sameBale(all, groups);
+    if (one) { await loadBale(bot, chatId, userId, one); return; }
+  }
   // Same printed number in two stores / containers — the operator says which (rule 6).
   session.step = 'group';
   session._groups = groups.map((g) => g.map((r) => r.rowIndex));
@@ -119,6 +134,23 @@ async function resolveBale(bot, chatId, userId, raw) {
   await render(bot, chatId, userId,
     `✏️ *Edit Bale ${mdEscape(num)}*\n\nThis number lives in more than one place. Which physical bale is on the label in front of you?`,
     [...chips, cancelRow()]);
+}
+
+/**
+ * The group to open when every group of the number is ONE bale (one group's
+ * numberScope holds every row of all of them): the one with a row on the
+ * shelf, else the largest. Null when they are different bales.
+ */
+function sameBale(all, groups) {
+  const every = new Set(groups.flat().map((r) => String(r.rowIndex)));
+  const isOne = groups.some((g) => {
+    const sc = baleEdit.numberScope(all, { packageNo: g[0].packageNo, warehouse: g[0].warehouse, baleKey: require('../services/baleIdentity').baleKey(g[0]) });
+    const inScope = new Set(sc.rows.map((r) => String(r.rowIndex)));
+    return [...every].every((i) => inScope.has(i));
+  });
+  if (!isOne) return null;
+  const avail = groups.find((g) => g.some((r) => String(r.status || '').toLowerCase() === 'available'));
+  return avail || [...groups].sort((a, b) => b.length - a.length)[0];
 }
 
 async function loadBale(bot, chatId, userId, rows) {
@@ -154,17 +186,23 @@ function headerNow(session) {
   return { design: h.design || f.design, shade: h.shade || f.shade, indent: h.indent || f.indent };
 }
 
-async function showCard(bot, chatId, userId, note = '') {
+/** The number chip, exactly as the card prints it. */
+function numberChip(plan) {
+  return plan.number ? `🔢 ${plan.number.from} → ${plan.number.to} ✎` : '🔢 Bale number';
+}
+
+async function showCard(bot, chatId, userId, note = '', top = '') {
   const session = sessionStore.get(userId);
   if (!session || !session.rows) return;
   session.step = 'card';
   sessionStore.set(userId, session);
-  const plan = baleEdit.buildPlan(session.rows, session.edits);
+  const plan = baleEdit.buildPlan(session.rows, session.edits, session.numberRows);
   const h = headerNow(session);
   const hdr = session.rows[0];
   const changed = plan.changeCount > 0;
 
-  let text = `✏️ *Edit Bale ${mdEscape(session.packageNo)}* · ${mdEscape(h.design || '—')}${h.shade ? ` · #${mdEscape(h.shade)}` : ''} · ${mdEscape(session.warehouse || '—')}\n`;
+  let text = top ? `${top}\n\n` : '';
+  text += `✏️ *Edit Bale ${mdEscape(session.packageNo)}* · ${mdEscape(h.design || '—')}${h.shade ? ` · #${mdEscape(h.shade)}` : ''} · ${mdEscape(session.warehouse || '—')}\n`;
   text += `Indent: ${mdEscape(h.indent || '—')}${session.arrivalBatch ? ` · 📦 ${mdEscape(session.arrivalBatch)}` : ''}\n`;
   if (plan.number) text += numberLines(session, plan);
   text += `${plan.before.thans} thans · ${fmtQty(plan.before.yards)} yd`;
@@ -187,7 +225,7 @@ async function showCard(bot, chatId, userId, note = '') {
   if (note) text += `\n${note}`;
 
   const rows = [];
-  rows.push([{ text: plan.number ? `🔢 ${plan.number.from} → ${plan.number.to} ✎` : '🔢 Bale number', callback_data: 'edb:n' }]);
+  rows.push([{ text: numberChip(plan), callback_data: 'edb:n' }]);
   rows.push([
     { text: `🧵 ${h.design || 'Design'}`, callback_data: 'edb:f:design' },
     { text: `🎨 #${h.shade || '?'}`, callback_data: 'edb:f:shade' },
@@ -342,7 +380,11 @@ async function acceptNumber(bot, chatId, userId, raw) {
   const session = sessionStore.get(userId);
   if (!session || !session.rows) return;
   const n = baleEdit.normaliseNumber(raw);
-  if (!n.ok) { await openNumber(bot, chatId, userId, '⚠️ A bale number is digits only, 2 to 7 of them, e.g. 6016.'); return; }
+  if (!n.ok) {
+    const chained = !!splitRenumber(raw);
+    await openNumber(bot, chatId, userId, chained ? CHAINED_TEXT : '⚠️ A bale number is digits only, 2 to 7 of them, e.g. 6016.');
+    return;
+  }
   if (baleEdit.numberKey(n.value) === baleEdit.numberKey(session.packageNo)) {
     delete session.edits.number;
     session.numberRows = []; session.numberLeft = [];
@@ -352,8 +394,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
   }
   let all; let pending;
   try {
-    all = await inventoryRepository.getAll(true);
+    // The queue first: a request that finishes between the two reads is seen by one of them.
     pending = await require('../repositories/approvalQueueRepository').getAllPending();
+    all = await inventoryRepository.getAll(true);
   } catch (e) {
     logger.warn(`editBaleFlow.acceptNumber: ${e.message}`);
     await openNumber(bot, chatId, userId, '⚠️ Could not check the sheet and the open requests just now. Try again in a minute.');
@@ -373,16 +416,20 @@ async function acceptNumber(bot, chatId, userId, raw) {
   sessionStore.set(userId, fresh);
   if (!fresh.photoFileId && await photoRequired()) {
     fresh.step = 'photo';
+    fresh.photoPrompt = `✏️ *Edit Bale ${mdEscape(fresh.packageNo)}*\n\nBale number: ${mdEscape(fresh.packageNo)} → *${mdEscape(n.value)}*\nNow send a picture of the label showing *${mdEscape(n.value)}*.`;
     sessionStore.set(userId, fresh);
-    await render(bot, chatId, userId,
-      `✏️ *Edit Bale ${mdEscape(fresh.packageNo)}*\n\nBale number: ${mdEscape(fresh.packageNo)} → *${mdEscape(n.value)}*\nNow send a picture of the label showing *${mdEscape(n.value)}*.`,
-      [[{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
+    await render(bot, chatId, userId, fresh.photoPrompt, [[{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
     return;
   }
   await showCard(bot, chatId, userId);
 }
 
 /* ── text intake ─────────────────────────────────────────────────────── */
+
+/** The 📎 Label photo step's prompt. */
+function photoText(session) {
+  return `📎 Send a picture of the label of bale *${mdEscape(session.packageNo)}* — a photo is fine here (it is evidence, not a catalogue picture).`;
+}
 
 async function handleText(bot, msg) {
   const userId = String(msg.from.id);
@@ -405,6 +452,27 @@ async function handleText(bot, msg) {
     return true;
   }
   if (session.step === 'number') { await acceptNumber(bot, chatId, userId, text); return true; }
+  if ((session.step === 'card' || session.step === 'photo') && session.rows) {
+    // EDB-2 — "<this bale> to <new>" typed on the card or the photo step.
+    const pair = splitRenumber(text);
+    if (pair) {
+      const old = baleEdit.normaliseNumber(pair.old);
+      if (baleEdit.numberKey(old.ok ? old.value : pair.old) === baleEdit.numberKey(session.packageNo)) {
+        await acceptNumber(bot, chatId, userId, pair.want);
+        return true;
+      }
+      return false;
+    }
+    // A bare bale number here is not taken as the new number, and not sent
+    // on to the bale-card reader either: the screen is drawn again with the way.
+    if (baleEdit.normaliseNumber(text).ok) {
+      const plan = baleEdit.buildPlan(session.rows, session.edits, session.numberRows);
+      const top = `To change the bale number tap ${numberChip(plan)}, or type ${mdEscape(session.packageNo)} to 6016.`;
+      if (session.step === 'card') await showCard(bot, chatId, userId, '', top);
+      else await render(bot, chatId, userId, `${top}\n\n${session.photoPrompt || photoText(session)}`, [[{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
+      return true;
+    }
+  }
   if (session.step === 'field') {
     const v = text.replace(/[\r\n]+/g, ' ').slice(0, 24);
     session.edits.header[session._field] = v;
@@ -440,7 +508,7 @@ async function submit(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session || !session.rows) return;
   if (session._submitting) return;
-  const plan = baleEdit.buildPlan(session.rows, session.edits);
+  let plan = baleEdit.buildPlan(session.rows, session.edits, session.numberRows);
   if (!plan.changeCount) { await showCard(bot, chatId, userId, 'Nothing changed yet.'); return; }
   if (!session.photoFileId && await photoRequired()) {
     await showCard(bot, chatId, userId, '❗ Attach the label photo first — the picture is the evidence the two approving admins sign against.');
@@ -457,7 +525,7 @@ async function submit(bot, chatId, userId) {
   const dup = pending.find((p) => p.actionJSON && p.actionJSON.action === ACTION
     && upper(p.actionJSON.packageNo) === upper(session.packageNo) && upper(p.actionJSON.warehouse) === upper(session.warehouse));
   if (dup) {
-    await showCard(bot, chatId, userId, `⚠️ An edit of bale ${mdEscape(session.packageNo)} is already awaiting approval (${mdEscape(require('../services/approvalCards').shortRequestRef(dup.requestId))}).`);
+    await showCard(bot, chatId, userId, `⚠️ An edit of bale ${mdEscape(session.packageNo)} is already awaiting approval (${mdEscape(require('../services/approvalCards').shortRequestRef(dup.requestId))}). Approve or reject it in 🛂 Approvals first.`);
     return;
   }
   // EDB-2 — the number is checked again on a fresh read before it is raised.
@@ -478,6 +546,8 @@ async function submit(bot, chatId, userId) {
     numberRows = sc.numberRows;
     session.numberRows = sc.numberRows;
     session.numberLeft = sc.numberLeft;
+    // A new than is numbered after the whole bale as it is now.
+    plan = baleEdit.buildPlan(session.rows, session.edits, sc.numberRows);
   }
   session._submitting = true;
   sessionStore.set(userId, session);
@@ -601,8 +671,8 @@ async function handleCallback(bot, query) {
     return true;
   }
   if (rest === 'photo') {
-    session.step = 'photo'; sessionStore.set(userId, session);
-    await render(bot, chatId, userId, `📎 Send a picture of the label of bale *${mdEscape(session.packageNo)}* — a photo is fine here (it is evidence, not a catalogue picture).`,
+    session.step = 'photo'; session.photoPrompt = photoText(session); sessionStore.set(userId, session);
+    await render(bot, chatId, userId, session.photoPrompt,
       [[{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
     return true;
   }
@@ -618,4 +688,4 @@ async function handleCallback(bot, query) {
   return true;
 }
 
-module.exports = { SESSION_TYPE, ACTION, start, handleCallback, handleText, handleFile, _internals: { yardChips, splitRenumber } };
+module.exports = { SESSION_TYPE, ACTION, start, handleCallback, handleText, handleFile, _internals: { yardChips, splitRenumber, sameBale } };

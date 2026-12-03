@@ -385,3 +385,27 @@ test('EDB-2: a bale still held, sold as 869 and corrected to 896, is supplied on
   assert.equal(entries[0].thans, 2, 'not 4: the movement row is the same bale as the sold rows');
   assert.equal(net.thans, 2);
 });
+
+test('EDB-2 review: a STORE-SCOPED correction — the other bale of the same identity keeps its sale in its customer\'s ledger', async () => {
+  // Two bales are 9060-A | 869 | Jul26: one in IDUMOTA (corrected to 896),
+  // one in Kano office (keeps 869), sold to Chief OKSON on 04-Aug.
+  const kano = [1, 2].map((thanNo) => ({
+    packageNo: '869', design: '9060-A', shade: '01', thanNo, yards: 50,
+    status: thanNo === 1 ? 'sold' : 'available', soldTo: thanNo === 1 ? 'Chief OKSON' : '', soldDate: thanNo === 1 ? '2026-08-04' : '',
+    warehouse: 'Kano office', arrivalBatch: 'Jul26',
+  }));
+  const idumota = [1, 2].map((thanNo) => ({
+    packageNo: '896', design: '9060-A', shade: '01', thanNo, yards: 50, status: 'available', warehouse: 'IDUMOTA', arrivalBatch: 'Jul26',
+  }));
+  inventoryRepository.getAll = async () => [...kano, ...idumota];
+  inventoryRepository.getSoldRows = async () => kano.filter((r) => r.status === 'sold');
+  const sale = { kind: 'sale', ref: 'Chief OKSON', movedOn: '2026-08-04', timestamp: '2026-08-04T09:00:00.000Z', design: '9060-A',
+    baleNo: '869', container: 'Jul26', thans: 1, fromState: 'available @ Kano office', toState: 'sold @ Kano office' };
+  baleMovementsRepository.getAll = async () => [sale];
+  const before = await svc.buildLedger('Chief OKSON');
+  baleMovementsRepository.getAll = async () => [sale, fixRow({ ref: 'was 869 @ IDUMOTA', fromState: 'available @ IDUMOTA', toState: 'available @ IDUMOTA' })];
+  const after = await svc.buildLedger('Chief OKSON');
+  assert.deepEqual(after.entries, before.entries);
+  assert.equal(after.entries.length, 1);
+  assert.equal(after.entries[0].thans, 1, 'one than, not two: the Kano sale stays with the Kano bale');
+});

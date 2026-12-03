@@ -1341,6 +1341,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // status='reverted' so reports/audits can see the trail.
     const result = await revertSaleBundle(aj.saleRefId, item.user);
     if (!result.ok) return { ok: false, message: result.message || 'Revert failed.' };
+    // EDB-2 — an item a bale-number correction touched, found sold to nobody
+    // of this sale under either number, is left as it is and said so.
+    if (result.skipped) {
+      creditNote = `⚠️ ${result.skipped} item(s) of this sale were not found sold to ${result.customer || aj.customer || 'the customer'} and were left as they are.`;
+    }
     if (aj.txnTimestamp && aj.txnUser && aj.txnAction) {
       try {
         await transactionsRepository.setStatusReverted(aj.txnTimestamp, aj.txnUser, aj.txnAction);
@@ -2411,10 +2416,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const { fmtQty } = require('../utils/format');
     if (r.number) {
       // EDB-2 — the bale number itself was corrected.
-      customMessage = `✅ Bale ${r.number.from} is now ${r.number.to}: ${r.renamed} row(s) renumbered.`
+      // The whole bale after the edit (every store it sits in), when the
+      // service counts it; a finished half-run says so instead of a count.
+      const now = r.whole || r.plan.after;
+      customMessage = (r.resumed
+        ? `✅ Bale ${r.number.from} is now ${r.number.to}: finished on this approval.`
+        : `✅ Bale ${r.number.from} is now ${r.number.to}: ${r.renamed} row(s) renumbered.`)
         + (r.updated ? ` ${r.updated} row(s) updated.` : '')
         + (r.appended ? ` ${r.appended} than(s) added.` : '')
-        + (r.updated || r.appended ? ` Now ${r.plan.after.thans} thans · ${fmtQty(r.plan.after.yards)} yd on the sheet.` : '')
+        + (r.updated || r.appended ? ` Now ${now.thans} thans · ${fmtQty(now.yards)} yd on the sheet.` : '')
         + `\nType ${r.number.to} from now on.`
         + (r.plan.soldYardsChanged ? '\n⚠️ A sold than changed yards — the customer was billed for the old figure; reconcile it in finance.' : '')
         + (r.historyMissing ? `\n⚠️ The history line for this correction could not be written (BaleMovements). The sheet has the new number; an admin should tell the developer so the history of ${r.number.from} can be joined to ${r.number.to}.` : '');
@@ -2806,31 +2816,97 @@ async function revertSaleBundle(requestId, userId) {
   const returnedThans = [];
   // EDB-2 — a bale whose number was corrected through ✏️ Edit Bale since this
   // sale carries the new number on every Inventory row, while the sale names
-  // the old one. Look for the number it carries now (the same number when it
-  // was never corrected, or when two bales could fit). One read for the sale.
+  // the old one — and the old number may since have been given to another
+  // bale. For a number no correction ever touched nothing changes. For one a
+  // correction touched, the goods decide: the number the bale carries now,
+  // then the number the sale names, and only thans SOLD to this sale's
+  // customer (any registered spelling) are put back. One read for the sale;
+  // an unreadable history stops the revert before any row is touched.
   const baleRenumber = require('./baleRenumber');
-  const moves = await require('../repositories/baleMovementsRepository').getAll();
+  let moves;
+  try {
+    moves = await require('../repositories/baleMovementsRepository').getAllStrict();
+  } catch (e) {
+    logger.warn(`revertSaleBundle ${requestId}: bale history unreadable — nothing reverted: ${e.message}`);
+    return { ok: false, message: 'Could not read the bale history just now. Nothing was reverted. Tap again in a minute.' };
+  }
+  const { norm: normName } = require('./customerEntity')._internals;
+  let names = null; // every registered spelling of the customer, read once when needed
+  const spellings = async () => {
+    if (names) return names;
+    names = new Set([normName(customer)].filter(Boolean));
+    try {
+      const ent = require('./customerEntity');
+      const c = await ent.resolve({ name: customer });
+      if (c) ent.namesFor(c).forEach((n) => names.add(normName(n)));
+    } catch (_) { /* the spelling on the sale still matches */ }
+    return names;
+  };
+  const idCache = new Map();
+  const isCustomers = async (soldTo) => {
+    const s = String(soldTo || '').trim();
+    if (!s) return false;
+    if ((await spellings()).has(normName(s))) return true;
+    if (!aj.customerId) return false;
+    if (!idCache.has(s)) {
+      try {
+        const c = await require('./customerEntity').resolve({ name: s });
+        idCache.set(s, c ? String(c.customer_id || '') : '');
+      } catch (_) { idCache.set(s, ''); }
+    }
+    return idCache.get(s) === String(aj.customerId);
+  };
+  const auth = { event: 'return', approvalId: requestId, adminId: userId };
+  let skipped = 0;
   for (const si of aj.items) {
     // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
     // can never resurrect a same-numbered bale somewhere else.
     const siWh = si.warehouse || aj.warehouse;
-    const pkgNo = (await baleRenumber.currentNumberFor(si, {
-      moves, warehouse: siWh, customer, salesDate: aj.salesDate,
+    const loc = await baleRenumber.currentNumberFor(si, {
+      moves, warehouse: siWh, customer, customerNames: [...(await spellings())], salesDate: aj.salesDate,
       at: approvalRow.resolvedAt || approvalRow.createdAt,
-    })).baleNo || si.packageNo;
-    if (si.type === 'package') {
-      const sold = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
-      const soldThans = sold.filter((t) => t.status === 'sold');
-      if (soldThans.length) {
-        const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
-        returnedThans.push(...undone);
+    });
+    if (!loc.touched) {
+      const pkgNo = si.packageNo;
+      if (si.type === 'package') {
+        const sold = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
+        const soldThans = sold.filter((t) => t.status === 'sold');
+        if (soldThans.length) {
+          const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
+          returnedThans.push(...undone);
+        }
+      } else if (si.type === 'than') {
+        const than = await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh });
+        if (than && than.status === 'sold') {
+          const undone = await stockEngine.returnThan(pkgNo, si.thanNo, { warehouse: siWh }, auth);
+          if (undone) returnedThans.push(undone);
+        }
       }
-    } else if (si.type === 'than') {
-      const than = await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh });
-      if (than && than.status === 'sold') {
-        const undone = await stockEngine.returnThan(pkgNo, si.thanNo, { warehouse: siWh }, { event: 'return', approvalId: requestId, adminId: userId });
-        if (undone) returnedThans.push(undone);
-      }
+      continue;
+    }
+    if (si.type !== 'package' && si.type !== 'than') continue;
+    // The number the bale carries now, the number the sale names, and — when
+    // the history could not single the bale out — every number a correction
+    // moved this one to. The goods decide among them.
+    const candidates = [...new Set([loc.changed ? loc.baleNo : '', si.packageNo,
+      ...(loc.changed ? [] : baleRenumber.successors(moves, { packageNo: si.packageNo, design: si.design, warehouse: siWh }))]
+      .map((n) => String(n || '').trim()).filter(Boolean))];
+    let mine = [];
+    for (const n of candidates) {
+      const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
+        .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
+      mine = [];
+      for (const t of rows) if (await isCustomers(t.soldTo)) mine.push(t);
+      if (mine.length) break;
+    }
+    if (!mine.length) {
+      skipped += 1;
+      logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${si.packageNo}${si.type === 'than' ? `/${si.thanNo}` : ''} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${candidates.join(' or ')} — left as it is`);
+      continue;
+    }
+    for (const t of mine) {
+      const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: t.warehouse, baleUid: t.baleUid || undefined }, auth);
+      if (undone) returnedThans.push(undone);
     }
   }
   if (!returnedThans.length) return { ok: false, message: 'No sold items found to revert.' };
@@ -2853,7 +2929,7 @@ async function revertSaleBundle(requestId, userId) {
       }
     }
   }
-  return { ok: true, revertedThans: returnedThans.length };
+  return { ok: true, revertedThans: returnedThans.length, ...(skipped ? { skipped, customer } : {}) };
 }
 
 async function getWarehouses() {

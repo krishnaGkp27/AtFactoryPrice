@@ -604,3 +604,19 @@ test('EDB-2 C2: a revert approved after the correction returns under the new num
   // The correction row is not a return.
   assert.deepEqual(checkReturnsAreApproved({ movements: [fix()], resolved: [] }), []);
 });
+
+test('EDB-2 review: a STORE-SCOPED correction — two bales of one identity, one corrected: C1 and C4 silent for both', () => {
+  // Two bales are 9060-A | 869 | Jul26. The IDUMOTA one (sold to OKSON) is
+  // corrected to 896; the Kano office one (sold to CJE) keeps 869.
+  const inventory = [
+    invRow({ packageNo: '896' }),
+    invRow({ warehouse: 'Kano office', soldTo: 'CJE', soldDate: '2026-08-06', baleUid: 'BAL-869-K1' }),
+  ];
+  const movements = [
+    move({ current: false, fromState: 'available @ IDUMOTA', toState: 'sold @ IDUMOTA', ...at('2026-08-05T09:00:00.000Z') }),
+    move({ ref: 'CJE', movedOn: '2026-08-06', fromState: 'available @ Kano office', toState: 'sold @ Kano office', ...at('2026-08-06T09:00:00.000Z') }),
+    fix({ ref: 'was 869 @ IDUMOTA' }),
+  ];
+  assert.deepEqual(checkSoldHaveSaleMovements({ inventory, movements }), [], 'C1 silent for both bales');
+  assert.deepEqual(checkCurrentFlags({ movements }), [], 'C4: one Current row each');
+});

@@ -55,11 +55,17 @@ function findUncredited({ movements, ledger, inventory }) {
     cur.thans += 1; cur.yards += Number(r.yards) || 0;
     yardsByBale.set(key, cur);
   }
+  // EDB-2 — a bale whose number was corrected by ✏️ Edit Bale carries the
+  // new number on Inventory, while its earlier return rows (and their credit
+  // txn ids) keep the old one: Inventory is joined by the number the bale
+  // carries NOW, the credit refs by the number the row was written under.
+  const current = require('../src/services/baleRenumber').resolver(movements);
   const out = [];
   for (const m of movements) {
     if (m.kind !== 'return') continue;
     const wh = (m.toState.split('@')[1] || '').trim();
-    const key = `${m.baleNo}|${wh}`;
+    const baleNow = current(m).baleNo || m.baleNo;
+    const key = `${baleNow}|${wh}`;
     // A whole-bale return is RP-<bale>; a single than RT-<bale>-<than>; a
     // RET-4 set of ticked thans RN-<bale>-<requestId>. The movement row does
     // not record WHICH than, so any RT-/RN- credit for the bale counts as
@@ -74,7 +80,7 @@ function findUncredited({ movements, ledger, inventory }) {
     const bale = yardsByBale.get(key);
     const yards = bale && bale.thans > 0 ? (bale.yards / bale.thans) * (m.thans || 0) : 0;
     out.push({
-      movedOn: m.movedOn, baleNo: m.baleNo, design: m.design, shade: m.shade, warehouse: wh,
+      movedOn: m.movedOn, baleNo: m.baleNo, ...(baleNow !== m.baleNo ? { baleNow } : {}), design: m.design, shade: m.shade, warehouse: wh,
       thans: m.thans, buyer: m.ref, yards: Math.round(yards * 100) / 100, rate: Math.round(rate * 100) / 100,
       credit: Math.round(yards * rate), user: m.user,
     });
@@ -106,7 +112,7 @@ function renderReport(rows) {
   if (!rows.length) return ['Every approved return has a ledger credit. Nothing to backfill.'];
   const out = [`${rows.length} approved return(s) with NO customer credit (read-only listing):\n`];
   for (const r of rows) {
-    out.push(`${r.movedOn}  Bale ${r.baleNo} ${r.design} ${r.shade}  @ ${r.warehouse || '?'}  ${r.thans} than(s) ≈ ${r.yards} yds`
+    out.push(`${r.movedOn}  Bale ${r.baleNo}${r.baleNow ? ` (now ${r.baleNow})` : ''} ${r.design} ${r.shade}  @ ${r.warehouse || '?'}  ${r.thans} than(s) ≈ ${r.yards} yds`
       + `\n    buyer: ${r.buyer || '(none recorded)'}   rate today: ${r.rate ? money.saleRate(r.rate) : 'none'}   would credit: ${r.credit ? money.sale(r.credit) : '—'}   by ${r.user}`);
   }
   const total = rows.reduce((s, r) => s + r.credit, 0);

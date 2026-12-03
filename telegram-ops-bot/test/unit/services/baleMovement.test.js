@@ -389,3 +389,36 @@ test('EDB-2: historyFor the new number includes the rows written under the old o
     assert.deepEqual(old.map((h) => h.kind), ['sale'], 'the number given to another bale later is that bale\'s');
   });
 });
+
+test('EDB-2 review: a STORE-SCOPED renumber takes the flag only from its own stores; the other bale keeps one Current row', async () => {
+  // Two bales are Rose | 6061 | Jul26: one in IDUMOTA (being corrected), one
+  // in Kano office (keeps 6061). Their one shared flag sits on the IDUMOTA row.
+  const prior = [
+    ['2026-08-01T00:00:00.000Z', '2026-08-01', '6061', 'Rose', 'Red', 'Jul26', 2,
+      'available @ Kano office', 'sold @ Kano office', 'sale', 'CJE', 'abdul', ''],
+    ['2026-08-02T00:00:00.000Z', '2026-08-02', '6061', 'Rose', 'Red', 'Jul26', 1,
+      'sold @ Kano office', 'available @ Kano office', 'return', 'CJE', 'abdul', ''],
+    ['2026-08-03T00:00:00.000Z', '2026-08-03', '6061', 'Rose', 'Red', 'Jul26', 2,
+      'available @ IDUMOTA', 'sold @ IDUMOTA', 'sale', 'ABBA', 'abdul', 'YES'],
+  ];
+  await withSheets([], prior, async ({ moved, flagClears }) => {
+    const entry = require(path.join(SRC, 'services/baleRenumber')).entryFor({
+      from: '6061', to: '6016', design: 'Rose', container: 'Jul26', state: 'sold @ IDUMOTA', on: '2026-12-03',
+      shared: true, stores: ['IDUMOTA'],
+    });
+    await movementsRepo.append([entry]);
+    assert.deepEqual(flagClears.map((u) => [u.range, u.values[0][0]]), [['M4:M4', ''], ['M3:M3', 'YES']],
+      'the IDUMOTA row loses the flag; the newest Kano row takes one');
+    assert.equal(moved[0].ref, 'was 6061 @ IDUMOTA');
+    assert.equal(moved[0].current, true);
+  });
+  // The Kano bale already holds its own Current row: it is left alone.
+  const own = [prior[0], [...prior[1].slice(0, 12), 'YES'], prior[2]];
+  await withSheets([], own, async ({ flagClears }) => {
+    const entry = require(path.join(SRC, 'services/baleRenumber')).entryFor({
+      from: '6061', to: '6016', design: 'Rose', container: 'Jul26', shared: true, stores: ['idumota'],
+    });
+    await movementsRepo.append([entry]);
+    assert.deepEqual(flagClears.map((u) => [u.range, u.values[0][0]]), [['M4:M4', '']]);
+  });
+});

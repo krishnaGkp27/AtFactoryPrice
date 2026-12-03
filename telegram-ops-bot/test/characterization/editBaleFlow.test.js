@@ -200,6 +200,15 @@ async function openCard(bot, typed = '6061') {
   sessionStore.clear('777');
   await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
   await controller.handleMessage(bot, msg(typed));
+  // EDB-2 review (shorten the steps): "6061 to 6106" asks no "which bale" —
+  // the Kano rows and the thans sold from Lagos are ONE bale, and the group
+  // with a than on the shelf (Kano) is opened. Typed alone, the picker stays.
+  if (/\d\D+\d/.test(typed)) {
+    const s = sessionStore.get('777');
+    assert.notEqual(s.step, 'group', `no picker for ${typed}`);
+    assert.equal(s.warehouse, 'Kano office', typed);
+    return;
+  }
   await pickKano(bot);
 }
 
@@ -282,7 +291,8 @@ test('EDB-2: the two holds — on the road, and a waiting request naming the bal
   seedNumber([], [{ requestId: 'TRF0AAAA', aj: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', lines: [{ design: '9043-A', shade: '6', qty: 1, bales: ['6061'] }] } }]);
   let bot = createFakeBot();
   await openCard(bot, '6061 to 6106');
-  assert.match(lastCard(bot).args.text, /^⚠️ Bale 6061 is on the road \(transfer R-TRF0\)\. Correct its number after it is received\./);
+  // Finding 24 — this transfer is only ordered (stage requested): the hold names the transfer, not the road.
+  assert.match(lastCard(bot).args.text, /^⚠️ Transfer R-TRF0 is open and names bale 6061\. Correct its number once that transfer is closed\./);
   assert.equal(sessionStore.get('777').step, 'number');
 
   seedNumber([], [{ requestId: 'SALEBBBB', aj: { action: 'sale_bundle', warehouse: 'Lagos', items: [{ type: 'than', packageNo: '6061', thanNo: 4, warehouse: 'Lagos' }] } }]);
@@ -326,4 +336,136 @@ test('EDB-2: an edit with no number change keeps the old approval card byte for 
   };
   assert.equal(await approvalCards.buildCardFromActionJSON(aj),
     '✏️ Edit bale 6061 · 9043-A · #6 · Kano office · 📦 Feb26\n#1: 60 → 30 yd\n1 thans · 60 yd → 1 thans · 30 yd\n📎 Label photo attached\nRe-checked against the live sheet at approval; refused if the bale moved.');
+});
+
+/* ── EDB-2 review: what the review found, closed ─────────────────────── */
+
+const inventoryRepositoryC = require(path.join(SRC, 'repositories/inventoryRepository'));
+const plain = (bot) => lastCard(bot).args.text.replace(/\\/g, '');
+
+test('EDB-2 review (finding 9): "=>", the arrow emoji and a chained line', async () => {
+  const { splitRenumber } = require(path.join(SRC, 'flows/editBaleFlow'))._internals;
+  for (const typed of ['6061 => 6016', '6061=>6016', '6061 ➡ 6016', '6061 ➡️ 6016', '6061 -> 6016', '6061 to 6016']) {
+    const p = splitRenumber(typed);
+    assert.equal(p.old, '6061', typed);
+    assert.equal(p.want, '6016', typed);
+    assert.equal(p.chained, false, typed);
+  }
+  assert.equal(splitRenumber('6061 to 6016 to 7000').chained, true);
+  assert.equal(splitRenumber('6061'), null);
+
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot, '6061 => 6106');
+  assert.equal(sessionStore.get('777').edits.number, '6106');
+  await openCard(bot, '6061 to 6106 to 7000');
+  assert.match(lastCard(bot).args.text, /^⚠️ Type one new number after to, e\.g\. 6061 to 6016\.\n\n/);
+  assert.equal(sessionStore.get('777').step, 'number');
+});
+
+test('EDB-2 review (finding 7): a number typed on the card or the photo step is never read as "Bale … not found"', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot); // typed 6061 → picker → Kano: the card
+  await controller.handleMessage(bot, msg('6016'));
+  let text = lastCard(bot).args.text;
+  assert.match(text, /^To change the bale number tap 🔢 Bale number, or type 6061 to 6016\.\n\n✏️ \*Edit Bale 6061\*/);
+  assert.doesNotMatch(bot.allText(), /not found/);
+  assert.equal(sessionStore.get('777').step, 'card');
+  assert.equal(sessionStore.get('777').edits.number, undefined, 'not taken as the new number');
+
+  // "<this bale> to <new>" on the card goes to the number check, then the photo.
+  await controller.handleMessage(bot, msg('6061 to 6106'));
+  assert.match(lastCard(bot).args.text, /Bale number: 6061 → \*6106\*\nNow send a picture of the label showing \*6106\*/);
+  assert.equal(sessionStore.get('777').step, 'photo');
+
+  // On the photo step a bare number redraws the photo prompt, the chip named as the card prints it.
+  await controller.handleMessage(bot, msg('6106'));
+  text = lastCard(bot).args.text;
+  assert.equal(text, 'To change the bale number tap 🔢 6061 → 6106 ✎, or type 6061 to 6016.\n\n✏️ *Edit Bale 6061*\n\nBale number: 6061 → *6106*\nNow send a picture of the label showing *6106*.');
+  assert.equal(sessionStore.get('777').step, 'photo');
+  assert.doesNotMatch(bot.allText(), /not found/);
+
+  // Words are not taken: the controller handles them as before.
+  const before = bot.calls.length;
+  await controller.handleMessage(bot, msg('hello there'));
+  assert.ok(bot.calls.length > before);
+  assert.equal(sessionStore.get('777').edits.number, '6106', 'the pending number is untouched');
+});
+
+test('EDB-2 review (finding 2 / 5c): "6061 to 6106" still asks which bale when the stores hold two bales', async () => {
+  // A full bale 6061 in IDUMOTA with than numbers the Kano bale already has.
+  seedNumber([r2('6061', 1, 30, 'available', 'IDUMOTA'), r2('6061', 2, 30, 'available', 'IDUMOTA')]);
+  sessionStore.clear('777');
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('6061 to 6106'));
+  assert.equal(sessionStore.get('777').step, 'group', 'the picker');
+  await pickKano(bot);
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  const card = plain(bot);
+  assert.match(card, /all 5 thans of this bale, 2 of them at Lagos \(sold\)/);
+  assert.match(card, /⚠️ Another bale 6061 of this design at IDUMOTA keeps its number\./);
+});
+
+test('EDB-2 review (finding 6): a than added with a number change takes the next number of the whole bale', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  await controller.handleCallbackQuery(bot, cb('edb:add', '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:ay:30', '777'));
+  assert.match(lastCard(bot).args.text, /🆕 #6 · \*30\* yd · 🟢 new/, 'Kano 1–3, Lagos 4–5: the new than is 6');
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  const req = (await approvalQueueRepository.getAllPending()).find((p) => p.actionJSON.action === 'edit_bale');
+  const card2 = await require(path.join(SRC, 'services/approvalCards')).buildCardFromActionJSON(req.actionJSON);
+  assert.match(card2, /\n🆕 #6: 30 yd \(new, available\)/);
+  const bot2 = createFakeBot();
+  await controller.handleCallbackQuery(bot2, cb(`approve:${req.requestId}`, 888));
+  const added = fakeSheets._store.get('Inventory').filter((x) => x[0] === '6106' && String(x[5]) === '6');
+  assert.equal(added.length, 1);
+  assert.equal(added[0][7], 'available');
+});
+
+test('EDB-2 review (finding 23): Send checks the number again, on fresh reads', async () => {
+  // A row with the new number lands between the number screen and Send.
+  seedNumber();
+  let bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  fakeSheets._store.get('Inventory').push(r2('6106', 1, 30, 'available', 'Lagos', '2026-12-02', '9006', 'Dec26'));
+  inventoryRepositoryC.invalidateCache();
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  assert.match(plain(bot), /⚠️ 6106 is already in the sheet: Lagos, design 9006/);
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0, 'no request raised');
+
+  // The queue unreadable at Send.
+  seedNumber();
+  bot = createFakeBot();
+  await openCard(bot, '6061 to 6106');
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  const origQ = approvalQueueRepository.getAllPending;
+  approvalQueueRepository.getAllPending = async () => { throw new Error('503'); };
+  try { await controller.handleCallbackQuery(bot, cb('edb:send', '777')); } finally { approvalQueueRepository.getAllPending = origQ; }
+  assert.match(lastCard(bot).args.text, /⚠️ Could not check the open requests just now\. Try again in a minute\./);
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+
+  // The sheet unreadable at Send.
+  const origS = inventoryRepositoryC.getAll;
+  inventoryRepositoryC.getAll = async () => { throw new Error('503'); };
+  try { await controller.handleCallbackQuery(bot, cb('edb:send', '777')); } finally { inventoryRepositoryC.getAll = origS; }
+  assert.match(lastCard(bot).args.text, /⚠️ Could not read the sheet just now\. Try again in a minute\./);
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+});
+
+test('EDB-2 review (finding 20): an edit already waiting says where to decide it', async () => {
+  seedNumber([], [{ requestId: 'EDB0CCCC', aj: { action: 'edit_bale', packageNo: '6061', warehouse: 'Kano office', edits: { number: '6107' } } }]);
+  const bot = createFakeBot();
+  await openCard(bot);
+  await controller.handleCallbackQuery(bot, cb('edb:add', '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:ay:30', '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:photo', '777'));
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  assert.match(plain(bot), /⚠️ An edit of bale 6061 is already awaiting approval \(R-EDB0\)\. Approve or reject it in 🛂 Approvals first\./);
 });

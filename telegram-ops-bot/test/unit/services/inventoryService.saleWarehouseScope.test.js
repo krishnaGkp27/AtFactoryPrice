@@ -40,6 +40,9 @@ function harness(item) {
   // QTA-2 — the bundle executor reads Inventory once before its batched
   // write (is any item its own earlier, half-done run?). Nothing here is.
   inventoryRepository.getAll = async () => [];
+  // EDB-2 — the sale revert reads the bale history first (strictly: an
+  // unreadable history refuses the revert). No correction on record here.
+  require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
   approvalQueueRepository.getResolved = async () => [];
   inventoryRepository.markPackageSold = async (packageNo, customer, salesDate, opts) => {
     calls.markPackageSold.push({ packageNo, opts: opts || {} });

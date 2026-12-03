@@ -1526,7 +1526,7 @@ function buildShadePhotoCard(aj) {
  */
 function buildEditBaleCard(aj) {
   const baleEdit = require('./baleEditService');
-  const plan = baleEdit.buildPlan(aj.snapshot || [], aj.edits || {});
+  const plan = baleEdit.buildPlan(aj.snapshot || [], aj.edits || {}, aj.numberRows);
   let text = `✏️ Edit bale ${aj.packageNo || '?'} · ${aj.design || '?'}${aj.shade ? ` · #${aj.shade}` : ''} · ${aj.warehouse || '?'}`;
   if (aj.arrivalBatch) text += ` · 📦 ${aj.arrivalBatch}`;
   // EDB-2 — the bale number itself, and every row it is written on.
