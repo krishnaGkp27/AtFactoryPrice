@@ -75,6 +75,11 @@ Containers land at most about once a month, so **3-letter month +
 offloads ever exceed one per month, labels graduate to an exact date
 carrying month and year. Keep new labels to that convention.
 
+**Replaced 03-Dec-2026 for the second container of a month:** the owner
+kept `Dec26B` (the month's label and a letter, plain text) with this
+paragraph in front of him. See BUSINESS_RULES §1e. The trap above stands:
+labels already in the sheet are never rewritten or reformatted.
+
 ### F4 · Two customer phones lost their leading zero
 
 Customers rows 29–30: `9484774839`, `8030946228` — stored as numbers,
