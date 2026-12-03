@@ -1344,7 +1344,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // EDB-2 — an item a bale-number correction touched, found sold to nobody
     // of this sale under either number, is left as it is and said so.
     if (Array.isArray(result.skipped) && result.skipped.length) {
-      creditNote = `⚠️ Left as they are (not found sold to ${result.customer || aj.customer || 'the customer'}): ${result.skipped.join(', ')}.`;
+      creditNote = `⚠️ Left as they are: ${result.skipped.join('; ')}.`;
     }
     if (aj.txnTimestamp && aj.txnUser && aj.txnAction) {
       try {
@@ -2857,8 +2857,30 @@ async function revertSaleBundle(requestId, userId) {
     return idCache.get(s) === String(aj.customerId);
   };
   const auth = { event: 'return', approvalId: requestId, adminId: userId };
-  const { normDay } = require('../utils/dates');
-  const skipped = []; // EDB-2 — the items left as they are, by name: `6061`, `6061/3`
+  const { normDay, normalizeSalesDate } = require('../utils/dates');
+  // EDB-2 review 4, finding B — the sale's day is the TEST for a number a
+  // correction touched: every sale door stamps SoldDate =
+  // normalizeSalesDate(aj.salesDate) (markThanSold / markPackageSold /
+  // markItemsSold, BKD-1 backdated sales included), so a row sold on another
+  // day is not this sale's goods. A relative word (`today`, `yesterday`) or
+  // an unreadable salesDate was resolved against the approval day, not the
+  // revert's: no day test then, as before. A row with no readable sold date
+  // is not excluded.
+  const saleDay = (() => {
+    const raw = String(aj.salesDate || '').trim();
+    if (!raw || /^(today|yesterday)$/i.test(raw)) return '';
+    return normalizeSalesDate(raw) || '';
+  })();
+  const soldDayOf = (t) => {
+    const d = normDay(t && t.soldDate);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
+  };
+  const offDay = (t, day = saleDay) => !!day && !!soldDayOf(t) && soldDayOf(t) !== day;
+  // EDB-2 — the items left as they are, each with its reason:
+  // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
+  const skipped = [];
+  const who = customer || 'the customer';
+  const COUNT = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
   for (const si of aj.items) {
     // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
     // can never resurrect a same-numbered bale somewhere else.
@@ -2896,7 +2918,46 @@ async function revertSaleBundle(requestId, userId) {
     const uid = String(si.baleUid || '').trim();
     let mine = [];
     let tried;
-    if (uid && !uid.startsWith('BAL-LEGACY-')) {
+    const hasUid = !!(uid && !uid.startsWith('BAL-LEGACY-'));
+    if (!hasUid && loc.ambiguity === 'run' && Array.isArray(loc.identities) && loc.identities.length) {
+      // Review 4, finding C — ONE run sold every bale of this number that
+      // fits the sale: each is this sale's own goods. For each, under the
+      // number it carries today, the rows sold to this customer on the sale's
+      // day (the run's own day when the sale carries none).
+      const up = (v) => String(v || '').trim().toUpperCase();
+      // A bale is taken only when the thans sold to this customer that day
+      // are EXACTLY the thans this run sold (its own movement row's count).
+      // More of them means another sale of the same day sold some: which are
+      // this sale's cannot be told, and nothing of the item is un-sold.
+      let exact = true;
+      for (const idn of loc.identities) {
+        const day = saleDay || (/^\d{4}-\d{2}-\d{2}$/.test(String(idn.day || '')) ? idn.day : '');
+        const rows = (await inventoryRepository.findByPackage(idn.baleNo, { warehouse: siWh }))
+          .filter((t) => t.status === 'sold' && up(t.design) === up(idn.design)
+            && (!idn.container || up(t.arrivalBatch) === up(idn.container))
+            && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo))
+            && !offDay(t, day));
+        const own = [];
+        for (const t of rows) if (await isCustomers(t.soldTo)) own.push(t);
+        if (si.type === 'package' && own.length !== (Number(idn.thans) || 0)) exact = false;
+        mine.push(...own);
+      }
+      if (!exact) { mine = []; loc.ambiguity = 'sales'; }
+      else tried = loc.identities.map((x) => x.baleNo).join(' and ');
+    }
+    if (!hasUid && !mine.length && !tried && (loc.ambiguity === 'sales' || loc.ambiguity === 'run')) {
+      // Review 3, finding 2 — several bales of this number were sold to this
+      // customer that day and the sale's approval time does not tell which is
+      // its own (rows of different runs inside the window, or no window):
+      // neither is un-sold.
+      const n = Number(loc.bales) || 2;
+      skipped.push(`${label} (which of ${COUNT[n] || n} bales of this number sold to ${who} that day was this sale's could not be told)`);
+      logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} — ${n} bales of this number sold to ${customer || '—'} that day, none singled out — left as it is`);
+      continue;
+    }
+    if (mine.length || tried) {
+      // found above (one run sold every bale of this number)
+    } else if (hasUid) {
       tried = `bale_uid ${uid}`;
       const all = await inventoryRepository.getAll();
       const up = (v) => String(v || '').trim().toUpperCase();
@@ -2913,6 +2974,7 @@ async function revertSaleBundle(requestId, userId) {
       for (const t of hits) {
         if (t.status !== 'sold') continue;
         if (si.type === 'than' && Number(t.thanNo) !== Number(si.thanNo)) continue;
+        if (offDay(t)) continue; // sold on another day: not this sale's goods
         if (await isCustomers(t.soldTo)) mine.push(t);
       }
     } else {
@@ -2921,7 +2983,9 @@ async function revertSaleBundle(requestId, userId) {
       // correction moved this one to, the newest first. The goods decide
       // among them: the rows sold to this customer ON THE SALE'S DAY first;
       // only when no number has such rows, the first with any of this
-      // customer's.
+      // customer's whose sold date cannot be read (a row sold on ANOTHER day
+      // is never this sale's — review 4, finding B). A sale with no day
+      // keeps the older preference.
       let nums;
       if (loc.changed) nums = [loc.baleNo, si.packageNo];
       else if (!loc.ambiguous) nums = [si.packageNo];
@@ -2931,22 +2995,21 @@ async function revertSaleBundle(requestId, userId) {
       }
       const candidates = [...new Set(nums.map((n) => String(n || '').trim()).filter(Boolean))];
       tried = candidates.join(' or ');
-      const day = aj.salesDate ? normDay(aj.salesDate) : '';
       let fallback = null;
       for (const n of candidates) {
         const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
-          .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
+          .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)) && !offDay(t));
         const ours = [];
         for (const t of rows) if (await isCustomers(t.soldTo)) ours.push(t);
         if (!ours.length) continue;
-        const sameDay = day ? ours.filter((t) => normDay(t.soldDate) === day) : [];
+        const sameDay = saleDay ? ours.filter((t) => soldDayOf(t) === saleDay) : [];
         if (sameDay.length) { mine = sameDay; fallback = null; break; }
         if (!fallback) fallback = ours;
       }
       if (!mine.length && fallback) mine = fallback;
     }
     if (!mine.length) {
-      skipped.push(label);
+      skipped.push(`${label} (not found sold to ${who})`);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${tried} — left as it is`);
       continue;
     }
@@ -2955,7 +3018,9 @@ async function revertSaleBundle(requestId, userId) {
       if (undone) returnedThans.push(undone);
     }
   }
-  if (!returnedThans.length) return { ok: false, message: 'No sold items found to revert.' };
+  if (!returnedThans.length) {
+    return { ok: false, message: skipped.length ? `Nothing was reverted: ${skipped.join('; ')}.` : 'No sold items found to revert.' };
+  }
   const byDesign = {};
   for (const t of returnedThans) {
     const key = (t.design || '').trim() || 'unknown';

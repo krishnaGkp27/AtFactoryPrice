@@ -65,7 +65,7 @@ test('entryFor: design changed in the same request → Ref carries the old desig
 test('parseRef reads the written Ref and a hand-edited one; anything else is not a correction', () => {
   // EDB-2 review — parseRef also says whether the Ref is store-scoped
   // (contract C1); an unscoped Ref reads `scoped: false, stores: []`.
-  const plain = { scoped: false, stores: [] };
+  const plain = { scoped: false, stores: [], home: [] };
   assert.deepEqual(parseRef('was 6061'), { from: '6061', fromDesign: '', ...plain });
   assert.deepEqual(parseRef('was 6061 | 9006'), { from: '6061', fromDesign: '9006', ...plain });
   assert.deepEqual(parseRef('Was  6061|9006 '), { from: '6061', fromDesign: '9006', ...plain }, 'no spaces round the bar');
@@ -320,10 +320,72 @@ test('entryFor / refFor: shared → the Ref and supersedes name the stores; not 
 });
 
 test('parseRef reads the store-scoped Ref', () => {
-  assert.deepEqual(parseRef('was 6061 @ IDUMOTA; Lagos'), { from: '6061', fromDesign: '', scoped: true, stores: ['IDUMOTA', 'Lagos'] });
-  assert.deepEqual(parseRef('was 6061 | 9006 @ IDUMOTA'), { from: '6061', fromDesign: '9006', scoped: true, stores: ['IDUMOTA'] });
-  assert.deepEqual(parseRef('was 6061 @ -'), { from: '6061', fromDesign: '', scoped: true, stores: [] });
-  assert.deepEqual(parseRef('was 6061@Kano office'), { from: '6061', fromDesign: '', scoped: true, stores: ['Kano office'] });
+  assert.deepEqual(parseRef('was 6061 @ IDUMOTA; Lagos'), { from: '6061', fromDesign: '', scoped: true, stores: ['IDUMOTA', 'Lagos'], home: ['IDUMOTA', 'Lagos'] });
+  assert.deepEqual(parseRef('was 6061 | 9006 @ IDUMOTA'), { from: '6061', fromDesign: '9006', scoped: true, stores: ['IDUMOTA'], home: ['IDUMOTA'] });
+  assert.deepEqual(parseRef('was 6061 @ -'), { from: '6061', fromDesign: '', scoped: true, stores: [], home: [] });
+  assert.deepEqual(parseRef('was 6061@Kano office'), { from: '6061', fromDesign: '', scoped: true, stores: ['Kano office'], home: ['Kano office'] });
+});
+
+/* ── review 4, finding A: the home stores of a correction ─────────── */
+
+test('review 4 A: an unscoped correction of a bale in two stores records them as its home, and never scopes by them', () => {
+  const two = entryFor({ from: '6061', to: '6016', design: '9006', container: 'Mar26', stores: ['IDUMOTA', 'Lagos', 'idumota'] });
+  assert.equal(two.ref, 'was 6061 [IDUMOTA; Lagos]');
+  assert.deepEqual(two.supersedes, { design: '9006', baleNo: '6061', container: 'Mar26' }, 'not store-scoped');
+  assert.equal(entryFor({ from: '6061', to: '6016', design: '9006', fromDesign: '9043-A', stores: ['IDUMOTA', 'Lagos'] }).ref,
+    'was 6061 | 9043-A [IDUMOTA; Lagos]');
+  assert.equal(entryFor({ from: '6061', to: '6016', design: '9006', stores: ['IDUMOTA'] }).ref, 'was 6061', 'one store: exactly as before');
+  assert.equal(entryFor({ from: '6061', to: '6016', design: '9006', stores: ['IDUMOTA', 'Lagos'], shared: true }).ref,
+    'was 6061 @ IDUMOTA; Lagos', 'scoped: its list is scope and home');
+  assert.deepEqual(parseRef('was 6061 [IDUMOTA; Lagos]'), { from: '6061', fromDesign: '', scoped: false, stores: [], home: ['IDUMOTA', 'Lagos'] });
+  assert.deepEqual(parseRef('was 6061 | 9006 [IDUMOTA; Lagos]'), { from: '6061', fromDesign: '9006', scoped: false, stores: [], home: ['IDUMOTA', 'Lagos'] });
+  assert.equal(refFor('6061', '', undefined, ['A', 'B']), 'was 6061 [A; B]');
+  // The bracket list does not scope: a row in a third store still follows.
+  const kano = mv(2, '2026-08-01T10:00:00.000Z', '6061', { fromState: 'available @ Kano office', toState: 'sold @ Kano office' });
+  const fix = rn(9, '2026-12-03T09:00:00.000Z', '6061', '6016', { ref: 'was 6061 [IDUMOTA; Lagos]' });
+  assert.equal(resolver([kano, fix])(kano).baleNo, '6016');
+});
+
+test('review 4 A: a legacy blank-container row in the bale\'s SECOND store follows it after the freed number is reused', () => {
+  const blank = { container: '' };
+  // X: than sold from Lagos in August (logged before the container backfill); the rest in IDUMOTA.
+  const lagosSale = mv(2, '2026-08-10T09:00:00.000Z', '6061', { ...blank, fromState: 'available @ Lagos', toState: 'sold @ Lagos' });
+  const reuse = mv(4, '2026-12-20T09:00:00.000Z', '6061', { container: 'Dec26', kind: 'intake', fromState: '', toState: 'available @ Lagos', ref: '' });
+  const state = { fromState: 'available @ IDUMOTA', toState: 'available @ IDUMOTA' };
+  const homed = rn(3, '2026-12-03T09:00:00.000Z', '6061', '6016', { ...state, ref: 'was 6061 [IDUMOTA; Lagos]' });
+  assert.equal(resolver([lagosSale, homed, reuse])(lagosSale).baleNo, '6016', 'Lagos is one of X\'s home stores');
+  // Without the home list the state label names IDUMOTA only: the strict rule stands (as at the earlier round).
+  const plain = rn(3, '2026-12-03T09:00:00.000Z', '6061', '6016', { ...state, ref: 'was 6061' });
+  assert.equal(resolver([lagosSale, plain, reuse])(lagosSale).baleNo, '6061');
+  // An EMPTY home (no list, no store on the state label) is unknown: the excuse applies.
+  const unknown = rn(3, '2026-12-03T09:00:00.000Z', '6061', '6016', { fromState: 'sold', toState: 'sold', ref: 'was 6061' });
+  assert.equal(resolver([lagosSale, unknown, reuse])(lagosSale).baleNo, '6016');
+  // A store OUTSIDE the home with a container first seen after the correction keeps the strict rule.
+  const kanoSale = mv(2, '2026-08-10T09:00:00.000Z', '6061', { ...blank, fromState: 'available @ Kano office', toState: 'sold @ Kano office', ref: 'MUSA' });
+  const kanoLater = mv(5, '2026-12-04T09:00:00.000Z', '6061', { container: 'Jul26', fromState: 'available @ Kano office', toState: 'sold @ Kano office', ref: 'MUSA' });
+  assert.equal(resolver([kanoSale, homed, kanoLater])(kanoSale).baleNo, '6061');
+});
+
+/* ── review 4, finding C: one run sold both bales ─────────────────── */
+
+test('review 4 C: locate — one run sold two bales of the number: both identities, each under its number today', () => {
+  const at = '2026-11-20T09:00:00.000Z';
+  const x = mv(2, at, '6061', { ref: 'ABBA' });
+  const y = mv(3, at, '6061', { design: '44200', container: 'Jul26', ref: 'ABBA' });
+  const fix = rn(9, '2026-12-01T09:00:00.000Z', '6061', '6016', { fromState: 'sold @ IDUMOTA', toState: 'sold @ IDUMOTA' });
+  const ctx = { warehouse: 'IDUMOTA', customer: 'ABBA', customerNames: ['ABBA'], salesDate: '2026-11-20' };
+  const one = locate([x, y, fix], { packageNo: '6061' }, { ...ctx, at: '2026-11-20T09:00:30.000Z' });
+  assert.equal(one.ambiguity, 'run');
+  assert.equal(one.bales, 2);
+  assert.deepEqual(one.identities.map((i) => [i.design, i.baleNo, i.container, i.day]).sort(),
+    [['44200', '6061', 'Jul26', '2026-11-20'], ['9006', '6016', 'Mar26', '2026-11-20']]);
+  // No window: still nothing told.
+  assert.equal(locate([x, y, fix], { packageNo: '6061' }, ctx).ambiguity, 'sales');
+  // Two runs inside the window: nothing told.
+  const y2 = { ...y, timestamp: '2026-11-20T09:00:20.000Z' };
+  const two = locate([x, y2, fix], { packageNo: '6061' }, { ...ctx, at: '2026-11-20T09:00:30.000Z' });
+  assert.equal(two.ambiguity, 'sales');
+  assert.equal(two.identities, undefined);
 });
 
 test('resolver: a store-scoped correction reaches only rows of its stores; the other bale keeps its history', () => {
@@ -379,6 +441,45 @@ test('resolver (review 2, finding 10): a bale that takes the freed number AFTER 
   // A container already in the log BEFORE the correction still refuses.
   const julBefore = mv(6, '2026-09-01T09:00:00.000Z', '6061', { container: 'Jul26', ref: 'CJE' });
   assert.equal(resolver([xSale, julBefore, fix, decIn])(xSale).baleNo, '6061', 'two containers before the correction: nothing guessed');
+});
+
+test('resolver (review 3, finding 3): another bale\'s legacy blank rows in ANOTHER store are not attached to the corrected bale', () => {
+  // Y = 9006 | 6061 | Jul26 in Kano office, received before PL-3 (intake writes
+  // no movement row); its August sale was logged with a blank container.
+  const yAug = mv(2, '2026-08-10T09:00:00.000Z', '6061', { container: '', ref: 'MUSA', fromState: 'available @ Kano office', toState: 'sold @ Kano office' });
+  // X = 9006 | 6061 | Mar26 in IDUMOTA is corrected to 6016 (unscoped).
+  const fix = rn(3, '2026-12-01T09:00:00.000Z', '6061', '6016', { container: 'Mar26' });
+  // Y's first row that names Jul26 comes after the correction.
+  const yDec = mv(4, '2026-12-02T09:00:00.000Z', '6061', { container: 'Jul26', ref: 'MUSA', fromState: 'available @ Kano office', toState: 'sold @ Kano office' });
+  const cur = resolver([yAug, fix, yDec]);
+  assert.equal(cur(yAug).baleNo, '6061', 'Y\'s August row stays on its own number');
+  assert.equal(cur(yDec).baleNo, '6061');
+  // Before Jul26 appears, the one-container rule still joins the blank row.
+  assert.equal(resolver([yAug, fix])(yAug).baleNo, '6016', 'one container known: the legacy row joins it');
+  // A scoped correction's own stores are its list.
+  const scoped = rn(3, '2026-12-01T09:00:00.000Z', '6061', '6016', { container: 'Mar26', ref: 'was 6061 @ Kano office' });
+  assert.equal(resolver([yAug, scoped, yDec])(yAug).baleNo, '6016', 'Kano office is the corrected bale\'s own store');
+});
+
+test('locate (review 3, finding 2): two bales of one number sold to the customer that day — the approval time decides, or nothing is guessed', () => {
+  const x = mv(2, '2026-11-20T09:00:00.000Z', '6061', { ref: 'ABBA' });
+  const y = mv(3, '2026-11-20T10:00:00.000Z', '6061', { design: '44200', container: 'Jul26', ref: 'ABBA' });
+  const fix = rn(4, '2026-12-01T09:00:00.000Z', '6061', '6016', { container: 'Mar26' });
+  const item = { packageNo: '6061', warehouse: 'IDUMOTA' };
+  const ctx = (at) => ({ customer: 'ABBA', customerNames: ['ABBA'], salesDate: '2026-11-20', at });
+  const s1 = locate([x, y, fix], item, ctx('2026-11-20T09:00:20.000Z'));
+  assert.equal(s1.baleNo, '6016'); assert.equal(s1.ambiguous, false);
+  const s2 = locate([x, y, fix], item, ctx('2026-11-20T10:00:20.000Z'));
+  assert.equal(s2.baleNo, '6061'); assert.equal(s2.design, '44200'); assert.equal(s2.ambiguous, false);
+  for (const at of ['2026-11-20T09:30:00.000Z', '', 'not a time']) {
+    const r = locate([x, y, fix], item, ctx(at));
+    assert.equal(r.baleNo, '6061'); assert.equal(r.ambiguous, true); assert.equal(r.ambiguity, 'sales'); assert.equal(r.bales, 2);
+  }
+  // Both rows within the window: still nothing guessed.
+  const y2 = { ...y, timestamp: '2026-11-20T09:01:00.000Z' };
+  assert.equal(locate([x, y2, fix], item, ctx('2026-11-20T09:00:30.000Z')).ambiguity, 'sales');
+  // The other ambiguity (no sale row) carries no `sales` reason.
+  assert.equal(locate([fix], item, ctx('2026-11-20T09:00:20.000Z')).ambiguity, undefined);
 });
 
 test('instantOf (finding 14): an out-of-range day, month or time is unreadable, never rolled over', () => {

@@ -391,6 +391,12 @@ async function openNumber(bot, chatId, userId, note = '') {
     rows);
 }
 
+/** Is `now` (the session read after an await) still this flow on the bale `was` was on? */
+function stillOnBale(now, was) {
+  return !!(now && now.rows && now.type === SESSION_TYPE
+    && String(now.packageNo) === String(was.packageNo) && String(now.warehouse || '') === String(was.warehouse || ''));
+}
+
 /**
  * A typed new number: the one rule (not in the sheet) and the two holds,
  * read from the sheet and the queue now. Accepted → straight to the label
@@ -421,6 +427,7 @@ async function acceptNumber(bot, chatId, userId, raw) {
     all = await inventoryRepository.getAll(true);
   } catch (e) {
     logger.warn(`editBaleFlow.acceptNumber: ${e.message}`);
+    if (!stillOnBale(sessionStore.get(userId), session)) return;
     await openNumber(bot, chatId, userId, '⚠️ Could not check the sheet and the open requests just now. Try again in a minute.');
     return;
   }
@@ -429,14 +436,17 @@ async function acceptNumber(bot, chatId, userId, raw) {
     to: n.value, from: session.packageNo, scopeRows: s.scope.rows, allRows: all, pending,
     self: { packageNo: session.packageNo, warehouse: session.warehouse },
   });
+  // The reads above are awaited: a ❌ Cancel, ⬅ Back or another bale tapped
+  // meanwhile replaced the session. Write only to the session as it is NOW,
+  // and only while it is still this flow on this bale.
+  const fresh = sessionStore.get(userId);
+  if (!stillOnBale(fresh, session)) return;
   if (problem) {
-    session._refused = [...(session._refused || []), n.value].slice(-3);
-    sessionStore.set(userId, session);
+    fresh._refused = [...(fresh._refused || []), n.value].slice(-3);
+    sessionStore.set(userId, fresh);
     await openNumber(bot, chatId, userId, `⚠️ ${mdEscape(problem.message)}`);
     return;
   }
-  const fresh = sessionStore.get(userId);
-  if (!fresh || !fresh.rows) return;
   fresh.edits.number = n.value;
   fresh.numberRows = s.numberRows;
   fresh.numberLeft = s.numberLeft;

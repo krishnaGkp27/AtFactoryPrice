@@ -306,6 +306,21 @@ test('apply (number): every row of the bale renamed — sold ones and the other 
   assert.equal(moves[0][8], 'available @ Kano office');
 });
 
+test('apply (number, review 4 finding A): an unscoped bale in two stores records both as its home stores', async () => {
+  seed();
+  // No other bale keeps 6061: drop the IDUMOTA one.
+  sheets._store.set('Inventory', sheets._store.get('Inventory').filter((x) => !(x[0] === '6061' && x[8] === 'IDUMOTA')));
+  inventoryRepository.invalidateCache();
+  const aj = await ajFor({ number: '6016' }, { label_file_id: 'L' });
+  const r = await svc.apply(aj, '888', { requestId: 'REQ-A4' });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.left, 0, 'nothing keeps the old number');
+  const moves = sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber');
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0][10], 'was 6061 [Kano office; Lagos]', 'the home stores, not a scope');
+  assert.equal(moves[0][7], 'available @ Kano office');
+});
+
 test('apply (number + design): the design goes on every row, the history row names the old design', async () => {
   seed();
   const aj = await ajFor({ number: '6016', header: { design: '9043-B' } });

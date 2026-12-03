@@ -189,7 +189,10 @@ The correction is itself one history row:
 
 `BaleNo = 6016 · Kind = renumber · Ref = was 6061` (`was 6061 | 9006` when
 the request also changed the design). FromState = ToState: a correction is
-not a move. The old number's `Current` flag comes down with it.
+not a move. The old number's `Current` flag comes down with it. A bale whose
+rows sit in more than one store notes them: `was 6061 [IDUMOTA; Lagos]` —
+the bale's home stores, used only to tell its oldest history (rows logged
+with no container label) from another bale's.
 
 When ANOTHER bale shares the old identity and keeps the number (§2), the row
 is scoped to the corrected bale's stores: `Ref = was 6061 @ IDUMOTA; Lagos`.
@@ -214,11 +217,17 @@ bale stays with each bale's own rows (the swap: A 6061→6016, then B
   correction ever replaced it un-sells only thans **sold to that sale's
   customer**: by the item's own `bale_uid` when the sale recorded one (the
   exact rows, whatever the number is now), else under the number the bale
-  carries now, then the number the sale names, preferring rows sold on the
-  sale's own day. A freed number that another bale took later can never be
-  un-sold by mistake; an item it cannot find that way is left alone and
-  named in the reply (`⚠️ Left as they are (not found sold to ABBA): 6061,
-  6062/3.`). A number no
+  carries now, then the number the sale names — and only rows sold on the
+  sale's own day (a row sold on another day is never this sale's goods). A freed number that another bale took later can never be
+  un-sold by mistake. When two bales of one number were sold to the same
+  customer on the same day and the history cannot tell which one this sale
+  was (not even by the time of its approval), nothing is guessed; when one
+  sale sold both, both are its goods — taken only when the thans sold to
+  the customer that day are exactly the ones that sale's run sold. An item it cannot place is left alone
+  and named with its reason (`⚠️ Left as they are: 6061 (which of two bales
+  of this number sold to ABBA that day was this sale's could not be told);
+  6062/3 (not found sold to ABBA).`; when nothing at all was reverted:
+  `Nothing was reverted: …`). Such goods come back through ↩️ Return goods. A number no
   correction touched reverts exactly as before. When the history cannot be
   read the revert waits (`Could not read the bale history just now. Nothing
   was reverted.`).
@@ -265,6 +274,11 @@ BaleMovements row. A new value `renumber` appears in the BaleMovements
   history written in the stores the corrected bale's rows sit in today. A
   row written in a store the bale has since left whole stays filed under
   the old number. No stock or money depends on it.
+- Two bales of one design and number in ONE store, one of them corrected:
+  the other bale's oldest history (rows logged with no container label)
+  cannot be told from the corrected bale's and is filed with it. A display
+  matter in the Supply Ledger, `/movement` and Data Health for that one old
+  sale; the revert's goods test still protects the stock.
 - A revert of a sale whose numbers were corrected un-sells than by than
   (one write each). Under the Sheets write cap a large one is slow, never
   refused.

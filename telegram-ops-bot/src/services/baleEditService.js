@@ -552,7 +552,13 @@ function alreadyRenamed(aj, fresh, from, to) {
   return live;
 }
 
-/** C2 — the history row is store-scoped when another bale keeps the old number. */
+/**
+ * C2 — the history row is store-scoped when another bale keeps the old
+ * number. The stores of the bale's rows go with EVERY correction, shared or
+ * not: unscoped, a bale in two or more stores records them as its home
+ * stores (`was 6061 [IDUMOTA; Lagos]`, review 4 finding A) — its one state
+ * label names only one.
+ */
 function scopeOfRecord(rows, left) {
   const seen = new Map();
   for (const r of rows || []) {

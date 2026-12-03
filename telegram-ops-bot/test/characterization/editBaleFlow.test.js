@@ -255,7 +255,8 @@ test('EDB-2: tile → bale → 🔢 → new number → photo asked at once → S
   const sheet = fakeSheets._store.get('Inventory');
   assert.equal(sheet.filter((x) => x[0] === '6106').length, 5, 'column A on every row of the bale');
   assert.equal(sheet.filter((x) => x[0] === '6061').length, 0);
-  assert.ok(fakeSheets._store.get('BaleMovements').some((x) => x[2] === '6106' && x[9] === 'renumber' && x[10] === 'was 6061'));
+  assert.ok(fakeSheets._store.get('BaleMovements').some((x) => x[2] === '6106' && x[9] === 'renumber' && x[10] === 'was 6061 [Kano office; Lagos]'),
+    'the history row names the old number and, for a bale in two stores, its home stores');
   assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
 });
 
@@ -572,4 +573,48 @@ test('EDB-2 review 2 (finding 7): the hint escapes the chip and never names a nu
   assert.equal(sessionStore.get('777').edits.number, '6439');
   await controller.handleMessage(bot, msg('6440'));
   assert.equal(lastCard(bot).args.text.split('\n')[0], 'To change the bale number tap 🔢 64\\_38 → 6439 ✎, or type 64\\_38 to 6016.');
+});
+
+test('EDB-2 review 3 (finding 1): a Cancel or another bale tapped while the number is checked is never undone', async () => {
+  const orig = approvalQueueRepository.getAllPending;
+  try {
+    // ❌ Cancel during the read: the refused number and the accepted one both leave the flow cancelled.
+    for (const typed of ['6016', '7777']) {
+      seedNumber();
+      const bot = createFakeBot();
+      await openCard(bot);
+      await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+      approvalQueueRepository.getAllPending = async () => {
+        approvalQueueRepository.getAllPending = orig;
+        await controller.handleCallbackQuery(bot, cb('edb:cancel', '777'));
+        return orig.call(approvalQueueRepository);
+      };
+      await controller.handleMessage(bot, msg(typed));
+      assert.equal(sessionStore.get('777'), null, `${typed}: the cancelled flow stays cancelled`);
+      assert.match(lastCard(bot).args.text, /Edit Bale cancelled/, typed);
+    }
+
+    // Another bale opened during the read: that bale stays on screen, untouched.
+    for (const typed of ['6016', '7777']) {
+      seedNumber([r2('5555', 1, 30, 'available', 'Lagos')]);
+      const bot = createFakeBot();
+      await openCard(bot);
+      await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+      approvalQueueRepository.getAllPending = async () => {
+        approvalQueueRepository.getAllPending = orig;
+        await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+        await controller.handleMessage(bot, msg('5555'));
+        return orig.call(approvalQueueRepository);
+      };
+      await controller.handleMessage(bot, msg(typed));
+      const s = sessionStore.get('777');
+      assert.equal(s.packageNo, '5555', typed);
+      assert.notEqual(s.step, 'number', typed);
+      assert.equal(s.edits.number, undefined, typed);
+      assert.equal(s._refused, undefined, typed);
+      assert.match(lastCard(bot).args.text, /Edit Bale 5555\*/, typed);
+    }
+  } finally {
+    approvalQueueRepository.getAllPending = orig;
+  }
 });

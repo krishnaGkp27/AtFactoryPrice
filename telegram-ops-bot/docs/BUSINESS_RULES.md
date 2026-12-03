@@ -92,9 +92,10 @@ what, why (incident), where enforced.
 - ↩️ Revert this sale, for a number a correction ever replaced, un-sells only
   thans sold to that sale's own customer — by the item's own `bale_uid`
   when the sale recorded one, else the number the bale carries now, then
-  the old one, rows sold on the sale's day first. A freed number that
-  another bale took later is never un-sold by mistake; an item not found
-  is left and named.
+  the old one, and only rows sold on the sale's own day. A freed number
+  that another bale took later is never un-sold by mistake; an item that
+  cannot be placed is left, named with its reason, and comes back through
+  ↩️ Return goods.
 - Enforced: `services/baleEditService.js` (`numberProblem`, `numberScope`,
   `apply`), `flows/editBaleFlow.js`, `services/baleRenumber.js`. Spec:
   `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
@@ -478,7 +479,8 @@ inventory sheet. but you can add in different sheet."*
   bale shares the old identity and keeps the number, the row is scoped to
   the corrected bale's stores (`Ref` = `was 6061 @ IDUMOTA; Lagos`): only
   history written in those stores follows it, and the other bale keeps its
-  rows and one `Current` row.
+  rows and one `Current` row. A bale whose rows sit in several stores notes
+  them without scoping anything: `was 6061 [IDUMOTA; Lagos]`.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the
