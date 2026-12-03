@@ -94,6 +94,26 @@ function splitRenumber(raw) {
   return { old: m[1], want: m[2], chained: RENUMBER_RE.test(m[2]) };
 }
 const CHAINED_TEXT = '⚠️ Type one new number after to, e.g. 6061 to 6016.';
+const NOT_DIGITS_TEXT = '⚠️ A bale number is digits only, 2 to 7 of them, e.g. 6016.';
+
+/** Is `raw` (the part before "to") the number of the bale on the card? */
+function isThisBale(session, raw) {
+  const old = baleEdit.normaliseNumber(raw);
+  return baleEdit.numberKey(old.ok ? old.value : raw) === baleEdit.numberKey(session.packageNo);
+}
+
+/**
+ * The example new number in a hint: never the bale's own number, the number
+ * just typed, or the new number already asked for (it may have been refused).
+ */
+function exampleNumber(session, typed) {
+  const avoid = new Set([session.packageNo, typed, session.edits && session.edits.number, ...(session._refused || [])]
+    .filter((v) => v != null && String(v).trim() !== '').map((v) => {
+      const n = baleEdit.normaliseNumber(v);
+      return baleEdit.numberKey(n.ok ? n.value : v);
+    }));
+  return ['6016', '6061', '7016', '8016', '9016'].find((x) => !avoid.has(baleEdit.numberKey(x))) || 'the new number';
+}
 
 async function resolveBale(bot, chatId, userId, raw) {
   const session = sessionStore.get(userId);
@@ -381,8 +401,10 @@ async function acceptNumber(bot, chatId, userId, raw) {
   if (!session || !session.rows) return;
   const n = baleEdit.normaliseNumber(raw);
   if (!n.ok) {
+    // `raw` is already what follows "to" (the number step hands a plain pair
+    // over as its new number), so a separator left in it is a second one.
     const chained = !!splitRenumber(raw);
-    await openNumber(bot, chatId, userId, chained ? CHAINED_TEXT : '⚠️ A bale number is digits only, 2 to 7 of them, e.g. 6016.');
+    await openNumber(bot, chatId, userId, chained ? CHAINED_TEXT : NOT_DIGITS_TEXT);
     return;
   }
   if (baleEdit.numberKey(n.value) === baleEdit.numberKey(session.packageNo)) {
@@ -407,7 +429,12 @@ async function acceptNumber(bot, chatId, userId, raw) {
     to: n.value, from: session.packageNo, scopeRows: s.scope.rows, allRows: all, pending,
     self: { packageNo: session.packageNo, warehouse: session.warehouse },
   });
-  if (problem) { await openNumber(bot, chatId, userId, `⚠️ ${mdEscape(problem.message)}`); return; }
+  if (problem) {
+    session._refused = [...(session._refused || []), n.value].slice(-3);
+    sessionStore.set(userId, session);
+    await openNumber(bot, chatId, userId, `⚠️ ${mdEscape(problem.message)}`);
+    return;
+  }
   const fresh = sessionStore.get(userId);
   if (!fresh || !fresh.rows) return;
   fresh.edits.number = n.value;
@@ -451,13 +478,22 @@ async function handleText(bot, msg) {
     await showCard(bot, chatId, userId);
     return true;
   }
-  if (session.step === 'number') { await acceptNumber(bot, chatId, userId, text); return true; }
+  if (session.step === 'number') {
+    // "<this bale> to <new>" here is the new number; a pair naming another bale is not.
+    const pair = splitRenumber(text);
+    if (pair && !pair.chained) {
+      if (isThisBale(session, pair.old)) await acceptNumber(bot, chatId, userId, pair.want);
+      else await openNumber(bot, chatId, userId, NOT_DIGITS_TEXT);
+      return true;
+    }
+    await acceptNumber(bot, chatId, userId, text);
+    return true;
+  }
   if ((session.step === 'card' || session.step === 'photo') && session.rows) {
     // EDB-2 — "<this bale> to <new>" typed on the card or the photo step.
     const pair = splitRenumber(text);
     if (pair) {
-      const old = baleEdit.normaliseNumber(pair.old);
-      if (baleEdit.numberKey(old.ok ? old.value : pair.old) === baleEdit.numberKey(session.packageNo)) {
+      if (isThisBale(session, pair.old)) {
         await acceptNumber(bot, chatId, userId, pair.want);
         return true;
       }
@@ -467,9 +503,12 @@ async function handleText(bot, msg) {
     // on to the bale-card reader either: the screen is drawn again with the way.
     if (baleEdit.normaliseNumber(text).ok) {
       const plan = baleEdit.buildPlan(session.rows, session.edits, session.numberRows);
-      const top = `To change the bale number tap ${numberChip(plan)}, or type ${mdEscape(session.packageNo)} to 6016.`;
+      const top = `To change the bale number tap ${mdEscape(numberChip(plan))}, or type ${mdEscape(session.packageNo)} to ${exampleNumber(session, text)}.`;
       if (session.step === 'card') await showCard(bot, chatId, userId, '', top);
-      else await render(bot, chatId, userId, `${top}\n\n${session.photoPrompt || photoText(session)}`, [[{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
+      else {
+        await render(bot, chatId, userId, `${top}\n\n${session.photoPrompt || photoText(session)}`,
+          [[{ text: numberChip(plan), callback_data: 'edb:n' }], [{ text: '⬅ Back to card', callback_data: 'edb:card' }]]);
+      }
       return true;
     }
   }
@@ -529,26 +568,35 @@ async function submit(bot, chatId, userId) {
     return;
   }
   // EDB-2 — the number is checked again on a fresh read before it is raised.
+  // A new than (with or without a number change) is numbered after the WHOLE
+  // bale, its thans in other stores included, read the same way.
   let numberRows = null;
-  if (plan.number) {
-    let all;
+  if (plan.number || plan.adds.length) {
+    let all = null;
     try { all = await inventoryRepository.getAll(true); } catch (e) {
       logger.warn(`editBaleFlow.submit: ${e.message}`);
-      await showCard(bot, chatId, userId, '⚠️ Could not read the sheet just now. Try again in a minute.');
-      return;
+      // A plain edit never waits on this read: its thans keep the card's numbers.
+      if (plan.number) {
+        await showCard(bot, chatId, userId, '⚠️ Could not read the sheet just now. Try again in a minute.');
+        return;
+      }
     }
-    const sc = scopeFor(session, all);
-    const problem = baleEdit.numberProblem({
-      to: plan.number.to, from: session.packageNo, scopeRows: sc.scope.rows, allRows: all, pending,
-      self: { packageNo: session.packageNo, warehouse: session.warehouse },
-    });
-    if (problem) { await showCard(bot, chatId, userId, `⚠️ ${mdEscape(problem.message)}`); return; }
-    numberRows = sc.numberRows;
+    const sc = all ? scopeFor(session, all) : { numberRows: session.numberRows || [], numberLeft: [] };
+    if (plan.number) {
+      const problem = baleEdit.numberProblem({
+        to: plan.number.to, from: session.packageNo, scopeRows: sc.scope.rows, allRows: all, pending,
+        self: { packageNo: session.packageNo, warehouse: session.warehouse },
+      });
+      if (problem) { await showCard(bot, chatId, userId, `⚠️ ${mdEscape(problem.message)}`); return; }
+      session.numberLeft = sc.numberLeft;
+    }
+    if (plan.number || sc.numberRows.length) numberRows = sc.numberRows;
     session.numberRows = sc.numberRows;
-    session.numberLeft = sc.numberLeft;
-    // A new than is numbered after the whole bale as it is now.
     plan = baleEdit.buildPlan(session.rows, session.edits, sc.numberRows);
   }
+  const leftStores = plan.number
+    ? [...new Set((session.numberLeft || []).map((r) => String(r.warehouse || '?').trim() || '?'))]
+    : [];
   session._submitting = true;
   sessionStore.set(userId, session);
   await render(bot, chatId, userId, '⏳ Sending for approval…', []);
@@ -560,6 +608,7 @@ async function submit(bot, chatId, userId) {
     baleKey: session.baleKey, design: h.design, shade: h.shade, indent: h.indent,
     snapshot: session.rows, edits: session.edits,
     ...(numberRows ? { numberRows } : {}),
+    ...(leftStores.length ? { numberLeftStores: leftStores } : {}),
     label_file_id: session.photoFileId || '', label_file_kind: session.photoKind || '',
     summary: { before: plan.before, after: plan.after, changeCount: plan.changeCount, soldYardsChanged: plan.soldYardsChanged },
     requestedBy: String(userId),
@@ -575,7 +624,14 @@ async function submit(bot, chatId, userId) {
     });
     if (!raised.created) return;
     const approvalCards = require('../services/approvalCards');
-    const summary = `✏️ Edit bale ${session.packageNo} · ${h.design || '?'} · ${session.warehouse || '?'} — ${plan.changeCount} change(s): ${baleEdit.describePlan(plan).join('; ')}`;
+    let summary = `✏️ Edit bale ${session.packageNo} · ${h.design || '?'} · ${session.warehouse || '?'} — ${plan.changeCount} change(s): ${baleEdit.describePlan(plan).join('; ')}`;
+    // EDB-2 — how far a number change reaches, on the message that carries ✅ Approve.
+    if (plan.number) {
+      const allNum = [...session.rows, ...(numberRows || [])];
+      const nStores = new Set(allNum.map((r) => upper(String(r.warehouse || '').trim())).filter(Boolean)).size;
+      summary += ` · every than of the bale: ${allNum.length} rows${nStores > 1 ? ` in ${nStores} stores` : ''}`;
+      if (leftStores.length) summary += ` · another bale ${plan.number.from} at ${leftStores.join(', ')} keeps its number`;
+    }
     const opts = session.photoKind === 'photo' && session.photoFileId
       ? { previewPhoto: session.photoFileId, previewCaption: `📎 Label of bale ${session.packageNo} — the evidence for this edit` }
       : {};

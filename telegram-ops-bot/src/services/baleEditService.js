@@ -97,7 +97,7 @@ function parseYards(v) {
  * @param {Array<object>} snapshot  snapshotOf(rows)
  * @param {{header?:object, yards?:object, add?:Array<{yards:number}>, number?:string}} edits
  * @param {Array<object>} [others] EDB-2 — the bale's rows outside the card
- *   (the request's numberRows); read only when the number changes
+ *   (the request's numberRows): a new than takes a number none of them has
  */
 function buildPlan(snapshot, edits = {}, others = []) {
   const snap = Array.isArray(snapshot) ? snapshot : [];
@@ -122,9 +122,9 @@ function buildPlan(snapshot, edits = {}, others = []) {
     if (to == null || to === row.yards) continue;
     yardChanges.push({ rowIndex: row.rowIndex, thanNo: row.thanNo, from: row.yards, to, status: row.status, soldTo: row.soldTo, soldDate: row.soldDate });
   }
-  // A number change renames the bale's rows in other stores too (`others`,
-  // the request's numberRows): a new than takes a number none of them has.
-  const numbered = number ? [...snap, ...(Array.isArray(others) ? others : [])] : snap;
+  // The bale's rows in other stores (`others`, the request's numberRows):
+  // a new than takes a number none of them has, whatever else changes.
+  const numbered = [...snap, ...(Array.isArray(others) ? others : [])];
   const maxThan = numbered.reduce((m, r) => Math.max(m, Number(r && r.thanNo) || 0), 0);
   const adds = (edits.add || []).map((a) => parseYards(a && a.yards)).filter((y) => y != null)
     .map((yards, i) => ({ thanNo: maxThan + 1 + i, yards }));
@@ -195,8 +195,20 @@ async function apply(aj, approvedBy, opts = {}) {
   if (!v.ok) {
     return { ok: false, message: `Bale ${aj.packageNo} changed since this edit was proposed — ${v.reason}. Open ✏️ Edit Bale again and re-check it against the label.` };
   }
-  const plan = buildPlan(aj.snapshot, aj.edits);
+  const plan = buildPlan(aj.snapshot, aj.edits, aj.numberRows);
   if (!plan.changeCount) return { ok: false, message: 'Nothing to change.' };
+  // EDB-2 — a new than takes the next than number of the WHOLE bale, its
+  // thans in other stores included, as the sheet is now. A failed read
+  // keeps the numbering the request carries: a plain edit never waits on it.
+  if (plan.adds.length) {
+    try {
+      const scope = numberScope(await inventoryRepository.getAll(true), aj);
+      const base = Math.max(
+        scope.rows.reduce((m, r) => Math.max(m, Number(r.thanNo) || 0), 0),
+        ...(aj.snapshot || []).map((r) => Number(r.thanNo) || 0), 0);
+      plan.adds.forEach((x, i) => { x.thanNo = base + 1 + i; });
+    } catch (e) { logger.warn(`baleEditService.apply: whole-bale read failed, than numbers as approved — ${e.message}`); }
+  }
   const now = new Date().toISOString();
   const liveRows = await liveRowsFor(aj);
   const byIndex = new Map(liveRows.map((r) => [String(r.rowIndex), r]));
@@ -251,8 +263,9 @@ async function apply(aj, approvedBy, opts = {}) {
  *     on either side contradicts nothing).
  * Otherwise it is ANOTHER bale that shares the number — the mistyped-number
  * case itself — and it keeps its number (`left`). Two outside stores that
- * each fit the card but repeat each other's than numbers are both left: the
- * bot does not guess which is the bale. Every status counts.
+ * each fit the card but not each other (a than number in both, received
+ * dates with none in common, receipts with none in common) are both left:
+ * the bot does not guess which is the bale. Every status counts.
  * @param {Array<object>} allRows inventoryRepository.getAll()
  * @param {{packageNo:string, warehouse:string, baleKey:string}} aj
  * @returns {{rows:Array<object>, left:Array<object>}}
@@ -283,11 +296,21 @@ function numberScope(allRows, aj) {
     return true;
   };
   const candidates = [...groups.keys()].sort().filter((w) => fits(groups.get(w)));
-  const thansOf = new Map(candidates.map((w) => [w, new Set(groups.get(w).map(thanOf))]));
+  const setOf = (w, f) => new Set(groups.get(w).map(f).filter(Boolean));
+  const facts = new Map(candidates.map((w) => [w, {
+    thans: setOf(w, thanOf),
+    dates: setOf(w, (r) => str(r.dateReceived)),
+    grns: setOf(w, (r) => str(r.grnId)),
+  }]));
+  const apart = (x, y) => x.size > 0 && y.size > 0 && ![...x].some((v) => y.has(v));
+  const clashes = (w, o) => {
+    const a1 = facts.get(w);
+    const a2 = facts.get(o);
+    return [...a1.thans].some((t) => a2.thans.has(t)) || apart(a1.dates, a2.dates) || apart(a1.grns, a2.grns);
+  };
   const joined = new Set();
   for (const w of candidates) {
-    const clash = candidates.some((o) => o !== w && [...thansOf.get(w)].some((t) => thansOf.get(o).has(t)));
-    if (!clash) joined.add(w);
+    if (!candidates.some((o) => o !== w && clashes(w, o))) joined.add(w);
   }
   const rows = [];
   const left = [];
@@ -302,7 +325,8 @@ function numberScope(allRows, aj) {
 /**
  * Does a pending request name this bale number? Reads every place a request
  * keeps bale numbers (sale and return items, a sell batch, whole bales, a
- * transfer's lines, dispatch, receipts and reports, a receipt's bales).
+ * transfer's lines, dispatch, receipts and reports, a receipt's bales, and
+ * the NEW number of a waiting bale-number edit).
  * Numbers are compared the PL-3 way (0746 = 746).
  * @param {object} aj actionJSON
  * @param {string|number} number
@@ -341,6 +365,11 @@ function requestNamesBale(aj, number) {
   for (const d of Array.isArray(a.dispatched) ? a.dispatched : []) if (d) seeList(d.bales);
   seeList(a.receivedBales);
   for (const r of Array.isArray(a.receiptReports) ? a.receiptReports : []) if (r) seeList(r.bales);
+  // A waiting number edit holds both the number it stands on and the one it gives.
+  if (a.action === 'edit_bale' && a.edits && a.edits.number != null) {
+    const n = normaliseNumber(a.edits.number);
+    if (n.ok) see(n.value, a.warehouse);
+  }
   return hit ? { warehouses: [...whs] } : false;
 }
 
@@ -497,6 +526,10 @@ function newThanRow(tpl, plan, a, now, packageNo) {
 
 /** The message a refusal at approval carries when the request can never pass. */
 const DEAD_END = '\nThis request cannot go through now. Reject it in 🛂 Approvals and raise the correction again with another number.';
+/** … and when it waits on another request that is still open. */
+const WAIT_INCOMING = '\nDecide that one first, then tap ✅ Approve here again, or reject this one.';
+/** A history row that could not be written: the request stays open. */
+const historyNotWritten = (from, to) => `Bale ${from} is now ${to} in the sheet, but its history line was not written. Tap ✅ Approve again to finish.`;
 
 /**
  * EDB-2 — has this request already renamed the bale (a run that stopped
@@ -604,8 +637,11 @@ async function applyNumber(aj, approvedBy, opts = {}) {
     selfRequestId: opts.requestId || '', self: { packageNo: aj.packageNo, warehouse: aj.warehouse },
   });
   if (problem) {
-    const dead = problem.code === 'taken' || problem.code === 'incoming';
-    return { ok: false, message: problem.message + (dead ? DEAD_END : ''), code: problem.code };
+    if (problem.code === 'incoming') {
+      // At approval the way on is longer than at the door: say it once, in full.
+      return { ok: false, message: problem.message.replace(/ Decide that one first\.$/, '') + WAIT_INCOMING, code: problem.code };
+    }
+    return { ok: false, message: problem.message + (problem.code === 'taken' ? DEAD_END : ''), code: problem.code };
   }
 
   // The new thans take the next than numbers of the WHOLE bale, as it is now.
@@ -660,9 +696,15 @@ async function applyNumber(aj, approvedBy, opts = {}) {
       return { ok: false, message: `Bale ${from} is now ${to} in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.` };
     }
   }
+  // The past must follow the bale: without its history line the request
+  // stays open, and the next Approve writes it (resumeNumber).
+  if (historyMissing) {
+    logger.error(`edit_bale: ${from} → ${to} renamed, but the history line was not written — waits for the next Approve`);
+    return { ok: false, message: historyNotWritten(from, to) };
+  }
 
   await auditNumber(aj, approvedBy, plan, from, to, scope.rows.length, ident);
-  logger.info(`edit_bale: bale ${from} is now ${to} @ ${aj.warehouse} — ${scope.rows.length} row(s) renumbered, ${changedRows} updated, ${appends.length} appended, by ${approvedBy}${historyMissing ? ' (history line NOT written)' : ''}`);
+  logger.info(`edit_bale: bale ${from} is now ${to} @ ${aj.warehouse} — ${scope.rows.length} row(s) renumbered, ${changedRows} updated, ${appends.length} appended, by ${approvedBy}`);
   return {
     ok: true, plan, updated: changedRows, appended: appends.length,
     number: { from, to }, renamed: scope.rows.length, left: scope.left.length, historyMissing,
@@ -735,12 +777,15 @@ async function resumeNumber(aj, approvedBy, { fresh, plan, from, to, live, baleR
       return { ok: false, message: `Bale ${from} is now ${to} in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.` };
     }
   }
-  await auditNumber(aj, approvedBy, plan, from, to, live.length, ident, { resumed: true });
-  logger.info(`edit_bale: bale ${from} → ${to} finished by a repeat approval — ${missing.length} than(s) added, history ${hasRow ? 'already there' : (historyMissing ? 'NOT written' : 'written')}, by ${approvedBy}`);
-  const changedRows = live.filter((r) => Object.keys(plan.header).length
-    || plan.yardChanges.some((c) => String(c.rowIndex) === String(r.rowIndex))).length;
+  if (historyMissing) {
+    logger.error(`edit_bale: resume ${from} → ${to}: the history line was not written — waits for the next Approve`);
+    return { ok: false, message: historyNotWritten(from, to) };
+  }
+  // The audit line says what THIS approval did; the cells were written by the earlier run.
+  await auditNumber(aj, approvedBy, plan, from, to, live.length, ident, { resumed: true, appended: missing.length, historyWritten: !hasRow });
+  logger.info(`edit_bale: bale ${from} → ${to} finished by a repeat approval — ${missing.length} than(s) added, history ${hasRow ? 'already there' : 'written'}, by ${approvedBy}`);
   return {
-    ok: true, plan, updated: changedRows, appended: missing.length,
+    ok: true, plan, updated: 0, appended: missing.length,
     number: { from, to }, renamed: live.length, left: left.length, historyMissing, resumed: true,
     whole: { thans: live.length + plan.adds.length, yards: Math.round((live.reduce((s, r) => s + (Number(r.yards) || 0), 0) + plan.adds.reduce((s, x) => s + x.yards, 0)) * 10) / 10 },
   };

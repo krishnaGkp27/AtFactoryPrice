@@ -56,7 +56,9 @@ that sit in another store — so it stays one bale under the whole-bale grammar
   they can be thans of the same bale: none of their than numbers repeats a
   than number the bale already has (one bale holds each than number once),
   and their received date and receipt do not contradict the bale's (a blank
-  on either side contradicts nothing).
+  on either side contradicts nothing). Two other stores must also fit EACH
+  OTHER the same way: when they do not, neither is taken, and the door asks
+  which bale is on the label.
 
 A store whose rows repeat a than number is **another bale that shares the
 number** — the mistyped-number case itself: a bale typed in as 6061 while the
@@ -65,7 +67,8 @@ history, and the card says so (`⚠️ Another bale 6061 of this design at Lagos
 keeps its number.`).
 
 A than added by the same request is appended under the new number and takes
-the next than number of the WHOLE bale. A design / shade / indent change in
+the next than number of the WHOLE bale (so does a than added with no number
+change: a bale never gets a than number it already has in another store). A design / shade / indent change in
 the same request is stamped on every renumbered row (one bale, one identity).
 
 The old number is free afterwards, unless such another bale still holds it.
@@ -91,9 +94,14 @@ Also refused, as part of the rule: a number that a waiting stock receipt
 (a container file staged for approval included) or another waiting bale edit
 already asks for.
 
-At the approval a refusal by the rule cannot be waited out, so its message
-ends: `This request cannot go through now. Reject it in 🛂 Approvals and
-raise the correction again with another number.`
+A waiting bale-number edit holds BOTH numbers: the one the bale stands on
+and the one it is being given.
+
+At the approval a refusal by the rule (the number is in the sheet by then)
+cannot be waited out, so its message ends: `This request cannot go through
+now. Reject it in 🛂 Approvals and raise the correction again with another
+number.` A number another waiting request asks for ends: `Decide that one
+first, then tap ✅ Approve here again, or reject this one.`
 
 ### If a write fails half-way
 
@@ -105,16 +113,33 @@ number, adds what is missing (the history row, an added than, the audit
 line) and closes the request. It never renames twice and never asks the rule
 again about a number that is already this bale's.
 
+- the added than failed: `Bale 6061 is now 6016 in the sheet, but the new
+  than(s) were not added. Tap ✅ Approve again to add them.`
+- the history row failed: `Bale 6061 is now 6016 in the sheet, but its
+  history line was not written. Tap ✅ Approve again to finish.`
+- finishing, the history cannot be read: `Bale 6061 is already 6016 in the
+  sheet. Could not read its history just now. Tap ✅ Approve again in a
+  minute.`
+- finished: `✅ Bale 6061 is now 6016: finished on this approval.`
+
 ## 4 · The steps
 
 Shortest path — four actions, then the second admin:
 
 1. 📦 Inventory → ✏️ Edit Bale
-2. type `6061 to 6016` (also `6061 > 6016`, `6061 = 6016`)
+2. type `6061 to 6016` (also `6061 > 6016`, `6061 => 6016`, `6061 = 6016`)
 3. send the label photo — the bot asks for it at once
 4. ✅ Send for approval
 
-Or from the card of a bale already open: `🔢 Bale number` → type the number.
+Or from the card of a bale already open: `🔢 Bale number` → type the number
+(the pair `6061 to 6016` is read there too, and on the card and the photo
+step). A bare number typed on the card or the photo step changes nothing and
+is answered `To change the bale number tap 🔢 Bale number, or type 6061 to
+6016.`
+
+When the old number's rows sit in two stores but are one bale (§2), the
+"which bale" picker is skipped for a typed pair; when they are different
+bales the picker appears as before.
 With `EDIT_BALE_PHOTO_REQUIRED = 0` step 3 is skipped and the card opens
 with ✅ Send.
 
@@ -187,9 +212,13 @@ bale stays with each bale's own rows (the swap: A 6061→6016, then B
 - ↩️ Revert this sale (`inventoryService.revertSaleBundle`) — finds the goods
   of a sale that was approved under the old number. For a number that a
   correction ever replaced it un-sells only thans **sold to that sale's
-  customer** (under the new number first, then the old), so a freed number
-  that another bale took later can never be un-sold by mistake; an item it
-  cannot find that way is left alone and named in the reply. A number no
+  customer**: by the item's own `bale_uid` when the sale recorded one (the
+  exact rows, whatever the number is now), else under the number the bale
+  carries now, then the number the sale names, preferring rows sold on the
+  sale's own day. A freed number that another bale took later can never be
+  un-sold by mistake; an item it cannot find that way is left alone and
+  named in the reply (`⚠️ Left as they are (not found sold to ABBA): 6061,
+  6062/3.`). A number no
   correction touched reverts exactly as before. When the history cannot be
   read the revert waits (`Could not read the bale history just now. Nothing
   was reverted.`).
@@ -203,17 +232,20 @@ number, photo, both admins) and the AuditLog `edit_bale` line
 Printed history is not rewritten: ledger narrations, decided cards and the
 old `bale_uid` text keep the number they were written with.
 
-If the history row cannot be written the correction stands and the reply
-says so (`historyMissing`); the AuditLog line holds what is needed to add it
-(old and new number, design before and after, container).
+If the history row cannot be written the request stays waiting and the next
+✅ Approve writes it (§3). The AuditLog line holds the identity as well (old
+and new number, design before and after, container).
 
 ## 6 · What was not changed
 
 No new action code (`edit_bale`, already in `ALWAYS_APPROVAL_ACTIONS` and
 `DUAL_ADMIN_ACTIONS`), no new sheet column, no Settings key, no controller /
-`evaluate.js` / `approvalEvents.js` change. The one new write is column A of
-rows that exist, through `inventoryRepository.applyBaleEdit` only. A new
-value `renumber` appears in the BaleMovements `Kind` column.
+`evaluate.js` / `approvalEvents.js` change. The new writes: column A of rows
+that exist (with design / shade / indent on the same rows when the request
+changes them), through `inventoryRepository.applyBaleEdit` only; and, for a
+store-scoped correction, the `Current` flag of the other bale's newest
+BaleMovements row. A new value `renumber` appears in the BaleMovements
+`Kind` column.
 `EDIT_BALE_PHOTO_REQUIRED = 0` still lets an edit go without the photo.
 
 ## 7 · Not done
@@ -229,6 +261,20 @@ value `renumber` appears in the BaleMovements `Kind` column.
   lines; the Transfer line, Snap Sale and the typed Sell Bale preload fall
   back to a bale whose number ENDS in the digits typed, as they do for any
   number that is not in the sheet.
+- A store-scoped correction (another bale keeps the old number) follows the
+  history written in the stores the corrected bale's rows sit in today. A
+  row written in a store the bale has since left whole stays filed under
+  the old number. No stock or money depends on it.
+- A revert of a sale whose numbers were corrected un-sells than by than
+  (one write each). Under the Sheets write cap a large one is slow, never
+  refused.
+- When the approval refuses (the rule, a hold), the approving admin's
+  message still opens `Approved but execution failed:` and the requester is
+  told the request "was approved but could not be completed" — the generic
+  wording of every executor refusal (`approvalEvents.js`, ask-first). The
+  request is still waiting.
+- Lenient Add Stock, 📥 Receive Goods and 📷 Photo Receive still accept a
+  number that another store holds (the PL-3 ruling owed).
 
 ## 8 · Live check (owner)
 

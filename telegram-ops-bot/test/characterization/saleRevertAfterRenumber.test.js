@@ -176,14 +176,90 @@ test('(iii-b) a revert that skips a corrected item says so on the approving admi
         '2026-12-03T10:00:00.000Z', '']],
   });
   const direct = await inventoryService.revertSaleBundle('R-OLD2', '888');
-  assert.deepEqual(direct, { ok: true, revertedThans: 1, skipped: 1, customer: 'ABBA' });
+  assert.deepEqual(direct, { ok: true, revertedThans: 1, skipped: ['6061'], customer: 'ABBA' });
   assert.equal(row(fake, '6061', 1)[7], 'sold', 'MUSA\'s bale stays sold');
   // Through the executor: the approving admin is told.
   row(fake, '8000', 1)[7] = 'sold'; row(fake, '8000', 1)[11] = 'ABBA';
   inventoryRepository.invalidateCache();
   const res = await inventoryService.executeApprovedAction('R-REV', '888');
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(res.creditNote, '⚠️ 1 item(s) of this sale were not found sold to ABBA and were left as they are.');
+  assert.equal(res.creditNote, '⚠️ Left as they are (not found sold to ABBA): 6061.');
+});
+
+test('(iii-c) review 2, finding 12: the same customer bought the corrected bale AND the freed number\'s new bale — each revert returns its own', async () => {
+  const init = () => ({
+    Inventory: [HEADER,
+      // July: 9006 | 6061 | Mar26 sold to ABBA before the movement log, corrected to 6016 on 01-Dec.
+      than('6016', 1, { soldTo: 'ABBA', soldDate: '2026-07-20' }), than('6016', 2, { soldTo: 'ABBA', soldDate: '2026-07-20' }),
+      // December: a new 44200 bale takes the freed 6061 and ABBA buys it too.
+      than('6061', 1, { design: '44200', batch: 'Dec26', soldTo: 'ABBA', soldDate: '2026-12-02', recv: '2026-12-01' }),
+      than('6061', 2, { design: '44200', batch: 'Dec26', soldTo: 'ABBA', soldDate: '2026-12-02', recv: '2026-12-01' })],
+    BaleMovements: [MOVE_HEADER,
+      mv('2026-12-01T09:00:00.000Z', '6016', 'renumber', 'was 6061', { current: 'YES' }),
+      mv('2026-12-02T10:00:00.000Z', '6061', 'sale', 'ABBA', { design: '44200', batch: 'Dec26', current: 'YES' })],
+    ApprovalQueue: [QUEUE_HEADER,
+      sale('R-OLD', { customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-07-20',
+        items: [{ type: 'package', packageNo: '6061', warehouse: 'IDUMOTA' }] }, '2026-07-20T10:00:00.000Z'),
+      sale('R-NEW', { customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-12-02',
+        items: [{ type: 'package', packageNo: '6061', warehouse: 'IDUMOTA' }] }, '2026-12-02T10:00:00.000Z')],
+  });
+  const fake = sheetsWith(init());
+  assert.deepEqual(await inventoryService.revertSaleBundle('R-OLD', '888'), { ok: true, revertedThans: 2 });
+  assert.ok(inv(fake).filter((r) => r[0] === '6016').every((r) => r[7] === 'available'), 'the July goods, now 6016, are put back');
+  assert.ok(inv(fake).filter((r) => r[0] === '6061').every((r) => r[7] === 'sold' && r[11] === 'ABBA'), 'the December bale stays sold');
+  assert.deepEqual(booked.map((b) => [b.customer, b.design, b.yards]), [['ABBA', '9006', 60]]);
+
+  const fake2 = sheetsWith(init());
+  assert.deepEqual(await inventoryService.revertSaleBundle('R-NEW', '888'), { ok: true, revertedThans: 2 });
+  assert.ok(inv(fake2).filter((r) => r[0] === '6061').every((r) => r[7] === 'available'), 'the December bale is put back');
+  assert.ok(inv(fake2).filter((r) => r[0] === '6016').every((r) => r[7] === 'sold' && r[11] === 'ABBA'), 'the July goods stay sold');
+  assert.deepEqual(booked.map((b) => [b.customer, b.design, b.yards]), [['ABBA', '44200', 60]]);
+});
+
+test('(iii-d) review 2, finding 9: a bundle item\'s own bale_uid decides, not the numbers', async () => {
+  // X = 9006 | 6061 | Mar26 (corrected to 6016) and Y = 9006 | 6061 | Jul26 in
+  // one store, than 3 of each sold to ABBA the same day in two sales.
+  const init = () => ({
+    Inventory: [HEADER,
+      than('6016', 3, { soldTo: 'ABBA', soldDate: '2026-11-20' }),
+      than('6061', 3, { batch: 'Jul26', soldTo: 'ABBA', soldDate: '2026-11-20', recv: '2026-07-12' }),
+      // A legacy package item whose uid names one than of its bale.
+      than('7100', 1, { soldTo: 'ABBA', soldDate: '2026-11-20' }), than('7100', 2, { soldTo: 'ABBA', soldDate: '2026-11-20' }),
+      than('7100', 3, { soldTo: 'CJE', soldDate: '2026-11-21' })],
+    BaleMovements: [MOVE_HEADER,
+      mv('2026-11-20T09:00:00.000Z', '6061', 'sale', 'ABBA', { thans: '1' }),
+      mv('2026-11-20T15:00:00.000Z', '6061', 'sale', 'ABBA', { thans: '1', batch: 'Jul26', current: 'YES' }),
+      mv('2026-11-20T09:00:00.000Z', '7100', 'sale', 'ABBA'),
+      mv('2026-12-01T09:00:00.000Z', '7001', 'renumber', 'was 7100 @ Lagos', { wh: 'Lagos', current: 'YES' }),
+      mv('2026-12-03T09:00:00.000Z', '6016', 'renumber', 'was 6061 @ IDUMOTA', { current: 'YES' })],
+    ApprovalQueue: [QUEUE_HEADER,
+      sale('R-S1', { customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-11-20',
+        items: [{ type: 'than', packageNo: '6061', thanNo: 3, baleUid: 'U-6016-I-Mar26-3', design: '9006' }] }, '2026-11-20T09:00:00.000Z'),
+      sale('R-S3', { customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-11-20',
+        items: [{ type: 'package', packageNo: '7100', baleUid: 'U-7100-I-Mar26-1' }] }, '2026-11-20T09:00:00.000Z'),
+      sale('R-S4', { customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-11-20',
+        items: [{ type: 'than', packageNo: '6061', thanNo: 3, baleUid: 'U-GONE' }, { type: 'than', packageNo: '7100', thanNo: 1, warehouse: 'IDUMOTA' }] },
+      '2026-11-20T09:00:00.000Z')],
+  });
+  const fake = sheetsWith(init());
+  assert.deepEqual(await inventoryService.revertSaleBundle('R-S1', '888'), { ok: true, revertedThans: 1 });
+  assert.equal(row(fake, '6016', 3)[7], 'available', 'X — the sale\'s own than — is put back');
+  assert.equal(row(fake, '6061', 3)[7], 'sold', 'Y, sold in another sale, stays sold');
+
+  // A package item whose uid names one than: the rest of its bale sold to
+  // this customer comes with it; another customer's than stays.
+  const fake2 = sheetsWith(init());
+  assert.deepEqual(await inventoryService.revertSaleBundle('R-S3', '888'), { ok: true, revertedThans: 2 });
+  assert.equal(row(fake2, '7100', 1)[7], 'available');
+  assert.equal(row(fake2, '7100', 2)[7], 'available');
+  assert.equal(row(fake2, '7100', 3)[7], 'sold', 'CJE\'s than stays');
+
+  // A uid that finds nothing leaves the item alone — the numbers are not tried.
+  const fake3 = sheetsWith(init());
+  const out3 = await inventoryService.revertSaleBundle('R-S4', '888');
+  assert.deepEqual(out3, { ok: true, revertedThans: 1, skipped: ['6061/3'], customer: 'ABBA' });
+  assert.equal(row(fake3, '6061', 3)[7], 'sold');
+  assert.equal(row(fake3, '6016', 3)[7], 'sold');
 });
 
 test('(iv) finding 13: P corrected, Q shares its design and number — Q\'s revert un-sells Q, never P', async () => {

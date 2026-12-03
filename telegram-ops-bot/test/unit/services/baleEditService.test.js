@@ -359,18 +359,37 @@ test('apply (number) refuses and writes nothing: taken by now, on the road, a wa
   assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 0);
 });
 
-test('apply (number): a history line that cannot be written leaves the rename standing, flagged', async () => {
+test('apply (number, review 2 findings 1 / 13): a history line that cannot be written keeps the request open; the next Approve writes it', async () => {
   seed();
-  const aj = await ajFor({ number: '6016' });
+  sheets._store.set('BaleMovements', [MOVE_HEADER]);
+  const aj = await ajFor({ number: '6016', add: [{ yards: 30 }] });
   const repo = require(path.join(SRC, 'repositories/baleMovementsRepository'));
+  const audit = [];
+  const auditRepo = require(path.join(SRC, 'repositories/auditLogRepository'));
+  const origAudit = auditRepo.append;
+  auditRepo.append = async (...a) => { audit.push(a); };
   const orig = repo.append;
   repo.append = async () => { throw new Error('quota'); };
+  let r;
   try {
-    const r = await svc.apply(aj, '888', { requestId: 'REQ7' });
-    assert.equal(r.ok, true, r.message);
-    assert.equal(r.historyMissing, true);
-    assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 5);
+    r = await svc.apply(aj, '888', { requestId: 'REQ7' });
   } finally { repo.append = orig; }
+  try {
+    assert.equal(r.ok, false, 'not closed: the history must follow the bale');
+    assert.equal(r.message, 'Bale 6061 is now 6016 in the sheet, but its history line was not written. Tap ✅ Approve again to finish.');
+    assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 6, 'the rename and the new than stand');
+    assert.equal(audit.length, 0, 'the run that finishes writes the audit line');
+    inventoryRepository.invalidateCache();
+    r = await svc.apply(aj, '888', { requestId: 'REQ7' });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.resumed, true);
+    assert.equal(r.appended, 0, 'the than is not added twice');
+    assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 6);
+    assert.deepEqual(sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber').map((x) => x[10]), ['was 6061 @ Kano office; Lagos']);
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0][1].historyWritten, true);
+    assert.equal(audit[0][1].appended, 0);
+  } finally { auditRepo.append = origAudit; }
 });
 
 
@@ -429,7 +448,9 @@ test('buildPlan (finding 6): with a number change a new than is numbered after t
     { rowIndex: 3, packageNo: '6061', thanNo: 2, yards: 30, status: 'available', design: 'A', shade: '1', indent: 'X' }];
   const others = [{ rowIndex: 9, thanNo: 3, warehouse: 'Lagos' }];
   assert.deepEqual(svc.buildPlan(snap, { number: '6016', add: [{ yards: 30 }] }, others).adds, [{ thanNo: 4, yards: 30 }]);
-  assert.deepEqual(svc.buildPlan(snap, { add: [{ yards: 30 }] }, others).adds, [{ thanNo: 3, yards: 30 }], 'without a number change: as before');
+  // Review 2 finding 4: without a number change too — one bale holds each than number once.
+  assert.deepEqual(svc.buildPlan(snap, { add: [{ yards: 30 }] }, others).adds, [{ thanNo: 4, yards: 30 }], 'without a number change: after the whole bale too');
+  assert.deepEqual(svc.buildPlan(snap, { add: [{ yards: 30 }] }).adds, [{ thanNo: 3, yards: 30 }], 'no rows elsewhere: as before');
 });
 
 test('apply (number + add, finding 6 / C5): the new than follows the Lagos thans; the reply’s figures are the whole bale', async () => {
@@ -533,7 +554,9 @@ test('apply (number, findings 8 / 20): a refusal that can never pass says to rej
   aj = await ajFor({ number: '6016' });
   r = await svc.apply(aj, '888', { requestId: 'REQ-I' });
   assert.equal(r.code, 'incoming');
-  assert.match(r.message, /\nThis request cannot go through now\. Reject it in 🛂 Approvals/);
+  // Review 2 findings 6 / 14: this one CAN pass once the other is rejected.
+  assert.match(r.message, /^6016 is already asked for in request .+ \(waiting\)\.\nDecide that one first, then tap ✅ Approve here again, or reject this one\.$/);
+  assert.doesNotMatch(r.message, /cannot go through/);
 
   seed([], [{ requestId: 'SALE7777', aj: { action: 'sale_bundle', warehouse: 'Kano office', items: [{ type: 'than', packageNo: '6061', thanNo: 2 }] } }]);
   aj = await ajFor({ number: '6016' });
@@ -625,4 +648,86 @@ test('approvalRegistry: the one line of a number change (finding 23)', () => {
   const e = reg.entryFor('edit_bale');
   assert.equal(e.oneLine({ action: 'edit_bale', packageNo: '6061', design: '9043-A', warehouse: 'Kano office', edits: { number: '06016' } }), 'bale 6061 → 6016 · 9043-A · Kano office');
   assert.equal(e.oneLine({ action: 'edit_bale', packageNo: '6061', design: '9043-A', warehouse: 'Kano office', edits: { yards: {} } }), '');
+});
+
+/* ── EDB-2 review 2 ─────────────────────────────────────────────────── */
+
+test('numberScope (review 2 finding 3): two outside stores must fit each other too — dates and receipts as well as thans', async () => {
+  // Kano's legacy rows carry no received date and no receipt.
+  const blank = (than) => t('6061', than, 'Kano office', '', '');
+  let sc = await scopeOf([blank(1), blank(2), t('6061', 3, 'Lagos', '2026-07-10'), t('6061', 4, 'Lagos', '2026-07-10'),
+    t('6061', 6, 'IDUMOTA', '2026-08-20', 'GRN-7', 'sold'), t('6061', 7, 'IDUMOTA', '2026-08-20', 'GRN-7', 'sold')]);
+  assert.deepEqual(sc.rows, ['Kano office#1', 'Kano office#2']);
+  assert.deepEqual(sc.left, ['IDUMOTA#6', 'IDUMOTA#7', 'Lagos#3', 'Lagos#4'], 'different received days: neither is guessed');
+  sc = await scopeOf([blank(1), t('6061', 3, 'Lagos', '2026-07-10', 'GRN-1'), t('6061', 6, 'IDUMOTA', '2026-07-10', 'GRN-2')]);
+  assert.deepEqual(sc.left, ['IDUMOTA#6', 'Lagos#3'], 'different receipts: neither joins');
+  sc = await scopeOf([blank(1), t('6061', 3, 'Lagos', '2026-07-10'), t('6061', 6, 'IDUMOTA', '2026-07-10')]);
+  assert.deepEqual(sc.rows, ['IDUMOTA#6', 'Kano office#1', 'Lagos#3'], 'the same day and receipt: one bale, as before');
+  sc = await scopeOf([blank(1), t('6061', 3, 'Lagos', '', ''), t('6061', 6, 'IDUMOTA', '2026-07-10', '')]);
+  assert.deepEqual(sc.left, [], 'a blank on either side contradicts nothing');
+});
+
+test('numberProblem (review 2 finding 2): a waiting number edit holds the number it gives the bale', () => {
+  const renamed = [{ rowIndex: 2, packageNo: '6016', thanNo: 1, warehouse: 'Kano office', status: 'available' }];
+  const X = { requestId: 'XXXX0001', actionJSON: { action: 'edit_bale', packageNo: '6061', warehouse: 'Kano office', edits: { number: '6016', add: [{ yards: 30 }] } } };
+  const p = svc.numberProblem({ to: '7000', from: '6016', scopeRows: renamed, allRows: renamed, pending: [X], self: { packageNo: '6016', warehouse: 'Kano office' } });
+  assert.equal(p && p.code, 'open_request');
+  assert.match(p.message, /names bale 6016/);
+  assert.deepEqual(svc.requestNamesBale(X.actionJSON, '06016'), { warehouses: ['Kano office'] });
+  assert.deepEqual(svc.requestNamesBale(X.actionJSON, '6061'), { warehouses: ['Kano office'] }, 'and still the number it stands on');
+  assert.equal(svc.requestNamesBale({ action: 'edit_bale', packageNo: '6061', edits: { add: [] } }, '6016'), false);
+});
+
+test('apply (plain add, review 2 finding 4): the new than follows the bale’s thans in other stores, read fresh', async () => {
+  seed();
+  // A request raised before the fix carries no numberRows: the executor reads the whole bale.
+  const aj = await ajFor({ add: [{ yards: 30 }] });
+  delete aj.numberRows;
+  const r = await svc.apply(aj, '888', { requestId: 'REQ-PA' });
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(r.plan.adds, [{ thanNo: 6, yards: 30 }]);
+  const kano = sheets._store.get('Inventory').filter((x) => x[0] === '6061' && x[8] === 'Kano office').map((x) => String(x[5]));
+  assert.deepEqual(kano, ['1', '2', '3', '6']);
+});
+
+test('apply (plain add, review 2 finding 4): the whole-bale read failing keeps the approved numbering', async () => {
+  seed();
+  const aj = await ajFor({ add: [{ yards: 30 }] });
+  const orig = inventoryRepository.getAll;
+  let n = 0;
+  inventoryRepository.getAll = async (...a) => { n += 1; if (n === 2) throw new Error('503'); return orig(...a); };
+  let r;
+  try { r = await svc.apply(aj, '888', { requestId: 'REQ-PB' }); } finally { inventoryRepository.getAll = orig; }
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(r.plan.adds, [{ thanNo: 6, yards: 30 }], 'as the request carries it (Lagos 4–5 recorded)');
+});
+
+test('apply (number, review 2 finding 8): a resume reports only what THIS approval did', async () => {
+  seed();
+  sheets._store.set('BaleMovements', [MOVE_HEADER]);
+  const aj = await ajFor({ number: '6016', header: { shade: '7' }, add: [{ yards: 30 }] });
+  const audit = [];
+  const auditRepo = require(path.join(SRC, 'repositories/auditLogRepository'));
+  const origAudit = auditRepo.append;
+  auditRepo.append = async (...a) => { audit.push(a); };
+  const orig = inventoryRepository.applyBaleEdit;
+  inventoryRepository.applyBaleEdit = async (o) => {
+    if (o.appends && o.appends.length) throw new Error('quota 429');
+    return orig(o);
+  };
+  let r;
+  try {
+    try { r = await svc.apply(aj, '888', { requestId: 'REQ-U' }); } finally { inventoryRepository.applyBaleEdit = orig; }
+    assert.equal(r.ok, false);
+    inventoryRepository.invalidateCache();
+    r = await svc.apply(aj, '888', { requestId: 'REQ-U' });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.resumed, true);
+    assert.equal(r.updated, 0, 'the shade cells were written by the first run');
+    assert.equal(r.appended, 1);
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0][1].resumed, true);
+    assert.equal(audit[0][1].appended, 1);
+    assert.equal(audit[0][1].historyWritten, false, 'the first run wrote the history line');
+  } finally { auditRepo.append = origAudit; }
 });

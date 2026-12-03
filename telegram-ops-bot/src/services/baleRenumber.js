@@ -300,7 +300,12 @@ function stepsFor(idx, id) {
     const containers = new Set(all.map((s) => s.container.toUpperCase()));
     if (containers.size !== 1) return null;
     const only = [...containers][0];
-    return seen.every((x) => x.c === only) ? all : null;
+    // A container first seen AFTER the earliest correction cannot make these
+    // rows ambiguous: while the corrected bale held the number no other bale
+    // of this design could take it (PL-3), so that bale came later, under
+    // the number the correction freed. `all` is sorted by stamp.
+    const first = all[0].stamp;
+    return seen.every((x) => x.c === only || compareStamps(x.stamp, first) > 0) ? all : null;
   }
   if (!seen.every((x) => x.c === C)) return null;
   const list = all.filter((s) => !s.container

@@ -90,8 +90,11 @@ what, why (incident), where enforced.
 - A write that fails half-way is finished by the next ✅ Approve of the same
   request; it never renames twice.
 - ↩️ Revert this sale, for a number a correction ever replaced, un-sells only
-  thans sold to that sale's own customer — a freed number that another bale
-  took later is never un-sold by mistake.
+  thans sold to that sale's own customer — by the item's own `bale_uid`
+  when the sale recorded one, else the number the bale carries now, then
+  the old one, rows sold on the sale's day first. A freed number that
+  another bale took later is never un-sold by mistake; an item not found
+  is left and named.
 - Enforced: `services/baleEditService.js` (`numberProblem`, `numberScope`,
   `apply`), `flows/editBaleFlow.js`, `services/baleRenumber.js`. Spec:
   `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.

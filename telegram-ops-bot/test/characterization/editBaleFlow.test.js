@@ -246,7 +246,7 @@ test('EDB-2: tile → bale → 🔢 → new number → photo asked at once → S
 
   const card2 = await require(path.join(SRC, 'services/approvalCards')).buildCardFromActionJSON(req.actionJSON);
   assert.match(card2, /\nBale number: 6061 → 6106\nevery than of the bale: 5 rows in 2 stores\n/);
-  assert.match(card2, /Re-checked at approval: refused if the bale moved, or if 6106 is on any row of the sheet by then\.$/);
+  assert.match(card2, /Re-checked at approval: refused if the bale moved, is on the road, a waiting request names it, or 6106 is on any row of the sheet by then\.$/);
 
   const bot2 = createFakeBot();
   await controller.handleCallbackQuery(bot2, cb(`approve:${req.requestId}`, 888));
@@ -369,7 +369,8 @@ test('EDB-2 review (finding 7): a number typed on the card or the photo step is 
   await openCard(bot); // typed 6061 → picker → Kano: the card
   await controller.handleMessage(bot, msg('6016'));
   let text = lastCard(bot).args.text;
-  assert.match(text, /^To change the bale number tap 🔢 Bale number, or type 6061 to 6016\.\n\n✏️ \*Edit Bale 6061\*/);
+  // Review 2 findings 7 / 15: the example is never the number just typed (6016) nor the bale's own (6061).
+  assert.match(text, /^To change the bale number tap 🔢 Bale number, or type 6061 to 7016\.\n\n✏️ \*Edit Bale 6061\*/);
   assert.doesNotMatch(bot.allText(), /not found/);
   assert.equal(sessionStore.get('777').step, 'card');
   assert.equal(sessionStore.get('777').edits.number, undefined, 'not taken as the new number');
@@ -383,6 +384,8 @@ test('EDB-2 review (finding 7): a number typed on the card or the photo step is 
   await controller.handleMessage(bot, msg('6106'));
   text = lastCard(bot).args.text;
   assert.equal(text, 'To change the bale number tap 🔢 6061 → 6106 ✎, or type 6061 to 6016.\n\n✏️ *Edit Bale 6061*\n\nBale number: 6061 → *6106*\nNow send a picture of the label showing *6106*.');
+  // Review 2 findings 7 / 15: the chip the hint names is on the photo screen too.
+  assert.deepEqual(lastCard(bot).args.opts.reply_markup.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['edb:n'], ['edb:card']]);
   assert.equal(sessionStore.get('777').step, 'photo');
   assert.doesNotMatch(bot.allText(), /not found/);
 
@@ -468,4 +471,105 @@ test('EDB-2 review (finding 20): an edit already waiting says where to decide it
   await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
   await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
   assert.match(plain(bot), /⚠️ An edit of bale 6061 is already awaiting approval \(R-EDB0\)\. Approve or reject it in 🛂 Approvals first\./);
+});
+
+/* ── EDB-2 review 2: what the second review found, closed ────────────── */
+
+const dmTo = (bot, id) => bot.calls.filter((c) => (c.method === 'sendMessage' || c.method === 'sendPhoto') && String(c.args.chatId) === String(id))
+  .map((c) => c.args.text || c.args.caption || '').join('\n');
+
+test('EDB-2 review 2 (finding 3): two outside stores that do not fit each other are both another bale — the picker is shown', async () => {
+  // Kano: legacy rows with no received date. Lagos and IDUMOTA each fit Kano,
+  // but were received on different days: they cannot both be this bale.
+  const blank = (than, status = 'available') => { const x = r2('7071', than, 30, status, 'Kano office'); x[10] = ''; return x; };
+  seedNumber([
+    blank(1), blank(2),
+    r2('7071', 3, 30, 'available', 'Lagos', '2026-07-10'), r2('7071', 4, 30, 'available', 'Lagos', '2026-07-10'),
+    r2('7071', 6, 30, 'sold', 'IDUMOTA', '2026-08-20', '9043-A', 'Feb26', 'Musa'), r2('7071', 7, 30, 'sold', 'IDUMOTA', '2026-08-20', '9043-A', 'Feb26', 'Musa'),
+  ]);
+  sessionStore.clear('777');
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('7071 to 7106'));
+  assert.equal(sessionStore.get('777').step, 'group', 'the admin is asked which bale is on the label');
+  await pickKano(bot);
+  const s = sessionStore.get('777');
+  assert.deepEqual(s.numberRows, [], 'Kano renames only its own rows');
+  assert.deepEqual(s.numberLeft.map((r) => r.warehouse).sort(), ['IDUMOTA', 'IDUMOTA', 'Lagos', 'Lagos']);
+});
+
+test('EDB-2 review 2 (finding 4): a than added with no number change takes a number the bale has nowhere else', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot); // Kano thans 1–3; thans 4–5 of the same bale sold from Lagos
+  await controller.handleCallbackQuery(bot, cb('edb:add', '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:ay:30', '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:photo', '777'));
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  const req = (await approvalQueueRepository.getAllPending()).find((p) => p.actionJSON.action === 'edit_bale');
+  assert.ok(req, 'raised');
+  assert.equal(req.actionJSON.edits.number, undefined, 'no number change');
+  assert.deepEqual(req.actionJSON.numberRows.map((r) => r.thanNo), [4, 5], 'the whole bale is on the request');
+  assert.match(lastCard(bot).args.text, /• \+ #6: 30 yd \(new, available\)/, 'the requester’s card');
+  const card2 = await require(path.join(SRC, 'services/approvalCards')).buildCardFromActionJSON(req.actionJSON);
+  assert.match(card2, /\n🆕 #6: 30 yd \(new, available\)/, 'the approval card');
+  const bot2 = createFakeBot();
+  await controller.handleCallbackQuery(bot2, cb(`approve:${req.requestId}`, 888));
+  const kano = fakeSheets._store.get('Inventory').filter((x) => x[0] === '6061' && x[8] === 'Kano office').map((x) => String(x[5]));
+  assert.deepEqual(kano, ['1', '2', '3', '6'], 'the executor writes #6, not a second #4');
+});
+
+test('EDB-2 review 2 (finding 5): on the number screen "<this bale> to <new>" is the new number', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot);
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  await controller.handleMessage(bot, msg('5050 to 6106'));
+  assert.match(lastCard(bot).args.text, /^⚠️ A bale number is digits only, 2 to 7 of them, e\.g\. 6016\./, 'a pair naming another bale');
+  assert.equal(sessionStore.get('777').step, 'number');
+  await controller.handleMessage(bot, msg('6061 to 6106 to 7000'));
+  assert.match(lastCard(bot).args.text, /^⚠️ Type one new number after to, e\.g\. 6061 to 6016\./, 'two separators');
+  await controller.handleMessage(bot, msg('6061 to 6106'));
+  assert.equal(sessionStore.get('777').edits.number, '6106');
+  assert.equal(sessionStore.get('777').step, 'photo');
+});
+
+test('EDB-2 review 2 (finding 16): the approver’s message says how far the number reaches, and that another bale keeps it', async () => {
+  seedNumber([r2('6061', 1, 30, 'available', 'IDUMOTA'), r2('6061', 2, 30, 'available', 'IDUMOTA')]);
+  sessionStore.clear('777');
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('6061 to 6106'));
+  await pickKano(bot);
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'L' }] });
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  const dm = dmTo(bot, 888);
+  assert.match(dm, /bale number: 6061 → 6106 · every than of the bale: 5 rows in 2 stores · another bale 6061 at IDUMOTA keeps its number/);
+  const req = (await approvalQueueRepository.getAllPending()).find((p) => p.actionJSON.action === 'edit_bale');
+  assert.deepEqual(req.actionJSON.numberLeftStores, ['IDUMOTA']);
+  const card = await require(path.join(SRC, 'services/approvalCards')).buildCardFromActionJSON(req.actionJSON);
+  assert.match(card, /\nevery than of the bale: 5 rows in 2 stores\n⚠️ Another bale 6061 at IDUMOTA keeps its number\./);
+});
+
+test('EDB-2 review 2 (finding 7): the hint escapes the chip and never names a number just refused', async () => {
+  seedNumber();
+  const bot = createFakeBot();
+  await openCard(bot);
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  await controller.handleMessage(bot, msg('6016')); // refused: 06016 is in the sheet
+  assert.match(plain(bot), /6016 is already in the sheet/);
+  await controller.handleMessage(bot, msg('7777'));
+  assert.equal(sessionStore.get('777').step, 'photo');
+  await controller.handleMessage(bot, msg('6061'));
+  assert.equal(lastCard(bot).args.text.split('\n')[0], 'To change the bale number tap 🔢 6061 → 7777 ✎, or type 6061 to 7016.');
+
+  // A printed number with an underscore is escaped inside the chip text too.
+  seedNumber([r2('64_38', 1, 30, 'available', 'Lagos', '2026-02-10', '9006', 'Jul26')]);
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('64_38 to 6439'));
+  assert.equal(sessionStore.get('777').edits.number, '6439');
+  await controller.handleMessage(bot, msg('6440'));
+  assert.equal(lastCard(bot).args.text.split('\n')[0], 'To change the bale number tap 🔢 64\\_38 → 6439 ✎, or type 64\\_38 to 6016.');
 });

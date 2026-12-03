@@ -365,6 +365,22 @@ test('resolver (finding 10): a correction written with no container never joins 
   assert.equal(resolver([blank, marFix])(blank).baleNo, '6016', 'one container known: the legacy row joins it');
 });
 
+test('resolver (review 2, finding 10): a bale that takes the freed number AFTER the correction does not unlink the older blank-container rows', () => {
+  // X: legacy sale row with a blank container, then corrected 6061 → 6016 (Mar26).
+  const xSale = mv(2, '2026-08-10T10:00:00.000Z', '6061', { container: '', ref: 'ABBA' });
+  const fix = rn(3, '2026-12-03T09:00:00.000Z', '6061', '6016', { container: 'Mar26' });
+  // Later a Dec26 bale of the same design receives the freed 6061 and is sold.
+  const decIn = mv(4, '2026-12-20T09:00:00.000Z', '6061', { container: 'Dec26', kind: 'intake', ref: '', fromState: '', toState: 'available @ IDUMOTA' });
+  const decSale = mv(5, '2026-12-22T09:00:00.000Z', '6061', { container: 'Dec26', ref: 'MUSA' });
+  const cur = resolver([xSale, fix, decIn, decSale]);
+  assert.equal(cur(xSale).baleNo, '6016', 'the old sale still follows its correction');
+  assert.equal(cur(decIn).baleNo, '6061', 'the new bale keeps the freed number');
+  assert.equal(cur(decSale).baleNo, '6061');
+  // A container already in the log BEFORE the correction still refuses.
+  const julBefore = mv(6, '2026-09-01T09:00:00.000Z', '6061', { container: 'Jul26', ref: 'CJE' });
+  assert.equal(resolver([xSale, julBefore, fix, decIn])(xSale).baleNo, '6061', 'two containers before the correction: nothing guessed');
+});
+
 test('instantOf (finding 14): an out-of-range day, month or time is unreadable, never rolled over', () => {
   const { instantOf } = renumber._internals;
   for (const s of ['31/02/2026', '12/25/2026 10:00:00', '13/13/2026', '2026-02-30', '2026-13-01T10:00:00Z', '03/12/2026 25:00', '2026-12-03 10:61:00']) {

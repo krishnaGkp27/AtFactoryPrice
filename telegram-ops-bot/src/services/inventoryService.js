@@ -1343,8 +1343,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (!result.ok) return { ok: false, message: result.message || 'Revert failed.' };
     // EDB-2 — an item a bale-number correction touched, found sold to nobody
     // of this sale under either number, is left as it is and said so.
-    if (result.skipped) {
-      creditNote = `⚠️ ${result.skipped} item(s) of this sale were not found sold to ${result.customer || aj.customer || 'the customer'} and were left as they are.`;
+    if (Array.isArray(result.skipped) && result.skipped.length) {
+      creditNote = `⚠️ Left as they are (not found sold to ${result.customer || aj.customer || 'the customer'}): ${result.skipped.join(', ')}.`;
     }
     if (aj.txnTimestamp && aj.txnUser && aj.txnAction) {
       try {
@@ -2857,7 +2857,8 @@ async function revertSaleBundle(requestId, userId) {
     return idCache.get(s) === String(aj.customerId);
   };
   const auth = { event: 'return', approvalId: requestId, adminId: userId };
-  let skipped = 0;
+  const { normDay } = require('../utils/dates');
+  const skipped = []; // EDB-2 — the items left as they are, by name: `6061`, `6061/3`
   for (const si of aj.items) {
     // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
     // can never resurrect a same-numbered bale somewhere else.
@@ -2885,23 +2886,68 @@ async function revertSaleBundle(requestId, userId) {
       continue;
     }
     if (si.type !== 'package' && si.type !== 'than') continue;
-    // The number the bale carries now, the number the sale names, and — when
-    // the history could not single the bale out — every number a correction
-    // moved this one to. The goods decide among them.
-    const candidates = [...new Set([loc.changed ? loc.baleNo : '', si.packageNo,
-      ...(loc.changed ? [] : baleRenumber.successors(moves, { packageNo: si.packageNo, design: si.design, warehouse: siWh }))]
-      .map((n) => String(n || '').trim()).filter(Boolean))];
+    const label = si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo);
+    // EDB-2 review 2 — an item that carries its own bale_uid (a bundle item)
+    // is found by it: ✏️ Edit Bale keeps the uid through a renumber, so the
+    // uid is the exact row whatever number it carries now or the sale names.
+    // A uid that finds nothing sold to this customer leaves the item alone
+    // (never the numbers: another bale may hold them). A `BAL-LEGACY-<row>`
+    // uid is a sheet position, not an identity, and is read as no uid.
+    const uid = String(si.baleUid || '').trim();
     let mine = [];
-    for (const n of candidates) {
-      const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
-        .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
-      mine = [];
-      for (const t of rows) if (await isCustomers(t.soldTo)) mine.push(t);
-      if (mine.length) break;
+    let tried;
+    if (uid && !uid.startsWith('BAL-LEGACY-')) {
+      tried = `bale_uid ${uid}`;
+      const all = await inventoryRepository.getAll();
+      const up = (v) => String(v || '').trim().toUpperCase();
+      const wh = up(siWh);
+      let hits = all.filter((t) => String(t.baleUid || '').trim() === uid && (!wh || up(t.warehouse) === wh));
+      // Legacy intake gave every THAN its own uid: a package item whose uid
+      // names one row stands for that row's whole bale (same number, design
+      // and container in that store).
+      if (si.type === 'package' && hits.length === 1) {
+        const h = hits[0];
+        hits = all.filter((t) => t.packageNo === h.packageNo && up(t.design) === up(h.design)
+          && up(t.arrivalBatch) === up(h.arrivalBatch) && up(t.warehouse) === up(h.warehouse));
+      }
+      for (const t of hits) {
+        if (t.status !== 'sold') continue;
+        if (si.type === 'than' && Number(t.thanNo) !== Number(si.thanNo)) continue;
+        if (await isCustomers(t.soldTo)) mine.push(t);
+      }
+    } else {
+      // The number the bale carries now, the number the sale names, and —
+      // when the history could not single the bale out — every number a
+      // correction moved this one to, the newest first. The goods decide
+      // among them: the rows sold to this customer ON THE SALE'S DAY first;
+      // only when no number has such rows, the first with any of this
+      // customer's.
+      let nums;
+      if (loc.changed) nums = [loc.baleNo, si.packageNo];
+      else if (!loc.ambiguous) nums = [si.packageNo];
+      else {
+        nums = [...baleRenumber.successors(moves, { packageNo: si.packageNo, design: si.design, warehouse: siWh }).reverse(),
+          si.packageNo];
+      }
+      const candidates = [...new Set(nums.map((n) => String(n || '').trim()).filter(Boolean))];
+      tried = candidates.join(' or ');
+      const day = aj.salesDate ? normDay(aj.salesDate) : '';
+      let fallback = null;
+      for (const n of candidates) {
+        const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
+          .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
+        const ours = [];
+        for (const t of rows) if (await isCustomers(t.soldTo)) ours.push(t);
+        if (!ours.length) continue;
+        const sameDay = day ? ours.filter((t) => normDay(t.soldDate) === day) : [];
+        if (sameDay.length) { mine = sameDay; fallback = null; break; }
+        if (!fallback) fallback = ours;
+      }
+      if (!mine.length && fallback) mine = fallback;
     }
     if (!mine.length) {
-      skipped += 1;
-      logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${si.packageNo}${si.type === 'than' ? `/${si.thanNo}` : ''} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${candidates.join(' or ')} — left as it is`);
+      skipped.push(label);
+      logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${tried} — left as it is`);
       continue;
     }
     for (const t of mine) {
@@ -2929,7 +2975,7 @@ async function revertSaleBundle(requestId, userId) {
       }
     }
   }
-  return { ok: true, revertedThans: returnedThans.length, ...(skipped ? { skipped, customer } : {}) };
+  return { ok: true, revertedThans: returnedThans.length, ...(skipped.length ? { skipped, customer } : {}) };
 }
 
 async function getWarehouses() {

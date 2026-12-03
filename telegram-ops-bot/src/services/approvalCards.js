@@ -1535,6 +1535,8 @@ function buildEditBaleCard(aj) {
     const all = [...(aj.snapshot || []), ...(Array.isArray(aj.numberRows) ? aj.numberRows : [])];
     const stores = new Set(all.map((r) => String(r.warehouse || '').trim().toUpperCase()).filter(Boolean));
     text += `\nevery than of the bale: ${all.length} rows${stores.size > 1 ? ` in ${stores.size} stores` : ''}`;
+    const left = Array.isArray(aj.numberLeftStores) ? aj.numberLeftStores.filter(Boolean) : [];
+    if (left.length) text += `\n⚠️ Another bale ${plan.number.from} at ${left.join(', ')} keeps its number.`;
   }
   const first = (aj.snapshot || [])[0] || {};
   for (const [f, v] of Object.entries(plan.header)) text += `\n${f}: ${first[f] || '—'} → ${v}`;
@@ -1546,7 +1548,7 @@ function buildEditBaleCard(aj) {
   text += aj.label_file_id ? '\n📎 Label photo attached' : '\n⚠️ No label photo';
   if (plan.soldYardsChanged) text += '\n⚠️ Sold yardage changes — customer billed for the old figure; reconcile later (not part of this approval).';
   text += plan.number
-    ? `\nRe-checked at approval: refused if the bale moved, or if ${plan.number.to} is on any row of the sheet by then.`
+    ? `\nRe-checked at approval: refused if the bale moved, is on the road, a waiting request names it, or ${plan.number.to} is on any row of the sheet by then.`
     : '\nRe-checked against the live sheet at approval; refused if the bale moved.';
   return text;
 }
