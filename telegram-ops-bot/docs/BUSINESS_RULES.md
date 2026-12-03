@@ -159,6 +159,14 @@ position. A hand edit is welcome; it must speak the bot's grammar:
 - **Never reformat column V** (`arrival_batch`) or write a container label
   in a new shape (audit F3): a text label beside date-typed cells splits
   one container into two.
+  **Amended 03-Dec-2026** (owner, with his ruling of 14-Aug-2026 put in
+  front of him: *"Keep Dec26B"*): a second container that lands in the
+  same month takes the month's label and a letter, `Dec26B` beside
+  `Dec26`. It is plain text by design: Google cannot read it as a date,
+  and no reader of a label depends on its shape. This replaces "labels
+  graduate to an exact date" (audit F3, 14-Aug-2026). The first
+  container of a month keeps the plain shape, and a label already in
+  the sheet is still never rewritten or reformatted.
 - **Price** (J) is a number or blank — never text, never a symbol.
 - The sentinel now reads the sheet nightly for exactly these slips
   (C9 unreadable sale date, C10 duplicate uid, C11 two spellings of one
@@ -1508,5 +1516,6 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 27-Nov-2026 | An admin who added a customer was sent the approval card and refused on it (`You cannot approve your own request — a second admin must review it`); an employee's customer took one admin. Owner: *"I want to make a toggle for admin to add customer through one admin approval or 2 admin. I need it on urgent basis and make it default to 1 admin for now."* Settings `ADD_CUSTOMER_APPROVALS`: 1 = one admin is enough (an admin approves their own customer entry); 2 = two admins (employee: two different admins; admin: one other; Quick Add closed) | §12b amendment (ACA-1, `services/customerApprovals.js`) |
 | 02-Dec-2026 | The December container (595 bales, 200 of them design 44200) would have been refused: the Strict Add Stock door stopped a whole file for a DESIGN that was already in the chosen warehouse, a rule older than container labels. Asked whether to stop a file only for a bale number still live there, the owner ruled on the key itself: *"I want only the bale number as primary key to address the bale and it's items inside. There shouldn't be any new bale number in the sheet with duplicates."* A number already on any row of the sheet stops the file (upload and approval); a design never does. Found on the way: the approval dropped colliding bales without a word, and a "Re-upload" button moved a strict upload into the lenient door | §1 amendment (PL-3: `stockImportService`, `addStockFlow`, `inventoryService` `uniqueBaleNumbers`; `specs/PL-1_PACKING_LIST_UPLOAD.md`) |
 | 23-Nov-2026 | The main menu's 🛒 Sales & Marketing opened a screen of three groups (Orders · Marketers · Designs, 20 tiles) and the Supply Request sat two taps further in (📝 Orders → 🏭 Supply Request). Owner: *"I want to change the navigation if the user taps on sales and marketing, goes to the second image … distribute among other tiles in any other second most relevant place"*; on the chart: *"Go with all your recommendations"* | §15 amendment (NAV-3) |
+| 03-Dec-2026 | A second container (invoice SA/2026/594, 730 bales, 27 designs) came with a packing list unlike December's: each bale holds several colours, one than per colour, the lengths are headed MTR and the invoice bills them as metres. The owner ruled before the file was prepared: *"It is actually in yards rather than in metres. Keep the numerical values same changing the unit in yards"*; the colours: *"Leave the shade blank"*; of the 58 bales the supplier marks WHITE SOLID, *"Only 90266-H is white"* (shade `WHITE`); the eleven lengths typed as a sum stay as the cells show; the container label is `Dec26B`. That label was first recommended without his ruling of 14-Aug (a second container in one month gets an exact date) in view; shown that ruling, he kept it: *"Keep Dec26B"*. The colour of each than is not recorded (the upload door takes one shade per bale). A rehearsal of the upload found older weak spots this container meets (tap transfer of a blank shade, lists cut short, typed rates at approval); the owner: *"I will go for fix later"* | §1e amended (the label of a second container in one month); `specs/PL-1_PACKING_LIST_UPLOAD.md` (the container of invoice SA/2026/594) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
