@@ -1407,6 +1407,8 @@ async function showCmsAddQuantityPicker(bot, chatId, userId) {
 
 /** A catalogue stock read that failed inside one of the admin tool's writes: nothing is written on it. */
 const CMS_UNREAD = Symbol('catalogue stock unread');
+const CMS_UNSAVED = Symbol('catalogue stock not saved');
+const CMS_UNCLEAR = Symbol('catalogue stock write unclear');
 const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
 
 async function submitCmsAdd(bot, chatId, userId) {
@@ -1435,22 +1437,31 @@ async function submitCmsAdd(bot, chatId, userId) {
         row.with_marketers_qty,
       );
     } else {
-      await catalogStockRepo.append({
-        design: session.design,
-        catalogSize: session.catalogSize,
-        warehouse: session.warehouse,
-        totalQty: qty,
-        inOfficeQty: qty,
-        withCustomersQty: 0,
-        withMarketersQty: 0,
-      });
+      // A NEW row is sent ONCE, with its cells stored exactly as given (a
+      // design such as 0746 or 10/11 stays the text it is, so the row is
+      // found again). A write that answers with an error is looked for in
+      // the sheet before anything is said: sent a second time on a guess,
+      // it would be a second row for the same design, size and place.
+      try {
+        await require('../repositories/sheetsClient').atomicWrite([catalogStockRepo.appendOp([{
+          design: session.design, catalog_size: session.catalogSize, warehouse: session.warehouse,
+          in_office_qty: qty, with_customers_qty: 0, with_marketers_qty: 0,
+        }])]);
+      } catch (e) {
+        logger.warn(`Manage Catalog Stock: the new row for ${session.design} ${session.catalogSize} at ${session.warehouse} answered with an error: ${e && e.message}`);
+        let landed;
+        try { landed = await catalogStockRepo.findFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNCLEAR; }
+        if (!landed) return CMS_UNSAVED;
+      }
     }
     catalogStockRepo.invalidateCache();
     return row;
   });
-  if (existing === CMS_UNREAD) {
-    // The session stays: the quantity can be tapped or typed again.
-    await bot.sendMessage(chatId, CMS_UNREAD_TEXT);
+  // In each of these the session stays: the quantity can be tapped or typed again.
+  if (existing === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return; }
+  if (existing === CMS_UNSAVED) { await bot.sendMessage(chatId, '⚠️ The catalogue stock could not be saved right now. Nothing was added. Try again in a minute.'); return; }
+  if (existing === CMS_UNCLEAR) {
+    await bot.sendMessage(chatId, '⚠️ The row was sent, the answer was not clear, and the sheet could not be read to see. Open 📋 View stock in a minute BEFORE adding again: the row may be there.');
     return;
   }
 

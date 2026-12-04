@@ -63,6 +63,7 @@ function toRow(o) {
 }
 
 const { columnLetter } = require('./sheetsClient');
+const { isRow } = require('../utils/catalogueKey');
 
 let _headerReady = false;
 
@@ -110,16 +111,15 @@ async function getAllStrict() {
   return c.rows;
 }
 
+/**
+ * The row of a design + size + place: the first one, by the one reading of
+ * "the same design, size and place" every catalogue writer uses
+ * (utils/catalogueKey: letter case, doubled spaces and characters that
+ * cannot be seen do not make two rows of one).
+ */
 async function find(design, catalogSize, warehouse) {
   const all = await getAll();
-  const d = (design || '').toLowerCase();
-  const s = (catalogSize || '').toLowerCase();
-  const w = (warehouse || '').toLowerCase();
-  return all.find(
-    (r) => r.design.toLowerCase() === d
-      && r.catalog_size.toLowerCase() === s
-      && r.warehouse.toLowerCase() === w,
-  ) || null;
+  return all.find((r) => isRow(r, design, catalogSize, warehouse)) || null;
 }
 
 /**
@@ -132,10 +132,7 @@ async function find(design, catalogSize, warehouse) {
 async function findFresh(design, catalogSize, warehouse) {
   invalidateCache();
   const all = await getAllStrict();
-  const d = (design || '').toLowerCase();
-  const s = (catalogSize || '').toLowerCase();
-  const w = (warehouse || '').toLowerCase();
-  return all.find((r) => r.design.toLowerCase() === d && r.catalog_size.toLowerCase() === s && r.warehouse.toLowerCase() === w) || null;
+  return all.find((r) => isRow(r, design, catalogSize, warehouse)) || null;
 }
 
 async function findByDesign(design) {

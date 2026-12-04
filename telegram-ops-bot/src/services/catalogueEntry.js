@@ -26,8 +26,19 @@
 
 const crypto = require('crypto');
 const fmtDate = require('../utils/formatDate');
-const { mdEscape } = require('../utils/flowKit');
 const { fitLines, joinWithin } = require('../utils/textBudget');
+// One cell's text (characters that cannot be seen are dropped: text pasted
+// from a chat often carries them, so `77019` with one hidden behind it is
+// still 77019), and the one reading of "the same design, size and place".
+const { text, norm, keyOf } = require('../utils/catalogueKey');
+
+/**
+ * A name from a sheet or from a person, safe OUTSIDE an entity of Telegram's
+ * older Markdown: `* _ \` [` are escaped. Not `]` (that Markdown has no
+ * escape for it and would print the backslash). Inside `*bold*` or
+ * `_italic_` nothing is escaped at all, so such a name is never drawn there.
+ */
+const md = (v) => String(v == null ? '' : v).replace(/[*_`[]/g, '\\$&');
 
 /** Lines one entry may carry (the request rides in one ApprovalQueue cell). */
 const MAX_LINES = 150;
@@ -58,7 +69,10 @@ const HEADER_NAMES = {
   place: ['place', 'warehouse', 'store', 'office', 'location'],
   quantity: ['quantity', 'qty', 'copies'],
   customer: ['customer', 'customer name', 'holder', 'with customer'],
-  since: ['given on', 'given', 'date given', 'date', 'day', 'since'],
+  // Not `Date` or `Day`: on a count sheet that is the day of the count, and
+  // read as "given on" it would turn every count into a line with a day and
+  // no customer.
+  since: ['given on', 'given', 'date given', 'given date', 'since'],
 };
 const FIELD_WORDS = { design: 'Design', size: 'Size', place: 'Place', quantity: 'Quantity', customer: 'Customer', since: 'Given on' };
 /**
@@ -74,13 +88,6 @@ function monthOf(word) {
   return MONTH_NAMES.findIndex((m) => m === w || m.slice(0, 3) === w);
 }
 
-/**
- * One cell's text. Characters that cannot be seen (a zero-width space, a
- * direction mark, a byte-order mark: text pasted from a chat often carries
- * them) are dropped, so `77019` with one hidden behind it is still 77019.
- */
-const text = (v) => String(v == null ? '' : v).replace(/\p{Cf}/gu, '').trim();
-const norm = (v) => text(v).toLowerCase().replace(/\s+/g, ' ');
 /** What a person sent, quoted back at them: one line, never longer than a card can carry. */
 const quoted = (v) => {
   const t = text(v).replace(/\s+/g, ' ');
@@ -88,7 +95,6 @@ const quoted = (v) => {
 };
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const sizeIcon = (size) => (norm(size) === 'big' ? '📘' : '📗');
-const keyOf = (design, size, place) => `${norm(design)}|${norm(size)}|${norm(place)}`;
 
 /* ── a day, as a person writes it ──────────────────────────────────────── */
 
@@ -98,7 +104,15 @@ function iso(y, m, d) {
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
-const fullYear = (y) => (y < 100 ? 2000 + y : y);
+/**
+ * A year as written. Two digits are this century, but never a year that has
+ * not come yet: `99` is not 2099 (a catalogue cannot have been given then),
+ * it is not a day at all, and the line says so.
+ */
+const fullYear = (y) => {
+  if (y >= 100) return y;
+  return 2000 + y <= new Date().getUTCFullYear() ? 2000 + y : 0;
+};
 
 /**
  * A day typed by a person or held by a sheet cell → `YYYY-MM-DD`, or '' when
@@ -150,53 +164,95 @@ function headerField(cell) {
   return FIELDS.find((f) => HEADER_NAMES[f].includes(c)) || '';
 }
 
+/** How many of the first filled rows are searched for the row that names the columns (a sheet may carry a title above it). */
+const HEADER_SEARCH = 3;
+/** A message at least this long is one part of a longer text Telegram cut in pieces (its limit is 4,096 characters). */
+const SPLIT_PART = 4000;
+/** What separates the 1904 date system of some workbooks from the usual one, in days. */
+const DAYS_1904 = 1462;
+
 /**
- * Lay raw rows of cells onto the six fields. A first row that names its
- * columns is used as the map and passed over; without one the cells are taken
- * by position: design, size, place, quantity, customer, day.
+ * Lay raw rows of cells onto the six fields. A row that names its columns is
+ * used as the map and passed over (it is looked for among the first three
+ * filled rows: a sheet may carry a title above it, and those rows are then
+ * reported as not read); without one the cells are taken by position:
+ * design, size, place, quantity, customer, day.
  * @param {Array<{n: number, cells: Array<*>}>} raw  `n` = the line / sheet row number the person sees
  * @param {'Line'|'Row'} unit
+ * @param {{date1904?: boolean}} [opts] `date1904`: the workbook counts its days from 1904
  * @returns {{rows: Array<object>, unit: string, fatal: string}}
  */
-function layOut(raw, unit) {
+function layOut(raw, unit, opts = {}) {
   const filled = (raw || []).filter((r) => r && (r.cells || []).some((c) => cellText(c) !== ''));
   if (!filled.length) return { rows: [], unit, fatal: '' };
   const stop = (fatal) => ({ rows: [], unit, fatal });
   const u = unit.toLowerCase();
   let map = FIELDS.map((f, i) => [f, i]);
   let body = filled;
-  const head = filled[0].cells;
-  const first = head.map(headerField);
-  if (first[0] === 'design' || first.filter(Boolean).length >= 2) {
-    // The first row names the columns. Every name must be one the bot reads,
-    // and each field is named once: a column it would have to ignore, or
-    // choose between, is exactly where a wrong number comes from.
-    const unknown = head.map(cellText).filter((c, i) => c !== '' && !first[i]);
+  let above = [];
+  const passedOver = new Set();
+  const namesColumns = (cells) => {
+    const names = cells.map(headerField);
+    return names[0] === 'design' || names.filter(Boolean).length >= 2;
+  };
+  const at = filled.slice(0, HEADER_SEARCH).findIndex((r) => namesColumns(r.cells));
+  if (at >= 0) {
+    // This row names the columns. Every name must be one the bot reads, and
+    // each field is named once: a column it would have to ignore, or choose
+    // between, is exactly where a wrong number comes from.
+    const head = filled[at].cells;
+    const first = head.map(headerField);
+    const which = at === 0 ? `The first ${u}` : `${unit} ${filled[at].n}`;
+    body = filled.slice(at + 1);
+    above = filled.slice(0, at);
+    const unknownAt = head.map((c, i) => (cellText(c) !== '' && !first[i] ? i : -1)).filter((i) => i >= 0);
+    // A column with a name the bot does not read and NOTHING under it loses
+    // nothing: it is passed over. One with something under it stops the entry.
+    const unknown = unknownAt.filter((i) => body.some((r) => cellText(r.cells[i]) !== ''));
     if (unknown.length) {
-      return stop(`The first ${u} names a column the bot does not read: ${unknown.slice(0, 3).map(quoted).join(', ')}. The columns are ${FIELDS.map((f) => FIELD_WORDS[f]).join(', ')}.`);
+      return stop(`${which} names a column the bot does not read: ${unknown.slice(0, 3).map((i) => quoted(cellText(head[i]))).join(', ')}. The columns are ${FIELDS.map((f) => FIELD_WORDS[f]).join(', ')}.`);
     }
     const twice = FIELDS.find((f) => first.filter((x) => x === f).length > 1);
     if (twice) {
       const names = head.map(cellText).filter((c, i) => first[i] === twice);
-      return stop(`The first ${u} names the ${FIELD_WORDS[twice].toLowerCase()} column twice (${names.slice(0, 3).map(quoted).join(' and ')}). Keep one.`);
+      return stop(`${which} names the ${FIELD_WORDS[twice].toLowerCase()} column twice (${names.slice(0, 3).map(quoted).join(' and ')}). Keep one.`);
     }
     const missing = REQUIRED.filter((f) => !first.includes(f));
     if (missing.length) {
-      return stop(`The first ${u} names the columns, but there is no column called ${missing.map((f) => FIELD_WORDS[f]).join(', ')}.`);
+      return stop(`${which} names the columns, but there is no column called ${missing.map((f) => FIELD_WORDS[f]).join(', ')}.`);
     }
     map = FIELDS.filter((f) => first.includes(f)).map((f) => [f, first.indexOf(f)]);
-    body = filled.slice(1);
+    for (const i of unknownAt) passedOver.add(i);
   }
-  const used = new Set(map.map(([, i]) => i));
-  const rows = body.map((r) => {
-    const row = { n: r.n };
-    for (const [f, i] of map) row[f] = f === 'since' ? r.cells[i] : cellText(r.cells[i]);
-    for (const f of FIELDS) if (!(f in row)) row[f] = '';
-    // A cell that belongs to no column is never dropped in silence.
-    row.extra = r.cells.map((c, i) => (used.has(i) ? '' : cellText(c))).filter((c) => c !== '');
-    return row;
-  });
+  const used = new Set([...map.map(([, i]) => i), ...passedOver]);
+  // A sheet's day number counted from 1904 is brought to the usual count.
+  const day = (cell) => (opts.date1904 && typeof cell === 'number' && Number.isFinite(cell) ? cell + DAYS_1904 : cell);
+  const rows = [
+    ...above.map((r) => ({ n: r.n, above: true })),
+    ...body.map((r) => {
+      const row = { n: r.n };
+      for (const [f, i] of map) row[f] = f === 'since' ? day(r.cells[i]) : cellText(r.cells[i]);
+      for (const f of FIELDS) if (!(f in row)) row[f] = '';
+      // A cell that belongs to no column is never dropped in silence.
+      row.extra = r.cells.map((c, i) => (used.has(i) ? '' : cellText(c))).filter((c) => c !== '');
+      return row;
+    }),
+  ];
   return { rows, unit, fatal: '' };
+}
+
+/**
+ * The cells of one typed line: between tabs when it is a row copied out of a
+ * spreadsheet, else between commas. A line is read by its tabs only when
+ * that gives MORE cells than its commas do: a stray tab on a comma line is
+ * a space, not a column.
+ */
+function cellsOfLine(line) {
+  const filled = (cells) => cells.filter((c) => c !== '').length;
+  const byComma = splitCommas(line.replace(/\t/g, ' ')).map((c) => c.trim());
+  if (!line.includes('\t')) return byComma;
+  const byTab = line.split('\t').map((c) => c.trim());
+  return filled(byTab) > filled(byComma) ? byTab : byComma;
 }
 
 /**
@@ -205,11 +261,40 @@ function layOut(raw, unit) {
  * @param {string} message
  */
 function rowsFromText(message) {
-  const raw = String(message == null ? '' : message).split(/\r?\n/).map((line, i) => ({
-    n: i + 1,
-    cells: (line.includes('\t') ? line.split('\t') : splitCommas(line)).map((c) => c.trim()),
-  }));
+  const raw = String(message == null ? '' : message).split(/\r?\n/).map((line, i) => ({ n: i + 1, cells: cellsOfLine(line) }));
   return layOut(raw, 'Line');
+}
+
+/**
+ * Several typed messages, in the order they were sent → rows, numbered as
+ * one text.
+ *
+ * Telegram cuts a text longer than 4,096 characters into several messages,
+ * and some of its apps cut it wherever the limit falls: in the middle of a
+ * line. `7002, Big, Store One, 12` can arrive as `…, 1` and `2`. So where a
+ * full-size message is followed by another, the line before the cut and the
+ * line after it are remembered as a `seam`; {@link read} refuses BOTH when
+ * either of them is not a whole, valid line (a cut never leaves two).
+ *
+ * @param {string[]} messages
+ * @returns {{rows: Array<object>, unit: string, fatal: string, seams: Array<[number, number]>}}
+ */
+function rowsFromMessages(messages) {
+  const parts = (messages || []).map((m) => String(m == null ? '' : m).split(/\r?\n/));
+  const seams = [];
+  let offset = 0;
+  parts.forEach((lines, i) => {
+    const next = parts[i + 1];
+    if (next && String(messages[i]).length >= SPLIT_PART) {
+      let a = lines.length - 1;
+      while (a >= 0 && !lines[a].trim()) a -= 1;
+      let b = 0;
+      while (b < next.length && !next[b].trim()) b += 1;
+      if (a >= 0 && b < next.length) seams.push([offset + a + 1, offset + lines.length + b + 1]);
+    }
+    offset += lines.length;
+  });
+  return { ...rowsFromText(parts.map((lines) => lines.join('\n')).join('\n')), seams };
 }
 
 /** Cells between commas; a cell written "inside quotes" keeps its commas (`"Bello, Sons"`). */
@@ -234,12 +319,14 @@ function splitCommas(line) {
  * cells start at row 3 hands its first array over as row 3), and blank rows
  * in between must still be in `aoa`, so every row keeps its number.
  * @param {Array<Array<*>>} aoa
- * @param {{firstRow?: number}} [opts]
+ * @param {{firstRow?: number, date1904?: boolean, csv?: boolean}} [opts]
+ *   `date1904`: the workbook counts its days from 1904; `csv`: the file is a
+ *   CSV, whose days are text and may have been written month first
  */
 function rowsFromSheet(aoa, opts = {}) {
   const first = Number.isInteger(opts.firstRow) && opts.firstRow > 0 ? opts.firstRow : 1;
   const raw = (aoa || []).map((cells, i) => ({ n: first + i, cells: Array.isArray(cells) ? cells : [] }));
-  return layOut(raw, 'Row');
+  return { ...layOut(raw, 'Row', { date1904: !!opts.date1904 }), csv: !!opts.csv };
 }
 
 /* ── the rules ─────────────────────────────────────────────────────────── */
@@ -336,6 +423,31 @@ function rowsOfKey(stock, design, size, place) {
  * @returns {{unit: string, fatal: string, counts: Array<object>, holdings: Array<object>, notRead: Array<{line: number, why: string}>}}
  */
 function read(laid, ctx) {
+  const first = readOnce(laid, ctx, null);
+  const seams = (laid && laid.seams) || [];
+  if (first.fatal || !seams.length) return first;
+  // Where a long message was cut in two: a cut in the middle of a line never
+  // leaves two whole, valid lines. If either line beside the cut is not
+  // read, neither is (the other may be `…, 1` of a `…, 12`).
+  const bad = new Set(first.notRead.map((x) => x.line));
+  const cut = new Set();
+  for (const [a, b] of seams) if (bad.has(a) || bad.has(b)) { cut.add(a); cut.add(b); }
+  return cut.size ? readOnce(laid, ctx, cut) : first;
+}
+
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** `2026-07-15` → `15-Jul-2026`: a day shown with its whole year, where the year is the point. */
+const longDay = (isoDay) => { const [y, m, d] = String(isoDay).split('-'); return `${d}-${MONTH_ABBR[Number(m) - 1]}-${y}`; };
+/** A day cell quoted back as a person reads it: a sheet's day number is shown as the day it is. */
+const dayQuoted = (v) => { const d = dayFrom(v); return d ? longDay(d) : quoted(cellText(v)); };
+/** A day written in numbers only that reads two ways: `7/5/2026` is 7 May day first, 5 July month first. */
+function twoWays(v) {
+  const m = typeof v === 'string' ? text(v).match(/^(\d{1,2})[-/.](\d{1,2})[-/.](?:\d{2}|\d{4})$/) : null;
+  return !!m && +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2];
+}
+
+/** One reading of the rows. `cut`: line numbers that sit beside a cut message and are not to be read. */
+function readOnce(laid, ctx, cut) {
   const unit = (laid && laid.unit) || 'Line';
   const out = { unit, fatal: (laid && laid.fatal) || '', counts: [], holdings: [], notRead: [], places: [...((ctx && ctx.places) || [])] };
   const rows = (laid && laid.rows) || [];
@@ -351,10 +463,17 @@ function read(laid, ctx) {
 
   for (const r of rows) {
     const line = r.n;
+    if (r.above) { no(line, 'it is above the row that names the columns'); continue; }
+    if (cut && cut.has(line)) {
+      no(line, 'a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again');
+      continue;
+    }
     const missing = REQUIRED.filter((f) => text(r[f]) === '');
     if (missing.length) { no(line, `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing`); continue; }
     if ((r.extra || []).length) {
-      no(line, `there are more cells than columns (${quoted(r.extra[0])}). A name with a comma in it goes inside "quotes"`);
+      no(line, unit === 'Line'
+        ? `there are more cells than columns (${quoted(r.extra[0])}). A name with a comma in it goes inside "quotes"`
+        : `there is something outside the six columns (${quoted(r.extra[0])}). Remove it, or give it one of the column names`);
       continue;
     }
 
@@ -373,7 +492,7 @@ function read(laid, ctx) {
     if (text(r.customer) === '') {
       // A day with nobody named is a customer line that lost its customer
       // (one comma too many, an empty cell in the sheet): never a count.
-      if (dayGiven) { no(line, `a day is given (${quoted(cellText(r.since))}) but no customer. A count has neither; a customer line has the name before the day`); continue; }
+      if (dayGiven) { no(line, `a day is given (${dayQuoted(r.since)}) but no customer. A count has neither; a customer line has the name before the day`); continue; }
       const key = keyOf(design, size, place);
       if (seenCount.has(key)) { no(line, `the same design, size and place as ${unit.toLowerCase()} ${seenCount.get(key)}`); continue; }
       const twice = rowsOfKey(ctx.stock, design, size, place);
@@ -388,9 +507,16 @@ function read(laid, ctx) {
     if (qty < 1) { no(line, 'a customer line needs a quantity of 1 or more'); continue; }
     let since = '';
     if (dayGiven) {
+      // A CSV's days are text, and a sheet set to another country writes
+      // them month first. Day first is the reading here, but in a CSV a day
+      // that reads both ways is not guessed.
+      if (laid && laid.csv && twoWays(r.since)) {
+        no(line, `the day ${quoted(r.since)} can be read two ways in a CSV file (day first or month first). Write the month as a word, like 05-Jul-2026`);
+        continue;
+      }
       since = dayFrom(r.since);
       if (!since) { no(line, `the day ${quoted(cellText(r.since))} is not a date. Write it like 15-Jul-2026`); continue; }
-      if (ctx.today && since > ctx.today) { no(line, `the day ${fmtDate.short(since)} is in the future`); continue; }
+      if (ctx.today && since > ctx.today) { no(line, `the day ${longDay(since)} is in the future`); continue; }
     }
     const customer = text(who.customer.name);
     const key = `${norm(customer)}|${norm(design)}|${norm(size)}`;
@@ -461,6 +587,12 @@ function approvalSummary(aj, opts = {}) {
   if (counts.length) parts.push('🏬 With us', ...block(counts, (c) => countLine(c, `${c.was} → ${c.qty}`, same), whole ? Infinity : (holdings.length ? 1900 : 3000)));
   if (holdings.length) parts.push('👤 With customers', ...block(holdings, (h) => holdingLine(h, same), whole ? Infinity : (counts.length ? 1100 : 3000)));
   if (aj && aj.source === 'sheet' && aj.fileName) parts.push(`Sent as a sheet: ${text(aj.fileName)}`);
+  // Saved, and only the request itself stayed open (marking it approved is
+  // what failed): the waiting card says so before anyone taps ❌ Reject.
+  if (!opts.decided && aj && aj.apply && aj.apply.doneAt) {
+    const day = dayFrom(String(aj.apply.doneAt).slice(0, 10));
+    parts.push(`✅ Already saved by an approval${day ? ` on ${fmtDate.short(day)}` : ''}. Only the request is still open: ✅ Approve closes it (❌ Reject is refused).`);
+  }
   if (opts.decided && aj && aj.apply) {
     const left = leftLines(aj);
     if (left.length) {
@@ -514,7 +646,7 @@ function partSize(entry) {
  * @returns {string}
  */
 function checkCard(entry, maxLen = CHECK_CARD_MAX) {
-  if (entry.fatal) return `📥 *Catalogue entry*\n\n⚠️ ${mdEscape(entry.fatal)}\n\nNothing was read.`;
+  if (entry.fatal) return `📥 *Catalogue entry*\n\n⚠️ ${md(entry.fatal)}\n\nNothing was read.`;
   // Every read line whole when the card has the room (the usual case); a
   // card that would pass what one message holds names its last lines by
   // number instead. Only the PERSON's card is ever shortened this way: an
@@ -542,16 +674,16 @@ function drawCheckCard(entry, budget) {
     parts.push(`⚠️ This is too long for one approval card: an admin must be able to read every line.\nSend it in parts of about ${partSize(entry)} lines.`);
   } else {
     if (entry.counts.length) {
-      parts.push(['🏬 *With us*', ...block(entry.counts, (c) => countLine(c, `${c.qty} _(recorded ${c.was})_`, mdEscape), budget.counts)].join('\n'));
+      parts.push(['🏬 *With us*', ...block(entry.counts, (c) => countLine(c, `${c.qty} _(recorded ${c.was})_`, md), budget.counts)].join('\n'));
     }
     if (entry.holdings.length) {
-      parts.push(['👤 *With customers*', ...block(entry.holdings, (h) => holdingLine(h, mdEscape), budget.holdings)].join('\n'));
+      parts.push(['👤 *With customers*', ...block(entry.holdings, (h) => holdingLine(h, md), budget.holdings)].join('\n'));
     }
   }
   if (entry.notRead.length) {
-    const lines = ['⚠️ *Not read*', ...block(entry.notRead, (x) => `${unit} ${x.line}: ${mdEscape(x.why)}`, budget.notRead)];
+    const lines = ['⚠️ *Not read*', ...block(entry.notRead, (x) => `${unit} ${x.line}: ${md(x.why)}`, budget.notRead)];
     if (entry.notRead.some((x) => x.kind === 'place') && (entry.places || []).length) {
-      lines.push(`Places: ${joinWithin((entry.places || []).map(mdEscape), 300, ' · ')}`);
+      lines.push(`Places: ${joinWithin((entry.places || []).map(md), 300, ' · ')}`);
     }
     parts.push(lines.join('\n'));
   }
@@ -718,9 +850,12 @@ function settle(apply, stock) {
  * @param {object} aj the request (with `apply`)
  * @param {Array<object>} ledgerRows catalogLedgerRepository rows, read afresh
  * @param {{requestId: string, approvedBy: string, requestedBy: string}} who
- * @returns {Array<object>} records for catalogLedgerRepository.appendMany
+ * @returns {Array<object>} records for catalogLedgerRepository.appendOp
  */
 function ledgerRowsOwed(aj, ledgerRows, who) {
+  // A guard: the approval stops before this when the request already has
+  // rows on the ledger, so `mine` is empty whenever this is reached. Kept so
+  // that no caller can ever write a customer's row twice.
   const mine = new Set((ledgerRows || [])
     .filter((r) => text(r.approval_request_id) === text(who.requestId))
     .map((r) => `${norm(r.recipient_name)}|${keyOf(r.design, r.catalog_size, r.warehouse)}`));
@@ -791,9 +926,9 @@ function report(aj) {
 
 module.exports = {
   MAX_LINES, CARD_ROOM, CHECK_CARD_MAX, RECORD_ROOM,
-  rowsFromText, rowsFromSheet, read, hasLines, sendable, fits, partSize,
+  rowsFromText, rowsFromMessages, rowsFromSheet, read, hasLines, sendable, fits, partSize,
   checkCard, approvalSummary, detail, oneLine, entryHash, toActionJSON,
   decide, settle, ledgerRowsOwed, report, leftLines,
-  dayFrom,
-  _internals: { layOut, cellText, splitCommas, placeOf, customerOf, heldBy, recordedWithUs, stockRow, rowsOfKey, keyOf, fullLength },
+  dayFrom, md,
+  _internals: { layOut, cellText, splitCommas, cellsOfLine, placeOf, customerOf, heldBy, recordedWithUs, stockRow, rowsOfKey, keyOf, fullLength, SPLIT_PART },
 };

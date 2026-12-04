@@ -935,7 +935,8 @@ async function renderItem(bot, chatId, userId, idx) {
     const live = await approvalQueueRepository.getByRequestId(item.requestId);
     if (live && String(live.status || '').toLowerCase() !== 'pending') {
       const st = String(live.status).toLowerCase();
-      decidedStatus = st;
+      // DEC-1 — a transfer's 'approved' means the receiver confirmed arrival: it is worded as received.
+      decidedStatus = st === 'approved' && TRANSFER_ACTIONS.includes(String((live.actionJSON || {}).action || '')) ? 'received' : st;
       const when = live.resolvedAt ? ` · ${fmtDate(live.resolvedAt)}` : '';  // TIME-1
       let card = '';
       // FIX-INBOX — `decided`: a record lists what the request carried. Built
@@ -959,7 +960,9 @@ async function renderItem(bot, chatId, userId, idx) {
       let revertLine = '';
       const revertRows = [];
       if (saleRevert.eligible(live, userId)) {
-        const rs = await saleRevert.stateOf(live.requestId);
+        // A revert state that cannot be read costs the revert line and button, never the record itself.
+        let rs = { state: 'unknown' };
+        try { rs = await saleRevert.stateOf(live.requestId); } catch (e) { logger.warn(`approvalsInbox: revert state of ${live.requestId} unavailable: ${e.message}`); }
         if (rs.state === 'reverted') revertLine = `\n↩️ _This sale was reverted${rs.when ? ` · ${fmtDate(rs.when)}` : ''}._`;
         else if (rs.state === 'pending') revertLine = `\n↩️ _A revert is waiting for approval · ${approvalCards.shortRequestRef(rs.requestId)}._`;
         else if (rs.state === 'none') revertRows.push([{ text: '↩️ Revert this sale', callback_data: `abx:rev:${idx}` }]);
@@ -981,7 +984,7 @@ async function renderItem(bot, chatId, userId, idx) {
       // on a request that is closed.
       try {
         await render(bot, chatId, userId,
-          `${decidedStatus === 'approved' ? '✅' : '❌'} _Already ${decidedStatus} — no action needed._\n_Its full record could not be shown here._`,
+          `${decidedStatus === 'approved' || decidedStatus === 'received' ? '✅' : '❌'} _Already ${decidedStatus} — no action needed._\n_Its full record could not be shown here._`,
           [backRow('⬅ Back to list'), closeRow()]);
       } catch (e2) {
         logger.warn(`approvalsInbox: the short record of ${item.requestId} could not be shown either: ${e2.message}`);

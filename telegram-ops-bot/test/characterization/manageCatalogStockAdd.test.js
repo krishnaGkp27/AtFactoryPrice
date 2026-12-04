@@ -65,7 +65,8 @@ test('a NEW design + size + place is saved with its size and its quantity', asyn
   reset();
   const bot = createFakeBot();
   await add(bot, '7001', 'Big', 'Store One', 5);
-  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 5, 5, 0, 0]], 'before the fix this row was ["7001", "", "Store One", 0, 0, 0, 0]');
+  // (A design that is a plain whole number is stored as that number, as the sheet holds every row typed in the usual way.)
+  assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]], 'before the fix this row was ["7001", "", "Store One", 0, 0, 0, 0]');
   assert.equal(lastText(bot),
     '✅ *Added Catalog Stock*\n\nDesign: *7001*\nSize: *Big*\nWarehouse: *Store One*\nAdded: *5*\nNew in-office total: *5*');
   const row = await catalogStockRepo.find('7001', 'Big', 'Store One');
@@ -77,7 +78,7 @@ test('adding again to the same design + size + place raises the SAME row (no sec
   const bot = createFakeBot();
   await add(bot, '7001', 'Big', 'Store One', 5);
   await add(bot, '7001', 'Big', 'Store One', 10);
-  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 15, 15, 0, 0]]);
+  assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 15, 15, 0, 0]]);
   assert.match(lastText(bot), /^✅ \*Updated Catalog Stock\*[\s\S]*Added: \*10\*\nNew in-office total: \*15\*$/);
 });
 
@@ -88,9 +89,9 @@ test('the other size and another place get rows of their own', async () => {
   await add(bot, '7001', 'Small', 'Store One', 20);
   await add(bot, '7002', 'Big', 'Office Two', 50);
   assert.deepEqual(stockCells(), [
-    ['7001', 'Big', 'Store One', 5, 5, 0, 0],
-    ['7001', 'Small', 'Store One', 20, 20, 0, 0],
-    ['7002', 'Big', 'Office Two', 50, 50, 0, 0],
+    [7001, 'Big', 'Store One', 5, 5, 0, 0],
+    [7001, 'Small', 'Store One', 20, 20, 0, 0],
+    [7002, 'Big', 'Office Two', 50, 50, 0, 0],
   ]);
 });
 
@@ -101,7 +102,7 @@ test('a row the old fault left behind (no size, nothing on it) does not swallow 
   await add(bot, '7001', 'Big', 'Store One', 5);
   assert.deepEqual(stockCells(), [
     ['7001', '', 'Store One', 0, 0, 0, 0],
-    ['7001', 'Big', 'Store One', 5, 5, 0, 0],
+    [7001, 'Big', 'Store One', 5, 5, 0, 0],
   ]);
   const list = holdings.designs(await catalogStockRepo.getAll());
   assert.deepEqual(list.map((d) => [d.design, d.withUs, d.total]), [['7001', 5, 5]]);
@@ -162,4 +163,48 @@ test('REVIEW: ± and "set exact" with the stock sheet unreadable say so (not "no
   assert.equal(sessionStore.get(A).step, 'set_qty', 'the step is still open');
   await typed('9');
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 9, 9, 0, 0]]);
+});
+
+/* ── the second review of 04-Dec-2026: a new row is sent ONCE, exactly as given ── */
+
+test('REVIEW 2: a new row keeps its design as the text it is (0746 is not 746), so the next Add finds it and raises it', async () => {
+  sheets._store.get('Inventory').push(inv('103', '0746', 'Store One'));
+  require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  reset();
+  const bot = createFakeBot();
+  await add(bot, '0746', 'Big', 'Store One', 5);
+  assert.deepEqual(stockCells(), [['0746', 'Big', 'Store One', 5, 5, 0, 0]]);
+  await add(bot, '0746', 'Big', 'Store One', 2);
+  assert.deepEqual(stockCells(), [['0746', 'Big', 'Store One', 7, 7, 0, 0]], 'typed into the sheet as 746 it could not be found again, and a second row was added');
+});
+
+test('REVIEW 2: a row another writer typed with doubled spaces is the same row: Add raises it, never adds one beside it', async () => {
+  reset([['7001', 'Big', 'Store  One', 4, 4, 0, 0, '']]);
+  const bot = createFakeBot();
+  await add(bot, '7001', 'Big', 'Store One', 5);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store  One', 9, 9, 0, 0]]);
+});
+
+test('REVIEW 2: the new row is sent once. An error with the row in the sheet is "Added"; an error with no row adds nothing and keeps the step open', async () => {
+  // The write answered with an error, yet the row is there.
+  reset();
+  const bot = createFakeBot();
+  const real = sheetsClient.atomicWrite;
+  let sent = 0;
+  sheetsClient.atomicWrite = async (ops) => { sent += 1; await real(ops); throw new Error('The service is currently unavailable.'); };
+  try { await add(bot, '7001', 'Big', 'Store One', 5); } finally { sheetsClient.atomicWrite = real; }
+  assert.equal(sent, 1, 'never sent a second time on a guess');
+  assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]]);
+  assert.match(lastText(bot), /^✅ \*Added Catalog Stock\*/);
+
+  // The write failed and nothing arrived.
+  reset();
+  const bot2 = createFakeBot();
+  sheetsClient.atomicWrite = async () => { throw new Error('The service is currently unavailable.'); };
+  try { await add(bot2, '7001', 'Big', 'Store One', 5); } finally { sheetsClient.atomicWrite = real; }
+  assert.deepEqual(stockCells(), []);
+  assert.equal(lastText(bot2), '⚠️ The catalogue stock could not be saved right now. Nothing was added. Try again in a minute.');
+  assert.ok(sessionStore.get(A), 'the add is still open');
+  await tap(bot2, 'cms:aqt:5');
+  assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]]);
 });

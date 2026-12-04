@@ -15,7 +15,7 @@ const XLSX = require('xlsx');
 
 const flow = require('../../../src/flows/catalogueEntryFlow');
 const ce = require('../../../src/services/catalogueEntry');
-const { readSheetFile, buildTemplate, declaredUnpackedBytes, doorText, plainOf } = flow._internals;
+const { readSheetFile, buildTemplate, declaredUnpackedBytes, doorText, plainOf, nameShown } = flow._internals;
 
 function workbook(build) {
   const wb = XLSX.utils.book_new();
@@ -83,7 +83,7 @@ test('what is not a short sheet is refused with a reason, before or instead of b
 
   const long = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, Array.from({ length: 1200 }, (_, i) => [7000 + i, 'Big', 'Store One', 1]), { origin: 'A1' }));
   assert.deepEqual(readSheetFile(long, 'xlsx'),
-    { ok: false, error: 'The sheet holds more than 1000 rows. One entry takes up to 150 lines: send it in parts.' });
+    { ok: false, error: 'The sheet holds something in row 1200, more than 1000 rows below its first filled row (row 1). One entry takes up to 150 lines: clear what is far below the entries, or send it in parts.' });
 
   // A workbook whose own directory says it unpacks to more than 25 MB is not unpacked.
   const small = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A1' }));
@@ -117,6 +117,12 @@ test('REVIEW: the rows that HOLD something are the sheet, not the area it declar
     XLSX.utils.sheet_add_aoa(ws, [[77020, 'Big', 'Store One', 1]], { origin: 'A1400' });
   });
   assert.equal(readSheetFile(apart, 'xlsx').ok, false);
+  // A lone value far below (a total, a formula filled down) is named by its row, so it can be found.
+  const zero = workbook((ws) => {
+    XLSX.utils.sheet_add_aoa(ws, [H, [77019, 'Big', 'Store One', 3]], { origin: 'A1' });
+    XLSX.utils.sheet_add_aoa(ws, [[0]], { origin: 'A1500' });
+  });
+  assert.match(readSheetFile(zero, 'xlsx').error, /^The sheet holds something in row 1500, more than 1000 rows below its first filled row \(row 1\)\./);
 });
 
 test('REVIEW: a hidden first tab is not the sheet the person filled in: the first one they can SEE is read', () => {
@@ -132,9 +138,54 @@ test('REVIEW: a hidden first tab is not the sheet the person filled in: the firs
   assert.deepEqual(readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx').aoa[0], ['lookup', 'values']);
 });
 
-test('a wide sheet is read 26 columns across, no further', () => {
-  const wide = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [Array.from({ length: 60 }, (_, i) => `c${i}`)], { origin: 'A1' }));
+test('REVIEW 2: a sheet wider than 26 columns is refused, never cut (a column the reader does not see could be the customers)', () => {
+  // Design … Quantity in A–D and the customer far to the right: cut at column Z, the row was read as a COUNT.
+  const far = workbook((ws) => {
+    XLSX.utils.sheet_add_aoa(ws, [['Design', 'Size', 'Place', 'Quantity'], [77019, 'Big', 'Store One', 2]], { origin: 'A1' });
+    XLSX.utils.sheet_add_aoa(ws, [['Customer'], ['Buyer One']], { origin: 'AB1' });
+  });
+  assert.deepEqual(readSheetFile(far, 'xlsx'),
+    { ok: false, error: 'The sheet holds something in column AB. An entry uses six columns side by side: remove what is beyond them and send it again.' });
+  // 26 columns are still read whole.
+  const wide = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [Array.from({ length: 26 }, (_, i) => `c${i}`)], { origin: 'A1' }));
   assert.equal(readSheetFile(wide, 'xlsx').aoa[0].length, 26);
+});
+
+test('REVIEW 2: a CSV in UTF-8 with no mark at its start (what Google Sheets writes) keeps its names as they are', () => {
+  const csv = 'Design,Size,Place,Quantity,Customer,Given on\r\n77019,Big,Store One,2,Adébáyọ̀ Ltd,15-Jul-2026\r\n77019,Small,Store One,1,O’Neil,15-Jul-2026\r\n';
+  const plain = readSheetFile(Buffer.from(csv, 'utf8'), 'csv');
+  assert.equal(plain.ok, true);
+  assert.deepEqual(plain.aoa.slice(1).map((r) => r[4]), ['Adébáyọ̀ Ltd', 'O’Neil'], 'read byte by byte these came out garbled and were refused as unknown customers');
+  assert.equal(plain.csv, true);
+  // A CSV in a PC's own alphabet (not UTF-8) is still opened.
+  const latin = Buffer.concat([Buffer.from('Design,Size,Place,Quantity,Customer\r\n77019,Big,Store One,2,Ad', 'latin1'), Buffer.from([0xe9]), Buffer.from('le\r\n', 'latin1')]);
+  const old = readSheetFile(latin, 'csv');
+  assert.equal(old.ok, true);
+  assert.equal(old.aoa[1][4], 'Adéle');
+});
+
+test('REVIEW 2: the reader says when a workbook counts its days from 1904, and that a file is a CSV', () => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([H, [77019, 'Big', 'Store One', 2, 'Buyer One', 44756]]), 'Entries');
+  wb.Workbook = { WBProps: { date1904: true } };
+  const mac = readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx');
+  assert.deepEqual([mac.ok, mac.date1904, mac.csv], [true, true, false]);
+  const laid = ce.rowsFromSheet(mac.aoa, { firstRow: mac.firstRow, date1904: mac.date1904, csv: mac.csv });
+  assert.equal(ce.dayFrom(laid.rows[0].since), '2026-07-15');
+  const usual = readSheetFile(workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [H], { origin: 'A1' })), 'xlsx');
+  assert.equal(usual.date1904, false);
+});
+
+test('REVIEW 2: a long file name is cut in the middle by whole characters, and keeps what it ends in', () => {
+  assert.equal(nameShown('count.xlsx'), 'count.xlsx');
+  const long = `${'a very long file name '.repeat(5).trim()}.xlsx`;
+  assert.equal(nameShown(long), 'a very long file name a very long file name a very long file…long file name.xlsx');
+  // An emoji that falls on the cut is never left as half a character.
+  const withEmoji = `${'x'.repeat(59)}📦${'y'.repeat(40)}.xlsx`;
+  const shown = nameShown(withEmoji);
+  assert.equal(Array.from(shown).length, 80);
+  assert.equal(shown.isWellFormed ? shown.isWellFormed() : true, true);
+  assert.ok(shown.includes('📦'));
 });
 
 test('the template: column names only on the sheet that is read; the places and the rules on the second', () => {

@@ -387,17 +387,17 @@ test('a sheet (.xlsx): read by its column names, each row under its own row numb
     + '🏬 *With us*\n2. 7001 · 📘 Big · Store One · 3 _(recorded 1)_\n\n'
     + '👤 *With customers*\n4. 7001 · 📘 Big ×2 · First Buyer · since 15-Jul-26 · from Store One\n\n'
     + '⚠️ *Not read*\nRow 5: the size is Big or Small, not "Huge"\n\n'
-    + '_Sheet: stock count.xlsx. Send the corrected sheet to replace it._');
+    + '📎 stock count.xlsx\n_Send the corrected sheet to replace it._');
   assert.deepEqual(card.rows, CHECK_ROWS);
 
   // Typed lines are not mixed into a sheet's entry.
   await type(bot, EMP, '7002, Big, Office Two, 4');
   const mixed = lastCard(bot, EMP);
-  assert.match(mixed.text, /^📎 This entry came from the sheet \*stock count\.xlsx\*, so typed lines are not added to it\.\nCorrect the sheet and send it again, or tap ✏️ Send again to type the lines instead\.\n\n📥 \*Catalogue entry\* · 2 rows read, 1 not read/);
+  assert.match(mixed.text, /^📎 This entry came from the sheet stock count\.xlsx, so typed lines are not added to it\.\nCorrect the sheet and send it again, or tap ✏️ Send again to type the lines instead\.\n\n📥 \*Catalogue entry\* · 2 rows read, 1 not read/);
 
   // The corrected sheet replaces the first one.
   await sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'fixed.xlsx');
-  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n_Sheet: fixed\.xlsx\./);
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n📎 fixed\.xlsx\n_Send the corrected sheet to replace it\._$/);
 
   await tap(bot, EMP, 'cen:submit');
   const row = queueRows().at(-1);
@@ -413,7 +413,7 @@ test('a .csv keeps every cell as the text it is: a design written 0746 is still 
     '📥 *Catalogue entry* · 2 rows read\n\n'
     + '🏬 *With us*\n2. 0746 · 📘 Big · Store One · 2 _(recorded 0)_\n\n'
     + '👤 *With customers*\n3. 7001 · 📗 Small ×1 · First Buyer · since 15-Jul-26 · from Store One\n\n'
-    + '_Sheet: count.csv. Send the corrected sheet to replace it._');
+    + '📎 count.csv\n_Send the corrected sheet to replace it._');
 });
 
 test('what is not a sheet is answered, never guessed at: a photo, another file type, a file too large, bytes that are no workbook', async () => {
@@ -423,13 +423,13 @@ test('what is not a sheet is answered, never guessed at: a photo, another file t
   await controller.handleFileMessage(bot, { message_id: (mid += 1), from: { id: EMP }, chat: { id: EMP, type: 'private' }, photo: [{ file_id: 'P1' }] });
   assert.match(lastCard(bot, EMP).text, /^🖼 A photo cannot be read\. Send the sheet as a file \(\.xlsx or \.csv\), or type the lines\.\n\n📥 \*Catalogue entry\*\n\nSend what you counted/);
   await sendFile(bot, EMP, Buffer.from('x'), 'count.pdf');
-  assert.match(lastCard(bot, EMP).text, /^📎 \*count\.pdf\* was not read: only \.xlsx and \.csv sheets are\.\n\n/);
+  assert.match(lastCard(bot, EMP).text, /^📎 count\.pdf was not read: only \.xlsx and \.csv sheets are\.\n\n/);
   await sendFile(bot, EMP, Buffer.from('x'), 'old.xls');
-  assert.match(lastCard(bot, EMP).text, /^📎 \*old\.xls\* was not read: only \.xlsx and \.csv sheets are\. Save it as \.xlsx and send it again\.\n\n/);
+  assert.match(lastCard(bot, EMP).text, /^📎 old\.xls was not read: only \.xlsx and \.csv sheets are\. Save it as \.xlsx and send it again\.\n\n/);
   await sendFile(bot, EMP, Buffer.from('x'), 'big.xlsx', 3 * 1024 * 1024);
-  assert.match(lastCard(bot, EMP).text, /^📎 \*big\.xlsx\* was not read: it is larger than 1 MB\./);
+  assert.match(lastCard(bot, EMP).text, /^📎 big\.xlsx was not read: it is larger than 1 MB\./);
   await sendFile(bot, EMP, Buffer.from('this is not a workbook'), 'fake.xlsx');
-  assert.match(lastCard(bot, EMP).text, /^📎 \*fake\.xlsx\* was not read\. This file is not an Excel workbook\. Save it as \.xlsx or \.csv and send it again\.\n\n/);
+  assert.match(lastCard(bot, EMP).text, /^📎 fake\.xlsx was not read\. This file is not an Excel workbook\. Save it as \.xlsx or \.csv and send it again\.\n\n/);
   assert.equal(sessionStore.get(EMP).step, 'door', 'the door is still open, with nothing in it');
   assert.equal(queueRows().length, 0);
 });
@@ -555,7 +555,7 @@ test('an approval is ONE write: when it fails NOTHING is saved, the request wait
   await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
   mended();
   const failed = cards(bot, A1).at(-1).args.text;
-  assert.match(failed, /Nothing was saved \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\./);
+  assert.match(failed, /Nothing is saved as far as the sheets show right now \(The service is currently unavailable\.\)\. Wait a minute, then tap ✅ Approve again from 🛂 Approvals/);
   assert.equal(queueRows()[0].status, 'pending');
   assert.equal(queueRows()[0].aj.apply, undefined, 'the request carries no mark of an approval');
   assert.equal(ledgerCells().length, 0, 'no customer line was written');
@@ -715,9 +715,10 @@ test('REVIEW: one line per message, as the door invites: every message is taken 
   assert.deepEqual(lastCard(bot, EMP).rows, CHECK_ROWS);
 });
 
-test('REVIEW: a sheet sent just before ✅ Submit is tapped: the tap sends nothing, the sheet is what the card then shows', async () => {
+test('REVIEW: a sheet sent just before ✅ Submit is tapped: the tap waits its turn, then finds its card is an older one; the sheet is what is sent', async () => {
   reset();
   const bot = await entered(EMP, '7002, Big, Office Two, 4');
+  const typedCard = sessionStore.get(EMP).flowMessageId;
   const realDownload = telegramFiles.downloadTelegramFile;
   let arrived;
   let release;
@@ -727,12 +728,17 @@ test('REVIEW: a sheet sent just before ✅ Submit is tapped: the tap sends nothi
   try {
     const sending = sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'late.xlsx');
     await inDownload;
-    await tap(bot, EMP, 'cen:submit');
-    assert.equal(queueRows().length, 0, 'the typed line the sheet replaces is not sent');
+    // The tap on the typed card comes while the sheet is being fetched.
+    const tapping = controller.handleCallbackQuery(bot, cb('cen:submit', EMP, typedCard));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(queueRows().length, 0, 'nothing is sent while the sheet is on its way');
     release();
     await sending;
+    await tapping;
   } finally { telegramFiles.downloadTelegramFile = realDownload; }
-  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n_Sheet: late\.xlsx\./);
+  assert.equal(queueRows().length, 0, 'the typed line the sheet replaces is not sent');
+  assert.equal(toast(bot), 'That card is an older one. Use the card at the bottom.');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n📎 late\.xlsx\n/);
   await tap(bot, EMP, 'cen:submit');
   assert.deepEqual(queueRows()[0].aj.counts.map((c) => c.design), ['7003']);
 });
@@ -756,19 +762,42 @@ test('REVIEW: while an entry is being sent, typed "cancel" does not claim that n
   assert.ok(cards(bot, EMP).some((c) => /^📥 \*Catalogue entry\* · sent for approval\n/.test(c.args.text)), 'and the receipt was shown');
 });
 
-test('REVIEW: a check that cannot be made is not a "no": the entry is kept and the person is asked to try again', async () => {
-  reset();
-  const bot = await entered(EMP, '7001, Big, Store One, 3');
+const UNKNOWN_CARD = '📥 *Catalogue entry*\n\n⚠️ It could not be checked just now whether Catalogue Entry is open to you.\nWhat you sent is kept. Tap 🔄 Try again in a minute.';
+const KEPT_ROWS = [['🔄 Try again|cen:retry'], ['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']];
+/** The Departments sheet does not answer while `fn` runs. */
+async function departmentsDown(fn) {
   const real = departmentsRepo.findByName;
   departmentsRepo.findByName = async () => { throw new Error('The service is currently unavailable.'); };
-  try {
-    await type(bot, EMP, '7002, Big, Office Two, 5');
-    assert.equal(lastCard(bot, EMP).text, '⚠️ It could not be checked just now whether Catalogue Entry is open to you. Nothing was lost: try again in a minute.');
-    assert.ok(sessionStore.get(EMP), 'the door is still open');
-    assert.equal(sessionStore.get(EMP).chunks.length, 2, 'and both messages are kept');
-  } finally { departmentsRepo.findByName = real; }
+  try { return await fn(); } finally { departmentsRepo.findByName = real; }
+}
+
+test('REVIEW: a check that cannot be made is not a "no": the entry is kept on a card with 🔄 Try again, never a dead end', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  await departmentsDown(() => type(bot, EMP, '7002, Big, Office Two, 5'));
+  const card = lastCard(bot, EMP);
+  assert.equal(card.text, UNKNOWN_CARD);
+  assert.deepEqual(card.rows, KEPT_ROWS, 'a way on, and no ✅ Submit on a card that shows nothing');
+  assert.equal(sessionStore.get(EMP).chunks.length, 2, 'both messages are kept');
+  // The sheet answers again: 🔄 Try again shows both lines.
   await tap(bot, EMP, 'cen:retry');
-  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/, 'both lines are there');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/);
+  assert.deepEqual(lastCard(bot, EMP).rows, CHECK_ROWS);
+
+  // A tap while the check cannot be made changes nothing and says why.
+  await departmentsDown(() => tap(bot, EMP, 'cen:submit'));
+  assert.equal(queueRows().length, 0);
+  assert.equal(toast(bot), 'It could not be checked just now whether Catalogue Entry is open to you. Nothing was lost: tap again in a minute.');
+  assert.match(lastCard(bot, EMP).text, /2 lines read/, 'the card is as it was');
+  // A sheet sent then is said to be not read (it is not "kept"); what was there before is.
+  await departmentsDown(() => sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'x.xlsx'));
+  assert.equal(lastCard(bot, EMP).text, '📥 *Catalogue entry*\n\n⚠️ It could not be checked just now whether Catalogue Entry is open to you.\nWhat you just sent was not read: send it again in a minute. What was here before is kept.');
+  assert.equal(sessionStore.get(EMP).file, null);
+  assert.equal(sessionStore.get(EMP).chunks.length, 2);
+  // Leaving needs no permission: ❌ Cancel works even then.
+  await departmentsDown(() => tap(bot, EMP, 'cen:cancel'));
+  assert.equal(lastCard(bot, EMP).text, '❌ Catalogue entry cancelled. Nothing was sent.');
+  assert.equal(sessionStore.get(EMP), null);
 });
 
 test('REVIEW: once the request is raised the person is never told that nothing was saved, even when the receipt cannot be drawn', async () => {
@@ -803,7 +832,7 @@ test('REVIEW: a long card with a notice above it and a line below it is still ON
   await sendFile(bot, EMP, workbook(rows), name);
   await type(bot, EMP, '7002, Big, Office Two, 4');
   const card = cards(bot, EMP).at(-1);
-  assert.match(card.args.text, /^📎 This entry came from the sheet \*a very long file name a very long file name a very long file…long file name\.xlsx\*, so typed lines are not added to it\./);
+  assert.match(card.args.text, /^📎 This entry came from the sheet a very long file name a very long file name a very long file…long file name\.xlsx, so typed lines are not added to it\./);
   assert.match(card.args.text, /📥 \*Catalogue entry\* · 1 row read, 140 not read/);
   assert.ok(flow._internals.plainOf(card.args.text).length <= 4096, `one message: ${flow._internals.plainOf(card.args.text).length}`);
   assert.deepEqual(kbOf(card), CHECK_ROWS);
@@ -832,6 +861,177 @@ test('REVIEW: the record of a decided entry that Telegram refuses is never shown
   assert.match(shown.args.text, /^✅ _Already approved — no action needed\._\n_Its full record could not be shown here\._$/);
   assert.ok(!kbOf(shown).flat().some((b) => /abx:ok|abx:no/.test(b)), 'no Approve / Reject on a decided request');
   sessionStore.clear(A2);
+});
+
+/* ── the second review of 04-Dec-2026: the door ───────────────────────── */
+
+/** Many designs, so a long entry can be typed without repeating a line. */
+async function withManyDesigns(n, fn) {
+  const many = Array.from({ length: n }, (_, i) => inv(String(500 + i), `D${1000 + i}`, 'Store One'));
+  sheets._store.set('Inventory', [INV_H, ...INVENTORY, ...many]);
+  require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  try { return await fn(many.map((r) => `${r[3]}, Big, Store One, 12`)); } finally {
+    sheets._store.set('Inventory', [INV_H, ...INVENTORY]);
+    require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  }
+}
+const NOT_ADDED = '⚠️ With those lines the entry would be too long for one approval card, so they were not added.\nSubmit what is on the card, then send the rest as a new entry.';
+const FULL = '⚠️ This entry takes no more lines: an earlier message would have made it too long for one approval card and was not added.\nSubmit what is on the card, then send the rest as a new entry.';
+
+test('REVIEW 2: ✅ Submit sends what the tapped card SHOWS: a tap while a new card is on its way waits, then finds its card is an older one', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  const cardA = sessionStore.get(EMP).flowMessageId;
+  // The second line's card is held on its way to Telegram.
+  const realSend = bot.sendMessage;
+  let arrived;
+  let release;
+  const onItsWay = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  bot.sendMessage = async (chatId, text, opts) => {
+    if (!held && /2 lines read/.test(String(text))) { held = true; arrived(); await gate; }
+    return realSend.call(bot, chatId, text, opts);
+  };
+  const typing = type(bot, EMP, '7002, Big, Office Two, 5');
+  await onItsWay;
+  const tapping = controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardA));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(queueRows().length, 0, 'before the fix the tap raised BOTH lines although card A showed one');
+  release();
+  await typing;
+  await tapping;
+  bot.sendMessage = realSend;
+  assert.equal(queueRows().length, 0);
+  assert.equal(toast(bot), 'That card is an older one. Use the card at the bottom.');
+  const cardB = sessionStore.get(EMP).flowMessageId;
+  assert.notEqual(cardA, cardB);
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/);
+  await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardB));
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => c.design), ['7001', '7002']);
+  // The receipt is on the card that was tapped, and it is still there.
+  assert.ok(!bot.callsTo('deleteMessage').some((c) => Number(c.args.messageId) === Number(cardB)));
+});
+
+test('REVIEW 2: a card that arrives after the door was closed is taken down again; the card it would have replaced is left alone', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  const cardA = sessionStore.get(EMP).flowMessageId;
+  const realSend = bot.sendMessage;
+  let arrived;
+  let release;
+  const onItsWay = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  bot.sendMessage = async (chatId, text, opts) => {
+    if (!held && /2 lines read/.test(String(text))) { held = true; arrived(); await gate; }
+    return realSend.call(bot, chatId, text, opts);
+  };
+  const typing = type(bot, EMP, '7002, Big, Office Two, 5');
+  await onItsWay;
+  // The person leaves through the menu while the card is on its way (not one of the door's own taps).
+  sessionStore.clear(EMP);
+  release();
+  await typing;
+  bot.sendMessage = realSend;
+  const orphan = bot.calls.filter((c) => c.method === 'sendMessage' && /2 lines read/.test(String(c.args.text))).length;
+  assert.equal(orphan, 1);
+  const deleted = bot.callsTo('deleteMessage').map((c) => Number(c.args.messageId));
+  // Message ids are handed out in order: the card that was on its way is the one after card A.
+  assert.equal(deleted.at(-1), Number(cardA) + 1, 'the new card is taken down');
+  assert.ok(!deleted.includes(Number(cardA)), 'card A is not this door\'s to remove any more');
+  assert.equal(sessionStore.get(EMP), null);
+});
+
+test('REVIEW 2: once a message was not added for length, the entry takes no more lines (a long text Telegram cut in two is not half added)', async () => {
+  reset();
+  await withManyDesigns(120, async (lines) => {
+    const bot = await entered(EMP, lines[0]);
+    assert.deepEqual(lastCard(bot, EMP).rows, CHECK_ROWS);
+    // Part 1 of a long paste: too long, not added.
+    await type(bot, EMP, lines.slice(1, 110).join('\n'));
+    assert.ok(lastCard(bot, EMP).text.startsWith(`${NOT_ADDED}\n\n📥 *Catalogue entry* · 1 line read\n`));
+    // Part 2 arrives after part 1 was answered: alone it would fit, but it is the end of a paste that was not added.
+    await type(bot, EMP, lines.slice(110, 114).join('\n'));
+    const card = lastCard(bot, EMP);
+    assert.ok(card.text.startsWith(`${FULL}\n\n📥 *Catalogue entry* · 1 line read\n`), card.text.slice(0, 200));
+    assert.match(card.text, /_✏️ Send again starts over\._$/);
+    assert.deepEqual(card.rows, CHECK_ROWS);
+    assert.equal(sessionStore.get(EMP).chunks.length, 1, 'before the fix the last four lines were added on their own, with no word about the 109 before them');
+    // ✏️ Send again opens the entry to lines again.
+    await tap(bot, EMP, 'cen:again');
+    await type(bot, EMP, lines.slice(110, 114).join('\n'));
+    assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 4 lines read\n/);
+    // What is on a card is what is sent.
+    await tap(bot, EMP, 'cen:submit');
+    assert.equal(queueRows().at(-1).aj.counts.length, 4);
+  });
+});
+
+test('REVIEW 2: lines that arrive while the records cannot be read are judged once they can: a card that could be sent is not lost to them', async () => {
+  reset();
+  await withManyDesigns(130, async (lines) => {
+    const bot = await entered(EMP, lines.slice(0, 60).join('\n'));
+    assert.deepEqual(lastCard(bot, EMP).rows, CHECK_ROWS);
+    failing('readRange', 'CatalogStock');
+    catalogStockRepo.invalidateCache();
+    await type(bot, EMP, lines.slice(60, 130).join('\n'));
+    mended();
+    catalogStockRepo.invalidateCache();
+    assert.match(lastCard(bot, EMP).text, /The catalogue records could not be read just now, so nothing is shown\.\nWhat you sent is kept\./);
+    await tap(bot, EMP, 'cen:retry');
+    const card = lastCard(bot, EMP);
+    assert.ok(card.text.startsWith(`${NOT_ADDED}\n\n📥 *Catalogue entry* · 60 lines read\n`), 'before the fix: 130 lines, no Submit, and only ✏️ Send again (which wipes the 60)');
+    assert.deepEqual(card.rows, CHECK_ROWS);
+  });
+});
+
+test('REVIEW 2: a line typed while a sheet is on its way is answered, not dropped in silence', async () => {
+  reset();
+  const bot = await entered(EMP, '7002, Big, Office Two, 4');
+  const realDownload = telegramFiles.downloadTelegramFile;
+  let arrived;
+  let release;
+  const inDownload = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  telegramFiles.downloadTelegramFile = async (...a) => { arrived(); await gate; return realDownload(...a); };
+  try {
+    const sending = sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'count.xlsx');
+    await inDownload;
+    const typing = type(bot, EMP, '7003, Small, Store One, 5');
+    release();
+    await sending;
+    await typing;
+  } finally { telegramFiles.downloadTelegramFile = realDownload; }
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /^📎 This entry came from the sheet count\.xlsx, so typed lines are not added to it\.\n[^\n]+\n\n📥 \*Catalogue entry\* · 1 row read\n/);
+  assert.equal(sessionStore.get(EMP).chunks.length, 0);
+});
+
+test('REVIEW 2: a file name with Markdown characters is drawn outside bold and italics, with no stray backslash; typed "cancel" never throws', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  await sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'kano_count[1]*.xlsx');
+  assert.match(lastCard(bot, EMP).text, /\n\n📎 kano\\_count\\\[1]\\\*\.xlsx\n_Send the corrected sheet to replace it\._$/);
+  // Telegram refuses the cancel answer: the door is closed all the same and nothing is thrown at the controller.
+  const realSend = bot.sendMessage;
+  bot.sendMessage = async () => { throw new Error('429 Too Many Requests'); };
+  await assert.doesNotReject(() => type(bot, EMP, 'cancel'));
+  bot.sendMessage = realSend;
+  assert.equal(sessionStore.get(EMP), null);
+});
+
+test('REVIEW 2: a text Telegram cut in the middle of a line: neither half is read as a line (a count of 12 must not arrive as 1)', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const part1 = `${'x'.repeat(4000)}\n7001, Big, Store One, 1`;
+  await type(bot, EMP, part1);
+  await type(bot, EMP, '2\n7002, Big, Office Two, 5');
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read, 3 not read\n\n🏬 \*With us\*\n4\. 7002 · 📘 Big · Office Two · 5 _\(recorded 9\)_\n/);
+  assert.match(card.text, /Line 2: a long message was cut in two here, and this line or the one beside it may have lost a part\. Send both lines again\nLine 3: a long message was cut in two here/);
 });
 
 test('FIX-CATRETURN: a catalogue entered through the door is taken back with ↩️ Return Catalog, to ANOTHER place: both places end up right', async () => {

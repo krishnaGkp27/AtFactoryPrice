@@ -24,6 +24,21 @@ function isQuotaError(err) {
   return msg.includes('quota') || msg.includes('rate limit') || msg.includes('too many requests');
 }
 
+/**
+ * CAT-E1 — did Google REFUSE this write, so that nothing of it was written?
+ * A quota refusal and a 4xx answer are refusals. Anything else (no answer,
+ * a broken connection, a 5xx) does not say: the request may still have been
+ * applied, or may yet be. A caller words its message by this.
+ * @param {*} err
+ * @returns {boolean}
+ */
+function wasRefused(err) {
+  if (!err) return false;
+  if (err.code === 'SHEETS_QUOTA' || isQuotaError(err)) return true;
+  const code = Number(err.code) || Number(err.response && err.response.status) || Number(err.status) || 0;
+  return code >= 400 && code < 500;
+}
+
 function isRetryableError(err) {
   const code = Number(err?.code) || Number(err?.response?.status) || Number(err?.status) || 0;
   if (code === 503) return true;
@@ -505,7 +520,7 @@ module.exports = {
   updateRange,
   findRowIndex,
   batchUpdateRanges,
-  atomicWrite,
+  atomicWrite, wasRefused,
   getSheetNames,
   addSheet,
   columnLetter,

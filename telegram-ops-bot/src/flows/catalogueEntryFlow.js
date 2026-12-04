@@ -23,18 +23,30 @@
  * `catalog_entry`. Checked at the tile, at every tap, at every typed line
  * and at every file (the menu only hides a tile; it does not guard it). A
  * check that cannot be made (a sheet did not answer) is not a "no": the
- * entry is kept and the person is asked to try again.
+ * entry is kept, and the card offers 🔄 Try again. ❌ Cancel needs no check.
  *
  * WHERE: the person's own chat with the bot, the one the door was opened
  * in. What they write in a group while the door is open is not the entry.
  *
- * TYPED LINES ADD UP. Telegram cuts a long message into several, so the
- * lines of every message sent while the card is open belong to one entry,
- * in the order they were sent. A message that would make the entry too long
- * is not added; what is on the card stays. A sheet REPLACES whatever was
- * there. Lines typed onto a sheet's card are not mixed in. ✏️ Send again
- * starts over. While the door is open every typed line is the entry's (a
- * line the door cannot read is shown as not read, and is never sent).
+ * ONE THING AT A TIME. A message, a file and a tap of one person are each
+ * finished before the next begins ({@link inTurn}). So a tap never meets a
+ * card that is half drawn, and "the card at the bottom" is always one card.
+ * Only the lines of a typed message join the entry at once, before their
+ * turn: Telegram cuts a long text into several messages, and every part
+ * must be in the entry by the time the first one is read.
+ *
+ * THE ENTRY IS WHAT THE CARD SHOWS. ✅ Submit sends the entry the card at
+ * the bottom was drawn from, and nothing else: lines that arrived after it
+ * was drawn wait for their own card (`rev`, `entryRev`).
+ *
+ * TYPED LINES ADD UP, in the order they were sent. A card that can be sent
+ * is never spoiled by what comes after it: lines that would make the entry
+ * too long for one approval card are not added, the card stays, and the
+ * entry then takes no more lines (the rest is a new entry). A sheet
+ * REPLACES whatever was there. Lines typed onto a sheet's card are not
+ * mixed in. ✏️ Send again starts over. While the door is open every typed
+ * line is the entry's (a line the door cannot read is shown as not read,
+ * and is never sent).
  *
  * ONE CARD. The card is always the last message, and only that card's
  * buttons work: a tap on an older one is answered and its buttons removed.
@@ -43,11 +55,12 @@
  *   tpl (the template) · submit · again · retry · cancel
  */
 
+const crypto = require('crypto');
 const sessionStore = require('../utils/sessionStore');
 const mutex = require('../utils/asyncMutex');
 const logger = require('../utils/logger');
 const dates = require('../utils/dates');
-const { mdEscape, beginSubmit, endSubmit, rowsFor } = require('../utils/flowKit');
+const { beginSubmit, endSubmit, rowsFor } = require('../utils/flowKit');
 const { editOrSend, isNotModified } = require('../utils/telegramUI');
 const { joinWithin } = require('../utils/textBudget');
 const auth = require('../middlewares/auth');
@@ -73,6 +86,7 @@ const MAX_UNPACKED_BYTES = 25 * 1024 * 1024;
 const ACCEPTED_EXTS = new Set(['xlsx', 'csv']);
 /** Rows of a sheet, from its first filled row to its last, before it is called too long. */
 const READ_ROWS = 1000;
+/** Columns of a sheet, from its first filled column, before it is called too wide (an entry uses six). */
 const READ_COLS = 26;
 /** Typed characters one entry may add up to (150 lines of a hundred, with room). */
 const MAX_TEXT = 20000;
@@ -85,6 +99,45 @@ const TEMPLATE_HEADER = ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Giv
 
 const { menuRow } = rowsFor('cen');
 const norm = (v) => String(v == null ? '' : v).trim().toLowerCase();
+/** A name drawn outside any bold or italic (services/catalogueEntry.md). */
+const md = ce.md;
+
+const NOT_OPEN = '📥 Catalogue Entry is not open to you. An admin can add it to your department.';
+const NOT_CHECKED = 'It could not be checked just now whether Catalogue Entry is open to you.';
+const NOT_READ_RECORDS = 'The catalogue records could not be read just now, so nothing is shown.';
+const KEPT = 'What you sent is kept. Tap 🔄 Try again in a minute.';
+const NOT_ADDED = '⚠️ With those lines the entry would be too long for one approval card, so they were not added.\nSubmit what is on the card, then send the rest as a new entry.';
+const FULL = '⚠️ This entry takes no more lines: an earlier message would have made it too long for one approval card and was not added.\nSubmit what is on the card, then send the rest as a new entry.';
+const FLOOD = '⚠️ That would make this entry too long, so it was not added. What is on the card is kept: submit it, then send the rest as a new entry.';
+const BEING_SENT = '⏳ This entry is being sent. Nothing was added.';
+const sheetNotice = (name) => `📎 This entry came from the sheet ${md(name)}, so typed lines are not added to it.\nCorrect the sheet and send it again, or tap ✏️ Send again to type the lines instead.`;
+
+/* ── the session ──────────────────────────────────────────────────────── */
+
+/**
+ * `sid` names this opening of the door (a card that arrives after the door
+ * was closed and opened again is not the new door's card). `rev` counts
+ * every change of what the entry holds; `entryRev` is the `rev` the card at
+ * the bottom was drawn from, `shownRev` the `rev` the last card of any kind
+ * was drawn at. `okCount`: how many typed messages the last card that could
+ * be SENT held. `full`: the entry takes no more typed lines.
+ */
+function newSession(chatId, messageId) {
+  return {
+    type: SESSION_TYPE, step: 'door', ttlMs: TTL_MS, sid: crypto.randomBytes(6).toString('hex'), chatId: String(chatId),
+    flowMessageId: messageId || null, chunks: [], file: null, rev: 0, entry: null, entryRev: -1, shownRev: -1,
+    sendable: false, okCount: 0, full: false,
+  };
+}
+
+/** This flow's session (the opening `sid`, when one is named), or null. */
+function mine(userId, sid) {
+  const s = sessionStore.get(userId);
+  return s && s.type === SESSION_TYPE && (!sid || s.sid === sid) ? s : null;
+}
+
+/** One thing at a time per person: a message, a file or a tap is finished before the next begins. */
+const inTurn = (userId, fn) => mutex.runExclusive(`cen:${userId}`, fn);
 
 /* ── who may use the door ─────────────────────────────────────────────── */
 
@@ -121,24 +174,10 @@ async function access(userId) {
   return unread ? 'unknown' : 'no';
 }
 
-const NOT_OPEN = '📥 Catalogue Entry is not open to you. An admin can add it to your department.';
-const NOT_CHECKED = '⚠️ It could not be checked just now whether Catalogue Entry is open to you. Nothing was lost: try again in a minute.';
-
-/**
- * May this person go on? `no` closes the door; `unknown` keeps everything
- * and says so. Returns true only for `yes`.
- */
-async function allowed(bot, chatId, userId) {
-  const a = await access(userId);
-  if (a === 'yes') return true;
-  if (a === 'no') {
-    const s = sessionStore.get(userId);
-    if (s && s.type === SESSION_TYPE) sessionStore.clear(userId, 'cancelled');
-  }
-  try {
-    await bot.sendMessage(chatId, a === 'no' ? NOT_OPEN : NOT_CHECKED, { reply_markup: { inline_keyboard: [menuRow()] } });
-  } catch (_) { /* nothing to add */ }
-  return false;
+/** The door is not this person's: it closes, and they are told. */
+async function shutOut(bot, chatId, userId, sid) {
+  if (mine(userId, sid)) sessionStore.clear(userId, 'cancelled');
+  try { await bot.sendMessage(chatId, NOT_OPEN, { reply_markup: { inline_keyboard: [menuRow()] } }); } catch (_) { /* nothing to add */ }
 }
 
 /* ── what the bot knows, read afresh for every card ───────────────────── */
@@ -193,17 +232,35 @@ function declaredUnpackedBytes(buffer) {
 }
 
 /**
+ * A CSV's bytes as text when they are UTF-8 (what Google Sheets and most
+ * tools write, with or without a mark at the start), else null: the bytes
+ * are then left to the reader's own guess (a CSV saved by an older Excel is
+ * in the PC's own alphabet). Read byte by byte, a UTF-8 name such as
+ * `Adébáyọ̀` came out garbled and was refused as an unknown customer.
+ */
+function utf8Text(buffer) {
+  try {
+    const str = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    return str.charCodeAt(0) === 0xfeff ? str.slice(1) : str;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * The first VISIBLE sheet of an uploaded file as rows of cells, each row
  * keeping the sheet's own row number. A CSV keeps every cell as the text it
  * is (a code such as 0746 or 10/11 is never turned into a number or a date).
  *
  * The rows are the ones that HOLD something: from the first filled cell to
  * the last. The area a sheet declares (borders or formatting down to row
- * 1,500) says nothing about how long the entry is.
+ * 1,500) says nothing about how long the entry is. A sheet wider than 26
+ * columns is refused, never cut: a column the reader does not see could be
+ * the customers.
  *
  * @param {Buffer} buffer
  * @param {'xlsx'|'csv'} ext from the file's name
- * @returns {{ok: true, aoa: Array<Array<*>>, firstRow: number}|{ok: false, error: string}}
+ * @returns {{ok: true, aoa: Array<Array<*>>, firstRow: number, date1904: boolean, csv: boolean}|{ok: false, error: string}}
  */
 function readSheetFile(buffer, ext) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return { ok: false, error: 'The file is empty.' };
@@ -211,9 +268,11 @@ function readSheetFile(buffer, ext) {
   if (ext === 'xlsx' && !isZip) return { ok: false, error: 'This file is not an Excel workbook. Save it as .xlsx or .csv and send it again.' };
   if (isZip && declaredUnpackedBytes(buffer) > MAX_UNPACKED_BYTES) return { ok: false, error: 'This workbook is too large. An entry is a short sheet: up to 150 rows.' };
   const XLSX = require('xlsx');
+  const options = { raw: true, cellFormula: false, cellHTML: false, cellStyles: false, bookVBA: false };
+  const asText = !isZip ? utf8Text(buffer) : null;
   let wb;
   try {
-    wb = XLSX.read(buffer, { type: 'buffer', raw: true, cellFormula: false, cellHTML: false, cellStyles: false, bookVBA: false });
+    wb = asText !== null ? XLSX.read(asText, { ...options, type: 'string' }) : XLSX.read(buffer, { ...options, type: 'buffer' });
   } catch (_) {
     return { ok: false, error: 'The file could not be opened. Save it again as .xlsx or .csv and send it.' };
   }
@@ -240,12 +299,24 @@ function readSheetFile(buffer, ext) {
   }
   if (bottom < 0) return { ok: false, error: 'The first sheet of the file is empty.' };
   if (bottom - top + 1 > READ_ROWS) {
-    return { ok: false, error: `The sheet holds more than ${READ_ROWS} rows. One entry takes up to ${ce.MAX_LINES} lines: send it in parts.` };
+    return {
+      ok: false,
+      error: `The sheet holds something in row ${bottom + 1}, more than ${READ_ROWS} rows below its first filled row (row ${top + 1}). One entry takes up to ${ce.MAX_LINES} lines: clear what is far below the entries, or send it in parts.`,
+    };
   }
-  // From the first column that holds anything, 26 columns across.
-  const view = { s: { r: top, c: left }, e: { r: bottom, c: Math.min(right, left + READ_COLS - 1) } };
-  const aoa = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: true, range: view });
-  return { ok: true, aoa, firstRow: top + 1 };
+  if (right - left + 1 > READ_COLS) {
+    return {
+      ok: false,
+      error: `The sheet holds something in column ${XLSX.utils.encode_col(right)}. An entry uses six columns side by side: remove what is beyond them and send it again.`,
+    };
+  }
+  const aoa = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: true, range: { s: { r: top, c: left }, e: { r: bottom, c: right } } });
+  return {
+    ok: true, aoa, firstRow: top + 1,
+    // A workbook that counts its days from 1904 (an older Mac Excel): its day numbers are 1,462 behind.
+    date1904: !!(wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904),
+    csv: !isZip,
+  };
 }
 
 /**
@@ -285,6 +356,16 @@ function buildTemplate(places) {
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
+/**
+ * A file's name as the cards show it: one line, and a long one cut in the
+ * middle so that what it ends in is still there. Cut by whole characters
+ * (an emoji cut in half makes Telegram refuse the whole card).
+ */
+function nameShown(fileName) {
+  const whole = Array.from(String(fileName || 'sheet').replace(/\s+/g, ' ').trim());
+  return whole.length <= 80 ? whole.join('') : `${whole.slice(0, 60).join('')}…${whole.slice(-19).join('')}`;
+}
+
 /* ── the cards ────────────────────────────────────────────────────────── */
 
 const doorRows = () => [
@@ -312,7 +393,7 @@ function doorText(places, design) {
     '',
     'Or send a sheet (.xlsx or .csv) with the same columns.',
   ];
-  if ((places || []).length) lines.push(`Places: ${joinWithin(places.map(mdEscape), 600, ' · ')}`);
+  if ((places || []).length) lines.push(`Places: ${joinWithin(places.map(md), 600, ' · ')}`);
   return lines.join('\n');
 }
 
@@ -320,9 +401,9 @@ function doorText(places, design) {
 const inCode = (v) => String(v == null ? '' : v).replace(/`/g, "'");
 
 /** A card's text with its Markdown marks taken off (what is shown when Telegram refuses the marks). */
-function plainOf(md) {
+function plainOf(text) {
   // An escaped mark (\_) is the character itself; a bare mark is formatting and goes.
-  return String(md).replace(/\\([_*`[\]])|[*_`]/g, (m, escaped) => escaped || '');
+  return String(text).replace(/\\([_*`[\]])|[*_`]/g, (m, escaped) => escaped || '');
 }
 
 async function stripButtons(bot, chatId, messageId) {
@@ -330,8 +411,14 @@ async function stripButtons(bot, chatId, messageId) {
   try { await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: messageId }); } catch (_) { /* gone already */ }
 }
 
+/** Take a card down; when Telegram no longer lets it be deleted, at least its buttons go. */
+async function takeDown(bot, chatId, messageId) {
+  if (!messageId) return;
+  try { await bot.deleteMessage(chatId, messageId); } catch (_) { await stripButtons(bot, chatId, messageId); }
+}
+
 /**
- * Put the flow's ONE card on screen.
+ * Put the flow's ONE card on screen, for the opening `sid` of the door.
  *
  *  - in place (a tap): the anchored message is edited;
  *  - `below` (the person typed or sent a file): a NEW message under theirs,
@@ -340,10 +427,15 @@ async function stripButtons(bot, chatId, messageId) {
  *
  * A card Telegram refuses for its marks is sent again as plain text: what
  * was read must always reach the screen.
+ *
+ * @returns {Promise<number|null>} the card's message id; null when the door
+ *   was closed (or opened anew) while the card was on its way: that card is
+ *   taken down again, and the card it would have replaced is left alone
  */
-async function put(bot, chatId, userId, text, rows, { below = false } = {}) {
-  const session = sessionStore.get(userId);
-  const old = (session && session.flowMessageId) || null;
+async function put(bot, chatId, userId, sid, text, rows, { below = false } = {}) {
+  const session = mine(userId, sid);
+  if (!session) return null;
+  const old = session.flowMessageId || null;
   const markup = { inline_keyboard: rows };
   if (old && !below) {
     try {
@@ -362,15 +454,17 @@ async function put(bot, chatId, userId, text, rows, { below = false } = {}) {
     sent = await bot.sendMessage(chatId, plainOf(text), { reply_markup: markup });
   }
   const mid = (sent && sent.message_id) || null;
-  const now = sessionStore.get(userId);
-  if (now && now.type === SESSION_TYPE && mid) { now.flowMessageId = mid; sessionStore.set(userId, now); }
-  if (old && mid && old !== mid) {
-    try { await bot.deleteMessage(chatId, old); } catch (_) { await stripButtons(bot, chatId, old); }
+  const now = mine(userId, sid);
+  if (!now) {
+    await takeDown(bot, chatId, mid);
+    return null;
   }
+  if (mid) { now.flowMessageId = mid; sessionStore.set(userId, now); }
+  if (old && mid && old !== mid) await takeDown(bot, chatId, old);
   return mid;
 }
 
-async function showDoor(bot, chatId, userId, opts = {}) {
+async function showDoor(bot, chatId, userId, sid, opts = {}) {
   let places = [];
   let design = '';
   try { places = await placeNames(); } catch (_) { /* the card stands without the places line */ }
@@ -380,63 +474,98 @@ async function showDoor(bot, chatId, userId, opts = {}) {
     design = first ? first.design : '';
   } catch (_) { /* a made-up example stands in */ }
   const text = doorText(places.map(inCode), inCode(design));
-  await put(bot, chatId, userId, opts.notice ? `${opts.notice}\n\n${text}` : text, doorRows(), { below: !!opts.below });
-}
-
-/** The lines typed so far, in the order they were sent. */
-function typedText(session) {
-  return (session.chunks || []).slice().sort((a, b) => a.id - b.id).map((c) => c.text).join('\n');
+  const mid = await put(bot, chatId, userId, sid, opts.notice ? `${opts.notice}\n\n${text}` : text, doorRows(), { below: !!opts.below });
+  const s = mine(userId, sid);
+  if (s && mid) { s.step = 'door'; s.entry = null; s.shownRev = s.rev; sessionStore.set(userId, s); }
 }
 
 /**
- * Read what the session holds against the sheets as they are now, keep the
- * result on the session (it is what ✅ Submit sends) and draw the card.
- * @param {{below?: boolean, notice?: string, ctx?: object, ctxError?: Error}} [opts]
- *   `below`: under the person's last message (they typed or sent a file);
- *   else in place. `ctx` / `ctxError`: the records, or why they could not be
- *   read, when the caller has just tried (they are not read a second time).
+ * The card for "this cannot be done just now": nothing of the entry is
+ * shown, what was sent is kept, and 🔄 Try again reads it again.
+ * @param {{below?: boolean, notice?: string, kept?: string}} [opts]
  */
-async function refresh(bot, chatId, userId, opts = {}) {
-  const draw = (text, rows) => put(bot, chatId, userId, text, rows, { below: !!opts.below });
+async function keptCard(bot, chatId, userId, sid, reason, opts = {}) {
+  const session = mine(userId, sid);
+  if (!session) return;
+  session.entry = null;
+  sessionStore.set(userId, session);
   const head = opts.notice ? `${opts.notice}\n\n` : '';
-  let ctx = opts.ctx;
-  let ctxError = opts.ctxError;
-  if (!ctx && !ctxError) {
-    try { ctx = await loadContext(); } catch (e) { ctxError = e; }
-  }
-  if (!ctx) {
-    logger.warn(`catalogueEntryFlow: the records could not be read for ${userId}: ${ctxError && ctxError.message}`);
-    const s = sessionStore.get(userId);
-    if (!s || s.type !== SESSION_TYPE) return;
-    s.entry = null;
-    s.sendable = false;
-    s.drawn = (s.chunks || []).length;
-    sessionStore.set(userId, s);
-    await draw(
-      `${head}📥 *Catalogue entry*\n\n⚠️ The catalogue records could not be read just now, so nothing is shown.\nWhat you sent is kept. Tap 🔄 Try again in a minute.`,
-      [[{ text: '🔄 Try again', callback_data: 'cen:retry' }], againRow()]);
+  const mid = await put(bot, chatId, userId, sid,
+    `${head}📥 *Catalogue entry*\n\n⚠️ ${reason}\n${opts.kept || KEPT}`,
+    [[{ text: '🔄 Try again', callback_data: 'cen:retry' }], againRow()], { below: !!opts.below });
+  const s = mine(userId, sid);
+  if (s && mid) { s.shownRev = s.rev; sessionStore.set(userId, s); }
+}
+
+/** The typed messages of the entry, in the order they were sent. */
+function typedMessages(session) {
+  return (session.chunks || []).slice().sort((a, b) => a.id - b.id).map((c) => c.text);
+}
+function typedLength(session) {
+  return (session.chunks || []).reduce((n, c) => n + c.text.length + 1, 0);
+}
+
+/** Too long to be sent: more than 150 lines, or more than one approval card holds. */
+const tooLong = (entry) => !!entry.tooMany || (ce.hasLines(entry) && !ce.fits(entry));
+
+/**
+ * Read what the session holds against the sheets as they are now and draw
+ * the card. The entry is kept on the session only once its card is on
+ * screen: it is what ✅ Submit on that card sends.
+ *
+ * A card that can be sent is never spoiled by what was sent after it: typed
+ * messages that would make it too long are taken out again, the card is
+ * drawn as it was, and the entry takes no more lines.
+ *
+ * @param {{below?: boolean, notice?: string}} [opts] `below`: under the
+ *   person's last message (they typed or sent a file); else in place.
+ */
+async function refresh(bot, chatId, userId, sid, opts = {}) {
+  let ctx;
+  try { ctx = await loadContext(); } catch (e) {
+    logger.warn(`catalogueEntryFlow: the records could not be read for ${userId}: ${e.message}`);
+    await keptCard(bot, chatId, userId, sid, NOT_READ_RECORDS, { below: opts.below, notice: opts.notice });
     return;
   }
-  const session = sessionStore.get(userId);
-  if (!session || session.type !== SESSION_TYPE) return;
-  const laid = session.file
-    ? ce.rowsFromSheet(session.file.aoa, { firstRow: session.file.firstRow })
-    : ce.rowsFromText(typedText(session));
-  const entry = ce.read(laid, ctx);
-  session.entry = entry;
-  session.step = 'check';
-  session.drawn = (session.chunks || []).length;
-  session.sendable = ce.sendable(entry);
+  const session = mine(userId, sid);
+  if (!session) return;
+  const readNow = () => ce.read(session.file
+    ? ce.rowsFromSheet(session.file.aoa, { firstRow: session.file.firstRow, date1904: session.file.date1904, csv: session.file.csv })
+    : ce.rowsFromMessages(typedMessages(session)), ctx);
+  let notice = opts.notice || '';
+  let entry = readNow();
+  if (!session.file && session.okCount > 0 && session.okCount < (session.chunks || []).length && tooLong(entry)) {
+    session.chunks = session.chunks.slice(0, session.okCount);
+    session.rev += 1;
+    session.full = true;
+    entry = readNow();
+    notice = NOT_ADDED;
+  } else if (!notice && session.full) notice = FULL;
+  const rev = session.rev;
+  const held = (session.chunks || []).length;
+  session.entry = null; // no card shows this yet
   sessionStore.set(userId, session);
-  const foot = session.file
-    ? `_Sheet: ${mdEscape(session.file.name)}. Send the corrected sheet to replace it._`
-    : '_More lines you send are added. ✏️ Send again starts over._';
+
+  const sendable = ce.sendable(entry);
+  const head = notice ? `${notice}\n\n` : '';
+  let foot = '_More lines you send are added. ✏️ Send again starts over._';
+  if (session.file) foot = `📎 ${md(session.file.name)}\n_Send the corrected sheet to replace it._`;
+  else if (session.full) foot = '_✏️ Send again starts over._';
   const rows = [];
-  if (session.sendable) rows.push([{ text: '✅ Submit for approval', callback_data: 'cen:submit' }]);
+  if (sendable) rows.push([{ text: '✅ Submit for approval', callback_data: 'cen:submit' }]);
   rows.push(againRow());
-  // The notice above the card and the line below it share the one message with it.
+  // The notice above the card and the lines below it share the one message with it.
   const room = MESSAGE_ROOM - head.length - foot.length - 2;
-  await draw(`${head}${ce.checkCard(entry, room)}\n\n${foot}`, rows);
+  const mid = await put(bot, chatId, userId, sid, `${head}${ce.checkCard(entry, room)}\n\n${foot}`, rows, { below: !!opts.below });
+  const s = mine(userId, sid);
+  if (!s || !mid) return;
+  s.entry = entry;
+  s.entryRev = rev;
+  s.shownRev = rev;
+  s.sendable = sendable;
+  s.okCount = !s.file && sendable ? held : 0;
+  s.step = 'check';
+  sessionStore.set(userId, s);
 }
 
 /* ── entry ────────────────────────────────────────────────────────────── */
@@ -444,33 +573,36 @@ async function refresh(bot, chatId, userId, opts = {}) {
 async function start(bot, chatId, userId, messageId = null) {
   const id = String(userId);
   const answer = (text) => editOrSend(bot, chatId, messageId, text, { reply_markup: { inline_keyboard: [menuRow()] } });
-  // A person's own chat with the bot has their own id: the door opens nowhere else.
-  if (String(chatId) !== id) { await answer('📥 Catalogue Entry opens in your own chat with the bot.'); return; }
-  const a = await access(id);
-  if (a !== 'yes') { await answer(a === 'no' ? NOT_OPEN : NOT_CHECKED); return; }
-  // An earlier card of this door keeps no working buttons.
-  const before = sessionStore.get(id);
-  if (before && before.type === SESSION_TYPE && before.flowMessageId && Number(before.flowMessageId) !== Number(messageId)) {
-    await stripButtons(bot, chatId, before.flowMessageId);
+  try {
+    // A person's own chat with the bot has their own id: the door opens nowhere else.
+    if (String(chatId) !== id) { await answer('📥 Catalogue Entry opens in your own chat with the bot.'); return; }
+    await inTurn(id, async () => {
+      const a = await access(id);
+      if (a !== 'yes') { await answer(a === 'no' ? NOT_OPEN : `⚠️ ${NOT_CHECKED} Try again in a minute.`); return; }
+      // An earlier card of this door keeps no working buttons.
+      const before = mine(id);
+      if (before && before.flowMessageId && Number(before.flowMessageId) !== Number(messageId)) {
+        await stripButtons(bot, chatId, before.flowMessageId);
+      }
+      const session = newSession(chatId, messageId);
+      sessionStore.set(id, session);
+      await showDoor(bot, chatId, id, session.sid);
+    });
+  } catch (e) {
+    logger.error(`catalogueEntryFlow.start failed for ${id}: ${e && e.message}`);
   }
-  sessionStore.set(id, {
-    type: SESSION_TYPE, step: 'door', ttlMs: TTL_MS, chatId: String(chatId),
-    flowMessageId: messageId || null, chunks: [], file: null, entry: null, drawn: 0, sendable: false,
-  });
-  await showDoor(bot, chatId, id);
 }
 
 /* ── typed lines ──────────────────────────────────────────────────────── */
 
-const BEING_SENT = '⏳ This entry is being sent. Nothing was added.';
+async function say(bot, chatId, text, rows) {
+  try { await bot.sendMessage(chatId, text, rows ? { reply_markup: { inline_keyboard: rows } } : undefined); } catch (_) { /* nothing more to say */ }
+}
 
 /** A step that broke: said once, in plain words; the entry is kept for another try. */
 async function failed(bot, chatId, userId, where, e) {
   logger.error(`catalogueEntryFlow.${where} failed for ${userId}: ${e && e.message}`);
-  try {
-    await bot.sendMessage(chatId, '⚠️ That could not be read just now. Nothing was sent or saved. Send it again, or open 📥 Catalogue Entry again.',
-      { reply_markup: { inline_keyboard: [menuRow()] } });
-  } catch (_) { /* nothing more to say */ }
+  await say(bot, chatId, '⚠️ That could not be read just now. Nothing was sent or saved. Send it again, or open 📥 Catalogue Entry again.', [menuRow()]);
 }
 
 /**
@@ -480,58 +612,58 @@ async function failed(bot, chatId, userId, where, e) {
 async function handleText(bot, msg) {
   const userId = String(msg.from.id);
   const chatId = msg.chat.id;
-  const live = sessionStore.get(userId);
-  if (!live || live.type !== SESSION_TYPE) return false;
+  const live = mine(userId);
+  if (!live) return false;
   if (String(chatId) !== String(live.chatId)) return false; // a group, another chat: not the entry
   const text = String(msg.text || '');
   if (!text.trim()) return true;
-  if (live._submitting) { try { await bot.sendMessage(chatId, BEING_SENT); } catch (_) { /* nothing to add */ } return true; }
+  const sid = live.sid;
+  if (live._submitting) { await say(bot, chatId, BEING_SENT); return true; }
   const word = text.trim().toLowerCase().replace(/^\/+/, '').replace(/[.!]+$/, '');
-  if (word === 'cancel') { await cancel(bot, chatId, userId, true); return true; }
+  const leaving = word === 'cancel';
 
-  // The lines join the entry NOW, before anything is awaited: Telegram cuts a
-  // long message into several, and each part must be in the entry by the
+  // The lines join the entry NOW, before their turn: Telegram cuts a long
+  // text into several messages, and each part must be in the entry by the
   // time the first one is read. One card is drawn for all of them.
   let refusal = '';
-  if (live.file) refusal = `📎 This entry came from the sheet *${mdEscape(live.file.name)}*, so typed lines are not added to it.\nCorrect the sheet and send it again, or tap ✏️ Send again to type the lines instead.`;
-  else if ((live.chunks || []).length >= MAX_MESSAGES || typedText(live).length + text.length > MAX_TEXT) {
-    refusal = '⚠️ That would make this entry too long, so it was not added. What is on the card is kept: submit it, then send the rest as a new entry.';
+  let mark = null;
+  if (leaving) { /* nothing joins */ } else if (live.file) refusal = sheetNotice(live.file.name);
+  else if (live.full) refusal = FULL;
+  else if ((live.chunks || []).length >= MAX_MESSAGES || typedLength(live) + text.length > MAX_TEXT) {
+    refusal = FLOOD;
+    live.full = true;
+    sessionStore.set(userId, live);
   } else {
     live.chunks = live.chunks || [];
-    live.chunks.push({ id: Number(msg.message_id) || (live.chunks.length + 1), text });
-    live.entry = null; // the card on screen no longer shows the whole entry
+    // Its own mark: a message whose lines are taken out again before its turn (a sheet replaced them, the entry was started again) is told so.
+    mark = crypto.randomBytes(4).toString('hex');
+    live.chunks.push({ id: Number(msg.message_id) || (live.chunks.length + 1), mark, text });
+    live.rev += 1;
     sessionStore.set(userId, live);
   }
 
-  await mutex.runExclusive(`cen:${userId}`, async () => {
-    const session = sessionStore.get(userId);
-    if (!session || session.type !== SESSION_TYPE) {
-      try { await bot.sendMessage(chatId, '📥 Those lines arrived after the catalogue entry was closed. Nothing was added.'); } catch (_) { /* nothing to add */ }
+  await inTurn(userId, async () => {
+    const session = mine(userId, sid);
+    if (!session) {
+      if (!leaving) await say(bot, chatId, '📥 Those lines arrived after the catalogue entry was closed. Nothing was added.');
       return;
     }
-    if (session._submitting) { try { await bot.sendMessage(chatId, BEING_SENT); } catch (_) { /* nothing to add */ } return; }
-    if (!await allowed(bot, chatId, userId)) return;
-    const chunks = session.chunks || [];
-    // An earlier part of the same paste already drew a card with these lines in it.
-    if (!refusal && session.entry && session.drawn === chunks.length) return;
-
-    let ctx;
-    let ctxError;
-    try { ctx = await loadContext(); } catch (e) { ctxError = e; /* refresh says so */ }
-    // The lines just sent would take the entry past what one entry carries,
-    // while the card above them could be sent: they are not added, and the
-    // card stays as it was. (An entry that was never sendable is shown whole,
-    // with what is wrong.)
-    const drawn = Math.min(session.drawn || 0, chunks.length);
-    if (ctx && !refusal && !session.file && session.sendable && drawn > 0 && drawn < chunks.length) {
-      const all = ce.read(ce.rowsFromText(typedText(session)), ctx);
-      if (all.tooMany || (ce.hasLines(all) && !ce.fits(all))) {
-        session.chunks = chunks.slice(0, drawn);
-        sessionStore.set(userId, session);
-        refusal = '⚠️ With those lines the entry would be too long for one approval card, so they were not added.\nSubmit what is on the card, then send the rest as a new entry.';
-      }
+    if (leaving) { await cancel(bot, chatId, userId, sid, true); return; }
+    const a = await access(userId);
+    if (a === 'no') { await shutOut(bot, chatId, userId, sid); return; }
+    if (a === 'unknown') { await keptCard(bot, chatId, userId, sid, NOT_CHECKED, { below: true }); return; }
+    const now = mine(userId, sid);
+    if (!now) return;
+    if (mark && !(now.chunks || []).some((c) => c.mark === mark)) {
+      // This message's lines are no longer in the entry.
+      if (now.file) refusal = sheetNotice(now.file.name);
+      else if (now.full) return; // said on the card already, by the message that came with it
+      else refusal = 'ℹ️ The lines you sent just before were not added: the entry was started again.';
+    } else if (!refusal && now.shownRev === now.rev) {
+      return; // an earlier part of the same text already drew a card with these lines in it
     }
-    await refresh(bot, chatId, userId, { below: true, notice: refusal, ctx, ctxError });
+    if (now.step === 'door' && !now.file && !(now.chunks || []).length) { await showDoor(bot, chatId, userId, sid, { below: true, notice: refusal }); return; }
+    await refresh(bot, chatId, userId, sid, { below: true, notice: refusal });
   }).catch((e) => failed(bot, chatId, userId, 'handleText', e));
   return true;
 }
@@ -545,37 +677,42 @@ async function handleText(bot, msg) {
 async function handleFile(bot, msg) {
   const userId = String(msg.from.id);
   const chatId = msg.chat.id;
-  const live = sessionStore.get(userId);
-  if (!live || live.type !== SESSION_TYPE) return false;
+  const live = mine(userId);
+  if (!live) return false;
   if (String(chatId) !== String(live.chatId)) return false;
-  if (live._submitting) { try { await bot.sendMessage(chatId, BEING_SENT); } catch (_) { /* nothing to add */ } return true; }
-  // The card on screen is about to change: a ✅ Submit tapped on it while the
-  // file is being fetched must not send the entry the file replaces.
-  live.entry = null;
-  sessionStore.set(userId, live);
+  const sid = live.sid;
+  if (live._submitting) { await say(bot, chatId, BEING_SENT); return true; }
 
-  await mutex.runExclusive(`cen:${userId}`, async () => {
-    const session = sessionStore.get(userId);
-    if (!session || session.type !== SESSION_TYPE) return;
-    if (session._submitting) { try { await bot.sendMessage(chatId, BEING_SENT); } catch (_) { /* nothing to add */ } return; }
-    if (!await allowed(bot, chatId, userId)) return;
+  await inTurn(userId, async () => {
+    if (!mine(userId, sid)) return;
+    const a = await access(userId);
+    if (a === 'no') { await shutOut(bot, chatId, userId, sid); return; }
+    if (a === 'unknown') {
+      await keptCard(bot, chatId, userId, sid, NOT_CHECKED, {
+        below: true, kept: 'What you just sent was not read: send it again in a minute. What was here before is kept.',
+      });
+      return;
+    }
     // The card comes back under the file, with why it was not read on top.
-    const again = (notice) => (session.file || (session.chunks || []).length
-      ? refresh(bot, chatId, userId, { below: true, notice })
-      : showDoor(bot, chatId, userId, { below: true, notice }));
+    const again = (notice) => {
+      const s = mine(userId, sid);
+      if (!s) return null;
+      return s.file || (s.chunks || []).length
+        ? refresh(bot, chatId, userId, sid, { below: true, notice })
+        : showDoor(bot, chatId, userId, sid, { below: true, notice });
+    };
 
     const doc = msg.document;
     if (!doc) { await again('🖼 A photo cannot be read. Send the sheet as a file (.xlsx or .csv), or type the lines.'); return; }
     const fullName = String(doc.file_name || 'sheet').replace(/\s+/g, ' ').trim();
-    // The kind of file is read from the whole name; a long name is shown cut
-    // in the middle, so what it ends in is still there.
+    // The kind of file is read from the whole name; a long name is shown cut in the middle.
     const ext = (fullName.includes('.') ? fullName.split('.').pop() : '').toLowerCase();
-    const fileName = fullName.length <= 80 ? fullName : `${fullName.slice(0, 60)}…${fullName.slice(-19)}`;
+    const fileName = nameShown(fullName);
     if (!ACCEPTED_EXTS.has(ext)) {
-      await again(`📎 *${mdEscape(fileName)}* was not read: only .xlsx and .csv sheets are.${ext === 'xls' ? ' Save it as .xlsx and send it again.' : ''}`);
+      await again(`📎 ${md(fileName)} was not read: only .xlsx and .csv sheets are.${ext === 'xls' ? ' Save it as .xlsx and send it again.' : ''}`);
       return;
     }
-    const tooBig = `📎 *${mdEscape(fileName)}* was not read: it is larger than 1 MB. An entry is a short sheet, up to 150 rows.`;
+    const tooBig = `📎 ${md(fileName)} was not read: it is larger than 1 MB. An entry is a short sheet, up to 150 rows.`;
     if (Number(doc.file_size) > MAX_FILE_BYTES) { await again(tooBig); return; }
     let buffer;
     try {
@@ -583,61 +720,56 @@ async function handleFile(bot, msg) {
       buffer = (await require('../utils/telegramFiles').downloadTelegramFile(bot, doc.file_id)).buffer;
     } catch (e) {
       logger.warn(`catalogueEntryFlow: download failed for ${userId}: ${e.message}`);
-      await again(`📎 *${mdEscape(fileName)}* could not be fetched from Telegram. Send it again.`);
+      await again(`📎 ${md(fileName)} could not be fetched from Telegram. Send it again.`);
       return;
     }
     if (!Buffer.isBuffer(buffer) || buffer.length > MAX_FILE_BYTES) { await again(tooBig); return; }
     const sheet = readSheetFile(buffer, ext);
-    if (!sheet.ok) { await again(`📎 *${mdEscape(fileName)}* was not read. ${mdEscape(sheet.error)}`); return; }
-    const s = sessionStore.get(userId);
-    if (!s || s.type !== SESSION_TYPE) return;
+    if (!sheet.ok) { await again(`📎 ${md(fileName)} was not read. ${md(sheet.error)}`); return; }
+    const s = mine(userId, sid);
+    if (!s) return;
     // A sheet replaces whatever the entry held.
-    s.file = { name: fileName, aoa: sheet.aoa, firstRow: sheet.firstRow };
+    s.file = { name: fileName, aoa: sheet.aoa, firstRow: sheet.firstRow, date1904: sheet.date1904, csv: sheet.csv };
     s.chunks = [];
+    s.rev += 1;
+    s.full = false;
+    s.okCount = 0;
     s.entry = null;
     sessionStore.set(userId, s);
-    await refresh(bot, chatId, userId, { below: true });
+    await refresh(bot, chatId, userId, sid, { below: true });
   }).catch((e) => failed(bot, chatId, userId, 'handleFile', e));
   return true;
 }
 
 /* ── submit ───────────────────────────────────────────────────────────── */
 
-/** This flow's own session while it is being sent, or null when the person has moved on to something else. */
-function sending(userId) {
-  const s = sessionStore.get(userId);
-  return s && s.type === SESSION_TYPE && s._submitting ? s : null;
+/** This opening's session while it is being sent, or null when the person has moved on to something else. */
+function sending(userId, sid) {
+  const s = mine(userId, sid);
+  return s && s._submitting ? s : null;
 }
 
-/** Say something when the card is no longer there to say it on. */
-async function tell(bot, chatId, text) {
-  try { await bot.sendMessage(chatId, text, { reply_markup: { inline_keyboard: [menuRow()] } }); } catch (_) { /* nothing more to say */ }
-}
-
-async function submit(bot, chatId, userId) {
-  const session = sessionStore.get(userId);
-  if (!session || session.type !== SESSION_TYPE) return;
-  // The card on screen is being redrawn (more lines, or a file, just arrived): its own tap follows.
-  if (!session.entry) return;
-  if (!ce.sendable(session.entry)) { await refresh(bot, chatId, userId); return; }
+async function submit(bot, chatId, userId, sid) {
+  const session = mine(userId, sid);
+  if (!session || !session.entry) return;
+  if (!ce.sendable(session.entry)) { await refresh(bot, chatId, userId, sid); return; }
   if (!beginSubmit(session, userId)) return;
   const entry = session.entry;
   const cardId = session.flowMessageId;
+  const fromFile = session.file ? session.file.name : '';
   const approvalCards = require('../services/approvalCards');
-  // Back to the card with a notice, when the card is still this flow's.
+  // Back to the card with a notice, when the card is still this opening's.
   const backToCard = async (notice) => {
-    const s = sending(userId);
-    if (!s) { await tell(bot, chatId, plainOf(notice)); return; }
+    const s = sending(userId, sid);
+    if (!s) { await say(bot, chatId, plainOf(notice), [menuRow()]); return; }
     endSubmit(s, userId);
-    await refresh(bot, chatId, userId, { notice });
+    await refresh(bot, chatId, userId, sid, { notice });
   };
 
   let raised;
   let aj;
   try {
-    aj = ce.toActionJSON(entry, {
-      userId, source: session.file ? 'sheet' : 'typed', fileName: session.file ? session.file.name : '', date: dates.todayInLagos(),
-    });
+    aj = ce.toActionJSON(entry, { userId, source: fromFile ? 'sheet' : 'typed', fileName: fromFile, date: dates.todayInLagos() });
     raised = await require('../services/approvalGate').raise({
       requestId: require('../utils/idGenerator').requestId(), fresh: true, bot,
       userId, actionJSON: aj, riskReason: 'Catalogue entry requires approval',
@@ -653,7 +785,7 @@ async function submit(bot, chatId, userId) {
     const twin = raised.twin || {};
     let by = '';
     if (twin.raisedBy && String(twin.raisedBy) !== userId) {
-      try { by = `, sent by ${mdEscape(await approvalCards.resolveUserLabel(twin.raisedBy, bot))}`; } catch (_) { /* unnamed */ }
+      try { by = `, sent by ${md(await approvalCards.resolveUserLabel(twin.raisedBy, bot))}`; } catch (_) { /* unnamed */ }
     }
     await backToCard(`⚠️ The same entry is already waiting for approval (${approvalCards.shortRequestRef(twin.requestId)}${by}). Nothing was sent.`);
     return;
@@ -688,8 +820,8 @@ async function submit(bot, chatId, userId) {
       '',
       'You sent these same lines a moment ago. That request is waiting for approval; no second one was raised.');
   }
-  // Only this flow's own session is closed: the person may have opened something else meanwhile.
-  if (sending(userId)) sessionStore.clear(userId);
+  // Only this opening of the door is closed: the person may have gone on to something else meanwhile.
+  if (sending(userId, sid)) sessionStore.clear(userId);
   const text = lines.join('\n');
   const markup = { inline_keyboard: [
     [{ text: '🔔 Remind approvers', callback_data: `apg:nudge:${requestId}` }, { text: '📋 Status', callback_data: `apg:st:${requestId}` }],
@@ -707,20 +839,25 @@ async function submit(bot, chatId, userId) {
 
 /* ── the other taps ───────────────────────────────────────────────────── */
 
-async function cancel(bot, chatId, userId, below = false) {
-  const session = sessionStore.get(userId);
-  if (!session || session.type !== SESSION_TYPE) return;
+async function cancel(bot, chatId, userId, sid, below = false) {
+  const session = mine(userId, sid);
+  if (!session) return;
   const mid = session.flowMessageId;
   sessionStore.clear(userId, 'cancelled');
   const text = '❌ Catalogue entry cancelled. Nothing was sent.';
   const opts = { reply_markup: { inline_keyboard: [menuRow()] } };
-  if (below && mid) {
-    // Typed "cancel": the answer goes under it, and the card above comes down.
-    await bot.sendMessage(chatId, text, opts);
-    try { await bot.deleteMessage(chatId, mid); } catch (_) { await stripButtons(bot, chatId, mid); }
-    return;
+  try {
+    if (below && mid) {
+      // Typed "cancel": the answer goes under it, and the card above comes down.
+      await bot.sendMessage(chatId, text, opts);
+      await takeDown(bot, chatId, mid);
+      return;
+    }
+    await editOrSend(bot, chatId, mid, text, opts);
+  } catch (e) {
+    // The door IS closed; only the answer did not get through.
+    logger.warn(`catalogueEntryFlow: the cancel answer for ${userId} was not shown: ${e && e.message}`);
   }
-  await editOrSend(bot, chatId, mid, text, opts);
 }
 
 async function sendTemplate(bot, chatId) {
@@ -737,44 +874,55 @@ async function handleCallback(bot, query) {
   const userId = String(query.from.id);
   const chatId = query.message && query.message.chat && query.message.chat.id;
   const tapped = query.message && query.message.message_id;
+  const op = data.slice('cen:'.length);
   let answered = false;
-  const answer = async (text) => {
+  const answer = async (text, alert = false) => {
     if (answered) return;
     answered = true;
-    try { await bot.answerCallbackQuery(query.id, text ? { text } : undefined); } catch (_) { /* ignore */ }
+    try { await bot.answerCallbackQuery(query.id, text ? { text, ...(alert ? { show_alert: true } : {}) } : undefined); } catch (_) { /* ignore */ }
   };
   try {
-    const session = sessionStore.get(userId);
-    if (!session || session.type !== SESSION_TYPE || String(session.chatId) !== String(chatId)) {
-      await answer('That catalogue entry is closed. Open 📥 Catalogue Entry again.');
-      await stripButtons(bot, chatId, tapped);
-      return true;
-    }
-    // Only the card at the bottom is the entry: an older card must not send or cancel it.
-    if (session.flowMessageId && tapped && Number(tapped) !== Number(session.flowMessageId)) {
-      await answer('That card is an older one. Use the card at the bottom.');
-      await stripButtons(bot, chatId, tapped);
-      return true;
-    }
-    if (session._submitting) { await answer('This entry is being sent.'); return true; }
-    await answer();
-    if (!await allowed(bot, chatId, userId)) return true;
-    const op = data.slice('cen:'.length);
-    if (op === 'cancel') { await cancel(bot, chatId, userId); return true; }
-    if (op === 'tpl') { await sendTemplate(bot, chatId); return true; }
-    if (op === 'submit') { await submit(bot, chatId, userId); return true; }
-    if (op === 'retry') { await refresh(bot, chatId, userId); return true; }
-    if (op === 'again') {
-      const s = sessionStore.get(userId);
-      s.chunks = []; s.file = null; s.entry = null; s.drawn = 0; s.sendable = false; s.step = 'door';
-      sessionStore.set(userId, s);
-      await showDoor(bot, chatId, userId);
-      return true;
-    }
+    await inTurn(userId, async () => {
+      const session = mine(userId);
+      if (!session || String(session.chatId) !== String(chatId)) {
+        await answer('That catalogue entry is closed. Open 📥 Catalogue Entry again.');
+        await stripButtons(bot, chatId, tapped);
+        return;
+      }
+      // Only the card at the bottom is the entry: an older card must not send or cancel it.
+      if (session.flowMessageId && tapped && Number(tapped) !== Number(session.flowMessageId)) {
+        await answer('That card is an older one. Use the card at the bottom.');
+        await stripButtons(bot, chatId, tapped);
+        return;
+      }
+      const sid = session.sid;
+      // Leaving needs no permission, and no sheet to answer.
+      if (op === 'cancel') { await answer(); await cancel(bot, chatId, userId, sid); return; }
+      const a = await access(userId);
+      if (a === 'no') { await answer(); await shutOut(bot, chatId, userId, sid); return; }
+      if (a === 'unknown') { await answer(`${NOT_CHECKED} Nothing was lost: tap again in a minute.`, true); return; }
+      const now = mine(userId, sid);
+      if (!now) { await answer(); return; }
+      if (op === 'submit') {
+        // The entry is what THIS card shows. Lines that arrived since wait for their own card.
+        if (!now.entry || now.entryRev !== now.rev) { await answer('This card is being updated. Use the card at the bottom.'); return; }
+        await answer();
+        await submit(bot, chatId, userId, sid);
+        return;
+      }
+      await answer();
+      if (op === 'tpl') { await sendTemplate(bot, chatId); return; }
+      if (op === 'retry') { await refresh(bot, chatId, userId, sid); return; }
+      if (op === 'again') {
+        now.chunks = []; now.file = null; now.rev += 1; now.entry = null; now.sendable = false; now.okCount = 0; now.full = false; now.step = 'door';
+        sessionStore.set(userId, now);
+        await showDoor(bot, chatId, userId, sid);
+      }
+    });
   } catch (e) {
     logger.error(`catalogueEntryFlow.handleCallback ${data} failed for ${userId}: ${e.message}`);
     await answer();
-    await tell(bot, chatId, '⚠️ Something went wrong with that tap. Open 📥 Catalogue Entry again.');
+    await say(bot, chatId, '⚠️ Something went wrong with that tap. Open 📥 Catalogue Entry again.', [menuRow()]);
   }
   return true;
 }
@@ -782,5 +930,5 @@ async function handleCallback(bot, query) {
 module.exports = {
   SESSION_TYPE, CODE,
   start, handleCallback, handleText, handleFile,
-  _internals: { access, loadContext, readSheetFile, buildTemplate, doorText, declaredUnpackedBytes, plainOf },
+  _internals: { access, loadContext, readSheetFile, buildTemplate, doorText, declaredUnpackedBytes, plainOf, nameShown, utf8Text },
 };

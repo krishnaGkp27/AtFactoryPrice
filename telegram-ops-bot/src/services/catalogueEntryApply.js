@@ -37,6 +37,7 @@
 
 const crypto = require('crypto');
 const logger = require('../utils/logger');
+const fmtDate = require('../utils/formatDate');
 const entry = require('./catalogueEntry');
 const holdings = require('./catalogueHoldings');
 const { withCatalogueLock } = require('./catalogueLock');
@@ -86,7 +87,12 @@ function apply(p) {
 
 async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
   // An earlier tap saved everything; only the request itself stayed open.
-  if (aj && aj.apply && aj.apply.doneAt) return { ok: true, note: entry.report(aj) };
+  // The reply says so: the admin closing it now is not the one whose
+  // approval wrote the entry.
+  if (aj && aj.apply && aj.apply.doneAt) {
+    const day = entry.dayFrom(String(aj.apply.doneAt).slice(0, 10));
+    return { ok: true, note: `${entry.report(aj)}\nℹ️ It was saved by an earlier approval${day ? ` on ${fmtDate.short(day)}` : ''}. This tap closed the request and wrote nothing again.` };
+  }
 
   let stock;
   let ledger;
@@ -112,7 +118,7 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
   const plan = entry.decide(aj, { stock, held: holdings.outstanding(ledger, decided), customers });
   const step = entry.settle(plan, stock);
   if (step.moved.length) {
-    // Cannot happen (decided and settled on one read); never write on a contradiction.
+    // A guard: decided and settled on one read, this cannot happen. Never write on a contradiction.
     logger.error(`catalogueEntryApply: ${requestId} decided and settled differently on one read`);
     return refuse(`Nothing was saved: the catalogue stock could not be worked out consistently. ${AGAIN}`);
   }
@@ -152,7 +158,15 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
         return refuse(`The entry was sent to the sheets, the answer was not clear, and the request could not be read back to see (${why(e2)}). ${AGAIN} Nothing is written twice.`);
       }
       const kept = back && back.actionJSON && back.actionJSON.apply;
-      if (!kept || kept.token !== done.token) return refuse(`Nothing was saved (${why(e)}). ${AGAIN}`);
+      if (!kept || kept.token !== done.token) {
+        // Google refused it (a quota, a request it would not take): nothing
+        // was written. Any other error does not say, and a write can land a
+        // moment after its connection broke: the wording keeps to what the
+        // sheets show, and the next tap finds a write that did arrive.
+        return refuse(sheets.wasRefused(e)
+          ? `Nothing was saved (${why(e)}). ${AGAIN}`
+          : `Nothing is saved as far as the sheets show right now (${why(e)}). Wait a minute, then tap ✅ Approve again from 🛂 Approvals: if the write did arrive late, that tap finds it and writes nothing again.`);
+      }
     } finally {
       stockRepo.invalidateCache();
       ledgerRepo.invalidateCache();

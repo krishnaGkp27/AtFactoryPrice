@@ -102,16 +102,23 @@ function wrap(method, impl) {
   const real = sheetsClient[method];
   sheetsClient[method] = (...args) => impl(real, ...args);
 }
-/** The one write fails. `landed: true`: Google answered with an error, yet all of it was written. */
-function writeFails({ landed = false } = {}) {
+/**
+ * The one write fails. `landed: true`: Google answered with an error, yet
+ * all of it was written. `error`: what Google answered (by default an
+ * answer that does not say whether the write was applied).
+ */
+function writeFails({ landed = false, error = new Error('The service is currently unavailable.') } = {}) {
   let done = false;
   wrap('atomicWrite', async (real, ops) => {
     if (done) return real(ops);
     done = true;
     if (landed) await real(ops);
-    throw new Error('The service is currently unavailable.');
+    throw error;
   });
 }
+/** What a tap answers when the entry was saved by an EARLIER tap: the same report, and a line that says so. */
+const CLOSED = (note) => new RegExp(`^${note.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\nℹ️ It was saved by an earlier approval on \\d{2}-[A-Z][a-z]{2}-\\d{2}\\. This tap closed the request and wrote nothing again\\.$`);
+const UNCLEAR = 'Nothing is saved as far as the sheets show right now (The service is currently unavailable.). Wait a minute, then tap ✅ Approve again from 🛂 Approvals: if the write did arrive late, that tap finds it and writes nothing again.';
 /** One read of one sheet fails, the n-th from now. */
 function readFails(sheetName, nth = 1) {
   let seen = 0;
@@ -175,7 +182,9 @@ test('a second tap after everything is saved writes nothing and says the same ag
   reset();
   await tapApprove();
   const n = countWrites();
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  const again = await tapApprove();
+  assert.equal(again.ok, true);
+  assert.match(again.note, CLOSED(NOTE), 'the reply says the entry was saved by an earlier approval');
   assert.deepEqual(n, { atomicWrite: 0, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 });
   assert.deepEqual(stockCells(), DONE_STOCK);
   assert.equal(ledgerCells().length, 2);
@@ -205,7 +214,8 @@ test('the write fails: NOTHING is in the sheets, on any of the three; the next t
   reset();
   writeFails();
   const first = await tapApprove();
-  assert.deepEqual(first, { ok: false, message: 'Nothing was saved (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+  // The answer did not say whether the write was applied: the reply keeps to what the sheets show.
+  assert.deepEqual(first, { ok: false, message: UNCLEAR });
   untouched();
 
   assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
@@ -222,8 +232,24 @@ test('the write answers with an error but landed: the request\'s own mark says s
   assert.deepEqual(ledgerCells(), DONE_LEDGER);
   assert.equal(n.atomicWrite, 1, 'sent once');
   // …and a later tap finds it done.
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.match((await tapApprove()).note, CLOSED(NOTE));
   assert.equal(ledgerCells().length, 2);
+});
+
+test('REVIEW 2: a refusal Google states (a quota, a request it would not take) reads "Nothing was saved"; any other error keeps to what the sheets show', async () => {
+  const refused = Object.assign(new Error('Google Sheets is rate-limiting writes right now — wait one minute, then tap again.'), { code: 'SHEETS_QUOTA' });
+  reset();
+  writeFails({ error: refused });
+  assert.deepEqual(await tapApprove(), { ok: false, message: 'Nothing was saved (Google Sheets is rate-limiting writes right now — wait one minute, then tap again.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+  untouched();
+  reset();
+  writeFails({ error: Object.assign(new Error('Invalid requests[0].appendCells'), { code: 400 }) });
+  assert.match((await tapApprove()).message, /^Nothing was saved \(Invalid requests\[0\]\.appendCells\)\. Tap ✅ Approve again/);
+  untouched();
+  reset();
+  writeFails({ error: new Error('socket hang up') });
+  assert.match((await tapApprove()).message, /^Nothing is saved as far as the sheets show right now \(socket hang up\)\. Wait a minute, then tap ✅ Approve again/);
+  untouched();
 });
 
 test('the write errors and the request cannot be read back: the admin is told to tap again, and that tap never writes twice', async () => {
@@ -236,7 +262,7 @@ test('the write errors and the request cannot be read back: the admin is told to
   assert.match(first.message, /^The entry was sent to the sheets, the answer was not clear, and the request could not be read back to see \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\. Nothing is written twice\.$/);
   mended();
   const n = countWrites();
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.match((await tapApprove()).note, CLOSED(NOTE));
   assert.equal(n.atomicWrite, 0, 'it was saved: the mark is there');
   assert.deepEqual(stockCells(), DONE_STOCK);
   assert.equal(ledgerCells().length, 2);

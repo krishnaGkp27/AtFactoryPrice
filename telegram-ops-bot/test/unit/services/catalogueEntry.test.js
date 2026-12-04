@@ -55,7 +55,7 @@ test('typed lines: commas or tabs, blank lines passed over, the person\'s own li
 });
 
 test('a first line that names the columns is the map, in any order, and is passed over', () => {
-  const laid = ce.rowsFromText('Qty, Design, Store, Size, Customer, Date\n3, 77019, IDUMOTA, Big,,\n2, 77019, IDUMOTA, Big, Bello Fabrics, 15-Jul-2026');
+  const laid = ce.rowsFromText('Qty, Design, Store, Size, Customer, Given on\n3, 77019, IDUMOTA, Big,,\n2, 77019, IDUMOTA, Big, Bello Fabrics, 15-Jul-2026');
   assert.equal(laid.fatal, '');
   assert.deepEqual(laid.rows.map((r) => [r.n, r.design, r.size, r.place, r.quantity, r.customer, r.since]), [
     [2, '77019', 'Big', 'IDUMOTA', '3', '', ''],
@@ -201,7 +201,7 @@ test('every broken rule is named, and nothing is guessed', () => {
     '10: 2 customers are called "Twin Name"',
     '11: a customer line needs a quantity of 1 or more',
     '12: the day "31-Feb-2026" is not a date. Write it like 15-Jul-2026',
-    '13: the day 05-Dec-26 is in the future',
+    '13: the day 05-Dec-2026 is in the future',
     '14: Amina Stores already holds 77019 Small on record (1, since 06-Aug-26)',
     '15: design "-5" is not in the stock sheet',
   ]);
@@ -488,7 +488,8 @@ test('REVIEW: a day with nobody named is a customer line that lost its customer:
   // A sheet row whose Customer cell is empty and whose day is filled.
   const sheet = ce.read(ce.rowsFromSheet([['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'], [77019, 'Big', 'IDUMOTA', 2, '', 46218]]), ctx());
   assert.equal(sheet.counts.length, 0);
-  assert.match(why(sheet)[0], /^2: a day is given \("46218"\) but no customer\./);
+  // The day is quoted as the day it is, never as the sheet's day number.
+  assert.match(why(sheet)[0], /^2: a day is given \(15-Jul-2026\) but no customer\./);
 });
 
 test('REVIEW: a first row that names a column the bot does not read stops the whole entry (its cells would be dropped unseen)', () => {
@@ -522,7 +523,8 @@ test('REVIEW: cells beyond the columns are never dropped unseen: the line is not
   assert.equal(readText('77019, Big, IDUMOTA, 2, "Bello, Sons", 15-Jul-2026', c).holdings.length, 1);
   // With named columns, a cell under no name.
   const sheet = ce.read(ce.rowsFromSheet([['Design', 'Size', 'Place', 'Quantity'], [77019, 'Big', 'IDUMOTA', 3, 'Bello Fabrics']]), ctx());
-  assert.match(why(sheet)[0], /^2: there are more cells than columns \("Bello Fabrics"\)/);
+  // A sheet row is not told to use quotes: that advice is for a typed line.
+  assert.equal(why(sheet)[0], '2: there is something outside the six columns ("Bello Fabrics"). Remove it, or give it one of the column names');
 });
 
 test('REVIEW: a customer who was never approved (Pending) is not on the customer list', () => {
@@ -618,4 +620,102 @@ test('REVIEW: the record of a decided entry is ONE message however many of its l
   short.apply = ce.decide(short, { stock, held: [], customers: [] });
   assert.match(ce.approvalSummary(short, { decided: true }),
     /\n⚠️ Left as they were:\n1\. D1000 Big at Kano office: the recorded number changed from 0 to 40 since this was entered\. Count again\.\n2\. D1001 Big at Kano office: .*Count again\.$/);
+});
+
+/* ── the second review of 04-Dec-2026 ─────────────────────────────────── */
+
+const H = ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'];
+
+test('REVIEW 2: a long text Telegram cut in two: the line before the cut and the line after it are refused TOGETHER (a cut never leaves two whole lines)', () => {
+  // The first message is one full-size part; its last line lost the end of its quantity.
+  const filler = Array.from({ length: 200 }, () => '').join('\n');
+  const pad = 'x'.repeat(ce._internals.SPLIT_PART);
+  const part1 = `77019, Big, IDUMOTA, 1`;
+  const long1 = `${pad}\n${part1}`;            // a part as long as Telegram's limit, ending in "…, 1"
+  const part2 = '2\n90252, Big, Kano office, 9';   // the rest of the cut line, then a whole line
+  const laid = ce.rowsFromMessages([long1, part2]);
+  assert.deepEqual(laid.seams, [[2, 3]]);
+  const entry = ce.read(laid, ctx());
+  assert.deepEqual(entry.counts.map((c) => [c.line, c.design, c.qty]), [[4, '90252', 9]], 'the count of 1 is NOT read: its number may be 12');
+  const reasons = why(entry);
+  assert.ok(reasons.includes('2: a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again'), reasons.join(' | '));
+  assert.ok(reasons.includes('3: a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again'));
+
+  // Cut exactly between two lines: both are whole and valid, both are read.
+  const clean = ce.read(ce.rowsFromMessages([`${pad}\n77019, Big, IDUMOTA, 12`, '90252, Big, Kano office, 9']), ctx());
+  assert.deepEqual(clean.counts.map((c) => [c.design, c.qty]), [['77019', 12], ['90252', 9]]);
+  // Short messages (one line each, as the door invites) have no seam.
+  assert.deepEqual(ce.rowsFromMessages(['77019, Big, IDUMOTA, 1', 'not a line']).seams, []);
+  assert.equal(filler.length > 0, true);
+});
+
+test('REVIEW 2: a workbook that counts its days from 1904 is read to the right day (it was read 4 years and a day early)', () => {
+  // 15-Jul-2026 is day 44756 in the 1904 system and 46218 in the usual one.
+  const usual = ce.read(ce.rowsFromSheet([H, [77019, 'Big', 'IDUMOTA', 2, 'Bello Fabrics', 46218]]), ctx({ held: [] }));
+  const mac = ce.read(ce.rowsFromSheet([H, [77019, 'Big', 'IDUMOTA', 2, 'Bello Fabrics', 44756]], { date1904: true }), ctx({ held: [] }));
+  assert.equal(usual.holdings[0].since, '2026-07-15');
+  assert.equal(mac.holdings[0].since, '2026-07-15');
+  // A day written as text is not shifted.
+  const typed = ce.read(ce.rowsFromSheet([H, [77019, 'Big', 'IDUMOTA', 2, 'Bello Fabrics', '15-Jul-2026']], { date1904: true }), ctx({ held: [] }));
+  assert.equal(typed.holdings[0].since, '2026-07-15');
+});
+
+test('REVIEW 2: in a CSV file a day that reads two ways is not guessed; typed lines and unambiguous days stay day first', () => {
+  const csv = (day) => ce.read(ce.rowsFromSheet([H, ['77019', 'Big', 'IDUMOTA', '2', 'Bello Fabrics', day]], { csv: true }), ctx({ held: [] }));
+  assert.deepEqual(why(csv('7/5/2026')), ['2: the day "7/5/2026" can be read two ways in a CSV file (day first or month first). Write the month as a word, like 05-Jul-2026']);
+  assert.equal(csv('15/07/2026').holdings[0].since, '2026-07-15', 'the 15th can only be a day');
+  assert.equal(csv('5/5/2026').holdings[0].since, '2026-05-05', 'the same either way');
+  assert.equal(csv('05-Jul-2026').holdings[0].since, '2026-07-05');
+  assert.equal(csv('2026-07-05').holdings[0].since, '2026-07-05');
+  // Typed in the door, day first is the documented reading, and the card shows the month as a word.
+  assert.equal(readText('77019, Big, IDUMOTA, 2, Bello Fabrics, 7/5/2026', ctx({ held: [] })).holdings[0].since, '2026-05-07');
+});
+
+test('REVIEW 2: a column called Date is not "given on" (on a count sheet it is the day of the count): the card names it instead of refusing every row', () => {
+  const laid = ce.rowsFromSheet([['Date', 'Design', 'Size', 'Place', 'Quantity'], [46360, 77019, 'Big', 'IDUMOTA', 3]]);
+  assert.equal(laid.fatal, 'The first row names a column the bot does not read: "Date". The columns are Design, Size, Place, Quantity, Customer, Given on.');
+  for (const name of ['Given on', 'given', 'Date given', 'Given date', 'Since']) {
+    assert.equal(ce.rowsFromSheet([['Design', 'Size', 'Place', 'Quantity', 'Customer', name], [77019, 'Big', 'IDUMOTA', 2, 'Bello Fabrics', '15-Jul-2026']]).fatal, '', name);
+  }
+});
+
+test('REVIEW 2: a two-digit year that has not come yet is not a day (99 is not 2099)', () => {
+  assert.equal(ce.dayFrom('15-07-99'), '');
+  assert.equal(ce.dayFrom('15-Jul-95'), '');
+  assert.equal(ce.dayFrom('15-07-26'), '2026-07-15');
+  assert.deepEqual(why(readText('77019, Big, IDUMOTA, 2, Bello Fabrics, 15-07-99', ctx({ held: [] }))), ['1: the day "15-07-99" is not a date. Write it like 15-Jul-2026']);
+});
+
+test('REVIEW 2: a stray tab on a comma line is a space, not a column; a row copied from a spreadsheet is still read by its tabs', () => {
+  const entry = readText('77019,Big,IDUMOTA,2,Bello Fabrics,15-Jul-2026\t', ctx({ held: [] }));
+  assert.deepEqual(why(entry), []);
+  assert.equal(entry.holdings.length, 1);
+  assert.deepEqual(ce._internals.cellsOfLine('90252\tBig\tKano office\t9'), ['90252', 'Big', 'Kano office', '9']);
+  assert.deepEqual(ce._internals.cellsOfLine('90252, Big,\tKano office, 9'), ['90252', 'Big', 'Kano office', '9']);
+});
+
+test('REVIEW 2: a column with a name the bot does not read and NOTHING under it is passed over; a title above the column names is reported, not misread', () => {
+  // An empty Notes column loses nothing.
+  const empty = ce.read(ce.rowsFromSheet([[...H, 'Notes'], [77019, 'Big', 'IDUMOTA', 3, '', '', '']]), ctx());
+  assert.equal(empty.fatal, '');
+  assert.deepEqual(empty.counts.map((c) => [c.line, c.qty]), [[2, 3]]);
+  // With something under it, the entry stops.
+  assert.match(ce.rowsFromSheet([[...H, 'Notes'], [77019, 'Big', 'IDUMOTA', 3, '', '', 'checked']]).fatal, /^The first row names a column the bot does not read: "Notes"\./);
+
+  // A title row, then the column names in another order than the bot's own.
+  const titled = ce.read(ce.rowsFromSheet([['Catalogue count, December'], [], ['Quantity', 'Design', 'Place', 'Size'], [3, 77019, 'IDUMOTA', 'Big']]), ctx());
+  assert.equal(titled.fatal, '');
+  assert.deepEqual(titled.counts.map((c) => [c.line, c.design, c.size, c.place, c.qty]), [[4, '77019', 'Big', 'IDUMOTA', 3]], 'read by the names in row 3');
+  assert.deepEqual(why(titled), ['1: it is above the row that names the columns']);
+  // A fault in a header that is not the first row names its row.
+  assert.equal(ce.rowsFromSheet([['Count'], ['Design', 'Size', 'Place']]).fatal, 'Row 2 names the columns, but there is no column called Quantity.');
+});
+
+test('REVIEW 2: an entry that is saved while only its request stayed open says so on the waiting card', () => {
+  const aj = ce.toActionJSON(readText('77019, Big, IDUMOTA, 3'), { userId: '1', source: 'typed', date: '2026-12-04' });
+  assert.doesNotMatch(ce.approvalSummary(aj), /Already saved/);
+  aj.apply = { counts: [{ line: 1, verdict: 'set', now: 1 }], holdings: [], doneAt: '2026-12-04T10:00:00.000Z', by: '777' };
+  assert.match(ce.approvalSummary(aj), /\n✅ Already saved by an approval on 04-Dec-26\. Only the request is still open: ✅ Approve closes it \(❌ Reject is refused\)\.$/);
+  // The record of a decided request does not carry the line.
+  assert.doesNotMatch(ce.approvalSummary(aj, { decided: true }), /Already saved/);
 });
