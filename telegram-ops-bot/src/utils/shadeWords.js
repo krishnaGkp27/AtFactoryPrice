@@ -76,4 +76,32 @@ function shadeLabel(shade) {
   return isNoShade(shade) ? MIXED : `Shade ${shade}`;
 }
 
-module.exports = { MIXED, isNoShade, sameShade, shadeWord, shadeLabel };
+/**
+ * Is this one of the NON-EMPTY stand-in keys (`DEFAULT`, `(NO-SHADE)`) —
+ * a key some door minted for a group of bales whose cell is empty?
+ *
+ * An empty string is deliberately not one. On a stock ROW an empty cell is
+ * "no shade" (use {@link isNoShade}). On a REQUEST line an empty shade can
+ * also mean "no shade was named" — a linked customer's design-level
+ * request, an order — and that must never be printed as Mixed.
+ * @param {*} key
+ * @returns {boolean}
+ */
+function isStandInKey(key) {
+  const k = norm(key);
+  return k !== '' && STAND_INS.has(k);
+}
+
+/**
+ * For text that is already a stored or displayed shade REFERENCE (a cart
+ * line's `shadeRef`, a request line's shade): a stand-in key reads `Mixed`;
+ * anything else — the empty string included — comes back exactly as given.
+ * @template T
+ * @param {T} ref
+ * @returns {T|string}
+ */
+function keyWord(ref) {
+  return isStandInKey(ref) ? MIXED : ref;
+}
+
+module.exports = { MIXED, isNoShade, sameShade, shadeWord, shadeLabel, isStandInKey, keyWord };
