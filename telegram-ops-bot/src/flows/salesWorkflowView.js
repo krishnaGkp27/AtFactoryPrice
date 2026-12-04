@@ -34,6 +34,7 @@ const auth = require('../middlewares/auth');
 const logger = require('../utils/logger');
 const { editOrSend, sendLong } = require('../utils/telegramUI');
 const money = require('../utils/money');
+const { keyWord } = require('../utils/shadeWords'); // MIX-1 — a stored stand-in key reads "Mixed"
 
 const RECENT_DELIVERED_LIMIT = 5;
 
@@ -429,7 +430,7 @@ async function showSupplyRequestDetail(bot, chatId, userId, messageId, requestId
   lines.push('');
   lines.push(`📦 *Goods* (${item.bales}B total)`);
   for (const l of item.cart) {
-    lines.push(`   • ${escapeMd(l.design)}${l.shadeName || l.shade ? ' / ' + escapeMd(l.shadeName || l.shade) : ''} × ${escapeMd(String(l.quantity))}B`);
+    lines.push(`   • ${escapeMd(l.design)}${l.shadeName || l.shade ? ' / ' + escapeMd(keyWord(l.shadeName || l.shade)) : ''} × ${escapeMd(String(l.quantity))}B`);
   }
   lines.push('');
   lines.push(`⏳ *Stage:* ${escapeMd(item.stageLabel)} · 👤 ${escapeMd(item.holder)}`);

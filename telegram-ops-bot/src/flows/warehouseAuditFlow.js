@@ -44,6 +44,18 @@ const config              = require('../config');
 const logger              = require('../utils/logger');
 const fmtDate             = require('../utils/formatDate');
 const unitDisplayService  = require('../services/unitDisplayService');
+const shadeWords          = require('../utils/shadeWords');
+
+/**
+ * MIX-1 — print a Deep-inspect shade: the key '—' (this flow's token for
+ * an empty shade cell, kept in the session) and an empty cell read
+ * "Mixed"; a real shade prints exactly as before.
+ * @param {*} shade
+ * @returns {string}
+ */
+function shadeText(shade) {
+  return shadeWords.shadeWord(shade === '—' ? '' : shade);
+}
 
 const SESSION_TYPE   = 'wh_audit_flow';
 const MAX_DESIGNS    = 30;
@@ -992,7 +1004,8 @@ async function renderDesignPicker(bot, chatId, userId) {
   // Designs render as 2-col tiles (compact, like the marketer view) so
   // long lists don't scroll forever.
   const tiles = list.slice(0, MAX_DESIGNS).map((d, i) => ({
-    text: `🎨 ${d.design} · ${d.bales.size}b · ${d.shades.size}sh`,
+    // MIX-1 — a design with no named shade ends "· Mixed" (was "· 0sh").
+    text: `🎨 ${d.design} · ${d.bales.size}b · ${d.shades.size ? `${d.shades.size}sh` : shadeWords.MIXED}`,
     callback_data: `wai:design:${i}`,
   }));
   const rows = chunkButtons(tiles, TILES_PER_ROW);
@@ -1041,7 +1054,7 @@ async function renderShadePicker(bot, chatId, userId) {
     let chip = '🎨';
     try { chip = shadesRepository.chipFromList(shadesList, s.shade) || '🎨'; } catch (_) { /* keep default */ }
     return {
-      text: `${chip} ${s.shade} (${s.bales.size}b · ${s.thans}t)`,
+      text: `${chip} ${shadeText(s.shade)} (${s.bales.size}b · ${s.thans}t)`,
       callback_data: `wai:shade:${i}`,
     };
   });
@@ -1093,7 +1106,7 @@ async function renderBaleList(bot, chatId, userId) {
   const bales = await loadBales(session);
   if (!bales.length) {
     await render(bot, chatId, userId,
-      `🔍 ${session.design} · ${session.shade}\n\nNo bales with available thans.`,
+      `🔍 ${session.design} · ${shadeText(session.shade)}\n\nNo bales with available thans.`,
       [backRow('⬅ Shades'), closeRow()]);
     return;
   }
@@ -1136,7 +1149,7 @@ async function renderBaleList(bot, chatId, userId) {
     ? 'Tap a bale to mark it Closed or Open.'
     : 'Tap a bale to inspect its thans.';
   await render(bot, chatId, userId,
-    `🔍 ${session.design} · ${session.shade} — ${session.warehouse} · ${modeChip}\n`
+    `🔍 ${session.design} · ${shadeText(session.shade)} — ${session.warehouse} · ${modeChip}\n`
     + `${bales.length} bales · ${totThans} thans · ${fmtQty(totYards)} yds available\n\n`
     + hint, rows);
 }
@@ -1157,7 +1170,7 @@ async function renderBaleChoice(bot, chatId, userId) {
     return;
   }
   const head =
-    `📦 Bale ${summary.packageNo} — ${summary.design} · ${summary.shade}\n`
+    `📦 Bale ${summary.packageNo} — ${summary.design} · ${shadeText(summary.shade)}\n`
     + `Indent: ${summary.indent || '—'} · ${summary.warehouse}\n`
     + `System: ${summary.availableThans} thans · ${fmtQty(summary.availableYards)} yds available\n\n`
     + 'Is this bale physically:';
@@ -1208,7 +1221,7 @@ async function renderThanCard(bot, chatId, userId) {
   if (row.length) chipRows.push(row);
 
   const header =
-    `📦 Bale ${summary.packageNo} — ${summary.design} · ${summary.shade}\n`
+    `📦 Bale ${summary.packageNo} — ${summary.design} · ${shadeText(summary.shade)}\n`
     + `Indent: ${summary.indent || '—'} · ${summary.warehouse}\n`
     + (summary.pricePerYard ? `Price: ${money.saleRate(summary.pricePerYard)}\n` : '')
     + '\nTap a than: ⬜ → ✅ present → ❌ missing\n'

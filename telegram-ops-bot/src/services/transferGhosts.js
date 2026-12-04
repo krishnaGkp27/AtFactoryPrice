@@ -21,6 +21,8 @@
  * status, createdAt}); no I/O, so the scripts and the flow share one truth.
  */
 
+const { isNoShade } = require('../utils/shadeWords');
+
 const ACTION = 'transfer_stock';
 
 function norm(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
@@ -30,7 +32,8 @@ function qtyOf(l) { return Math.max(0, parseInt(l && l.qty, 10) || 0); }
 function linesKey(lines) {
   return (lines || [])
     .filter((l) => l && qtyOf(l) > 0)
-    .map((l) => `${norm(l.design)}|${norm(l.shade)}|${qtyOf(l)}`)
+    // MIX-1 — '', 'DEFAULT' and '(NO-SHADE)' are one shade: one load.
+    .map((l) => `${norm(l.design)}|${isNoShade(l.shade) ? '' : norm(l.shade)}|${qtyOf(l)}`)
     .sort()
     .join(';');
 }

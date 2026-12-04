@@ -105,6 +105,7 @@ const { isNotModified }   = require('../utils/telegramUI');
 const {
   buildShadeNameMap, buildShadeLabel, layoutShadeRows, formatShadeRef,
 } = require('../utils/shadeButtons');
+const shadeWords = require('../utils/shadeWords');
 
 // This flow sells in individual than(s), so the shade/bale buttons count
 // thans rather than the "bale" unit the Supply picker uses.
@@ -451,7 +452,9 @@ async function renderPreloadReview(bot, chatId, userId) {
       b.yards += l.yards || 0;
     }
     for (const [pkg, b] of byBale) {
-      text += `📦 ${escapeMd(pkg)} · ${escapeMd(b.design || '—')} · Shade ${escapeMd(String(b.shade || '—'))}`
+      // MIX-1 — a bale with no shade reads "Mixed", never "Shade —".
+      const shadeBit = shadeWords.isNoShade(b.shade || '') ? shadeWords.MIXED : `Shade ${escapeMd(String(b.shade))}`;
+      text += `📦 ${escapeMd(pkg)} · ${escapeMd(b.design || '—')} · ${shadeBit}`
         + ` — than ${b.thans.join(', ')} · ${fmtQty(b.yards)} yd\n`;
     }
     text += `━━━━━━━━━━\n*${totals.thans} than · ${fmtQty(totals.yards)} yd · ${totals.bales} bale(s)*\n`;
@@ -675,11 +678,14 @@ async function renderDesignPicker(bot, chatId, userId) {
     if (!rowInBatch(r, session.arrivalBatch)) continue;
     if (!r.design) continue;
     const k = r.design.toUpperCase();
-    if (!designs.has(k)) designs.set(k, { design: r.design, designKey: k, thans: 0, yards: 0, shades: new Set() });
+    if (!designs.has(k)) designs.set(k, { design: r.design, designKey: k, thans: 0, yards: 0, shades: new Set(), noShade: false });
     const e = designs.get(k);
     e.thans += 1;
     e.yards += r.yards;
-    if (r.shade) e.shades.add(r.shade.toUpperCase());
+    // MIX-1 — rows with no shade are one more group (one "Mixed" chip on
+    // the next screen), not nothing.
+    if (shadeWords.isNoShade(r.shade)) e.noShade = true;
+    else e.shades.add(r.shade.toUpperCase());
   }
   const list = Array.from(designs.values()).sort((a, b) => b.yards - a.yards);
   if (!list.length) {
@@ -689,10 +695,17 @@ async function renderDesignPicker(bot, chatId, userId) {
     );
     return;
   }
-  const rows = list.slice(0, 12).map((d) => ([{
-    text: `🎨 ${d.design} · ${d.shades.size} shade${d.shades.size === 1 ? '' : 's'} · ${fmtQty(d.yards)} yd`,
-    callback_data: `bs:design:${d.designKey}`,
-  }]));
+  const rows = list.slice(0, 12).map((d) => {
+    // MIX-1 — a design with no named shade reads "Mixed"; one with named
+    // shades AND no-shade rows counts the no-shade group too, so the number
+    // is the number of shade chips on the next screen.
+    const n = d.shades.size + (d.noShade ? 1 : 0);
+    const shadeBit = d.shades.size ? `${n} shade${n === 1 ? '' : 's'}` : shadeWords.MIXED;
+    return [{
+      text: `🎨 ${d.design} · ${shadeBit} · ${fmtQty(d.yards)} yd`,
+      callback_data: `bs:design:${d.designKey}`,
+    }];
+  });
   if (list.length > 12) {
     rows.push([{ text: `… ${list.length - 12} more designs (refine via search next round)`, callback_data: 'bs:noop' }]);
   }
@@ -783,7 +796,11 @@ async function resolveActiveShade(session) {
   const shadesList = await shadesRepository.getAll();
   const emoji = shadesRepository.chipFromList(shadesList, shadeBucket.shade) || '🎨';
   const nameMap = await loadShadeNameMap(session.design);
-  const shadeRef = formatShadeRef(shadeBucket.shade, nameMap.get(String(shadeBucket.shadeKey)) || nameMap.get(String(shadeBucket.shade)));
+  // MIX-1 — the no-shade bucket reads "Mixed" on the bale list and the
+  // bale card (formatShadeRef keeps an empty shade empty, which printed —).
+  const shadeRef = shadeWords.isNoShade(shadeBucket.shade)
+    ? shadeWords.shadeWord(shadeBucket.shade)
+    : formatShadeRef(shadeBucket.shade, nameMap.get(String(shadeBucket.shadeKey)) || nameMap.get(String(shadeBucket.shade)));
   return { shadeBucket, emoji, shadeRef };
 }
 
@@ -980,19 +997,21 @@ async function renderCart(bot, chatId, userId) {
   let text = `🛒 *Cart · ${totals.thans} than · ${fmtQty(totals.yards)} yd · ${totals.bales} bale(s)*\n\n`;
   for (const s of summary) {
     const emoji = shadesRepository.chipFromList(shadesList, s.shade) || '🎨';
-    const header = `${emoji} *${escapeMd(s.shade || '—')}* — ${fmtQty(s.yards)} yd · ${s.thans} than · ${s.bales.length} bale(s)`;
+    // MIX-1 — the no-shade group reads "Mixed"; its key and callbacks stay.
+    const word = shadeWords.shadeWord(s.shade || '');
+    const header = `${emoji} *${escapeMd(word)}* — ${fmtQty(s.yards)} yd · ${s.thans} than · ${s.bales.length} bale(s)`;
     text += header + '\n';
     if (expanded === s.shadeKey) {
       for (const b of s.bales) {
         text += `   · Bale ${escapeMd(b.packageNo)}${b.binLocation ? ` (${escapeMd(b.binLocation)})` : ''} — ${b.thans.map((t) => `#${t.thanNo}`).join(', ')} = ${fmtQty(b.yards)} yd\n`;
       }
       rows.push([
-        { text: `🔼 Collapse ${s.shade || '—'}`, callback_data: `bs:expand:` },
-        { text: `🗑 Remove all ${s.shade || '—'}`, callback_data: `bs:rm_shade:${s.shadeKey}` },
+        { text: `🔼 Collapse ${word}`, callback_data: `bs:expand:` },
+        { text: `🗑 Remove all ${word}`, callback_data: `bs:rm_shade:${s.shadeKey}` },
       ]);
     } else {
       rows.push([
-        { text: `🔽 Expand ${s.shade || '—'}`, callback_data: `bs:expand:${s.shadeKey}` },
+        { text: `🔽 Expand ${word}`, callback_data: `bs:expand:${s.shadeKey}` },
       ]);
     }
   }
@@ -1203,7 +1222,7 @@ async function renderConfirm(bot, chatId, userId) {
   const shadesList = await shadesRepository.getAll();
   const lines = summary.map((s) => {
     const emoji = shadesRepository.chipFromList(shadesList, s.shade) || '🎨';
-    return `${emoji} ${escapeMd(s.shade || '—')} — ${fmtQty(s.yards)} yd · ${s.thans} than`;
+    return `${emoji} ${escapeMd(shadeWords.shadeWord(s.shade || ''))} — ${fmtQty(s.yards)} yd · ${s.thans} than`;
   });
   // SELL-T3 — a typed list spans designs, so the header names them all
   // rather than only the design that happened to be picked last.
@@ -1610,8 +1629,12 @@ async function handleCallback(bot, query) {
 
   if (data.startsWith('bs:rm_shade:')) {
     const shadeKey = data.slice('bs:rm_shade:'.length);
+    // MIX-1 — compare with the key the cart groups by (bundleSaleService
+    // .summarise: trimmed, upper-cased, '(NO-SHADE)' for an empty shade).
+    // Comparing the bare shade left the no-shade group in the cart.
+    const cartKey = (l) => String(l.shade || '').toUpperCase().trim() || '(NO-SHADE)';
     bundleSaleService.removeLines(session.cart,
-      session.cart.lines.filter((l) => (l.shade || '').toUpperCase() === shadeKey).map((l) => l._key));
+      session.cart.lines.filter((l) => cartKey(l) === shadeKey).map((l) => l._key));
     sessionStore.set(userId, session);
     await renderCart(bot, chatId, userId);
     return true;

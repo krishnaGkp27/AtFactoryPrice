@@ -25,6 +25,7 @@ const logger = require('../utils/logger');
 const usersRepository = require('../repositories/usersRepository');
 const { fmtQty } = require('../utils/format');
 const fmtDate = require('../utils/formatDate');
+const { isNoShade, MIXED } = require('../utils/shadeWords');
 // CUR-1 — every money figure on a card states its side (BUSINESS_RULES §17).
 // This file is SIDE B throughout: the sale, return-credit, customer-payment-IN,
 // credit-limit and "Owes" lines are the printed output of approvals that
@@ -759,7 +760,10 @@ async function returnBundleLines(aj, esc = (s) => String(s)) {
           }
         }
         if (!goods.length) continue;
-        out.push({ text: ` ${esc(shadeHeading(sh, names.get(design) || new Map()))}` });
+        // MIX-1 — a bale with no shade reads `Mixed` under a known design
+        // (an unknown design's blank group keeps its old heading).
+        const heading = design && isNoShade(sh) ? MIXED : shadeHeading(sh, names.get(design) || new Map());
+        out.push({ text: ` ${esc(heading)}` });
         for (const line of goods) out.push({ goods: line });
       }
     }
