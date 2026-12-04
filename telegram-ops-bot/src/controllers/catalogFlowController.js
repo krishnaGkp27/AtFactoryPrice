@@ -16,6 +16,7 @@ const fmtDate = require('../utils/formatDate');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { editOrSend, safeDelete, cbSafe } = require('../utils/telegramUI');
+const catalogueHoldingsView = require('../flows/catalogueHoldingsView');
 
 const DESIGNS_PER_PAGE = 12;
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -913,14 +914,26 @@ async function handleReturnCb(bot, callbackQuery) {
    ═══════════════════════════════════════════════════════════════════ */
 
 async function startCatalogTracker(bot, chatId, userId, messageId) {
-  const session = { type: 'catalog_tracker', step: 'menu', flowMessageId: null };
-  const msg = await renderTrackerMenu(bot, chatId, messageId);
+  // CAT-H1 (owner, 04-Dec-2026: "I want to see the sample catalogue same
+  // like the picture above to know the quantity of each catalogue remaining
+  // with us") — the tile opens on the catalogues BY DESIGN; the tracker's
+  // other views are one tap away under 📊 More views (ctr:back).
+  const session = { type: 'catalog_tracker', step: 'by_design', flowMessageId: messageId || null };
+  let msg;
+  try {
+    msg = await catalogueHoldingsView.showList(bot, chatId, session, 0);
+  } catch (e) {
+    logger.warn(`catalog tracker: the design list could not be drawn (${e.message}); showing the menu`);
+    session.step = 'menu';
+    msg = await renderTrackerMenu(bot, chatId, messageId);
+  }
   trackMsg(session, msg); saveSession(userId, session);
 }
 
 async function renderTrackerMenu(bot, chatId, messageId) {
   const text = '📊 *Catalog Tracker*\n\nSelect a view:';
   const kb = { inline_keyboard: [
+    [{ text: '📚 By Design', callback_data: 'ctr:dv:l:0' }],
     [{ text: '📦 Stock Overview', callback_data: 'ctr:stock' }],
     [{ text: '👤 By Customer', callback_data: 'ctr:customers' }],
     [{ text: '🧑‍💼 By Marketer', callback_data: 'ctr:marketers' }],
@@ -1144,6 +1157,15 @@ async function handleTrackerCb(bot, callbackQuery) {
   }
   await bot.answerCallbackQuery(callbackQuery.id);
   if (data === 'ctr:noop') return true;
+
+  // CAT-H1 — catalogues by design (list · design · with us · with customers).
+  if (data.startsWith('ctr:dv:')) {
+    await cleanTrackerPhotos(bot, chatId, session);
+    session.step = 'by_design';
+    const msg = await catalogueHoldingsView.handle(bot, chatId, session, data);
+    trackMsg(session, msg); saveSession(userId, session);
+    return true;
+  }
 
   if (data === 'ctr:back') {
     await cleanTrackerPhotos(bot, chatId, session);
