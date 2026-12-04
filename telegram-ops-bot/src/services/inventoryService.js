@@ -489,24 +489,18 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
   // fail CLOSED if the staged file vanished (bot redeploy between submit
   // and approval) — the operator simply re-uploads the packing list.
   let thans = Array.isArray(aj.bales) ? aj.bales : [];
-  if (!thans.length && aj.balesStagedPath) {
-    const fs = require('fs');
-    const crypto = require('crypto');
-    let payload;
-    try {
-      payload = fs.readFileSync(aj.balesStagedPath, 'utf8');
-    } catch (_) {
-      return { ok: false, message: 'Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.' };
+  if (!thans.length && (aj.balesStagedPath || aj.stagedSha256)) {
+    // STG-1 (04-Dec-2026) — the file first, exactly as before; when a deploy
+    // has wiped it, the copy kept in Postgres at Submit. Either is used only
+    // when it hashes to the fingerprint on the request, so the answers
+    // below are still fail-closed: nothing unverified is ever written.
+    const stagedRows = require('./stagedRows');
+    const staged = await stagedRows.read(aj);
+    if (!staged.ok) return { ok: false, message: stagedRows.failureMessage(staged) };
+    if (staged.from === 'database') {
+      logger.info(`bulk_receive_goods: ${requestId} read its ${staged.rows.length} staged rows from the database (the file was gone)`);
     }
-    const sha = crypto.createHash('sha256').update(payload).digest('hex');
-    if (aj.stagedSha256 && sha !== aj.stagedSha256) {
-      return { ok: false, message: 'Staged container file failed integrity check. Please re-upload the packing list and submit again.' };
-    }
-    try {
-      thans = JSON.parse(payload);
-    } catch (_) {
-      return { ok: false, message: 'Staged container file is corrupted. Please re-upload the packing list and submit again.' };
-    }
+    thans = staged.rows;
   }
   if (!thans.length) return { ok: false, message: 'No thans in payload.' };
   let bulkCollisionLines = [];
@@ -688,10 +682,8 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
           + ' Do not approve again and do not send the file again: this needs a look at the sheet.',
     };
   }
-  // PL-1 — staged rows are in the sheet now; drop the temp file.
-  if (aj.balesStagedPath) {
-    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* best-effort */ }
-  }
+  // PL-1 / STG-1 — staged rows are in the sheet now; drop both copies.
+  await require('./stagedRows').drop(aj);
 
 
   await transactionsRepository.append({
@@ -784,9 +776,7 @@ async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash, writeBoo
       saleRefId: grn.grn_id,
     });
   }
-  if (aj.balesStagedPath) {
-    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* already gone */ }
-  }
+  await require('./stagedRows').drop(aj); // STG-1 — the file and the database copy
   let photoChecklist = null;
   if (aj.arrivalBatch) {
     try {
