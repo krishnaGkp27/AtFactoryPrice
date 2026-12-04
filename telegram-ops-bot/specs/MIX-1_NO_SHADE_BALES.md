@@ -1,6 +1,6 @@
 # MIX-1 — a bale with no shade works on every door, and reads "Mixed"
 
-Built 04-Dec-2026 (on the session branch; deployed on the owner's word).
+Built and deployed 04-Dec-2026 (the owner's word: "Go with your recommendations and deploy").
 
 Owner, 04-Dec-2026, after the container of invoice SA/2026/594 (730 bales,
 695 of them with an empty shade cell): "the packaging of some of the bales

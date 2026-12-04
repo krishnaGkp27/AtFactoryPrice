@@ -1,7 +1,7 @@
 # STG-1 — a container waiting for approval survives a restart
 
-Built 04-Dec-2026 (on the session branch; deployed when the owner says his
-containers are in).
+Built and deployed 04-Dec-2026 (the owner's word: "Go with your
+recommendations and deploy").
 
 Owner, 04-Dec-2026, on the five improvements proposed after the container of
 invoice SA/2026/594: "Go with the recommendation of others." Item 5 of that

@@ -1,6 +1,6 @@
 # PGN-1 — no list is cut: long pickers get pages
 
-Built 04-Dec-2026 (on the session branch; deployed on the owner's word).
+Built and deployed 04-Dec-2026 (the owner's word: "Go with your recommendations and deploy").
 
 Found on the rehearsal of the container of invoice SA/2026/594 (27 designs,
 730 bales): several pickers stop at a fixed number and say nothing, so a

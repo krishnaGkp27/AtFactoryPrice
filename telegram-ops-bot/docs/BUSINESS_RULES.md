@@ -1573,6 +1573,55 @@ itself."*
 
 Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 
+## 23 · A catalogue entry is a count or a named holding, behind one admin
+
+**Locked 04-Dec-2026 (owner, CAT-E1).**
+
+> "There will be entries made for this through one admin approval, entered
+> by one of the employees in the company as a sheet or in the typing."
+
+On the layout and its five choices: *"Go with your recommendations and
+deploy"*.
+
+- **A line with no customer is a COUNT.** It replaces the number recorded
+  as with us for that design, size and place. It never adds. The card
+  shows the recorded number beside it.
+- **A line with a customer records what that customer already holds.** The
+  customer is on the customer list (§9) or the line is not read. It does
+  not lower the number with us: the count says what is on the shelf.
+- **One admin approves, and nothing is saved before that.** The person who
+  entered it cannot approve it while another admin exists. The door is for
+  the departments that list the tile, and for admins.
+- **An admin approves what he can read.** An entry whose lines do not fit
+  one approval card is not sent; it is sent in parts.
+- **Nothing is guessed.** A line that breaks a rule is not read, and the
+  card says which line and why. A sheet that cannot be read shows nothing,
+  never "recorded 0".
+- **An older count never overwrites a newer fact.** A count whose recorded
+  number changed between the entry and the approval is left alone and
+  named: count again.
+- **An entry is saved whole, or not at all.** Everything an approval
+  changes (the customers on the ledger, the stock numbers, the request's
+  own mark) is ONE write. A write that fails saves nothing and the request
+  waits; it can be approved again or rejected. An entry that IS saved, with
+  only the request still open, cannot be rejected: ✅ Approve closes it.
+- **A catalogue that comes back is counted where it is.** A return lowers
+  the count out at the place the catalogue was GIVEN FROM and raises "with
+  us" at the place it CAME BACK TO, in one write; no count is ever written
+  below zero.
+- **One lock for the catalogue stock numbers.** Every writer of the
+  CatalogStock sheet (this approval, a supply, a loan, a return, the
+  admin's own tool) runs inside `services/catalogueLock`, on a fresh read.
+  A new writer of that sheet does the same.
+- **A sheet that could not be read is not an empty sheet.** No catalogue
+  writer takes "could not be read" for "no stock", "no such row" or
+  "nothing to return": it stops, writes nothing, and says so.
+- **🗂 Manage Catalog Stock stays** the admin's direct tool for quick
+  corrections, with no approval.
+
+Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
+`specs/FIX-CATRETURN_CATALOGUE_RETURN.md`.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1634,5 +1683,8 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 04-Dec-2026 | 695 of the 730 bales of that container have an empty shade cell, and the doors spelled the empty cell five ways (`DEFAULT`, `(NO-SHADE)`, `-`, `—`, the cell itself). Proved offline: the Transfer Stock tile opened such a design and then said "no longer available"; a transfer raised from the supply cart was written, everyone was told, and the dispatcher's picker showed 0 in stock; Sell Bundles' Remove all removed nothing; two price lookups lost the group's price. Owner on the improvements proposed: *"Go with the recommendation of others"*. One helper now holds the comparison and the word | §1f (MIX-1: `src/utils/shadeWords.js`; `specs/MIX-1_NO_SHADE_BALES.md`) |
 | 04-Dec-2026 | The same rehearsal found pickers that stop at a fixed number and say nothing (Transfer Stock 30 designs, Sell Bale 24 designs and 12 bales, Sell Bundles 12 designs and 20 bales, Update Price 45, the photo picker 24), and two messages that named the first 12 or 20 designs of a container. With 27 designs in one container a design past the cut could not be reached by tapping. One paging grammar, the one accepted on Customer Details (CRM-R1): `◀ Back` / `Next ▶` under the chips, `page 2 of 3` as the last line, a page the size of the old cut so a list that fitted is unchanged; the two messages name every design that fits the message | PGN-1 (`src/utils/listPager.js`, `src/utils/textBudget.js`; `specs/PGN-1_NO_LIST_IS_CUT.md`) |
 | 04-Dec-2026 | A container of 730 bales sat between Submit and the second admin's Approve on 03-Dec while four deploys replaced the bot's disk, the one place its rows waited. The rows now wait in the database as well, and the Approve reads whichever copy matches the request's fingerprint | STG-1 (`src/services/stagedRows.js`; `specs/STG-1_STAGED_CONTAINER_SURVIVES_RESTART.md`) |
+| 04-Dec-2026 | Sample catalogues could be entered only one at a time: an admin's direct tool with no approval, or one supply / loan / return request per catalogue. An employee had no way to say "this is what we hold" or "this customer already holds one". Owner: *"There will be entries made for this through one admin approval, entered by one of the employees in the company as a sheet or in the typing."* A line with no customer is a count that replaces the recorded number; a customer line names a customer on the list; one admin approves a card that shows every line | §23 (CAT-E1, `specs/CAT-E1_CATALOGUE_ENTRY.md`) |
+| 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
+| 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

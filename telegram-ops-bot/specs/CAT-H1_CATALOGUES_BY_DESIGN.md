@@ -1,6 +1,6 @@
 # CAT-H1 — sample catalogues by design, and FIX-CATLEDGER
 
-Built 04-Dec-2026 on the session branch. After the build was started the
+Built and deployed 04-Dec-2026. After the build was started the
 owner wrote "Show me the layout before implementation, please." The four
 screens were shown to him the same day (in chat and as the page
 https://claude.ai/artifact/Rfh6vLmN94soQJCnDim97K) with three choices.
@@ -14,8 +14,10 @@ the employees in the company as a sheet or in the typing."
   🧑‍💼 Marketers → 📊 Catalog Tracker opens on the list), `With marketers` is
   drawn only when a marketer holds a copy, the list is ordered most copies
   with us first.
-- **Not deployed yet**: it goes live on his word to deploy.
-- **His last sentence is a new door** (section 9): proposed to him, not built.
+- **Deployed 04-Dec-2026** on his word ("Go with your recommendations and
+  deploy").
+- **His last sentence is a new door** (section 9): built the same day as
+  CAT-E1, `specs/CAT-E1_CATALOGUE_ENTRY.md`.
 
 Owner, 04-Dec-2026, with two pictures (the Supply Request design screen and
 the Stock by shade card): "I want to see the sample catalogue same like the
@@ -232,48 +234,29 @@ customers card named every catalogue ever supplied, returned ones included,
 with no warning. Section 3 above ("a sheet that could not be read is not an
 empty sheet") is the fix.
 
-## 9. The entry door: proposed 04-Dec-2026, NOT built
+## 9. The entry door: built 04-Dec-2026 (CAT-E1)
 
 Owner, 04-Dec-2026: "There will be entries made for this through one admin
 approval, entered by one of the employees in the company as a sheet or in
 the typing."
 
-**What exists today.** 🗂 Manage Catalog Stock is admins only and writes the
-CatalogStock sheet at once, with no approval (add: design → size → place →
-quantity; view / edit: adjust a count). 📦 Supply Catalog, 📋 Loan to Marketer
-and ↩️ Return Catalog are open to the departments that list them, one
-catalogue line per request, one admin approves each. There is no sheet
-upload and no way to enter many lines at once. So his sentence is a new
-door, and it was shown to him as a layout before anything is built (his
-standing wish: "Show me the layout before implementation, please.").
+It was shown to him as a layout with five questions (the second part of the
+same page) before anything was built. His answer the same day: **"Go with
+your recommendations and deploy"**. All five recommended answers stand:
 
-**Proposed** (the same page as above, second part):
-
-1. A new tile `📥 Catalogue Entry` in 👥 CRM → 🧑‍💼 Marketers.
-2. Two ways in, one check card. Typed inside the door, one line per entry:
-   `design, size, place, quantity` and, for a catalogue with a customer,
-   `, customer, day given`. Or a sheet (.xlsx / .csv) with the columns
-   Design · Size · Place · Quantity · Customer · Given on; the bot sends a
-   ready template.
-3. The check card lists what was read (`🏬 With us` with the number recorded
-   now beside each line; `👤 With customers`) and what was not read, with the
-   reason. `✅ Submit for approval` raises ONE request.
-4. One admin approves (never the person who entered it). On approval the
-   with-us lines set the count of their design + size + place, the customer
-   lines add to "with customers" and write one ledger row each, so the
-   customer shows under With customers and the catalogue can be returned.
-
-**Waiting for his word:**
-
-| # | Question | Recommended |
+| # | Question | Decided |
 |---|---|---|
-| 1 | A line with no customer: a count that replaces the recorded number, or an addition | a count (idempotent: the same sheet twice changes nothing; the card shows the old number) |
-| 2 | Who may enter | the departments he lists for the new tile, and every admin; an admin's own entry needs one other admin |
-| 3 | 🗂 Manage Catalog Stock (admin, direct, no approval) | keep it for corrections |
-| 4 | A customer name that is not on the customer list | the line is not read (BUSINESS_RULES §9: no free-typed customer names) |
-| 5 | Sign-offs | a new action code (working name `catalog_entry`, tap-flow only, one admin, raised through the approval gate like `catalog_supply`); the main controller (one `act:` case, one prefix block, one file block, one typed-step block) |
+| 1 | A line with no customer | a COUNT that replaces the recorded number (the card shows the old number) |
+| 2 | Who may enter | the departments that list the tile `catalog_entry`, and every admin; an admin's own entry needs one other admin |
+| 3 | 🗂 Manage Catalog Stock (admin, direct, no approval) | kept, for corrections |
+| 4 | A customer name that is not on the customer list | the line is not read (BUSINESS_RULES §9) |
+| 5 | Sign-offs | a new action code `catalog_entry`, one admin, raised through the approval gate; the main controller (one `act:` case, one `cen:` route, one typed-step block, one file block) |
 
-Not in the proposal: marketers (a catalogue with a marketer goes through
-📋 Loan to Marketer); a typed command outside the door (he is reducing typed
-commands; these lines are typed inside a door opened by a tap).
+The door, its rules, the approval and what it writes are in
+`specs/CAT-E1_CATALOGUE_ENTRY.md`; the rule is BUSINESS_RULES §23.
 
+What an approved entry changes on these screens: a count sets the number
+under 🏬 With us for its design, size and place; a customer line adds the
+customer under 👤 With customers (held since the day given, or since the day
+it was approved when no day was given) and can be taken back with ↩️ Return
+Catalog.

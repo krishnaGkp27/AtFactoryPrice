@@ -457,7 +457,7 @@ controller (Update Price and the photo picker paged, the cart line's word)
 and `approvalEvents.js` (the photo notice, one statement). The typed rates
 in `approvalEvents.js` are item 3 and were not touched.
 
-Built on the session branch and not deployed: it goes live on his word.
+Deployed 04-Dec-2026, on his word ("Go with your recommendations and deploy").
 
 ### Still open, the owner's word needed
 
