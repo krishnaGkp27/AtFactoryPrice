@@ -41,11 +41,13 @@ for every ledger row and every number: saved whole, or not at all.
 |---|---|
 | The count out | lowered at the place the catalogue was GIVEN FROM (the ledger row's own place): "with customers", or "with marketers" for a marketer's loan |
 | "With us" | raised at the place it CAME BACK TO; a row is added there when the place has none for that design and size |
-| Never below zero | when the stock sheet counts fewer out than came back, that count becomes 0 and the reply says so: `The stock sheet counted 1 with customers for 7001 Big at Store One, and 3 came back: that count is 0 now.` |
-| No row at the place it was given from | nothing is lowered there, the reply says so, and what came back is still counted with us |
+| Finding the row | by the one reading of "the same design, size and place" every catalogue writer uses (`utils/catalogueKey`): letter case, doubled spaces and characters that cannot be seen do not hide a row. (Found by the second review round: the entry door matched this way and the return by letter case alone, so a catalogue entered against a hand-typed row `Store  One` came back as a SECOND row.) |
+| Never below zero | when the stock sheet counts fewer out than came back, that count becomes 0 and the reply says so, once per row, with the count as the sheet held it: `The stock sheet counted 1 with customers for 7001 Big at Store One, and 3 came back: that count is 0 now.` |
+| No row at the place it was given from | nothing is lowered there, what came back is still counted with us, and the reply says so: `The stock sheet has no row for 7001 Big at Store One, the place this catalogue was given from, so no count was lowered there. If another row still counts it out, correct that row in the sheet.` No other row is touched on a guess |
 | Already returned | a ledger row that is already marked returned is passed over, so a second ✅ Approve writes nothing twice; the reply says which lines were passed over |
+| Another status | a ledger row that is neither active nor returned (a hand edit such as `lost`) is passed over and named by its own status |
 | A sheet that cannot be read | the return stops before anything is written: `Nothing was changed: the catalogue sheets could not be read right now (…). Tap ✅ Approve again in a minute, from 🛂 Approvals.` The request waits |
-| The write fails | nothing is changed; the request waits; the next ✅ Approve does all of it once |
+| The write fails | nothing is changed; the request waits; the next ✅ Approve does all of it once. A refusal Google states reads `Nothing was changed (…)`; any other error keeps to what the sheets show: `Nothing is changed as far as the sheets show right now (…). Wait a minute, then tap ✅ Approve again …` |
 | The write answers with an error but landed | recognised by reading the ledger back (every row of the return reads returned); nothing is written again |
 
 The plain case (back to the place it was given from, the counts agree) reads
@@ -71,9 +73,11 @@ when it came back, and who approved the return.
 | `src/repositories/catalogLedgerRepository.js` | `returnedOps`: the returned rows as parts of the one write |
 | `src/services/inventoryService.js` | the `catalog_return` branch hands over to the service |
 
-`test/unit/services/catalogueReturn.test.js` (10: another place with and
+`test/unit/services/catalogueReturn.test.js` (14: another place with and
 without a row, a marketer's loan, counts that do not agree, an unreadable
-sheet, the write failing, the write landing behind an error),
+sheet, the write failing, the write landing behind an error, a row that
+differs only in spacing, two lines against one short count, a line with
+another status),
 `test/unit/services/catalogExecutorFields.test.js` (the executor path),
 `test/characterization/catalogueEntryDoor.test.js` (an entered catalogue
 taken back to another place, through the real controller).

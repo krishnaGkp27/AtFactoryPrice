@@ -27,6 +27,9 @@
  *     the place the catalogue was GIVEN FROM: the ledger row's own place;
  *   - "with us" is raised at the place it CAME BACK TO; a row is added there
  *     when that place has none for the design and size;
+ *   - a row is found by the one reading of "the same design, size and
+ *     place" every catalogue writer uses (utils/catalogueKey): letter case,
+ *     doubled spaces and characters that cannot be seen do not hide it;
  *   - a count is never written below zero: when the stock sheet counts fewer
  *     out than came back, it becomes 0 and the approving admin is told;
  *   - a ledger row already marked returned is passed over, so a second ✅
@@ -34,18 +37,18 @@
  */
 
 const { withCatalogueLock } = require('./catalogueLock');
+const { text, norm, keyOf, isRow } = require('../utils/catalogueKey');
 const sheets = require('../repositories/sheetsClient');
 const stockRepo = require('../repositories/catalogStockRepository');
 const ledgerRepo = require('../repositories/catalogLedgerRepository');
 
 const AGAIN = 'Tap ✅ Approve again in a minute, from 🛂 Approvals.';
 
-const text = (v) => String(v == null ? '' : v).trim();
-const low = (v) => text(v).toLowerCase();
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const why = (e) => String((e && e.message) || e || 'no reason given').replace(/\s+/g, ' ').slice(0, 120);
 const refuse = (message) => ({ ok: false, message });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const WORDS = { withCustomers: 'with customers', withMarketers: 'with marketers' };
 
 /**
  * The return, worked out from one read of the two sheets. Pure.
@@ -59,7 +62,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   missing: Array<object>,   new CatalogStock records (the place it came back to had no row)
  *   returned: number,         items already marked returned (passed over)
  *   gone: number,             items no longer on the ledger (passed over)
- *   short: Array<object>,     counts the stock sheet held lower than what came back
+ *   other: Array<string>,     the status of items that are neither active nor returned (passed over)
+ *   short: Array<object>,     counts the stock sheet held lower than what came back, one per row and count
  *   copies: number            catalogues this return brings back
  * }}
  */
@@ -67,23 +71,25 @@ function plan(aj, now) {
   const byId = new Map(((now && now.ledger) || []).map((r) => [text(r.ledger_id), r]));
   const stock = (now && now.stock) || [];
   const rows = new Map();
-  // The house reading of "the row of a design + size + place" (catalogStockRepository.find): the first that matches.
   const rowFor = (design, size, place) => {
-    const key = `${low(design)}|${low(size)}|${low(place)}`;
+    const key = keyOf(design, size, place);
     if (!rows.has(key)) {
-      const found = stock.find((r) => low(r.design) === low(design) && low(r.catalog_size) === low(size) && low(r.warehouse) === low(place));
-      rows.set(key, {
-        found: found || null, design: text(design), size: text(size), place: text(place),
-        inOffice: found ? num(found.in_office_qty) : 0,
+      const found = stock.find((r) => isRow(r, design, size, place)) || null;
+      const was = {
         withCustomers: found ? num(found.with_customers_qty) : 0,
         withMarketers: found ? num(found.with_marketers_qty) : 0,
-        touched: false,
+      };
+      rows.set(key, {
+        found, design: text(design), size: text(size), place: text(place),
+        inOffice: found ? num(found.in_office_qty) : 0,
+        withCustomers: was.withCustomers, withMarketers: was.withMarketers,
+        was, came: { withCustomers: 0, withMarketers: 0 }, touched: false,
       });
     }
     return rows.get(key);
   };
 
-  const out = { done: [], updates: [], missing: [], returned: 0, gone: 0, short: [], copies: 0 };
+  const out = { done: [], updates: [], missing: [], returned: 0, gone: 0, other: [], short: [], copies: 0 };
   const seen = new Set();
   for (const ri of (aj && aj.returnItems) || []) {
     const id = text(ri && ri.ledgerId);
@@ -91,25 +97,27 @@ function plan(aj, now) {
     seen.add(id);
     const lr = byId.get(id);
     if (!lr) { out.gone += 1; continue; }
-    if (low(lr.status) !== 'active') { out.returned += 1; continue; }
+    const status = norm(lr.status);
+    if (status === 'returned') { out.returned += 1; continue; }
+    if (status !== 'active') { out.other.push(text(lr.status)); continue; }
     const qty = num(lr.quantity);
-    const field = low(lr.recipient_type) === 'marketer' ? 'withMarketers' : 'withCustomers';
+    const field = norm(lr.recipient_type) === 'marketer' ? 'withMarketers' : 'withCustomers';
     const from = rowFor(lr.design, lr.catalog_size, lr.warehouse);
     const back = rowFor(lr.design, lr.catalog_size, text(aj.returnWarehouse) || lr.warehouse);
+    from.came[field] += qty;
     const take = Math.min(qty, from[field]);
-    if (take < qty) {
-      out.short.push({
-        design: from.design, size: from.size, place: from.place,
-        what: field === 'withMarketers' ? 'with marketers' : 'with customers',
-        counted: from[field], came: qty, noRow: !from.found,
-      });
-    }
     if (take > 0) { from[field] -= take; from.touched = true; }
     if (qty > 0) { back.inOffice += qty; back.touched = true; }
     out.copies += qty;
     out.done.push(lr);
   }
   for (const r of rows.values()) {
+    // One line per row and count, with the number as the sheet held it and all that came back against it.
+    for (const field of ['withCustomers', 'withMarketers']) {
+      if (r.came[field] > r.was[field]) {
+        out.short.push({ design: r.design, size: r.size, place: r.place, what: WORDS[field], counted: r.was[field], came: r.came[field], noRow: !r.found });
+      }
+    }
     if (!r.touched) continue;
     if (r.found) {
       out.updates.push({ rowIndex: r.found.rowIndex, inOffice: r.inOffice, withCustomers: r.withCustomers, withMarketers: r.withMarketers });
@@ -132,14 +140,17 @@ function plan(aj, now) {
  */
 function note(p) {
   const lines = [];
-  if (!p.done.length && (p.returned || p.gone)) lines.push('ℹ️ Nothing was written: the catalogues of this request were already marked returned or are no longer on the ledger.');
-  else {
-    if (p.returned) lines.push(`ℹ️ ${plural(p.returned, 'catalogue line was', 'catalogue lines were')} already marked returned. Nothing was written for ${p.returned === 1 ? 'it' : 'them'}.`);
-    if (p.gone) lines.push(`⚠️ ${plural(p.gone, 'catalogue line is', 'catalogue lines are')} no longer on the ledger. Nothing was written for ${p.gone === 1 ? 'it' : 'them'}.`);
+  const itThem = (n) => (n === 1 ? 'it' : 'them');
+  if (!p.done.length && (p.returned || p.gone || p.other.length)) lines.push('ℹ️ Nothing was written: no catalogue of this request is still out on the ledger.');
+  if (p.returned && p.done.length) lines.push(`ℹ️ ${plural(p.returned, 'catalogue line was', 'catalogue lines were')} already marked returned. Nothing was written for ${itThem(p.returned)}.`);
+  if (p.gone && p.done.length) lines.push(`⚠️ ${plural(p.gone, 'catalogue line is', 'catalogue lines are')} no longer on the ledger. Nothing was written for ${itThem(p.gone)}.`);
+  if (p.other.length) {
+    const statuses = [...new Set(p.other.map((s) => `"${s || 'no status'}"`))].join(', ');
+    lines.push(`⚠️ ${plural(p.other.length, 'catalogue line is', 'catalogue lines are')} marked ${statuses} on the ledger, not active. Nothing was written for ${itThem(p.other.length)}.`);
   }
   for (const s of p.short.slice(0, 6)) {
     lines.push(s.noRow
-      ? `⚠️ The stock sheet has no row for ${s.design} ${s.size} at ${s.place}, so no count was lowered there.`
+      ? `⚠️ The stock sheet has no row for ${s.design} ${s.size} at ${s.place}, the place ${s.came === 1 ? 'this catalogue was' : 'these catalogues were'} given from, so no count was lowered there. If another row still counts ${itThem(s.came)} out, correct that row in the sheet.`
       : `⚠️ The stock sheet counted ${s.counted} ${s.what} for ${s.design} ${s.size} at ${s.place}, and ${s.came} came back: that count is 0 now.`);
   }
   if (p.short.length > 6) lines.push(`…and ${p.short.length - 6} more counts that did not match.`);
@@ -181,8 +192,13 @@ function apply({ approvedBy, aj }) {
         return refuse(`The return was sent to the sheets, the answer was not clear, and the ledger could not be read back to see (${why(e2)}). ${AGAIN} Nothing is written twice.`);
       }
       const ids = new Set(p.done.map((r) => text(r.ledger_id)));
-      if (back.some((r) => ids.has(text(r.ledger_id)) && low(r.status) === 'active')) {
-        return refuse(`Nothing was changed (${why(e)}). ${AGAIN}`);
+      if (back.some((r) => ids.has(text(r.ledger_id)) && norm(r.status) === 'active')) {
+        // Refused by Google: nothing was written. Any other error does not
+        // say; the wording keeps to what the sheets show, and a line that
+        // did get marked returned is passed over by the next tap.
+        return refuse(sheets.wasRefused(e)
+          ? `Nothing was changed (${why(e)}). ${AGAIN}`
+          : `Nothing is changed as far as the sheets show right now (${why(e)}). Wait a minute, then tap ✅ Approve again from 🛂 Approvals: a line that did arrive late is not written again.`);
       }
     } finally {
       stockRepo.invalidateCache();

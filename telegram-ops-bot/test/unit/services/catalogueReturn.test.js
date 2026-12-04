@@ -109,7 +109,7 @@ test('a count is never written below zero: the stock sheet counted fewer out tha
   // The place it was given from has no row at all (deleted by hand, or spelled another way).
   reset([], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
   const none = await approve({ returnItems: [{ ledgerId: 'L1' }] });
-  assert.equal(none.note, '⚠️ The stock sheet has no row for 7001 Big at Store One, so no count was lowered there.');
+  assert.equal(none.note, '⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from, so no count was lowered there. If another row still counts them out, correct that row in the sheet.');
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 2, 2, 0, 0]], 'the catalogues that came back are counted with us');
 });
 
@@ -131,7 +131,8 @@ test('REVIEW: the one write fails: NOTHING is changed (no ledger row returned wi
   let failed = false;
   wrap('atomicWrite', async (real, ops) => { if (!failed) { failed = true; throw new Error('The service is currently unavailable.'); } return real(ops); });
   const first = await approve({ returnItems: [{ ledgerId: 'L1' }] });
-  assert.deepEqual(first, { ok: false, message: 'Nothing was changed (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+  // The answer did not say whether the write was applied: the reply keeps to what the sheets show.
+  assert.deepEqual(first, { ok: false, message: 'Nothing is changed as far as the sheets show right now (The service is currently unavailable.). Wait a minute, then tap ✅ Approve again from 🛂 Approvals: a line that did arrive late is not written again.' });
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 1, 2, 0]]);
   assert.deepEqual(ledgerState().map((r) => r[1]), ['active']);
   const second = await approve({ returnItems: [{ ledgerId: 'L1' }] });
@@ -149,7 +150,7 @@ test('the write answered with an error but DID land: it is recognised, and a sec
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]]);
   const again = await approve({ returnItems: [{ ledgerId: 'L1' }] });
   mended();
-  assert.deepEqual(again, { ok: true, note: 'ℹ️ Nothing was written: the catalogues of this request were already marked returned or are no longer on the ledger.' });
+  assert.deepEqual(again, { ok: true, note: 'ℹ️ Nothing was written: no catalogue of this request is still out on the ledger.' });
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]], 'not added a second time');
 
   // The answer was not clear AND the ledger cannot be read back: the request waits, and says why.
@@ -185,4 +186,53 @@ test('the plan is pure: the same read gives the same writes, and a return with n
   const none = cr.plan({ returnItems: [] }, { stock, ledger });
   assert.deepEqual([none.done.length, none.updates.length, none.missing.length], [0, 0, 0]);
   assert.equal(cr.note(none), '');
+});
+
+/* ── the second review of 04-Dec-2026 ─────────────────────────────────── */
+
+test('REVIEW 2: the return finds the SAME row the entry door wrote to: doubled spaces, letter case and characters that cannot be seen do not hide it', async () => {
+  // A stock row typed by hand with two spaces; the ledger carries the place as the register spells it.
+  const zw = String.fromCharCode(0x200b);
+  for (const place of ['Store  One', `Store${zw} One`, 'STORE ONE']) {
+    reset([['7001', 'Big', place, 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+    const res = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Store One' });
+    assert.deepEqual(res, { ok: true, note: '' }, JSON.stringify(place));
+    assert.deepEqual(stockCells(), [['7001', 'Big', place, 3, 3, 0, 0]],
+      'before the fix a SECOND row "Store One" was added and the old row kept 2 with customers');
+  }
+});
+
+test('REVIEW 2: two lines against one short count say the count as the sheet held it, once (it read "counted 0 … 1 came back")', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 2, 1, 0]],
+    [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
+  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, and 2 came back: that count is 0 now.');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]]);
+
+  // No row at the place they were given from: said once for both lines.
+  reset([], [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
+  const none = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
+  assert.equal(none.note.split('\n').length, 1);
+  assert.match(none.note, /^⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from/);
+});
+
+test('REVIEW 2: a ledger line that is neither active nor returned is named by its own status, not called "already returned"', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]],
+    [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer', 'lost'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
+  assert.equal(res.note, '⚠️ 1 catalogue line is marked "lost" on the ledger, not active. Nothing was written for it.');
+  assert.deepEqual(ledgerState().map((r) => r[1]), ['lost', 'returned']);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 2, 1, 0]]);
+  // Only such a line on the request: nothing is written, and the reply does not claim it came back.
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer', 'lost')]);
+  const only = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.equal(only.note, 'ℹ️ Nothing was written: no catalogue of this request is still out on the ledger.\n⚠️ 1 catalogue line is marked "lost" on the ledger, not active. Nothing was written for it.');
+});
+
+test('REVIEW 2: a refusal Google states reads "Nothing was changed"; any other error keeps to what the sheets show', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  wrap('atomicWrite', async () => { throw Object.assign(new Error('Google Sheets is rate-limiting writes right now'), { code: 'SHEETS_QUOTA' }); });
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  mended();
+  assert.deepEqual(res, { ok: false, message: 'Nothing was changed (Google Sheets is rate-limiting writes right now). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
 });
