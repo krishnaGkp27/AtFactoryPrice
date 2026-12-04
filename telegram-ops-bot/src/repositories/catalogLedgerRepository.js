@@ -138,6 +138,23 @@ async function append(record) {
   invalidateCache();
 }
 
+/**
+ * CAT-E1 — several rows in ONE write, each given an id when it has none. The
+ * append is sent once: on a 503 it is not re-sent (the first attempt may
+ * have landed), so a caller that gets an error reads the sheet to see what
+ * is there before it tries again.
+ * @param {Array<object>} records the shape `append` takes
+ */
+async function appendMany(records) {
+  // Exact cells (`raw`): a customer's name, a design code and a day are
+  // stored as the text they are, so these rows are found again by it.
+  const exact = require('./catalogStockRepository')._internals.exactCells;
+  const rows = (records || []).map(toRow).map((row) => exact(row, 1));
+  if (!rows.length) return;
+  await ensureHeader();
+  try { await sheets.appendRows(SHEET, rows, { retry503: false, raw: true }); } finally { invalidateCache(); }
+}
+
 async function findByRecipient(recipientName, recipientType) {
   const all = await getAll();
   const n = (recipientName || '').toLowerCase();
@@ -189,6 +206,7 @@ module.exports = {
   getAll,
   getAllStrict,
   append,
+  appendMany,
   findByRecipient,
   findActive,
   findByApprovalRequestId,

@@ -66,6 +66,8 @@ const ACTION_LABELS = {
   task_reminder_enable: '🔁 arm task reminders',
   // BKP-3 — what the second admin signs: the release of the backup files.
   release_backup: '💾 backup on demand',
+  // CAT-E1 — counts and customer lines entered by an employee.
+  catalog_entry: '📥 catalogue entry',
   sale_bundle: 'sale bale',
   revert_sale_bundle: 'revert sale bale',
   sell_package: 'sell bale',
@@ -1617,6 +1619,10 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     }
     // BKP-3 — the release of a backup: what is handed over, and to whom.
     if (aj.action === 'release_backup') return buildBackupReleaseCard(aj, { decided: opts.decided });
+    // CAT-E1 — a catalogue entry: every line with the number it changes, the
+    // card the admins were sent (🛂 Approvals and the reminder rebuild it from
+    // the row). The record of a decided one also lists what was left as it was.
+    if (aj.action === 'catalog_entry') return require('./catalogueEntry').approvalSummary(aj, { decided: opts.decided });
     // PL-3c — a bulk receive. The card an admin is SENT lists the totals and
     // the designs; this copy (🛂 Approvals, the hourly reminder) showed the
     // store, the container and the supplier only, and it is the one an admin

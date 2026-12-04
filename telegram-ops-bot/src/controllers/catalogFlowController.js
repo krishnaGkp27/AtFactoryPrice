@@ -17,6 +17,7 @@ const config = require('../config');
 const logger = require('../utils/logger');
 const { editOrSend, safeDelete, cbSafe } = require('../utils/telegramUI');
 const catalogueHoldingsView = require('../flows/catalogueHoldingsView');
+const { withCatalogueLock } = require('../services/catalogueLock');
 
 const DESIGNS_PER_PAGE = 12;
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -1414,26 +1415,33 @@ async function submitCmsAdd(bot, chatId, userId) {
     return;
   }
 
-  const existing = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
-  if (existing) {
-    await catalogStockRepo.updateQty(
-      existing.rowIndex,
-      existing.in_office_qty + qty,
-      existing.with_customers_qty,
-      existing.with_marketers_qty,
-    );
-  } else {
-    await catalogStockRepo.append({
-      design: session.design,
-      catalogSize: session.catalogSize,
-      warehouse: session.warehouse,
-      totalQty: qty,
-      inOfficeQty: qty,
-      withCustomersQty: 0,
-      withMarketersQty: 0,
-    });
-  }
-  catalogStockRepo.invalidateCache();
+  // CAT-E1 — read and written inside the ONE catalogue lock, on a fresh
+  // read, so an approval that is writing the same row cannot be overwritten
+  // with the numbers this screen read before it.
+  const existing = await withCatalogueLock(async () => {
+    catalogStockRepo.invalidateCache();
+    const row = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+    if (row) {
+      await catalogStockRepo.updateQty(
+        row.rowIndex,
+        row.in_office_qty + qty,
+        row.with_customers_qty,
+        row.with_marketers_qty,
+      );
+    } else {
+      await catalogStockRepo.append({
+        design: session.design,
+        catalogSize: session.catalogSize,
+        warehouse: session.warehouse,
+        totalQty: qty,
+        inOfficeQty: qty,
+        withCustomersQty: 0,
+        withMarketersQty: 0,
+      });
+    }
+    catalogStockRepo.invalidateCache();
+    return row;
+  });
 
   const action = existing ? 'Updated' : 'Added';
   const newTotal = existing ? existing.in_office_qty + qty : qty;
@@ -1686,11 +1694,17 @@ async function handleCmsCallback(bot, callbackQuery) {
     const parts = rest.slice(pipeIdx + 1).split('|');
     if (parts.length < 3 || !delta) return true;
     const [design, catalogSize, warehouse] = parts;
-    const entry = await catalogStockRepo.find(design, catalogSize, warehouse);
+    // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
+    const entry = await withCatalogueLock(async () => {
+      catalogStockRepo.invalidateCache();
+      const row = await catalogStockRepo.find(design, catalogSize, warehouse);
+      if (!row) return null;
+      const newInOffice = Math.max(0, row.in_office_qty + delta);
+      await catalogStockRepo.updateQty(row.rowIndex, newInOffice, row.with_customers_qty, row.with_marketers_qty);
+      catalogStockRepo.invalidateCache();
+      return row;
+    });
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); return true; }
-    const newInOffice = Math.max(0, entry.in_office_qty + delta);
-    await catalogStockRepo.updateQty(entry.rowIndex, newInOffice, entry.with_customers_qty, entry.with_marketers_qty);
-    catalogStockRepo.invalidateCache();
     await showCmsEditEntry(bot, chatId, uid, design, catalogSize, warehouse, messageId);
     return true;
   }
@@ -1757,10 +1771,16 @@ async function _handleCmsText(bot, chatId, userId, text) {
       await bot.sendMessage(chatId, '⚠️ Enter a valid non-negative number.');
       return true;
     }
-    const entry = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+    // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
+    const entry = await withCatalogueLock(async () => {
+      catalogStockRepo.invalidateCache();
+      const row = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+      if (!row) return null;
+      await catalogStockRepo.updateQty(row.rowIndex, qty, row.with_customers_qty, row.with_marketers_qty);
+      catalogStockRepo.invalidateCache();
+      return row;
+    });
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); sessionStore.clear(userId); return true; }
-    await catalogStockRepo.updateQty(entry.rowIndex, qty, entry.with_customers_qty, entry.with_marketers_qty);
-    catalogStockRepo.invalidateCache();
     sessionStore.clear(userId);
     await bot.sendMessage(chatId,
       `✅ Updated *${session.design} ${session.catalogSize}* at *${session.warehouse}* — in-office: *${qty}*`,

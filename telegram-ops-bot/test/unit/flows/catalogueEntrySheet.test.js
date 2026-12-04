@@ -1,0 +1,125 @@
+'use strict';
+
+/**
+ * CAT-E1 — reading an uploaded sheet for 📥 Catalogue Entry, and the
+ * template the door sends.
+ *
+ * What matters: a row keeps the SHEET's own row number (the card says
+ * "Row 7", and the person looks at row 7), a CSV cell stays the text it is,
+ * and a file that is not a short sheet is refused before it is read.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const XLSX = require('xlsx');
+
+const flow = require('../../../src/flows/catalogueEntryFlow');
+const ce = require('../../../src/services/catalogueEntry');
+const { readSheetFile, buildTemplate, declaredUnpackedBytes, doorText, plainOf } = flow._internals;
+
+function workbook(build) {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([]);
+  build(ws);
+  XLSX.utils.book_append_sheet(wb, ws, 'Entries');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['a second sheet is never read']]), 'Other');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+const H = ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'];
+
+test('rows keep the sheet\'s own row numbers, blank rows and all; only the first sheet is read', () => {
+  const buf = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [H, [77019, 'Big', 'Store One', 3], [], ['0746', 'Small', 'Store One', '2', 'Buyer One', new Date(Date.UTC(2026, 6, 15))]], { origin: 'A1' }));
+  const out = readSheetFile(buf, 'xlsx');
+  assert.equal(out.ok, true);
+  assert.equal(out.firstRow, 1);
+  assert.deepEqual(out.aoa.map((r) => r.slice(0, 5)), [
+    ['Design', 'Size', 'Place', 'Quantity', 'Customer'],
+    [77019, 'Big', 'Store One', 3, ''],
+    ['', '', '', '', ''],
+    ['0746', 'Small', 'Store One', '2', 'Buyer One'],
+  ]);
+  assert.equal(typeof out.aoa[3][5], 'number', 'a date cell is the sheet\'s day number');
+  const laid = ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow });
+  assert.deepEqual(laid.rows.map((r) => [r.n, r.design]), [[2, '77019'], [4, '0746']]);
+  assert.equal(ce.dayFrom(out.aoa[3][5]), '2026-07-15');
+});
+
+test('a table that starts lower down and further right: the row numbers are still the sheet\'s, the empty columns are dropped', () => {
+  const buf = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3], [77020, 'Small', 'Store One', 1]], { origin: 'C5' }));
+  const out = readSheetFile(buf, 'xlsx');
+  assert.equal(out.ok, true);
+  const laid = ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow });
+  assert.deepEqual(laid.rows.map((r) => [r.n, r.design, r.size, r.place, r.quantity]), [
+    [5, '77019', 'Big', 'Store One', '3'], [6, '77020', 'Small', 'Store One', '1'],
+  ], 'read by position from the first column that holds anything');
+});
+
+test('a CSV: every cell is the text it is (a leading zero, a slash, a day), with or without a byte-order mark, comma or semicolon', () => {
+  const csv = 'Design,Size,Place,Quantity,Customer,Given on\r\n0746,Big,"Store, One",3,,\r\n\r\n10/11,Small,Store One,2,Buyer One,15-Jul-2026\r\n';
+  for (const [label, buf] of [
+    ['utf-8', Buffer.from(csv, 'utf8')],
+    ['utf-8 with a mark', Buffer.from(String.fromCharCode(0xfeff) + csv, 'utf8')],
+    ['utf-16', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(csv, 'utf16le')])],
+    ['semicolons', Buffer.from(csv.replace(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ';'), 'utf8')],
+  ]) {
+    const out = readSheetFile(buf, 'csv');
+    assert.equal(out.ok, true, label);
+    assert.deepEqual(out.aoa, [
+      ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'],
+      ['0746', 'Big', 'Store, One', '3', '', ''],
+      ['', '', '', '', '', ''],
+      ['10/11', 'Small', 'Store One', '2', 'Buyer One', '15-Jul-2026'],
+    ], label);
+  }
+});
+
+test('what is not a short sheet is refused with a reason, before or instead of being read', () => {
+  assert.deepEqual(readSheetFile(Buffer.alloc(0), 'xlsx'), { ok: false, error: 'The file is empty.' });
+  assert.deepEqual(readSheetFile(Buffer.from('just some words'), 'xlsx'),
+    { ok: false, error: 'This file is not an Excel workbook. Save it as .xlsx or .csv and send it again.' });
+  assert.deepEqual(readSheetFile(Buffer.concat([Buffer.from('PK\u0003\u0004', 'latin1'), Buffer.alloc(80, 7)]), 'xlsx'),
+    { ok: false, error: 'The file could not be opened. Save it again as .xlsx or .csv and send it.' });
+  assert.deepEqual(readSheetFile(workbook(() => {}), 'xlsx'), { ok: false, error: 'The first sheet of the file is empty.' });
+
+  const long = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, Array.from({ length: 1200 }, (_, i) => [7000 + i, 'Big', 'Store One', 1]), { origin: 'A1' }));
+  assert.deepEqual(readSheetFile(long, 'xlsx'),
+    { ok: false, error: 'The sheet has more than 1000 rows. One entry takes up to 150 lines: send it in parts.' });
+
+  // A workbook whose own directory says it unpacks to more than 25 MB is not unpacked.
+  const small = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A1' }));
+  assert.ok(declaredUnpackedBytes(small) > 0 && declaredUnpackedBytes(small) < 200000);
+  const lying = Buffer.from(small);
+  lying.writeUInt32LE(900 * 1024 * 1024, lying.indexOf('PK\u0001\u0002', 0, 'latin1') + 24);
+  assert.deepEqual(readSheetFile(lying, 'xlsx'), { ok: false, error: 'This workbook is too large. An entry is a short sheet: up to 150 rows.' });
+});
+
+test('a wide sheet is read 26 columns across, no further', () => {
+  const wide = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [Array.from({ length: 60 }, (_, i) => `c${i}`)], { origin: 'A1' }));
+  assert.equal(readSheetFile(wide, 'xlsx').aoa[0].length, 26);
+});
+
+test('the template: column names only on the sheet that is read; the places and the rules on the second', () => {
+  const wb = XLSX.read(buildTemplate(['Store One', 'Office Two']), { type: 'buffer' });
+  assert.deepEqual(wb.SheetNames, ['Entries', 'How to fill']);
+  assert.deepEqual(XLSX.utils.sheet_to_json(wb.Sheets.Entries, { header: 1 }), [H]);
+  const how = XLSX.utils.sheet_to_json(wb.Sheets['How to fill'], { header: 1 }).map((r) => r.join(' | '));
+  assert.ok(how.includes('Place | one of: Store One, Office Two'));
+  assert.ok(how.includes('Size | Big or Small'));
+  assert.ok(how.some((l) => /^A row with no customer is a COUNT: it replaces the number recorded with us/.test(l)));
+  // Filled in and sent back, it reads as an entry.
+  const ws = wb.Sheets.Entries;
+  XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A2' });
+  const out = readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx');
+  assert.deepEqual(ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow }).rows.map((r) => [r.n, r.design, r.quantity]), [[2, '77019', '3']]);
+});
+
+test('the door card: the example is written with a real design and place when there is one; no Places line when none is known', () => {
+  assert.match(doorText(['Store One', 'Shop_2'], '7001'), /`7001, Big, Store One, 3`\n`7001, Big, Store One, 2, Customer name, 15-Jul-2026`[\s\S]*\nPlaces: Store One · Shop\\_2$/);
+  assert.doesNotMatch(doorText([], ''), /Places:/);
+  assert.match(doorText([], ''), /`77019, Big, IDUMOTA, 3`/);
+});
+
+test('plain text of a card: the marks go, an escaped character stays', () => {
+  assert.equal(plainOf('📥 *Catalogue entry* · 1 line read\n1. 77\\_019 · 3 _(recorded 1)_ `x` A\\*B \\[1\\]'),
+    '📥 Catalogue entry · 1 line read\n1. 77_019 · 3 (recorded 1) x A*B [1]');
+});

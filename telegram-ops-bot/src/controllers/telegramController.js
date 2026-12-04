@@ -3653,6 +3653,12 @@ async function handleFileMessage(bot, msg) {
     if (handled) return;
   }
 
+  // CAT-E1 — the sheet of a catalogue entry (a photo is answered, not read).
+  if (session && session.type === 'catalogue_entry_flow') {
+    const handled = await require('../flows/catalogueEntryFlow').handleFile(bot, msg);
+    if (handled) return;
+  }
+
   if (session && session.type === 'marketer_reg_flow' && (session.step === 'person_photo' || session.step === 'catalog_photo')) {
     const handled = await catalogFlows.handleCatalogFlowPhotoStep(bot, chatId, userId, msg);
     if (handled) return;
@@ -3993,6 +3999,11 @@ async function handleMessage(bot, msg) {
     // EDB-1 — the bale number, a typed yards figure, or a header value.
     if (brSession && brSession.type === 'edit_bale_flow') {
       const handled = await require('../flows/editBaleFlow').handleText(bot, msg);
+      if (handled) return;
+    }
+    // CAT-E1 — the typed lines of a catalogue entry (inside its open door only).
+    if (brSession && brSession.type === 'catalogue_entry_flow') {
+      const handled = await require('../flows/catalogueEntryFlow').handleText(bot, msg);
       if (handled) return;
     }
     // DSP-1 — the snap flow no longer takes typed input: the dispatcher
@@ -7781,6 +7792,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['dap:', 'dam:'], handle: (bot, cq) => handleDesignAssetCallback(bot, cq) },
   // PWK-1 — 📷 Photo Work (designs without a photo, assigned and reminded).
   { prefixes: ['pwk:'], handle: (bot, cq) => require('../flows/photoWorkFlow').handleCallback(bot, cq) },
+  // CAT-E1 — 📥 Catalogue Entry.
+  { prefixes: ['cen:'], handle: (bot, cq) => require('../flows/catalogueEntryFlow').handleCallback(bot, cq) },
   { prefixes: ['dav:'], handle: (bot, cq) => handleDesignAssetViewCallback(bot, cq) },
   { prefixes: ['dab:', 'das:', 'dat:'], handle: (bot, cq) => handleCatalogBrowseSearchCallback(bot, cq) },
   { prefixes: ['csf:', 'clf:', 'crf:', 'mkr:', 'ctr:'], handle: (bot, cq) => catalogFlows.handleCatalogFlowCallback(bot, cq) },
@@ -10889,6 +10902,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         break;
       case 'catalog_tracker':
         await catalogFlows.startCatalogTracker(bot, chatId, uid, messageId);
+        break;
+      // CAT-E1 — 📥 Catalogue Entry (typed lines or a sheet → one admin approves).
+      case 'catalog_entry':
+        await require('../flows/catalogueEntryFlow').start(bot, chatId, uid, messageId);
         break;
       case 'manage_catalog_stock':
         await catalogFlows.startManageCatalogStock(bot, chatId, uid, messageId);

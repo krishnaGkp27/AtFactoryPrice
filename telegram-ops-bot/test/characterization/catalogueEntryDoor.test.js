@@ -1,0 +1,597 @@
+'use strict';
+
+/**
+ * CAT-E1 — 📥 Catalogue Entry, through the REAL controller: the tile, the
+ * typed lines, a sheet, the template, ✅ Submit, the admin's card, ✅ Approve,
+ * what lands in the two catalogue sheets, and a second tap after an approval
+ * that stopped half-way.
+ *
+ * Owner, 04-Dec-2026: "There will be entries made for this through one admin
+ * approval, entered by one of the employees in the company as a sheet or in
+ * the typing." His five choices (specs/CAT-E1_CATALOGUE_ENTRY.md §2): a line
+ * with no customer is a COUNT; the door is for the departments that list the
+ * tile, and for admins; a customer who is not on the list is not read.
+ *
+ * Every design, place and name below is made up.
+ */
+
+process.env.ADMIN_IDS = '777,888';
+process.env.EMPLOYEE_IDS = '4242,4343,4444,4545';
+
+const path = require('path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const XLSX = require('xlsx');
+
+const { createFakeBot } = require('../helpers/fakeBot');
+const { createFakeSheets } = require('../helpers/fakeSheets');
+const { installFakeSheets, installFakeIntent, loadController, SRC } = require('../helpers/controllerHarness');
+const { cb } = require('../helpers/charFixture');
+
+const A1 = '777';
+const A2 = '888';
+const EMP = '4242';
+
+const INV_H = ['PackageNo', 'Indent', 'CSNo', 'Design', 'Shade', 'ThanNo', 'Yards', 'Status', 'Warehouse', 'PricePerYard', 'DateReceived', 'SoldTo', 'SoldDate', 'NetMtrs', 'NetWeight', 'UpdatedAt', 'ProductType', 'bale_uid', 'addedAt', 'grn_id', 'bin_location', 'arrival_batch', 'design_category'];
+const inv = (pkg, design, wh) => [pkg, 'SA/1', '', design, '3', 1, 30, 'available', wh, 0, '2026-12-03', '', '', 0, 0, '', 'fabric', `U-${pkg}`, '2026-12-03', '', '', 'Dec26', ''];
+const STOCK_H = ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt'];
+const LEDGER_H = ['LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action', 'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned', 'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt'];
+const QUEUE_H = ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'];
+const CUST_H = ['customer_id', 'name', 'phone', 'address', 'category', 'credit_limit', 'outstanding_balance', 'payment_terms', 'notes', 'status', 'created_at', 'updated_at', 'aliases', 'stores', 'first_sale_at'];
+
+const INVENTORY = [inv('101', '7001', 'Store One'), inv('102', '7002', 'Office Two'), inv('103', '7003', 'Store One'), inv('104', '0746', 'Store One')];
+/** 7001 Big at Store One: 1 with us, 2 with customers. 7002 Big at Office Two: 9 with us. */
+const STOCK = [['7001', 'Big', 'Store One', 3, 1, 2, 0, ''], ['7002', 'Big', 'Office Two', 9, 9, 0, 0, '']];
+const CUSTOMERS = [
+  ['C1', 'First Buyer', '', '', 'Retail', 0, 0, 'COD', '', 'Active', '', '', '', '', ''],
+  ['C2', 'Second Buyer', '', '', 'Retail', 0, 0, 'COD', '', 'Active', '', '', '', '', ''],
+  ['C3', 'Gone Buyer', '', '', 'Retail', 0, 0, 'COD', '', 'Inactive', '', '', '', '', ''],
+];
+
+const sheets = createFakeSheets({
+  Inventory: [INV_H, ...INVENTORY], CatalogStock: [STOCK_H, ...STOCK], CatalogLedger: [LEDGER_H],
+  ApprovalQueue: [QUEUE_H], Customers: [CUST_H, ...CUSTOMERS], Settings: [['key', 'value', 'notes']],
+});
+installFakeSheets(sheets);
+installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
+
+// The door downloads a sheet from Telegram; the test hands it the bytes.
+const telegramFiles = require(path.join(SRC, 'utils/telegramFiles'));
+let FILE = Buffer.alloc(0);
+telegramFiles.downloadTelegramFile = async () => ({ buffer: FILE, ext: 'xlsx', mimeType: 'x' });
+
+const controller = loadController();
+const logger = require(path.join(SRC, 'utils/logger'));
+for (const k of ['error', 'warn', 'info', 'debug']) logger[k] = () => {};
+const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
+const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
+const departmentsRepo = require(path.join(SRC, 'repositories/departmentsRepository'));
+const catalogStockRepo = require(path.join(SRC, 'repositories/catalogStockRepository'));
+const catalogLedgerRepo = require(path.join(SRC, 'repositories/catalogLedgerRepository'));
+const customersRepository = require(path.join(SRC, 'repositories/customersRepository'));
+const approvalCards = require(path.join(SRC, 'services/approvalCards'));
+const flow = require(path.join(SRC, 'flows/catalogueEntryFlow'));
+
+const person = (user_id, name, role, dept) => ({ user_id, name, role, departments: dept ? [dept] : [], department: dept, status: 'active', warehouses: ['Store One'] });
+const USERS = [
+  person(A1, 'Admin One', 'admin', ''), person(A2, 'Admin Two', 'admin', ''),
+  person(EMP, 'Abdul', 'employee', 'Catalogue'), person('4545', 'Yarima', 'employee', 'Catalogue'),
+  person('4343', 'Bola', 'employee', 'Sales'), person('4444', 'Musa', 'marketer', 'Catalogue'),
+];
+usersRepository.getAll = async () => USERS;
+usersRepository.findByUserId = async (id) => USERS.find((u) => u.user_id === String(id)) || null;
+let DEPTS = {};
+departmentsRepo.findByName = async (n) => (DEPTS[n] ? { dept_name: n, status: 'active', allowed_activities: DEPTS[n] } : null);
+
+let failingOriginals = null;
+function reset({ stock = STOCK, ledger = [], queue = [] } = {}) {
+  if (failingOriginals) { Object.assign(sheetsClient, failingOriginals); failingOriginals = null; }
+  DEPTS = { Catalogue: ['catalog_tracker', 'catalog_entry'], Sales: ['supply_request'] };
+  sheets._store.set('CatalogStock', [STOCK_H, ...stock.map((r) => [...r])]);
+  sheets._store.set('CatalogLedger', [LEDGER_H, ...ledger.map((r) => [...r])]);
+  sheets._store.set('ApprovalQueue', [QUEUE_H, ...queue.map((r) => [...r])]);
+  sheets._store.set('Customers', [CUST_H, ...CUSTOMERS.map((r) => [...r])]);
+  catalogStockRepo.invalidateCache();
+  catalogLedgerRepo.invalidateCache();
+  customersRepository.invalidateCache();
+  for (const u of USERS) sessionStore.clear(u.user_id);
+}
+/** Make the n-th call of one client method on one sheet fail (the write is not made). */
+function failing(method, sheetName, nth = 1) {
+  if (!failingOriginals) failingOriginals = {};
+  if (!failingOriginals[method]) failingOriginals[method] = sheetsClient[method];
+  const real = failingOriginals[method];
+  let seen = 0;
+  sheetsClient[method] = async (name, ...rest) => {
+    if (name === sheetName) { seen += 1; if (seen === nth) throw new Error('The service is currently unavailable.'); }
+    return real(name, ...rest);
+  };
+}
+function mended() { if (failingOriginals) { Object.assign(sheetsClient, failingOriginals); failingOriginals = null; } }
+
+let mid = 2000;
+const kbOf = (c) => (((c.args.opts && c.args.opts.reply_markup) || {}).inline_keyboard || []).map((r) => r.map((b) => `${b.text}|${b.callback_data}`));
+const cards = (bot, uid) => bot.calls.filter((c) => (c.method === 'sendMessage' && String(c.args.chatId) === String(uid))
+  || (c.method === 'editMessageText' && String(c.args.opts.chat_id) === String(uid)));
+const lastCard = (bot, uid) => { const c = cards(bot, uid).pop(); return { method: c.method, text: c.args.text, rows: kbOf(c), messageId: c.method === 'editMessageText' ? c.args.opts.message_id : null }; };
+const tap = (bot, uid, data) => {
+  const s = sessionStore.get(uid);
+  return controller.handleCallbackQuery(bot, cb(data, uid, (s && s.flowMessageId) || 5));
+};
+const type = (bot, uid, text) => controller.handleMessage(bot, { message_id: (mid += 1), from: { id: uid, first_name: 'X' }, chat: { id: uid, type: 'private' }, text });
+const sendFile = (bot, uid, buffer, name = 'count.xlsx', size) => {
+  FILE = buffer;
+  return controller.handleFileMessage(bot, { message_id: (mid += 1), from: { id: uid }, chat: { id: uid, type: 'private' }, document: { file_id: 'DOC', file_name: name, file_size: size == null ? buffer.length : size } });
+};
+const workbook = (rows) => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Entries');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};
+const queueRows = () => sheets._store.get('ApprovalQueue').slice(1).map((r) => ({ requestId: r[0], user: r[1], aj: JSON.parse(r[2]), status: r[4], approver: r[7] || '' }));
+const stockCells = () => sheets._store.get('CatalogStock').slice(1).map((r) => r.slice(0, 7));
+const ledgerCells = () => sheets._store.get('CatalogLedger').slice(1).map((r) => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[14]]);
+const plainOf = (c) => String(c.args.text).replace(/\\/g, '');
+
+const LINES = '7001, Big, Store One, 3\n7001, Small, Store One, 1\n7002, Big, Office Two, 9\n7001, Big, Store One, 2, First Buyer, 15-Jul-2026\n7001, Large, Store One, 2';
+const CHECK_CARD = '📥 *Catalogue entry* · 4 lines read, 1 not read\n\n'
+  + '🏬 *With us*\n'
+  + '1. 7001 · 📘 Big · Store One · 3 _(recorded 1)_\n'
+  + '2. 7001 · 📗 Small · Store One · 1 _(recorded 0)_\n'
+  + '3. 7002 · 📘 Big · Office Two · 9 _(recorded 9)_\n\n'
+  + '👤 *With customers*\n'
+  + '4. 7001 · 📘 Big ×2 · First Buyer · since 15-Jul-26 · from Store One\n\n'
+  + '⚠️ *Not read*\n'
+  + 'Line 5: the size is Big or Small, not "Large"';
+const TYPED_FOOT = '\n\n_More lines you send are added. ✏️ Send again starts over._';
+const CHECK_ROWS = [['✅ Submit for approval|cen:submit'], ['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']];
+const SUMMARY = '📥 Catalogue entry · 4 lines\n'
+  + '🏬 With us\n'
+  + '1. 7001 · 📘 Big · Store One · 1 → 3\n'
+  + '2. 7001 · 📗 Small · Store One · 0 → 1\n'
+  + '3. 7002 · 📘 Big · Office Two · 9 → 9\n'
+  + '👤 With customers\n'
+  + '4. 7001 · 📘 Big ×2 · First Buyer · since 15-Jul-26 · from Store One';
+
+async function entered(uid = EMP, lines = LINES) {
+  const bot = createFakeBot();
+  await tap(bot, uid, 'act:catalog_entry');
+  await type(bot, uid, lines);
+  return bot;
+}
+async function submitted(uid = EMP, lines = LINES) {
+  const bot = await entered(uid, lines);
+  await tap(bot, uid, 'cen:submit');
+  return { bot, row: queueRows().at(-1) };
+}
+
+/* ── the door ─────────────────────────────────────────────────────────── */
+
+test('the tile: in CRM › Marketers beside the tracker, for a department that lists it and for admins; the door opens in the menu message', async () => {
+  reset();
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:__hub__:marketers', EMP, 5));
+  assert.deepEqual(lastCard(bot, EMP).rows, [
+    ['📊 Catalog Tracker|act:catalog_tracker', '📥 Catalogue Entry|act:catalog_entry'],
+    ['⬅ CRM|act:__hub__:crm', '🏠 Menu|act:__back__'],
+  ]);
+  await controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, 5));
+  const door = lastCard(bot, EMP);
+  assert.equal(door.method, 'editMessageText');
+  assert.equal(door.messageId, 5, 'the tapped menu message becomes the door');
+  assert.equal(door.text,
+    '📥 *Catalogue entry*\n\n'
+    + 'Send what you counted, one line each:\n'
+    + '`design, size, place, quantity`\n\n'
+    + 'With a customer? Add the name and the day it was given.\n\n'
+    + '`7001, Big, Office Two, 3`\n'
+    + '`7001, Big, Office Two, 2, Customer name, 15-Jul-2026`\n\n'
+    + 'Or send a sheet (.xlsx or .csv) with the same columns.\n'
+    + 'Places: Office Two · Store One');
+  assert.deepEqual(door.rows, [['📄 Get the sheet template|cen:tpl'], ['❌ Cancel|cen:cancel']]);
+  assert.equal(sessionStore.get(EMP).type, 'catalogue_entry_flow');
+});
+
+test('who may use it: an admin and a listed department yes; another department, a marketer, and a department that dropped the tile no', async () => {
+  reset();
+  for (const [uid, open] of [[A1, true], [EMP, true], ['4343', false], ['4444', false]]) {
+    const bot = createFakeBot();
+    await controller.handleCallbackQuery(bot, cb('act:catalog_entry', uid, 5));
+    const card = lastCard(bot, uid);
+    if (open) assert.match(card.text, /^📥 \*Catalogue entry\*\n\nSend what you counted/, uid);
+    else {
+      assert.equal(card.text, '📥 Catalogue Entry is not open to you. An admin can add it to your department.', uid);
+      assert.equal(sessionStore.get(uid), null, `${uid}: no session`);
+    }
+    sessionStore.clear(uid);
+  }
+  // The tile is hidden by the menu; the door itself is what refuses. A person
+  // whose department drops the tile while the door is open is shut out at the next step.
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  DEPTS.Catalogue = ['catalog_tracker'];
+  await type(bot, EMP, '7001, Big, Store One, 3');
+  assert.equal(lastCard(bot, EMP).text, '📥 Catalogue Entry is not open to you. An admin can add it to your department.');
+  assert.equal(sessionStore.get(EMP), null);
+  assert.equal(queueRows().length, 0);
+});
+
+/* ── typed lines ──────────────────────────────────────────────────────── */
+
+test('typed lines: the card the owner approved, drawn UNDER what was typed; the door card above comes down', async () => {
+  reset();
+  const bot = await entered();
+  const card = lastCard(bot, EMP);
+  assert.equal(card.method, 'sendMessage', 'a new message, below the person\'s own');
+  assert.equal(card.text, CHECK_CARD + TYPED_FOOT);
+  assert.deepEqual(card.rows, CHECK_ROWS);
+  assert.deepEqual(bot.callsTo('deleteMessage').map((c) => c.args.messageId), [5], 'the door card is taken down');
+  assert.equal(sessionStore.get(EMP).flowMessageId, 1001, 'the new card is the one the next tap edits');
+  assert.equal(queueRows().length, 0, 'nothing is raised by typing');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)), 'nothing is saved by typing');
+});
+
+test('typed lines ADD UP across messages (Telegram cuts a long message), numbered in the order they were sent', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  await type(bot, EMP, '7001, Big, Store One, 3\n7001, Small, Store One, 1');
+  await type(bot, EMP, '7002, Big, Office Two, 9');
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 3 lines read\n\n🏬 \*With us\*\n1\. 7001 · 📘 Big · Store One · 3 _\(recorded 1\)_\n2\. 7001 · 📗 Small · Store One · 1 _\(recorded 0\)_\n3\. 7002 · 📘 Big · Office Two · 9 _\(recorded 9\)_\n\n_More lines/);
+  // A line already in the entry is not read a second time.
+  await type(bot, EMP, '7001, Big, Store One, 4');
+  assert.match(lastCard(bot, EMP).text, /3 lines read, 1 not read[\s\S]*Line 4: the same design, size and place as line 1/);
+});
+
+test('two parts of one paste arriving together: ONE card, with the lines of both', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const before = cards(bot, EMP).length;
+  await Promise.all([type(bot, EMP, '7001, Big, Store One, 3'), type(bot, EMP, '7002, Big, Office Two, 5')]);
+  const drawn = cards(bot, EMP).slice(before);
+  assert.equal(drawn.length, 1, 'one card, not one per part');
+  assert.match(drawn[0].args.text, /2 lines read\n\n🏬 \*With us\*\n1\. 7001 · 📘 Big · Store One · 3 _\(recorded 1\)_\n2\. 7002 · 📘 Big · Office Two · 5 _\(recorded 9\)_/);
+});
+
+test('✏️ Send again starts over; typed "cancel" and ❌ Cancel close the door with nothing sent', async () => {
+  reset();
+  const bot = await entered();
+  await tap(bot, EMP, 'cen:again');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\*\n\nSend what you counted/);
+  await type(bot, EMP, '7002, Big, Office Two, 4');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 line read\n\n🏬 \*With us\*\n1\. 7002 · 📘 Big · Office Two · 4 _\(recorded 9\)_/, 'the earlier lines are gone');
+  await type(bot, EMP, 'Cancel');
+  assert.equal(lastCard(bot, EMP).text, '❌ Catalogue entry cancelled. Nothing was sent.');
+  assert.equal(sessionStore.get(EMP), null);
+
+  const bot2 = await entered();
+  await tap(bot2, EMP, 'cen:cancel');
+  assert.equal(lastCard(bot2, EMP).text, '❌ Catalogue entry cancelled. Nothing was sent.');
+  assert.deepEqual(lastCard(bot2, EMP).rows, [['🏠 Back to menu|act:__back__']]);
+  assert.equal(queueRows().length, 0);
+});
+
+test('a customer who is not on the list, one who is no longer a customer, and a catalogue already on record are not read', async () => {
+  const held = [['CLG-OLD', '7002', 'Big', 'Office Two', 1, 'supply', 'customer', 'Second Buyer', 'active', '2026-08-06T10:00:00.000Z', '', '4242', '777', 'R-OLD', '', '2026-08-06T10:00:00.000Z']];
+  reset({ ledger: held });
+  const bot = await entered(EMP, '7001, Big, Store One, 1, Nobody Known\n7001, Big, Store One, 1, Gone Buyer\n7002, Big, Office Two, 1, second buyer\n7003, Big, Store One, 2, First Buyer');
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read, 3 not read/);
+  assert.match(card.text, /Line 1: customer "Nobody Known" is not on the customer list\. Add them through ➕ Add Contact first/);
+  assert.match(card.text, /Line 2: customer "Gone Buyer" is not on the customer list\./);
+  assert.match(card.text, /Line 3: Second Buyer already holds 7002 Big on record \(1, since 06-Aug-26\)/);
+  assert.match(card.text, /4\. 7003 · 📘 Big ×2 · First Buyer · day not given · from Store One/);
+});
+
+test('nothing could be read: no Submit button; too long for one approval card: no Submit button either', async () => {
+  reset();
+  const bot = await entered(EMP, 'how do I do this?');
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /0 lines read, 1 not read[\s\S]*Line 1: size, place, quantity are missing[\s\S]*_Nothing could be read\. Correct the lines and send them again\._/);
+  assert.deepEqual(card.rows, [['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
+
+  // Many counts for one design are refused as repeats, so the long entry is customer lines… of one customer: also repeats.
+  // A long entry needs many designs: add them to the stock sheet.
+  const many = Array.from({ length: 120 }, (_, i) => inv(String(500 + i), `D${1000 + i}`, 'Store One'));
+  sheets._store.set('Inventory', [INV_H, ...INVENTORY, ...many]);
+  require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  try {
+    const bot2 = createFakeBot();
+    await tap(bot2, EMP, 'cen:again');
+    await type(bot2, EMP, many.slice(0, 60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
+    await type(bot2, EMP, many.slice(60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
+    const long = lastCard(bot2, EMP);
+    assert.match(long.text, /^📥 \*Catalogue entry\* · 120 lines read\n\n⚠️ This is too long for one approval card: an admin must be able to read every line\.\nSend it in parts of about \d+ lines\./);
+    assert.deepEqual(long.rows, [['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
+    await tap(bot2, EMP, 'cen:submit');
+    assert.equal(queueRows().length, 0, 'a tap on a Submit button it never had raises nothing');
+  } finally {
+    sheets._store.set('Inventory', [INV_H, ...INVENTORY]);
+    require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
+  }
+});
+
+test('the catalogue records cannot be read: nothing is shown as "recorded 0"; what was sent is kept; 🔄 Try again reads it', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  failing('readRange', 'CatalogLedger');
+  catalogLedgerRepo.invalidateCache();
+  await type(bot, EMP, LINES);
+  const card = lastCard(bot, EMP);
+  assert.equal(card.text, '📥 *Catalogue entry*\n\n⚠️ The catalogue records could not be read just now, so nothing is shown.\nWhat you sent is kept. Tap 🔄 Try again in a minute.');
+  assert.deepEqual(card.rows, [['🔄 Try again|cen:retry'], ['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
+  await tap(bot, EMP, 'cen:submit');
+  assert.equal(queueRows().length, 0, 'nothing can be sent from a card that shows nothing');
+  mended();
+  catalogLedgerRepo.invalidateCache();
+  await tap(bot, EMP, 'cen:retry');
+  assert.equal(lastCard(bot, EMP).text, CHECK_CARD + TYPED_FOOT);
+});
+
+/* ── a sheet ──────────────────────────────────────────────────────────── */
+
+test('a sheet (.xlsx): read by its column names, each row under its own row number; it replaces what was typed', async () => {
+  reset();
+  const bot = await entered(EMP, '7002, Big, Office Two, 4');
+  await sendFile(bot, EMP, workbook([
+    ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'],
+    [7001, 'Big', 'Store One', 3, '', ''],
+    [],
+    [7001, 'Big', 'Store One', 2, 'First Buyer', new Date(Date.UTC(2026, 6, 15))],
+    [7003, 'Huge', 'Store One', 1, '', ''],
+  ]), 'stock count.xlsx');
+  const card = lastCard(bot, EMP);
+  assert.equal(card.method, 'sendMessage');
+  assert.equal(card.text,
+    '📥 *Catalogue entry* · 2 rows read, 1 not read\n\n'
+    + '🏬 *With us*\n2. 7001 · 📘 Big · Store One · 3 _(recorded 1)_\n\n'
+    + '👤 *With customers*\n4. 7001 · 📘 Big ×2 · First Buyer · since 15-Jul-26 · from Store One\n\n'
+    + '⚠️ *Not read*\nRow 5: the size is Big or Small, not "Huge"\n\n'
+    + '_Sheet: stock count.xlsx. Send the corrected sheet to replace it._');
+  assert.deepEqual(card.rows, CHECK_ROWS);
+
+  // Typed lines are not mixed into a sheet's entry.
+  await type(bot, EMP, '7002, Big, Office Two, 4');
+  const mixed = lastCard(bot, EMP);
+  assert.match(mixed.text, /^📎 This entry came from the sheet \*stock count\.xlsx\*, so typed lines are not added to it\.\nCorrect the sheet and send it again, or tap ✏️ Send again to type the lines instead\.\n\n📥 \*Catalogue entry\* · 2 rows read, 1 not read/);
+
+  // The corrected sheet replaces the first one.
+  await sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'fixed.xlsx');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n_Sheet: fixed\.xlsx\./);
+
+  await tap(bot, EMP, 'cen:submit');
+  const row = queueRows().at(-1);
+  assert.deepEqual([row.aj.source, row.aj.fileName, row.aj.counts.length], ['sheet', 'fixed.xlsx', 1]);
+});
+
+test('a .csv keeps every cell as the text it is: a design written 0746 is still 0746', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  await sendFile(bot, EMP, Buffer.from(String.fromCharCode(0xfeff) + 'Design,Size,Place,Quantity,Customer,Given on\r\n0746,Big,Store One,2,,\r\n7001,Small,"Store One",1,First Buyer,15/07/2026\r\n', 'utf8'), 'count.csv');
+  assert.equal(lastCard(bot, EMP).text,
+    '📥 *Catalogue entry* · 2 rows read\n\n'
+    + '🏬 *With us*\n2. 0746 · 📘 Big · Store One · 2 _(recorded 0)_\n\n'
+    + '👤 *With customers*\n3. 7001 · 📗 Small ×1 · First Buyer · since 15-Jul-26 · from Store One\n\n'
+    + '_Sheet: count.csv. Send the corrected sheet to replace it._');
+});
+
+test('what is not a sheet is answered, never guessed at: a photo, another file type, a file too large, bytes that are no workbook', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  await controller.handleFileMessage(bot, { message_id: (mid += 1), from: { id: EMP }, chat: { id: EMP, type: 'private' }, photo: [{ file_id: 'P1' }] });
+  assert.match(lastCard(bot, EMP).text, /^🖼 A photo cannot be read\. Send the sheet as a file \(\.xlsx or \.csv\), or type the lines\.\n\n📥 \*Catalogue entry\*\n\nSend what you counted/);
+  await sendFile(bot, EMP, Buffer.from('x'), 'count.pdf');
+  assert.match(lastCard(bot, EMP).text, /^📎 \*count\.pdf\* was not read: only \.xlsx and \.csv sheets are\.\n\n/);
+  await sendFile(bot, EMP, Buffer.from('x'), 'old.xls');
+  assert.match(lastCard(bot, EMP).text, /^📎 \*old\.xls\* was not read: only \.xlsx and \.csv sheets are\. Save it as \.xlsx and send it again\.\n\n/);
+  await sendFile(bot, EMP, Buffer.from('x'), 'big.xlsx', 3 * 1024 * 1024);
+  assert.match(lastCard(bot, EMP).text, /^📎 \*big\.xlsx\* was not read: it is larger than 1 MB\./);
+  await sendFile(bot, EMP, Buffer.from('this is not a workbook'), 'fake.xlsx');
+  assert.match(lastCard(bot, EMP).text, /^📎 \*fake\.xlsx\* was not read\. This file is not an Excel workbook\. Save it as \.xlsx or \.csv and send it again\.\n\n/);
+  assert.equal(sessionStore.get(EMP).step, 'door', 'the door is still open, with nothing in it');
+  assert.equal(queueRows().length, 0);
+});
+
+test('📄 Get the sheet template: a ready .xlsx whose first sheet holds the column names and nothing else', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const before = cards(bot, EMP).length;
+  await tap(bot, EMP, 'cen:tpl');
+  const doc = bot.callsTo('sendDocument').at(-1).args;
+  assert.equal(String(doc.chatId), EMP);
+  assert.deepEqual(doc.fileOptions, { filename: 'catalogue-entry.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  assert.match(doc.opts.caption, /^📄 Catalogue entry sheet\. Fill one row per line in the sheet "Entries"/);
+  const wb = XLSX.read(doc.doc, { type: 'buffer' });
+  assert.deepEqual(wb.SheetNames, ['Entries', 'How to fill']);
+  assert.deepEqual(XLSX.utils.sheet_to_json(wb.Sheets.Entries, { header: 1 }), [['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on']]);
+  assert.match(JSON.stringify(XLSX.utils.sheet_to_json(wb.Sheets['How to fill'], { header: 1 })), /one of: Office Two, Store One/);
+  assert.equal(cards(bot, EMP).length, before, 'the door card stays as it is');
+  // The template sent straight back is an empty entry, not an error.
+  await sendFile(bot, EMP, doc.doc, 'catalogue-entry.xlsx');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 0 rows read\n\n_Nothing was found in what you sent\._/);
+});
+
+/* ── submit ───────────────────────────────────────────────────────────── */
+
+test('✅ Submit: ONE request, every other admin gets the card with every line, the person gets a receipt, nothing is saved yet', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  assert.equal(queueRows().length, 1);
+  assert.deepEqual([row.user, row.status, row.aj.action, row.aj.source, row.aj.requestedBy], [EMP, 'pending', 'catalog_entry', 'typed', EMP]);
+  assert.deepEqual(row.aj.counts.map((c) => [c.line, c.design, c.size, c.place, c.qty, c.was]), [[1, '7001', 'Big', 'Store One', 3, 1], [2, '7001', 'Small', 'Store One', 1, 0], [3, '7002', 'Big', 'Office Two', 9, 9]]);
+  assert.deepEqual(row.aj.holdings, [{ line: 4, design: '7001', size: 'Big', place: 'Store One', qty: 2, customer: 'First Buyer', since: '2026-07-15' }]);
+  const ref = approvalCards.shortRequestRef(row.requestId);
+  for (const admin of [A1, A2]) {
+    const msg = cards(bot, admin).at(-1);
+    assert.equal(plainOf(msg), `🔔 *Approval required* · ${ref}\nFrom: Abdul\n\n${SUMMARY}`, admin);
+    assert.deepEqual(kbOf(msg), [[`✅ Approve|approve:${row.requestId}`, `❌ Reject|reject:${row.requestId}`]]);
+  }
+  const receipt = lastCard(bot, EMP);
+  assert.equal(receipt.method, 'editMessageText', 'the check card becomes the receipt');
+  assert.equal(receipt.text, `📥 *Catalogue entry* · sent for approval\n${ref} · 4 lines (3 with us · 1 with customers)\n\nOne admin approves it. Nothing is saved before that.`);
+  assert.deepEqual(receipt.rows, [[`🔔 Remind approvers|apg:nudge:${row.requestId}`, `📋 Status|apg:st:${row.requestId}`], ['🏠 Back to menu|act:__back__']]);
+  assert.equal(sessionStore.get(EMP), null);
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.equal(ledgerCells().length, 0);
+});
+
+test('two taps of one Submit are one request; the same lines sent again by anyone are refused while the first waits', async () => {
+  reset();
+  const bot = await entered();
+  await Promise.all([tap(bot, EMP, 'cen:submit'), tap(bot, EMP, 'cen:submit')]);
+  assert.equal(queueRows().length, 1);
+  const first = queueRows()[0];
+
+  // Another person sends the same lines, in another order.
+  const other = await entered('4545', '7001, Big, Store One, 2, First Buyer, 15-Jul-2026\n7002, Big, Office Two, 9\n7001, Small, Store One, 1\n7001, Big, Store One, 3');
+  await tap(other, '4545', 'cen:submit');
+  assert.equal(queueRows().length, 1, 'no second request');
+  const card = lastCard(other, '4545');
+  assert.match(card.text, new RegExp(`^⚠️ The same entry is already waiting for approval \\(${approvalCards.shortRequestRef(first.requestId)}, sent by Abdul\\)\\. Nothing was sent\\.\\n\\n📥 \\*Catalogue entry\\* · 4 lines read`));
+  assert.ok(sessionStore.get('4545'), 'the door stays open: the lines are not lost');
+});
+
+/* ── the approval ─────────────────────────────────────────────────────── */
+
+const SAVED_STOCK = [
+  ['7001', 'Big', 'Store One', 7, 3, 4, 0],
+  ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
+  [7001, 'Small', 'Store One', 1, 1, 0, 0],
+];
+const NOTE = '📥 Catalogue entry saved.\n1 count set · 1 already as counted · 1 customer line added';
+
+test('one admin approves: the counts replace the recorded numbers, the customer is on the ledger, both people are told what was done', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  // A new row for a design + size + place that had none is a count that was set too.
+  const note = '📥 Catalogue entry saved.\n2 counts set · 1 already as counted · 1 customer line added';
+  assert.deepEqual(stockCells(), SAVED_STOCK);
+  assert.deepEqual(ledgerCells(), [[7001, 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T12:00:00.000Z', EMP, A1, 'catalogue entry']]);
+  assert.equal(sheets._store.get('CatalogLedger')[1][13], row.requestId, 'the ledger row names its request');
+  const decided = queueRows()[0];
+  assert.deepEqual([decided.status, decided.approver], ['approved', 'Admin One']);
+  assert.ok(decided.aj.apply.doneAt);
+  const adminReply = cards(bot, A1).at(-1).args.text;
+  assert.ok(adminReply.endsWith(`\n${note}`), adminReply);
+  const told = cards(bot, EMP).at(-1).args.text;
+  assert.match(told, /✅ Approved · 1 of 1/);
+  assert.ok(told.includes(note), told);
+  assert.equal(NOTE.length > 0, true);
+
+  // The catalogue screens show the customer, and the tracker can take the catalogue back.
+  const view = createFakeBot();
+  await controller.handleCallbackQuery(view, cb('act:catalog_tracker', A1, 5));
+  await controller.handleCallbackQuery(view, cb('ctr:dv:c:0:7001', A1, 5));
+  assert.match(lastCard(view, A1).text, /15-Jul-26 — First Buyer \(2\)\n📘 Big ×2/);
+});
+
+test('the person who entered it cannot approve it; a second admin can; an admin\'s own entry goes to the other admin only', async () => {
+  reset();
+  const bot = await entered(A1, '7002, Big, Office Two, 4');
+  await tap(bot, A1, 'cen:submit');
+  const row = queueRows()[0];
+  assert.match(lastCard(bot, A1).text, /Another admin approves it\. Nothing is saved before that\.$/);
+  assert.equal(cards(bot, A1).filter((c) => /Approval required/.test(c.args.text)).length, 0, 'no approval card of their own entry');
+  assert.equal(cards(bot, A2).filter((c) => /Approval required/.test(c.args.text)).length, 1);
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  assert.match(bot.callsTo('answerCallbackQuery').at(-1).args.opts.text, /You cannot approve your own request/);
+  assert.equal(queueRows()[0].status, 'pending');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A2, 3002));
+  assert.equal(queueRows()[0].status, 'approved');
+  assert.deepEqual(stockCells()[1], ['7002', 'Big', 'Office Two', 4, 4, 0, 0]);
+});
+
+test('an approval that stops half-way leaves the request waiting; it cannot be rejected; the next ✅ Approve finishes it, nothing twice', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  failing('batchUpdateRanges', 'CatalogStock');
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  mended();
+  const failed = cards(bot, A1).at(-1).args.text;
+  assert.match(failed, /The numbers were not saved \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\./);
+  assert.equal(queueRows()[0].status, 'pending');
+  assert.equal(ledgerCells().length, 1, 'the customer line is on record');
+  assert.deepEqual(stockCells()[0], ['7001', 'Big', 'Store One', 3, 1, 2, 0], 'the old row is as it was');
+
+  // Rejecting now would leave half of it saved.
+  await controller.handleCallbackQuery(bot, cb(`reject:${row.requestId}`, A2, 3002));
+  await controller.handleMessage(bot, { message_id: (mid += 1), text: 'not needed', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
+  assert.equal(queueRows()[0].status, 'pending', 'not rejected');
+  assert.ok(cards(bot, A2).some((c) => /Rejection failed: an approval of this entry stopped half-way and part of it is saved\. It cannot be rejected: tap ✅ Approve to finish it\./.test(c.args.text)));
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A2, 3003));
+  assert.equal(queueRows()[0].status, 'approved');
+  assert.deepEqual(stockCells(), SAVED_STOCK);
+  assert.equal(ledgerCells().length, 1, 'the customer line was not written a second time');
+});
+
+test('a count the record has moved away from since it was entered is left alone, and both people are told to count again', async () => {
+  reset();
+  const { bot, row } = await submitted(EMP, '7001, Big, Store One, 3\n7002, Big, Office Two, 5');
+  // Meanwhile a supply took the one copy that was with us.
+  sheets._store.get('CatalogStock')[1][4] = 0;
+  sheets._store.get('CatalogStock')[1][5] = 3;
+  catalogStockRepo.invalidateCache();
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  const note = '📥 Catalogue entry saved.\n1 count set\n\n⚠️ Left as they were (1):\n1. 7001 Big at Store One: the recorded number changed from 1 to 0 since this was entered. Count again.';
+  assert.ok(cards(bot, A1).at(-1).args.text.endsWith(note));
+  assert.ok(cards(bot, EMP).at(-1).args.text.includes(note));
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 0, 3, 0], ['7002', 'Big', 'Office Two', 5, 5, 0, 0]]);
+});
+
+test('rejected: nothing is saved, and the person is told', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  await controller.handleCallbackQuery(bot, cb(`reject:${row.requestId}`, A2, 3002));
+  await controller.handleMessage(bot, { message_id: (mid += 1), text: 'counted wrongly', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
+  assert.equal(queueRows()[0].status, 'rejected');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.equal(ledgerCells().length, 0);
+  assert.ok(cards(bot, EMP).some((c) => /❌ Rejected by Admin Two/.test(c.args.text)));
+});
+
+test('🛂 Approvals: the entry sits with the catalogue requests and its card lists every line; the record of a decided one says what was left', async () => {
+  reset();
+  const { bot, row } = await submitted(EMP, '7001, Big, Store One, 3\n7002, Big, Office Two, 5');
+  const inbox = require(path.join(SRC, 'flows/approvalsInboxFlow'));
+  assert.equal(inbox._internals.categoryOf({ actionJSON: { action: 'catalog_entry' } }), 'samples');
+  const card = await approvalCards.buildCardFromActionJSON(row.aj, { requester: 'Abdul' });
+  assert.equal(card, '📥 Catalogue entry · 2 lines\n🏬 With us\n1. 7001 · 📘 Big · Store One · 1 → 3\n2. 7002 · 📘 Big · Office Two · 9 → 5');
+  assert.equal(approvalCards.actionLabel('catalog_entry'), '📥 catalogue entry');
+  assert.equal(require(path.join(SRC, 'services/approvalRegistry')).describe(row.aj), '📥 Catalogue entry · 2 lines (2 with us)');
+
+  sheets._store.get('CatalogStock')[1][4] = 0;
+  catalogStockRepo.invalidateCache();
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  const decided = await approvalCards.buildCardFromActionJSON(queueRows()[0].aj, { decided: true });
+  assert.match(decided, /\n⚠️ Left as they were:\n1\. 7001 Big at Store One: the recorded number changed from 1 to 0 since this was entered\. Count again\.$/);
+});
+
+test('the door\'s own helpers: a card Telegram refuses for its marks still reaches the screen as plain text', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const realSend = bot.sendMessage;
+  let refusedOnce = false;
+  bot.sendMessage = async (chatId, text, opts) => {
+    if (opts && opts.parse_mode === 'Markdown' && !refusedOnce) { refusedOnce = true; throw new Error("can't parse entities"); }
+    return realSend.call(bot, chatId, text, opts);
+  };
+  await type(bot, EMP, '7001, Big, Store One, 3');
+  const card = cards(bot, EMP).at(-1);
+  assert.equal(card.args.opts.parse_mode, undefined);
+  assert.match(card.args.text, /^📥 Catalogue entry · 1 line read\n\n🏬 With us\n1\. 7001 · 📘 Big · Store One · 3 \(recorded 1\)/);
+  assert.deepEqual(kbOf(card), [['✅ Submit for approval|cen:submit'], ['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
+  assert.equal(flow.SESSION_TYPE, 'catalogue_entry_flow');
+});

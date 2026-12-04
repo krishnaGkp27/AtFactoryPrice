@@ -2542,61 +2542,100 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   } else if (aj.action === 'catalog_supply' || aj.action === 'catalog_loan') {
     const catalogStockRepo = require('../repositories/catalogStockRepository');
     const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
-    const stockRow = await catalogStockRepo.find(aj.design, aj.catalogSize, aj.warehouse);
-    if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
-    const qty = parseInt(aj.quantity, 10) || 1;
-    // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository
-    // .parseRow); the camelCase reads here saw undefined, so the guard never
-    // fired and every approval rewrote the row with zeros.
-    if (stockRow.in_office_qty < qty) return { ok: false, message: `Insufficient stock: only ${stockRow.in_office_qty} available.` };
-    const isLoan = aj.action === 'catalog_loan';
-    await catalogStockRepo.updateQty(
-      stockRow.rowIndex,
-      stockRow.in_office_qty - qty,
-      isLoan ? stockRow.with_customers_qty : stockRow.with_customers_qty + qty,
-      isLoan ? stockRow.with_marketers_qty + qty : stockRow.with_marketers_qty,
-    );
-    await catalogLedgerRepo.append({
-      design: aj.design,
-      catalogSize: aj.catalogSize,
-      warehouse: aj.warehouse,
-      quantity: qty,
-      action: isLoan ? 'loan' : 'supply',
-      recipientType: isLoan ? 'marketer' : 'customer',
-      recipientName: aj.recipientName,
-      status: 'active',
-      dateOut: new Date().toISOString(),
-      requestedBy: item.user,
-      approvedBy,
-      approvalRequestId: requestId,
-      notes: aj.notes || '',
+    // CAT-E1 (04-Dec-2026) — read and written inside the ONE catalogue lock,
+    // on a fresh read: a catalogue entry, a return or the admin's own tool
+    // cannot write the same row in between. A sheet that cannot be read is
+    // not "no stock": the request waits.
+    const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
+      try {
+        catalogStockRepo.invalidateCache();
+        await catalogStockRepo.getAllStrict();
+      } catch (e) {
+        return { ok: false, message: `Nothing was changed: the catalogue stock could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
+      }
+      const stockRow = await catalogStockRepo.find(aj.design, aj.catalogSize, aj.warehouse);
+      if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
+      const qty = parseInt(aj.quantity, 10) || 1;
+      // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository
+      // .parseRow); the camelCase reads here saw undefined, so the guard never
+      // fired and every approval rewrote the row with zeros.
+      if (stockRow.in_office_qty < qty) return { ok: false, message: `Insufficient stock: only ${stockRow.in_office_qty} available.` };
+      const isLoan = aj.action === 'catalog_loan';
+      await catalogStockRepo.updateQty(
+        stockRow.rowIndex,
+        stockRow.in_office_qty - qty,
+        isLoan ? stockRow.with_customers_qty : stockRow.with_customers_qty + qty,
+        isLoan ? stockRow.with_marketers_qty + qty : stockRow.with_marketers_qty,
+      );
+      await catalogLedgerRepo.append({
+        design: aj.design,
+        catalogSize: aj.catalogSize,
+        warehouse: aj.warehouse,
+        quantity: qty,
+        action: isLoan ? 'loan' : 'supply',
+        recipientType: isLoan ? 'marketer' : 'customer',
+        recipientName: aj.recipientName,
+        status: 'active',
+        dateOut: new Date().toISOString(),
+        requestedBy: item.user,
+        approvedBy,
+        approvalRequestId: requestId,
+        notes: aj.notes || '',
+      });
+      catalogStockRepo.invalidateCache();
+      catalogLedgerRepo.invalidateCache();
+      return null;
     });
-    catalogStockRepo.invalidateCache();
-    catalogLedgerRepo.invalidateCache();
+    if (refusal) return refusal;
   } else if (aj.action === 'catalog_return') {
     const catalogStockRepo = require('../repositories/catalogStockRepository');
     const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
     const returnItems = aj.returnItems || [];
-    for (const ri of returnItems) {
-      const ledgerRow = (await catalogLedgerRepo.getAll()).find(
-        (r) => r.ledger_id === ri.ledgerId && r.status === 'active'
-      );
-      if (!ledgerRow) continue;
-      await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
-      const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
-      const stockRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
-      if (stockRow) {
-        const isMarketer = ledgerRow.recipient_type === 'marketer';
-        await catalogStockRepo.updateQty(
-          stockRow.rowIndex,
-          stockRow.in_office_qty + ledgerRow.quantity,
-          isMarketer ? stockRow.with_customers_qty : stockRow.with_customers_qty - ledgerRow.quantity,
-          isMarketer ? stockRow.with_marketers_qty - ledgerRow.quantity : stockRow.with_marketers_qty,
-        );
+    // CAT-E1 — inside the ONE catalogue lock, on fresh reads (see above). A
+    // sheet that cannot be read used to pass as "nothing to return" and the
+    // request was closed with nothing done: it waits now.
+    const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
+      try {
+        catalogStockRepo.invalidateCache();
+        catalogLedgerRepo.invalidateCache();
+        await catalogStockRepo.getAllStrict();
+        await catalogLedgerRepo.getAllStrict();
+      } catch (e) {
+        return { ok: false, message: `Nothing was changed: the catalogue sheets could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
       }
-    }
-    catalogStockRepo.invalidateCache();
-    catalogLedgerRepo.invalidateCache();
+      for (const ri of returnItems) {
+        const ledgerRow = (await catalogLedgerRepo.getAll()).find(
+          (r) => r.ledger_id === ri.ledgerId && r.status === 'active'
+        );
+        if (!ledgerRow) continue;
+        await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
+        const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
+        const stockRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
+        if (stockRow) {
+          const isMarketer = ledgerRow.recipient_type === 'marketer';
+          await catalogStockRepo.updateQty(
+            stockRow.rowIndex,
+            stockRow.in_office_qty + ledgerRow.quantity,
+            isMarketer ? stockRow.with_customers_qty : stockRow.with_customers_qty - ledgerRow.quantity,
+            isMarketer ? stockRow.with_marketers_qty - ledgerRow.quantity : stockRow.with_marketers_qty,
+          );
+        }
+      }
+      catalogStockRepo.invalidateCache();
+      catalogLedgerRepo.invalidateCache();
+      return null;
+    });
+    if (refusal) return refusal;
+  } else if (aj.action === 'catalog_entry') {
+    // CAT-E1 (owner, 04-Dec-2026: "entries made for this through one admin
+    // approval, entered by one of the employees") — counts and customer
+    // lines, entered by typing or as a sheet. services/catalogueEntryApply
+    // makes the decision once, keeps it on the request, and then writes; a
+    // step that fails leaves the request waiting and the next Approve goes
+    // on from there, writing nothing twice.
+    const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2707,6 +2746,12 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   // Type-specific cleanup before marking rejected.
   const aj = item.actionJSON || {};
+  // CAT-E1 — a catalogue entry whose approval stopped half-way is partly
+  // saved: it can only be finished, never rejected.
+  if (aj.action === 'catalog_entry') {
+    const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     try {
       await require('./designShadeAssetsService').rejectByApprovalRequestId(requestId, rejectedBy);

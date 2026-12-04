@@ -24,6 +24,10 @@ function arm(aj, stockRow, ledgerRows = []) {
   approvalQueueRepository.updateStatus = async (id, status) => { calls.status.push(status); return true; };
   approvalQueueRepository.updateActionJSON = async () => true;
   catalogStockRepo.find = async () => (stockRow ? { ...stockRow } : null);
+  // CAT-E1 — the executors read the sheets afresh inside the catalogue lock
+  // before they touch a row; an unreadable sheet stops them (see below).
+  catalogStockRepo.getAllStrict = async () => (stockRow ? [{ ...stockRow }] : []);
+  catalogLedgerRepo.getAllStrict = async () => ledgerRows;
   catalogStockRepo.updateQty = async (...a) => { calls.updateQty.push(a); };
   catalogStockRepo.invalidateCache = () => {};
   catalogLedgerRepo.append = async (r) => { calls.ledgerAppend.push(r); };
@@ -67,4 +71,44 @@ test('catalog_return finds the ledger row by its own id, marks it returned and c
   assert.equal(calls.markReturned.length, 1, 'the ledger row was found');
   assert.equal(calls.markReturned[0][0], 4);
   assert.deepEqual(calls.updateQty[0], [7, 11, 1, 0], 'office 9→11, marketers 2→0');
+});
+
+test('CAT-E1: a catalogue sheet that cannot be read stops a supply and a return; nothing is written and the request waits', async () => {
+  const supply = arm({ action: 'catalog_supply', design: '9006', catalogSize: 'Big', warehouse: 'Lagos', quantity: 2, recipientName: 'ABBA' }, STOCK);
+  catalogStockRepo.getAllStrict = async () => { throw new Error('sheet unavailable'); };
+  const a = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+  assert.equal(a.ok, false);
+  assert.equal(a.message, 'Nothing was changed: the catalogue stock could not be read right now (sheet unavailable). Tap ✅ Approve again in a minute, from 🛂 Approvals.');
+  assert.deepEqual([supply.updateQty.length, supply.ledgerAppend.length, supply.status.length], [0, 0, 0]);
+
+  // Before: a ledger that could not be read passed as "nothing to return" and the request was closed with nothing done.
+  const ledger = [{ rowIndex: 4, ledger_id: 'L1', design: '9006', catalog_size: 'Big', warehouse: 'Lagos', quantity: 2, action: 'loan', recipient_type: 'marketer', recipient_name: 'Musa', status: 'active' }];
+  const back = arm({ action: 'catalog_return', recipientType: 'marketer', recipientName: 'Musa', returnItems: [{ ledgerId: 'L1' }] }, STOCK, ledger);
+  catalogLedgerRepo.getAllStrict = async () => { throw new Error('sheet unavailable'); };
+  const b = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+  assert.equal(b.ok, false);
+  assert.match(b.message, /^Nothing was changed: the catalogue sheets could not be read right now \(sheet unavailable\)\./);
+  assert.deepEqual([back.markReturned.length, back.updateQty.length, back.status.length], [0, 0, 0]);
+});
+
+test('CAT-E1: the catalogue executors run one at a time (the one catalogue lock), each on a fresh read', async () => {
+  const { withCatalogueLock } = require('../../../src/services/catalogueLock');
+  const calls = arm({ action: 'catalog_supply', design: '9006', catalogSize: 'Big', warehouse: 'Lagos', quantity: 2, recipientName: 'ABBA' }, STOCK);
+  const order = [];
+  let invalidated = 0;
+  catalogStockRepo.invalidateCache = () => { invalidated += 1; };
+  catalogStockRepo.getAllStrict = async () => { order.push('executor reads'); return [{ ...STOCK }]; };
+  let release;
+  const held = withCatalogueLock(() => new Promise((resolve) => { release = () => { order.push('another writer done'); resolve(); }; }));
+  const run = inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, [], 'the executor waits while another catalogue writer holds the lock');
+  release();
+  await held;
+  const res = await run;
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(order, ['another writer done', 'executor reads']);
+  assert.ok(invalidated >= 1, 'the cached copy is dropped before the read');
+  assert.equal(calls.updateQty.length, 1);
 });

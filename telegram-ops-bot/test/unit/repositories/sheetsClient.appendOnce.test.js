@@ -64,3 +64,19 @@ test('without the option a 503 is retried as before, and a quota refusal is retr
   await sheetsClient.appendRows('Inventory', [['746']], { retry503: false });
   assert.equal(calls.length, 2, 'Google refused the first one outright, so nothing was written');
 });
+
+test('raw: true — the cells are stored exactly as given: nothing is parsed, no apostrophe is added', async () => {
+  calls.length = 0;
+  answer = async () => ({ data: {} });
+  const rows = [['0746', '10/11', '=SUM(A1)', '+2348000000000', 77019, '2026-07-15T12:00:00.000Z']];
+  await sheetsClient.appendRows('CatalogStock', rows, { raw: true, retry503: false });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].valueInputOption, 'RAW');
+  assert.deepEqual(calls[0].requestBody.values, rows, 'a formula-looking string is plain text under RAW, so it is not escaped');
+
+  // Without the option the same cells go out typed in, formulas and phones escaped, as before.
+  calls.length = 0;
+  await sheetsClient.appendRows('CatalogStock', rows);
+  assert.equal(calls[0].valueInputOption, 'USER_ENTERED');
+  assert.deepEqual(calls[0].requestBody.values, [['0746', '10/11', "'=SUM(A1)", "'+2348000000000", 77019, '2026-07-15T12:00:00.000Z']]);
+});

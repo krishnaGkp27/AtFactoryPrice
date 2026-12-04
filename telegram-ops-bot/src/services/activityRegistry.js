@@ -89,6 +89,10 @@ const ACTIVITIES = [
   { code: 'loan_catalog',          label: 'Loan to Marketer',          icon: '📋', callback: 'act:loan_catalog',         hub: 'marketers' },
   { code: 'return_catalog',        label: 'Return Catalog',            icon: '↩️', callback: 'act:return_catalog',       hub: 'marketers' },
   { code: 'catalog_tracker',       label: 'Catalog Tracker',           icon: '📊', callback: 'act:catalog_tracker',      hub: 'marketers' },
+  // CAT-E1 (owner, 04-Dec-2026) — an employee enters what is held (typed
+  // lines or a sheet), one admin approves. Offered to a department that
+  // lists the code, and to admins; the flow checks it again at every step.
+  { code: 'catalog_entry',         label: 'Catalogue Entry',           icon: '📥', callback: 'act:catalog_entry',        hub: 'marketers' },
   { code: 'manage_catalog_stock',  label: 'Manage Catalog Stock',      icon: '🗂️', callback: 'act:manage_catalog_stock', hub: 'marketers' },
   // MKT-2 — admin controls each marketer's My Products (designs + bale
   // quantities). Admin-only entry gate in the controller; direct write.

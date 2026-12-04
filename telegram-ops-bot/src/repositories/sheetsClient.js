@@ -288,13 +288,20 @@ async function readRangeUnformatted(sheetName, range) {
  */
 async function appendRows(sheetName, rows, opts = {}) {
   const s = await getSheets();
+  // `raw: true` (CAT-E1) — the cells are stored EXACTLY as given: a string
+  // stays text, a number stays a number. Google parses nothing, so a code
+  // such as 0746 or 10/11, a name or a day cannot come back as another
+  // value, and nothing can be a formula (no apostrophe is added: it would be
+  // stored as a character). For a writer that must find its own rows again
+  // by the text it wrote. Every other append is typed in as before.
+  const raw = opts.raw === true;
   return governedWrite(async () => {
     await s.spreadsheets.values.append({
       spreadsheetId: spreadsheetId(),
       range: `${sheetName}!A1`,
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: raw ? 'RAW' : 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
-      requestBody: { values: sanitizeRows(rows) },
+      requestBody: { values: raw ? rows : sanitizeRows(rows) },
     });
     // `retry503: false` — the caller checks what landed before it sends the
     // rows again (inventoryRepository.appendBale, `confirm`).
