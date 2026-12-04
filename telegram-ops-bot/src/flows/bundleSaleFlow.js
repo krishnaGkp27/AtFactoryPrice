@@ -1000,6 +1000,14 @@ async function commitSmartPack(bot, chatId, userId) {
 /*  Cart view (collapsible)                                             */
 /* ───────────────────────────────────────────────────────────────────── */
 
+/**
+ * The key the cart groups a line under — the same one bundleSaleService
+ * .summarise builds (trimmed, upper-cased, '(NO-SHADE)' for an empty shade).
+ */
+function cartShadeKey(l) {
+  return String((l && l.shade) || '').toUpperCase().trim() || '(NO-SHADE)';
+}
+
 async function renderCart(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session) return;
@@ -1023,15 +1031,28 @@ async function renderCart(bot, chatId, userId) {
     const emoji = shadesRepository.chipFromList(shadesList, s.shade) || '🎨';
     // MIX-1 — the no-shade group reads "Mixed"; its key and callbacks stay.
     const word = shadeWords.shadeWord(s.shade || '');
-    const header = `${emoji} *${escapeMd(word)}* — ${fmtQty(s.yards)} yd · ${s.thans} than · ${s.bales.length} bale(s)`;
+    // MIX-1 (review) — the cart groups by shade, so the bales of several
+    // designs with no shade are ONE group. It then says how many designs it
+    // holds, each bale names its design, and Remove all says how far it
+    // reaches. One design: exactly as before.
+    const designOf = new Map();
+    if (shadeWords.isNoShade(s.shade)) {
+      for (const l of session.cart.lines) {
+        if (cartShadeKey(l) === s.shadeKey && String(l.design || '').trim()) designOf.set(String(l.packageNo), String(l.design).trim());
+      }
+    }
+    const spans = new Set(designOf.values()).size;
+    const reach = spans > 1 ? `${spans} designs` : '';
+    const header = `${emoji} *${escapeMd(word)}*${reach ? ` · ${reach}` : ''} — ${fmtQty(s.yards)} yd · ${s.thans} than · ${s.bales.length} bale(s)`;
     text += header + '\n';
     if (expanded === s.shadeKey) {
       for (const b of s.bales) {
-        text += `   · Bale ${escapeMd(b.packageNo)}${b.binLocation ? ` (${escapeMd(b.binLocation)})` : ''} — ${b.thans.map((t) => `#${t.thanNo}`).join(', ')} = ${fmtQty(b.yards)} yd\n`;
+        const ofDesign = reach && designOf.get(String(b.packageNo)) ? ` · ${escapeMd(designOf.get(String(b.packageNo)))}` : '';
+        text += `   · Bale ${escapeMd(b.packageNo)}${ofDesign}${b.binLocation ? ` (${escapeMd(b.binLocation)})` : ''} — ${b.thans.map((t) => `#${t.thanNo}`).join(', ')} = ${fmtQty(b.yards)} yd\n`;
       }
       rows.push([
         { text: `🔼 Collapse ${word}`, callback_data: `bs:expand:` },
-        { text: `🗑 Remove all ${word}`, callback_data: `bs:rm_shade:${s.shadeKey}` },
+        { text: `🗑 Remove all ${word}${reach ? ` (${reach})` : ''}`, callback_data: `bs:rm_shade:${s.shadeKey}` },
       ]);
     } else {
       rows.push([
@@ -1671,12 +1692,10 @@ async function handleCallback(bot, query) {
 
   if (data.startsWith('bs:rm_shade:')) {
     const shadeKey = data.slice('bs:rm_shade:'.length);
-    // MIX-1 — compare with the key the cart groups by (bundleSaleService
-    // .summarise: trimmed, upper-cased, '(NO-SHADE)' for an empty shade).
+    // MIX-1 — compare with the key the cart groups by (cartShadeKey).
     // Comparing the bare shade left the no-shade group in the cart.
-    const cartKey = (l) => String(l.shade || '').toUpperCase().trim() || '(NO-SHADE)';
     bundleSaleService.removeLines(session.cart,
-      session.cart.lines.filter((l) => cartKey(l) === shadeKey).map((l) => l._key));
+      session.cart.lines.filter((l) => cartShadeKey(l) === shadeKey).map((l) => l._key));
     sessionStore.set(userId, session);
     await renderCart(bot, chatId, userId);
     return true;

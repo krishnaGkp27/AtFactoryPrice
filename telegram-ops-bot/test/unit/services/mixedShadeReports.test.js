@@ -161,6 +161,14 @@ test('typed stock reports: a no-shade group prints "<design> Mixed:"', async () 
   assert.match(await queryEngine.lowStockAlert(200), /77014 Mixed: 1 pkgs \(5 thans\), 150 yds remaining/);
 });
 
+test('stock summary: the Mixed group carries the price of its OWN rows, never another shade\'s', async () => {
+  const summary = await queryEngine.stockSummary('777');
+  // 77014: the no-shade bale is priced 1300, the shade-3 bale 1700.
+  assert.match(summary, /\n77014 Mixed: 1 pkgs \(5 thans\), 150 yds · Selling: 1,300\/yd\n/);
+  assert.match(summary, /\n77014 3: 1 pkgs \(5 thans\), 150 yds · Selling: 1,700\/yd\n/);
+  assert.match(summary, /\n90253-A Mixed: 2 pkgs \(10 thans\), 300 yds · Selling: 1,400\/yd\n/);
+});
+
 test('analytics summary: a no-shade group prints "<design> Mixed:"', async () => {
   const text = await analytics.getAnalysisSummary();
   assert.match(text, / {2}90253-A Mixed: 2 pkgs \(10 thans\), 300 yds avail \| 1 pkgs sold\n/);

@@ -24,6 +24,7 @@
  */
 
 const settingsRepository = require('../repositories/settingsRepository');
+const shadeWords = require('./shadeWords');
 
 /** Every intent-parser action that only READS the sheet. */
 const READ_ACTIONS = Object.freeze([
@@ -151,6 +152,11 @@ const STOP = new Set(['the', 'a', 'an', 'of', 'for', 'me', 'please', 'pls', 'kin
 
 const intent = (action, fields = {}) => ({ action, ...fields, confidence: 1, clarification: null, local: true });
 const hint = (verb, note = '') => ({ action: '__hint__', verb, syntax: SYNTAX[verb] || '', note });
+/**
+ * MIX-1 — `Mixed` is what the screens call bales with NO shade. It is not a
+ * shade in the sheet, so it must never reach a lookup as one (BUSINESS_RULES §1f).
+ */
+const isMixedWord = (s) => String(s || '').trim().toLowerCase() === shadeWords.MIXED.toLowerCase();
 const tile = (label, callback, text) => ({ action: '__tile__', label, callback, text });
 
 /**
@@ -193,6 +199,10 @@ function localIntent(raw) {
       if (di >= 0) { f.design = toks[di]; toks.splice(di, 1); }
       if (toks.length) f.shade = toks.join(' ');
       if (f.shade && !f.design) return hint('stock', 'The design number first, then the shade.');
+      // MIX-1 — `Stock 90253-A mixed`: handed to the lookup as a shade the
+      // word finds nothing. The design's own stock is the answer (its
+      // no-shade bales are in it).
+      if (isMixedWord(f.shade)) delete f.shade;
       return intent('check', f);
     }
     case 'balance': return rest ? intent('check_balance', { customer: rest }) : hint('balance', 'The customer\'s name.');
@@ -204,6 +214,12 @@ function localIntent(raw) {
       const price = /^\d+(?:\.\d+)?$/.test(last) ? Number(last) : NaN;
       if (toks.length < 2 || !Number.isFinite(price) || price <= 0) return hint('price', 'Design, shade (optional), then the new rate.');
       toks.pop();
+      // MIX-1 — `Price 9006 mixed 1500` would be approved and change no row
+      // (no shade cell says Mixed), and dropping the word would re-price the
+      // whole design, which is not what was typed. Say so instead.
+      if (isMixedWord(toks.slice(1).join(' '))) {
+        return hint('price', `"Mixed" is the screens' word for bales with no shade. It is not a shade name, so this line would change nothing.\nFor the whole design type:  Price ${toks[0]} ${last}`);
+      }
       return intent('update_price', { design: toks[0], shade: toks.slice(1).join(' ') || null, price });
     }
     case 'receive': return intent('add');

@@ -236,6 +236,30 @@ test('a cart with shade 3 AND a no-shade group: Remove all Mixed removes only th
   assert.deepEqual(left.map((l) => `${l.packageNo}/${l.thanNo}`), ['4001/1', '4001/2'], 'shade 3 stays');
 });
 
+test('no-shade bales of TWO designs are one Mixed group that says so: the designs counted, each bale named, the reach on Remove all', async () => {
+  const bot = createFakeBot();
+  await toBales(bot, '90253-A', '(NO-SHADE)');
+  await tap(bot, lastRows(bot)[0][0].split(' => ')[1]); // 2001, design 90253-A
+  await tap(bot, 'bs:back');                            // the shades
+  await tap(bot, 'bs:back');                            // the designs
+  await tap(bot, 'bs:design:90266-H');
+  await tap(bot, 'bs:shade:(NO-SHADE)');
+  await tap(bot, lastRows(bot)[0][0].split(' => ')[1]); // 4002, design 90266-H
+
+  await tap(bot, 'bs:cart');
+  assert.equal(lastText(bot), '🛒 *Cart · 8 than · 240 yd · 2 bale(s)*\n\n🎨 *Mixed* · 2 designs — 240 yd · 8 than · 2 bale(s)\n');
+  assert.ok(flat(bot).includes('🔽 Expand Mixed => bs:expand:(NO-SHADE)'));
+
+  await tap(bot, 'bs:expand:(NO-SHADE)');
+  const t = lastText(bot);
+  assert.match(t, / {3}· Bale 2001 · 90253-A — #1, #2, #3, #4, #5 = 150 yd\n/);
+  assert.match(t, / {3}· Bale 4002 · 90266-H — #1, #2, #3 = 90 yd\n/);
+  assert.ok(flat(bot).includes('🗑 Remove all Mixed (2 designs) => bs:rm_shade:(NO-SHADE)'), flat(bot).join('\n'));
+
+  await tap(bot, 'bs:rm_shade:(NO-SHADE)');
+  assert.equal(sessionStore.get(ADMIN).cart.lines.length, 0, 'it removes what it says: both designs');
+});
+
 test('the typed-sell review card prints Mixed for a bale with no shade', async () => {
   const bot = createFakeBot();
   sessionStore.clear(ADMIN);

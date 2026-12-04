@@ -22,7 +22,7 @@ function legendLine() {
   return l ? `\n_${l}_` : '';
 }
 const pricingService = require('./pricingService');
-const { shadeWord } = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
+const { shadeWord, isNoShade } = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 const openai = config.openai.apiKey ? new OpenAI({ apiKey: config.openai.apiKey }) : null;
 
@@ -38,7 +38,12 @@ async function stockSummary(userId = null) {
   designs.forEach((d) => {
     let sellingTail = '';
     if (canSelling) {
-      const sp = pricingService.resolveSalePrice(allRows, d.design, d.shade);
+      // MIX-1 — an empty shade means ANY shade to resolveSalePrice, so the
+      // no-shade group would be given the other shades' price: hand it only
+      // the rows of this group (as Stock Value does).
+      const sp = isNoShade(d.shade)
+        ? pricingService.resolveSalePrice(allRows.filter((r) => isNoShade(r.shade)), d.design)
+        : pricingService.resolveSalePrice(allRows, d.design, d.shade);
       sellingTail = sp.price
         ? ` · Selling: ${money.saleRate(sp.price)}${sp.mixed ? ' ·varies' : ''}`
         : ' · Selling: not set';
