@@ -417,12 +417,48 @@ Found by that rehearsal. None is in the upload; each has a way round.
 | A design code ending in `-A`, typed alone, is read as a bale number (`Bale 90253 not found.`); the code without its letter finds no stock | the bale-card reader | `Stock 90253-A` |
 | A blank shade reads differently from screen to screen: `DEFAULT`, `(NO-SHADE)`, a dash, nothing | several | Nothing to do; all mean "no shade recorded" |
 
-### Left for later, the owner's word needed
+### Ruled 04-Dec-2026: a bale of mixed colours keeps no shade
 
-- **The colour of each than is not in the sheet.** The upload door takes
-  one shade per bale (`bulkRowValidator`, "A bale = one shade"), while a
-  bale of several colours is ordinary stock (DML-1: one bale = one shade
-  is not guaranteed). Recording a shade per than at the upload is a change
-  to the reader and the validator.
-- The fixes of the table above.
+Asked whether each than should get its colour once the catalogue pictures
+are in, the owner answered: "the packaging of some of the bales has all or
+some colours/shade mixed together in a bale … there can be 5 different
+colour/shade in each. In that case, I don't need to update the colour/shade
+or find out the bale with the colour or shade. But I need to upload the
+image of that catalogue, which exists inside that design."
+
+- The shade of such a bale stays empty, as the packing list gives it. No
+  colour is recorded per than, and nothing is to be built that fills one.
+- The catalogue picture of the design is what carries the colours. (The
+  Supply Request already shows it: a design with one shade or none skips
+  the shade step and its quantity card carries the picture.)
+- "The same goes for the operation in transfer by tap when there is no
+  explicit shade mentioned": read as "a transfer must work for a bale
+  with no shade". Today the tile does not (first row of the table above).
+  That reading was put back to him with the list below.
+
+### Proposed to the owner, 04-Dec-2026, nothing built
+
+He asked for the list "before implementing". In the order recommended:
+
+1. A bale with no shade works everywhere: the Transfer Stock tile and a
+   transfer raised from the supply-request cart find it; the tile skips
+   the shade question when a design has no shade; screens say one word
+   for it (proposed: `Mixed`) in place of `DEFAULT`, `(NO-SHADE)`, a dash.
+2. No list is cut: Back and Next on Transfer Stock, Sell Bale, Sell
+   Bundles, Update Price and the photo picker; the second admin's card
+   and the photo notice name every design.
+3. Typed rates at approval: letter case ignored, a code that is not on
+   the request refused, no design booked at another design's rate.
+4. A design code typed alone (`90253-A`) answers with its stock.
+5. A container waiting for approval survives a restart: the staged rows
+   kept in the database, not on the bot's disk (a new table: his yes).
+   On 03-Dec another session deployed four times while this container
+   was between Submit and Approve.
+
+Protected files: the controller (Update Price, the photo picker, the cart
+line's word) and `approvalEvents.js` (the typed rates, the photo notice).
+
+### Still open, the owner's word needed
+
 - Teaching the reader this layout, or December's.
+- The other three stock doors and the rule of 02-Dec (PL-3).
