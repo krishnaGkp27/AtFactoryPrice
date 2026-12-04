@@ -1,6 +1,6 @@
 # STG-1 — a container waiting for approval survives a restart
 
-Shipped 04-Dec-2026 (on the session branch; deployed when the owner says his
+Built 04-Dec-2026 (on the session branch; deployed when the owner says his
 containers are in).
 
 Owner, 04-Dec-2026, on the five improvements proposed after the container of
@@ -31,7 +31,7 @@ The rows wait in **two** places: the same file, and Railway Postgres.
 
 | Moment | What happens |
 |---|---|
-| ✅ Submit (more than 400 rows) | The file is written as before. The same bytes are saved in the table `staged_uploads`, keyed by the fingerprint. Uploads older than 30 days that nobody approved are swept in the same step. |
+| ✅ Submit (more than 400 rows) | The file is written as before. The same bytes are saved in the table `staged_uploads`, keyed by the fingerprint, and the request is marked `stagedInDb` when the database took them. Uploads older than 30 days that nobody approved are swept in the same step. |
 | ✅ Approve | The file is read first, exactly as before. When it is gone, or fails its fingerprint, the database copy is read. Either copy is used only when its bytes hash to the fingerprint on the request. |
 | The container is in the sheet | Both copies are removed. |
 
@@ -42,10 +42,10 @@ the one lock, the receipts, the books.
 
 | Case | Message | The request |
 |---|---|---|
-| No copy anywhere (a request raised before this change and a restart since; a request older than 30 days; the database did not take the rows at Submit and the bot restarted) | `Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.` (unchanged) | stays waiting; reject it and send the file again |
+| No copy anywhere (a request raised before this change and a restart since; a request older than 30 days; the database did not take the rows at Submit and the bot restarted). Also: such a request when the database cannot be asked at all — it has no copy there to wait for | `Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.` (unchanged) | stays waiting; reject it and send the file again |
 | A copy exists and fails its fingerprint, and no good copy is found | `Staged container file failed integrity check. Please re-upload the packing list and submit again.` (unchanged) | stays waiting |
 | The bytes are not a list of rows | `Staged container file is corrupted. Please re-upload the packing list and submit again.` (unchanged) | stays waiting |
-| The file is not usable and the database cannot be asked right now | `Nothing was added: the waiting rows of this container could not be read right now (<reason>). Tap ✅ Approve again in a minute, from 🛂 Approvals.` (new) | stays waiting; the next tap reads it |
+| The file is not usable, the request is marked `stagedInDb`, and the database cannot be asked right now (an error, or no answer within 15 seconds) | `Nothing was added: the waiting rows of this container could not be read right now (<reason>). Tap ✅ Approve again in a minute, from 🛂 Approvals.` (new) | stays waiting; the next tap reads it |
 
 ### What the uploader is told when the database did not take the rows
 
@@ -65,6 +65,18 @@ With no database configured at all (a test bench) the card is unchanged.
 - **The database never blocks an upload.** If Postgres is down at Submit,
   the upload goes through with the file alone, as it always did, and the
   uploader is told (line above).
+- **The database is never waited on without an end.** Every call the
+  staged-rows service makes has a time limit of 15 seconds
+  (`stagedRows.DB_WAIT_MS`). A database that accepts the connection and
+  then says nothing cannot hold a Submit, or an Approve, which runs under
+  the one bulk-receive lock. At Submit a silent database counts as "did
+  not take the rows" (the uploader is told); at Approve as "could not be
+  read right now".
+- **"Tap again" only for rows that are there.** A request is told to tap
+  again only when it is marked `stagedInDb`. A request without the mark is
+  still looked up (a save that answered late is found and used), but when
+  the database cannot be asked it gets the old "re-upload" answer, never
+  an advice to wait for rows that are nowhere.
 - **One row per file.** The table is keyed by the fingerprint, so the same
   file sent twice is one row; sending it again refreshes its age.
 - **A working copy, never a record.** It is removed when the container lands
@@ -101,8 +113,8 @@ number when they are; the WA-1 text now says so.
 | File | Change |
 |---|---|
 | `src/repositories/stagedUploadsRepository.js` (new) | `save` · `load` · `remove` · `prune`; a quiet no-op without Postgres; a database error is thrown to the caller |
-| `src/services/stagedRows.js` (new) | `stage(rows)` (file + database) · `read(aj)` (file, then database, each checked against the fingerprint) · `drop(aj)` · `failureMessage(res)` |
-| `src/flows/bulkReceiveFlow.js` | Submit stages through `stagedRows.stage`; the one warning line |
+| `src/services/stagedRows.js` (new) | `stage(rows)` (file + database) · `read(aj)` (file, then database, each checked against the fingerprint) · `drop(aj)` · `failureMessage(res)`; every database call bounded by `DB_WAIT_MS` |
+| `src/flows/bulkReceiveFlow.js` | Submit stages through `stagedRows.stage`; the mark `stagedInDb` on the request; the one warning line |
 | `src/services/inventoryService.js` | the `bulk_receive_goods` executor reads through `stagedRows.read` and removes through `stagedRows.drop` |
 | `src/db/migrations.js` | migration 006 |
 | `src/services/offsiteBackup.js` | `staged_uploads` in `EXCLUDED_TABLES` |
@@ -126,3 +138,23 @@ number when they are; the WA-1 text now says so.
 3. Have the second admin tap ✅ Approve. The container lands; nobody is
    asked to send the file again.
 4. Reject or return the test stock as usual.
+
+## 8. Review, 04-Dec-2026
+
+An independent review of this change found no way to lose or double a
+container, and two small faults, both closed the same day:
+
+1. No database call had a time limit, so a database that hung could hold a
+   Submit, or an Approve under the bulk-receive lock. Every call is now
+   bounded (rule above).
+2. A request with no copy in the database (raised before this change, or
+   one the database did not take) was told "tap again in a minute" when the
+   database could not be asked, for ever if the table was missing. It now
+   gets the "re-upload" answer; the request's own mark decides.
+
+Checked and found sound: the rows are removed only after the stock write is
+confirmed in the sheet, or inside the request's own finish path, which does
+not need them; a failed or partial write keeps them; two requests for one
+file cannot strand each other; the fingerprint survives the file and the
+database byte for byte; with no database nothing differs from before.
+

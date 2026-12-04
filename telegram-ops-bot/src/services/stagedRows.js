@@ -20,6 +20,13 @@
  *
  * Nothing changes without Postgres, or when the database cannot be written
  * at Submit: the upload waits in the file alone, as it always did.
+ *
+ * The database is never waited on without an end (review, 04-Dec): every
+ * call here has a time limit, so a database that accepts the connection and
+ * then says nothing cannot hold a Submit, or an Approve that holds the one
+ * bulk-receive lock. A request is marked `stagedInDb` when the database took
+ * its rows; only such a request is told "tap again" when the database
+ * cannot be asked — any other one has no copy there to wait for.
  */
 
 const fs = require('fs');
@@ -32,20 +39,40 @@ const logger = require('../utils/logger');
 /** The bot's own staging folder (wiped by every deploy). */
 const DIR = path.join(__dirname, '../../data/uploads');
 
+/** How long one database call may take before this service stops waiting for it. */
+const DB_WAIT_MS = 15000;
+
 function fingerprint(payload) {
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
 /**
+ * `promise`, or a rejection once `ms` have passed. The call itself is not
+ * cancelled (it may still finish); this only stops the WAITING.
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @returns {Promise<any>}
+ */
+function within(promise, ms) {
+  const wait = Math.max(1, parseInt(ms, 10) || DB_WAIT_MS);
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`the database did not answer in ${Math.max(1, Math.round(wait / 1000))} s`)), wait);
+  });
+  return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Keep the rows of one upload until its request is decided.
  * @param {Array<object>} rows  the validated than rows, as the executor will write them
- * @param {{dir?: string}} [opts]  `dir` is a test seam
+ * @param {{dir?: string, waitMs?: number}} [opts]  `dir` and `waitMs` are test seams
  * @returns {Promise<{path: string, sha256: string, count: number, onDisk: boolean, inDb: boolean, dbOn: boolean}>}
- *   `path` and `sha256` go on the request. `dbOn` = the bot has a database at
- *   all, so `dbOn && !inDb` means the save was tried and failed.
+ *   `path` and `sha256` go on the request, and `inDb` as its `stagedInDb`
+ *   mark. `dbOn` = the bot has a database at all, so `dbOn && !inDb` means
+ *   the save was tried and failed (or did not answer in time).
  *   Throws only when NEITHER copy could be kept.
  */
-async function stage(rows, { dir = DIR } = {}) {
+async function stage(rows, { dir = DIR, waitMs = DB_WAIT_MS } = {}) {
   const payload = JSON.stringify(rows);
   const sha = fingerprint(payload);
   const stagedPath = path.join(dir, `pl-${sha.slice(0, 16)}.json`);
@@ -62,7 +89,7 @@ async function stage(rows, { dir = DIR } = {}) {
 
   let inDb = false;
   try {
-    inDb = await repo.save({ sha256: sha, payload, rowCount: rows.length });
+    inDb = await within(repo.save({ sha256: sha, payload, rowCount: rows.length }), waitMs);
   } catch (e) {
     logger.warn(`stagedRows: the database copy of ${sha.slice(0, 16)} was not saved (${e.message}); the upload waits in the file only`);
   }
@@ -73,7 +100,7 @@ async function stage(rows, { dir = DIR } = {}) {
   }
   if (inDb) {
     // Uploads nobody ever approved: swept whenever a new one is staged.
-    try { await repo.prune(); } catch (e) { logger.warn(`stagedRows: prune failed: ${e.message}`); }
+    try { await within(repo.prune(), waitMs); } catch (e) { logger.warn(`stagedRows: prune failed: ${e.message}`); }
   }
   return { path: stagedPath, sha256: sha, count: rows.length, onDisk, inDb, dbOn: pool.isEnabled() };
 }
@@ -89,14 +116,19 @@ function parse(payload, want) {
 
 /**
  * The staged rows of a request.
- * @param {{balesStagedPath?: string, stagedSha256?: string}} aj  the request's actionJSON
+ * @param {{balesStagedPath?: string, stagedSha256?: string, stagedInDb?: boolean}} aj  the request's actionJSON
+ * @param {{waitMs?: number}} [opts]  test seam
  * @returns {Promise<{ok: true, rows: Array<object>, from: 'file'|'database'}
  *   | {ok: false, reason: 'gone'|'integrity'|'corrupted'|'unreadable', detail?: string}>}
  *   `gone` = no copy anywhere; `integrity` / `corrupted` = a copy exists and
- *   fails its check; `unreadable` = the file is not usable and the database
- *   could not be asked right now (worth another tap).
+ *   fails its check; `unreadable` = the file is not usable, the request is
+ *   marked as kept in the database, and the database could not be asked
+ *   right now (worth another tap). A request WITHOUT the mark (raised before
+ *   STG-1, or one the database did not take at Submit) is still looked up,
+ *   but a database that cannot be asked is not a reason to wait: it keeps
+ *   the answer the file gave.
  */
-async function read(aj) {
+async function read(aj, { waitMs = DB_WAIT_MS } = {}) {
   const want = String((aj && aj.stagedSha256) || '').trim().toLowerCase();
   const stagedPath = aj && aj.balesStagedPath;
 
@@ -114,9 +146,12 @@ async function read(aj) {
   if (want) {
     let payload;
     try {
-      payload = await repo.load(want);
+      payload = await within(repo.load(want), waitMs);
     } catch (e) {
-      return { ok: false, reason: 'unreadable', detail: String((e && e.message) || e).slice(0, 120) };
+      const detail = String((e && e.message) || e).slice(0, 120);
+      if (aj && aj.stagedInDb === true) return { ok: false, reason: 'unreadable', detail };
+      logger.warn(`stagedRows: the database could not be asked for ${want.slice(0, 16)} (${detail}); this request has no copy recorded there`);
+      return { ok: false, reason };
     }
     if (payload != null) {
       const res = parse(payload, want);
@@ -150,14 +185,15 @@ function failureMessage(res) {
  * left behind is harmless (the file goes with the next deploy, the database
  * row with the age sweep).
  * @param {{balesStagedPath?: string, stagedSha256?: string}} aj
+ * @param {{waitMs?: number}} [opts]  test seam
  */
-async function drop(aj) {
+async function drop(aj, { waitMs = DB_WAIT_MS } = {}) {
   if (aj && aj.balesStagedPath) {
     try { fs.unlinkSync(aj.balesStagedPath); } catch (_) { /* already gone */ }
   }
   if (aj && aj.stagedSha256) {
-    try { await repo.remove(aj.stagedSha256); } catch (e) { logger.warn(`stagedRows: the database copy was not removed: ${e.message}`); }
+    try { await within(repo.remove(aj.stagedSha256), waitMs); } catch (e) { logger.warn(`stagedRows: the database copy was not removed: ${e.message}`); }
   }
 }
 
-module.exports = { stage, read, drop, failureMessage, fingerprint, DIR };
+module.exports = { stage, read, drop, failureMessage, fingerprint, DIR, DB_WAIT_MS };

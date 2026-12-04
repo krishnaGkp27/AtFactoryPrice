@@ -151,6 +151,7 @@ test('a deploy between Submit and Approve no longer loses the container: the row
   assert.deepEqual([req.aj.bales.length, req.aj.stagedCount], [0, 450]);
   assert.ok(fs.existsSync(req.aj.balesStagedPath), 'the file is written as before');
   assert.ok(db.table.has(req.aj.stagedSha256), 'and the same rows are in the database, under the request\'s fingerprint');
+  assert.equal(req.aj.stagedInDb, true, 'the request says the database took the rows');
   assert.equal(JSON.parse(db.table.get(req.aj.stagedSha256).payload).length, 450);
   const submitted = texts(bot, A).filter((t) => /Submitted for 2nd admin approval/.test(t)).pop();
   assert.ok(submitted && !submitted.includes('⚠️'), 'nothing to warn about');
@@ -211,6 +212,7 @@ test('the database does not take the rows at Submit: the upload still goes throu
   assert.ok(req, 'the request is raised all the same');
   const submitted = texts(bot, A).filter((t) => /Submitted for 2nd admin approval/.test(t)).pop();
   assert.match(submitted, /\n⚠️ The database did not take the waiting rows: they are on the bot's disk only\. Approve before any restart\.$/);
+  assert.ok(!('stagedInDb' in req.aj), 'the request is not marked: there is no copy in the database to wait for');
 
   // Approved in one sitting it lands from the file, as it always did.
   db.fail = null;
@@ -225,10 +227,54 @@ test('no database at all: exactly as before (no warning; a restart loses the row
   const req = await submitContainer(bot);
   const submitted = texts(bot, A).filter((t) => /Submitted for 2nd admin approval/.test(t)).pop();
   assert.ok(!submitted.includes('⚠️'));
+  assert.ok(!('stagedInDb' in req.aj), 'the request carries the fields it always did');
   fs.unlinkSync(req.aj.balesStagedPath);
   await tap(bot, `approve:${req.id}`, B);
   assert.ok(texts(bot, B).some((t) => /Staged container file is gone \(bot restarted since submission\)\. Please re-upload the packing list and submit again\./.test(t)));
   assert.equal((await stockOf('Dec26T')).length, 0);
+});
+
+test('a request with no copy in the database (the save failed at Submit) is told to re-upload, not to tap again, when the database is down at Approve', async () => {
+  reset();
+  const db = memoryDb();
+  db.fail = 'too many clients already';
+  useDb(db);
+  const bot = createFakeBot();
+  const req = await submitContainer(bot);
+  fs.unlinkSync(req.aj.balesStagedPath); // a deploy, and the database still cannot be asked
+  await tap(bot, `approve:${req.id}`, B);
+  const said = texts(bot, B);
+  assert.ok(said.some((t) => /Staged container file is gone \(bot restarted since submission\)\. Please re-upload the packing list and submit again\./.test(t)), said.join('\n---\n'));
+  assert.ok(!said.some((t) => /could not be read right now/.test(t)), 'no "tap again" for rows that are nowhere');
+  assert.equal((await stockOf('Dec26T')).length, 0);
+  assert.equal((await queue()).pop().status, 'pending');
+});
+
+test('a database that never answers does not hold the Approve or the bulk-receive lock', async () => {
+  reset();
+  const db = memoryDb();
+  useDb(db);
+  const bot = createFakeBot();
+  const req = await submitContainer(bot);
+  fs.unlinkSync(req.aj.balesStagedPath);
+
+  const stagedRows = require(path.join(SRC, 'services/stagedRows'));
+  const realRead = stagedRows.read;
+  stagedRows.read = (aj) => realRead(aj, { waitMs: 40 }); // the production wait is 15 s
+  const answering = pool.query;
+  pool.query = (text, params) => (/staged_uploads/.test(String(text)) ? new Promise(() => {}) : answering(text, params));
+  try {
+    await tap(bot, `approve:${req.id}`, B);
+  } finally {
+    stagedRows.read = realRead;
+    pool.query = answering;
+  }
+  assert.ok(texts(bot, B).some((t) => t.includes('could not be read right now (the database did not answer in 1 s).')), texts(bot, B).join('\n---\n'));
+  assert.equal((await queue()).pop().status, 'pending');
+
+  // The lock was released: the next tap, with the database answering, lands the container.
+  await tap(bot, `approve:${req.id}`, B);
+  assert.equal((await stockOf('Dec26T')).length, 450);
 });
 
 test('a database copy that does not match the request\'s fingerprint is never written to the stock sheet', async () => {

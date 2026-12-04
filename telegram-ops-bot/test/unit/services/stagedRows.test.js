@@ -62,7 +62,14 @@ async function scene(db, fn) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-const ajOf = (s) => ({ balesStagedPath: s.path, stagedSha256: s.sha256 });
+/** The request fields, as the Add Stock door writes them (the mark only when the database took the rows). */
+const ajOf = (s) => ({ balesStagedPath: s.path, stagedSha256: s.sha256, ...(s.inDb ? { stagedInDb: true } : {}) });
+/** A database that accepts the call and never answers. */
+function silentDb() {
+  const state = { calls: 0 };
+  state.query = () => { state.calls += 1; return new Promise(() => {}); };
+  return state;
+}
 
 test('stage: the same file as before (name, bytes, fingerprint) and one database copy', async () => {
   const db = memoryDb();
@@ -274,4 +281,84 @@ test('staging the same file twice keeps ONE database row', async () => {
     assert.equal(a.path, b.path);
     assert.equal(db.table.size, 1);
   });
+});
+
+/* ── review, 04-Dec: a database that hangs, and a request with no copy there ── */
+
+test('read: a request raised before STG-1 (no mark) keeps the old "gone" answer when the database cannot be asked', async () => {
+  const db = memoryDb();
+  await scene(db, async (dir) => {
+    const s = await staged.stage(ROWS, { dir });
+    fs.unlinkSync(s.path);
+    db.table.clear(); // it never had a database copy
+    db.fail = 'relation "staged_uploads" does not exist';
+    const old = { balesStagedPath: s.path, stagedSha256: s.sha256 }; // no stagedInDb
+    const res = await staged.read(old);
+    assert.deepEqual(res, { ok: false, reason: 'gone' });
+    assert.equal(staged.failureMessage(res),
+      'Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.');
+  });
+});
+
+test('read: a request without the mark is still looked up, and a copy that is there is used', async () => {
+  const db = memoryDb();
+  await scene(db, async (dir) => {
+    const s = await staged.stage(ROWS, { dir }); // e.g. a save that answered after Submit stopped waiting
+    fs.unlinkSync(s.path);
+    const res = await staged.read({ balesStagedPath: s.path, stagedSha256: s.sha256 });
+    assert.equal(res.from, 'database');
+    assert.deepEqual(res.rows, ROWS);
+  });
+});
+
+test('read: a file that failed its check keeps that answer when the database cannot be asked for an unmarked request', async () => {
+  const db = memoryDb();
+  await scene(db, async (dir) => {
+    const s = await staged.stage(ROWS, { dir });
+    fs.writeFileSync(s.path, JSON.stringify([{ packageNo: '1' }]));
+    db.fail = 'down';
+    assert.deepEqual(await staged.read({ balesStagedPath: s.path, stagedSha256: s.sha256 }), { ok: false, reason: 'integrity' });
+  });
+});
+
+test('read: a database that never answers does not hold the Approve: a marked request is told to tap again', async () => {
+  const db = memoryDb();
+  await scene(db, async (dir) => {
+    const s = await staged.stage(ROWS, { dir });
+    fs.unlinkSync(s.path);
+    const silent = silentDb();
+    pool.query = silent.query;
+    const res = await staged.read(ajOf(s), { waitMs: 30 });
+    assert.equal(silent.calls, 1);
+    assert.deepEqual(res, { ok: false, reason: 'unreadable', detail: 'the database did not answer in 1 s' });
+    assert.equal(staged.failureMessage(res),
+      'Nothing was added: the waiting rows of this container could not be read right now (the database did not answer in 1 s).'
+      + ' Tap ✅ Approve again in a minute, from 🛂 Approvals.');
+  });
+});
+
+test('stage: a database that never answers does not hold the Submit: the upload goes through on the file, unmarked', async () => {
+  const silent = silentDb();
+  await scene(silent, async (dir) => {
+    const s = await staged.stage(ROWS, { dir, waitMs: 30 });
+    assert.equal(s.onDisk, true);
+    assert.equal(s.inDb, false);
+    assert.equal(s.dbOn, true, 'the uploader is told the rows are on the disk only');
+    assert.equal(silent.calls, 1, 'the sweep is not tried on a database that did not take the save');
+    assert.deepEqual(ajOf(s), { balesStagedPath: s.path, stagedSha256: s.sha256 });
+  });
+});
+
+test('drop: a database that never answers does not hold the end of an approval', async () => {
+  const db = memoryDb();
+  await scene(db, async (dir) => {
+    const s = await staged.stage(ROWS, { dir });
+    pool.query = silentDb().query;
+    await staged.drop(ajOf(s), { waitMs: 30 });
+    assert.equal(fs.existsSync(s.path), false, 'the file copy went');
+  });
+});
+
+test('the wait on the database is bounded by default', () => {
+  assert.ok(staged.DB_WAIT_MS >= 5000 && staged.DB_WAIT_MS <= 30000);
 });

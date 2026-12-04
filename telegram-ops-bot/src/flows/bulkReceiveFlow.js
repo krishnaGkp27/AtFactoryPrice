@@ -529,6 +529,9 @@ async function submit(bot, chatId, userId) {
     const stagedByDesign = [...byDesign.values()]
       .map((d) => ({ design: d.design, bales: d.pkgs.size, thans: d.thans, yards: Math.round(d.yards * 100) / 100 }));
     balesField = { bales: [], balesStagedPath: stagedPath, stagedSha256: sha, stagedCount: mappedBales.length, stagedByDesign };
+    // The database took the rows: the request says so, and only then is a
+    // database that cannot be asked at Approve a reason to wait (stagedRows.read).
+    if (staged.inDb) balesField.stagedInDb = true;
   }
 
   const aj = {
