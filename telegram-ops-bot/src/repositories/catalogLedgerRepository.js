@@ -42,25 +42,45 @@ function parseRow(r, rowIndex) {
   };
 }
 
+/**
+ * FIX-CATLEDGER (04-Dec-2026) — the approval executor hands this record in
+ * camelCase (`catalogSize`, `recipientName`, `dateOut` …) and with no id,
+ * while this function read snake_case only. So every approved catalogue
+ * supply or loan wrote a row with NO ledger id, NO size, NO recipient and
+ * NO date: the counts on CatalogStock moved, but `getAll` drops a row
+ * without an id, and the bot could never say who held a catalogue nor take
+ * one back. Both spellings are read now, and a row with no id gets one.
+ */
+function pick(o, snake, camel) {
+  const v = o[snake];
+  return (v === undefined || v === null || v === '') ? o[camel] : v;
+}
+
 function toRow(o) {
   return [
-    o.ledger_id ?? '',
+    pick(o, 'ledger_id', 'ledgerId') || mintId(),
     o.design ?? '',
-    o.catalog_size ?? '',
+    pick(o, 'catalog_size', 'catalogSize') ?? '',
     o.warehouse ?? '',
     o.quantity ?? 0,
     o.action ?? '',
-    o.recipient_type ?? '',
-    o.recipient_name ?? '',
+    pick(o, 'recipient_type', 'recipientType') ?? '',
+    pick(o, 'recipient_name', 'recipientName') ?? '',
     o.status ?? 'active',
-    o.date_out ?? '',
-    o.date_returned ?? '',
-    o.requested_by ?? '',
-    o.approved_by ?? '',
-    o.approval_request_id ?? '',
+    pick(o, 'date_out', 'dateOut') ?? '',
+    pick(o, 'date_returned', 'dateReturned') ?? '',
+    pick(o, 'requested_by', 'requestedBy') ?? '',
+    pick(o, 'approved_by', 'approvedBy') ?? '',
+    pick(o, 'approval_request_id', 'approvalRequestId') ?? '',
     o.notes ?? '',
-    o.created_at ?? new Date().toISOString(),
+    pick(o, 'created_at', 'createdAt') ?? new Date().toISOString(),
   ];
+}
+
+/** `CLG-20261204-1A2B3C4D` — random, so it cannot repeat across restarts (CUS-ID3). */
+function mintId() {
+  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  return `CLG-${day}-${require('crypto').randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 const { columnLetter } = require('./sheetsClient');
@@ -150,6 +170,7 @@ async function getRecent(limit) {
 module.exports = {
   SHEET,
   HEADERS,
+  _internals: { toRow, mintId },
   getAll,
   append,
   findByRecipient,
