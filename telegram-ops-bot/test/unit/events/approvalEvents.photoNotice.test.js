@@ -91,6 +91,7 @@ test('300 longer designs — named while they fit 3,000 characters, then " …+N
 });
 
 test('a design code with an underscore or a star is escaped, so Telegram does not refuse the whole notice', async () => {
-  const notices = await approveWithMissing(['9006', 'AB_12', 'X*Y']);
-  assert.equal(notices[0].args.text, notice(3, '9006, AB\\_12, X\\*Y'));
+  const notices = await approveWithMissing(['9006', 'AB_12', 'X*Y', 'P[1]']);
+  // "]" is left alone: legacy Markdown would print the backslash.
+  assert.equal(notices[0].args.text, notice(4, '9006, AB\\_12, X\\*Y, P\\[1]'));
 });
