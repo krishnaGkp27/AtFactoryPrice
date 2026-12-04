@@ -47,6 +47,7 @@ const { isNotModified } = require('../utils/telegramUI');
 // sealed receipt in the chat.
 const { trackAux, disposeAux } = require('../utils/flowKit');
 const { balesForNumber } = require('../utils/baleNumberMatch');
+const listPager = require('../utils/listPager');
 
 const SESSION_TYPE = 'sell_bale_flow';
 const TTL_MS = 20 * 60 * 1000;
@@ -309,16 +310,23 @@ async function showDesigns(bot, chatId, userId) {
     await render(bot, chatId, userId, `${header(s)}\n\n⚠️ Nothing left to add here.`, s.cart.length ? [[{ text: `🛒 Review sale (${s.cart.length})`, callback_data: 'sb:rev' }], cancelRow()] : [cancelRow()]);
     return;
   }
-  s._designs = designs.map((x) => x.d); s.step = 'design'; save(userId, s);
+  // PGN-1 — paged, 24 a page (the old cut). Chips keep ABSOLUTE indexes
+  // into s._designs, which holds the whole list.
+  const pg = listPager.paginate(designs, s.dgPage, MAX_CHIPS * 2);
+  s._designs = designs.map((x) => x.d); s.step = 'design'; s.dgPage = pg.page; save(userId, s);
+  const items = pg.items;
   const rows = [];
-  for (let i = 0; i < designs.length && i < MAX_CHIPS * 2; i += 2) {
-    const row = [{ text: `${designs[i].d} (${designs[i].n} bls)`, callback_data: `sb:dg:${i}` }];
-    if (designs[i + 1]) row.push({ text: `${designs[i + 1].d} (${designs[i + 1].n} bls)`, callback_data: `sb:dg:${i + 1}` });
+  for (let i = 0; i < items.length; i += 2) {
+    const a = pg.start + i;
+    const row = [{ text: `${items[i].d} (${items[i].n} bls)`, callback_data: `sb:dg:${a}` }];
+    if (items[i + 1]) row.push({ text: `${items[i + 1].d} (${items[i + 1].n} bls)`, callback_data: `sb:dg:${a + 1}` });
     rows.push(row);
   }
+  const nav = listPager.navRow(pg, (n) => `sb:dgpg:${n}`);
+  if (nav.length) rows.push(nav);
   if (s.cart.length) rows.push([{ text: `🛒 Done — review sale (${s.cart.length})`, callback_data: 'sb:rev' }]);
   rows.push(cancelRow());
-  await render(bot, chatId, userId, `${header(s)}\n\nSelect design:`, rows);
+  await render(bot, chatId, userId, `${header(s)}\n\nSelect design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 async function showBales(bot, chatId, userId) {
@@ -331,7 +339,10 @@ async function showBales(bot, chatId, userId) {
     b.thans += 1; b.yards += r.yards || 0;
   }
   const bales = [...byBale.values()].sort((a, b) => String(a.packageNo).localeCompare(String(b.packageNo), undefined, { numeric: true }));
-  s._bales = bales; s.step = 'bales'; save(userId, s);
+  // PGN-1 — paged, 12 a page (the old cut). The list shrinks as bales go
+  // into the cart; paginate clamps the page.
+  const pg = listPager.paginate(bales, s.blPage, MAX_CHIPS);
+  s._bales = bales; s.step = 'bales'; s.blPage = pg.page; save(userId, s);
 
   // CAT-C1 — show this container's catalogue photo once per design visit.
   if (!s._photoShownFor || s._photoShownFor !== s.design) {
@@ -354,14 +365,15 @@ async function showBales(bot, chatId, userId) {
   }
 
   const rows = [];
-  for (const [i, b] of bales.slice(0, MAX_CHIPS).entries()) {
-    rows.push([{ text: `📦 Bale ${b.packageNo} — ${b.thans} thans · ${fmtQty(b.yards)} yds`, callback_data: `sb:bl:${i}` }]);
+  for (const [i, b] of pg.items.entries()) {
+    rows.push([{ text: `📦 Bale ${b.packageNo} — ${b.thans} thans · ${fmtQty(b.yards)} yds`, callback_data: `sb:bl:${pg.start + i}` }]);
   }
-  if (bales.length > MAX_CHIPS) rows.push([{ text: `…${bales.length - MAX_CHIPS} more — narrow by design`, callback_data: 'sb:noop' }]);
+  const nav = listPager.navRow(pg, (n) => `sb:blpg:${n}`);
+  if (nav.length) rows.push(nav);
   rows.push([{ text: '⬅️ Designs', callback_data: 'sb:more' }]);
   if (s.cart.length) rows.push([{ text: `🛒 Done — review sale (${s.cart.length})`, callback_data: 'sb:rev' }]);
   rows.push(cancelRow());
-  await render(bot, chatId, userId, `${header(s)}\n\n*${esc(s.design)}* — tap a bale to add it to the sale:`, rows);
+  await render(bot, chatId, userId, `${header(s)}\n\n*${esc(s.design)}* — tap a bale to add it to the sale:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 
@@ -638,10 +650,23 @@ async function handleCallback(bot, callbackQuery) {
       await showContainers(bot, chatId, userId);
       return true;
     }
+    // PGN-1 — design and bale paging; the page is kept until the scope changes.
+    if (data.startsWith('sb:dgpg:')) {
+      s.dgPage = parseInt(data.slice(8), 10) || 0; save(userId, s);
+      await ack();
+      await showDesigns(bot, chatId, userId);
+      return true;
+    }
+    if (data.startsWith('sb:blpg:')) {
+      s.blPage = parseInt(data.slice(8), 10) || 0; save(userId, s);
+      await ack();
+      await showBales(bot, chatId, userId);
+      return true;
+    }
     if (data.startsWith('sb:ct:')) {
       const batch = (s._containers || [])[parseInt(data.slice(6), 10)];
       if (batch === undefined) { await ack('Expired — start again.'); return true; }
-      s.arrivalBatch = batch; save(userId, s);
+      s.arrivalBatch = batch; s.dgPage = 0; save(userId, s);
       await ack(batch);
       await showWarehouses(bot, chatId, userId);
       return true;
@@ -649,7 +674,7 @@ async function handleCallback(bot, callbackQuery) {
     if (data.startsWith('sb:wh:')) {
       const wh = (s._warehouses || [])[parseInt(data.slice(6), 10)];
       if (!wh) { await ack('Expired — start again.'); return true; }
-      s.warehouse = wh; save(userId, s);
+      s.warehouse = wh; s.dgPage = 0; save(userId, s);
       await ack(wh);
       await showDesigns(bot, chatId, userId);
       return true;
@@ -657,7 +682,7 @@ async function handleCallback(bot, callbackQuery) {
     if (data.startsWith('sb:dg:')) {
       const d = (s._designs || [])[parseInt(data.slice(6), 10)];
       if (!d) { await ack('Expired — start again.'); return true; }
-      s.design = d; save(userId, s);
+      s.design = d; s.blPage = 0; save(userId, s);
       await ack(d);
       await showBales(bot, chatId, userId);
       return true;
