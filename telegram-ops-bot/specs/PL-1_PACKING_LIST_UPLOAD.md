@@ -436,27 +436,28 @@ image of that catalogue, which exists inside that design."
   with no shade". Today the tile does not (first row of the table above).
   That reading was put back to him with the list below.
 
-### Proposed to the owner, 04-Dec-2026, nothing built
+### Proposed to the owner, 04-Dec-2026; three of five built the same day
 
-He asked for the list "before implementing". In the order recommended:
+He asked for the list "before implementing". His answer, 04-Dec: "As we go
+ahead, we are going to minimise the typed request unless the telemetry
+shows that it was used at a much higher time … Only for your
+recommendation in typed rates at approval design code, typed alone, or
+anything else like that. Go with the recommendation of others."
 
-1. A bale with no shade works everywhere: the Transfer Stock tile and a
-   transfer raised from the supply-request cart find it; the tile skips
-   the shade question when a design has no shade; screens say one word
-   for it (proposed: `Mixed`) in place of `DEFAULT`, `(NO-SHADE)`, a dash.
-2. No list is cut: Back and Next on Transfer Stock, Sell Bale, Sell
-   Bundles, Update Price and the photo picker; the second admin's card
-   and the photo notice name every design.
-3. Typed rates at approval: letter case ignored, a code that is not on
-   the request refused, no design booked at another design's rate.
-4. A design code typed alone (`90253-A`) answers with its stock.
-5. A container waiting for approval survives a restart: the staged rows
-   kept in the database, not on the bot's disk (a new table: his yes).
-   On 03-Dec another session deployed four times while this container
-   was between Submit and Approve.
+| # | Item | State |
+|---|---|---|
+| 1 | A bale with no shade works everywhere; screens say `Mixed` | **built, MIX-1** (`specs/MIX-1_NO_SHADE_BALES.md`, BUSINESS_RULES §1f) |
+| 2 | No list is cut: Back and Next on Transfer Stock, Sell Bale, Sell Bundles, Update Price and the photo picker; the second admin's card and the photo notice name every design | **built, PGN-1** (`specs/PGN-1_NO_LIST_IS_CUT.md`) |
+| 3 | Typed rates at approval: letter case ignored, a code that is not on the request refused, no design booked at another design's rate | **not built.** Typed; re-proposed to him as taps (one chip per design at Step 2). Waits for his choice |
+| 4 | A design code typed alone (`90253-A`) answers with its stock | **not built.** Typed; waits for his choice |
+| 5 | A container waiting for approval survives a restart | **built, STG-1** (`specs/STG-1_STAGED_CONTAINER_SURVIVES_RESTART.md`, one new database table) |
 
-Protected files: the controller (Update Price, the photo picker, the cart
-line's word) and `approvalEvents.js` (the typed rates, the photo notice).
+Protected files touched, both named in the proposal he approved: the
+controller (Update Price and the photo picker paged, the cart line's word)
+and `approvalEvents.js` (the photo notice, one statement). The typed rates
+in `approvalEvents.js` are item 3 and were not touched.
+
+Built on the session branch and not deployed: it goes live on his word.
 
 ### Still open, the owner's word needed
 

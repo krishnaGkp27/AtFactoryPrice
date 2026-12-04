@@ -230,6 +230,47 @@ position. A hand edit is welcome; it must speak the bot's grammar:
   (C9–C11), `scripts/audit-inventory-sheet.js`. Spec:
   `specs/ISC-1_INVENTORY_SHEET_CLEANUP.md`.
 
+## 1f · A bale of mixed colours keeps no shade, and reads "Mixed"
+
+**Locked 04-Dec-2026 (owner, on the container of invoice SA/2026/594: "the
+packaging of some of the bales has all or some colours/shade mixed together
+in a bale … I don't need to update the colour/shade or find out the bale
+with the colour or shade. But I need to upload the image of that catalogue,
+which exists inside that design … The same goes for the operation in
+transfer by tap when there is no explicit shade mentioned"; on the
+improvements proposed the same day: "Go with the recommendation of
+others").**
+
+- A bale that holds several colours keeps an **empty shade cell** in the
+  Inventory sheet. No colour is recorded per than and none is looked up.
+  The design's catalogue picture carries the colours.
+- Such a bale works on every door a bale with a shade works on: transfer
+  (tile, cart, typed line), supply request, sale, return. A door never
+  refuses a bale, or fails to find it, because its shade cell is empty.
+- On a screen a no-shade bale, or a group of them, reads **Mixed**. The
+  word is display only: it is never written to a sheet, a request, a
+  session key or a callback, and never handed to a lookup. Nobody types
+  `Mixed` into the sheet either: the shade cell of such a bale stays
+  empty (a cell that says `Mixed` would be a shade of that name, a
+  different thing that looks the same on a screen).
+- **Two meanings of an empty shade.** On a stock row, or a group or line
+  built from stock rows, empty = no shade = Mixed. On a request line a
+  person wrote without naming a shade (a linked customer's design-level
+  request, an order, a sample), empty = none was named, and is not Mixed.
+- A shade cell that says `DEFAULT` or `(NO-SHADE)` (any letter case) is
+  read as empty: those are the stand-ins older code used for "no shade".
+- A person may type the word back. It still never reaches a lookup as a
+  shade: `Stock 90253-A mixed` answers with the design's stock, and
+  `Price 9006 mixed 1500` is not queued (it would change no row); the
+  person is given the line that works.
+- A design that has only no-shade stock has one option at the shade step,
+  so the step is passed (§2: one option is navigation, not selection).
+- A real shade reads exactly as before. No customer paper changes.
+- Enforced: `src/utils/shadeWords.js` (`isNoShade`, `sameShade`,
+  `shadeWord`, `shadeLabel`, `keyWord`), used by `transferService`,
+  `transferFlow`, `bundleSaleFlow`, `typedRouter` and every screen that
+  prints a shade group. Spec: `specs/MIX-1_NO_SHADE_BALES.md`.
+
 ## 2 · The bot NEVER selects physical stock
 
 **Locked 02-Aug-2026 (TRF-15), after transfer 02Aug·01** — FIFO pre-ticks
@@ -1590,5 +1631,8 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 04-Dec-2026 | Many designs with stock had no catalogue photo, and the only mention of it was one message on the day a container landed. Owner: *"I want to build a feature where a reminder needs to be sent with the design number that doesn't have the image associated, for the admin. The admin will allocate this work to the member of Telegram employed under it, like Abdul or Yarima, and they will get a reminder as set (daily, 6 hours or any other) by the admin."* On the proposal: *"go"*. A design has no image when it has no approved catalogue photo at all (any container), and only designs with stock on the shelf count; the admins get one card a day at 09:00 and only when something is missing; an admin gives designs to an employee with an interval (once · 6 h · 12 h · daily · 2 days); the employee gets one live card with a chip per design that opens the existing upload door on it; reminders go out 08:00–18:00 Lagos, Monday to Saturday; a design leaves the list the moment its photo is approved, and the work closes itself. The photo's own approval is unchanged (rule 3: the picture counts only once an admin has approved it; today one admin, never the uploader). The assignments are operational state and live in Postgres (rule 10) | PWK-1 (`services/photoWork.js`, `photoWorkReminder.js`, `flows/photoWorkFlow.js`; `specs/PWK-1_PHOTO_WORK.md`) |
 | 03-Dec-2026 | A second container (invoice SA/2026/594, 730 bales, 27 designs) came with a packing list unlike December's: each bale holds several colours, one than per colour, the lengths are headed MTR and the invoice bills them as metres. The owner ruled before the file was prepared: *"It is actually in yards rather than in metres. Keep the numerical values same changing the unit in yards"*; the colours: *"Leave the shade blank"*; of the 58 bales the supplier marks WHITE SOLID, *"Only 90266-H is white"* (shade `WHITE`); the eleven lengths typed as a sum stay as the cells show; the container label is `Dec26B`. That label was first recommended without his ruling of 14-Aug (a second container in one month gets an exact date) in view; shown that ruling, he kept it: *"Keep Dec26B"*. The colour of each than is not recorded (the upload door takes one shade per bale). A rehearsal of the upload found older weak spots this container meets (tap transfer of a blank shade, lists cut short, typed rates at approval); the owner: *"I will go for fix later"* | §1e amended (the label of a second container in one month); `specs/PL-1_PACKING_LIST_UPLOAD.md` (the container of invoice SA/2026/594) |
 | 04-Dec-2026 | Asked whether each than of the SA/2026/594 container should get its colour later, the owner ruled on bales of mixed colours: *"the packaging of some of the bales has all or some colours/shade mixed together in a bale … there can be 5 different colour/shade in each. In that case, I don't need to update the colour/shade or find out the bale with the colour or shade. But I need to upload the image of that catalogue, which exists inside that design."* The shade of such a bale stays as the packing list gives it (empty); no colour is recorded per than and none is looked up; the catalogue picture of the design carries the colours. *"The same goes for the operation in transfer by tap when there is no explicit shade mentioned"*: read by the agent as "a transfer must work for a bale with no shade" and put back to him with the list of improvements, before anything is built | `specs/PL-1_PACKING_LIST_UPLOAD.md` (the container of invoice SA/2026/594) |
+| 04-Dec-2026 | 695 of the 730 bales of that container have an empty shade cell, and the doors spelled the empty cell five ways (`DEFAULT`, `(NO-SHADE)`, `-`, `—`, the cell itself). Proved offline: the Transfer Stock tile opened such a design and then said "no longer available"; a transfer raised from the supply cart was written, everyone was told, and the dispatcher's picker showed 0 in stock; Sell Bundles' Remove all removed nothing; two price lookups lost the group's price. Owner on the improvements proposed: *"Go with the recommendation of others"*. One helper now holds the comparison and the word | §1f (MIX-1: `src/utils/shadeWords.js`; `specs/MIX-1_NO_SHADE_BALES.md`) |
+| 04-Dec-2026 | The same rehearsal found pickers that stop at a fixed number and say nothing (Transfer Stock 30 designs, Sell Bale 24 designs and 12 bales, Sell Bundles 12 designs and 20 bales, Update Price 45, the photo picker 24), and two messages that named the first 12 or 20 designs of a container. With 27 designs in one container a design past the cut could not be reached by tapping. One paging grammar, the one accepted on Customer Details (CRM-R1): `◀ Back` / `Next ▶` under the chips, `page 2 of 3` as the last line, a page the size of the old cut so a list that fitted is unchanged; the two messages name every design that fits the message | PGN-1 (`src/utils/listPager.js`, `src/utils/textBudget.js`; `specs/PGN-1_NO_LIST_IS_CUT.md`) |
+| 04-Dec-2026 | A container of 730 bales sat between Submit and the second admin's Approve on 03-Dec while four deploys replaced the bot's disk, the one place its rows waited. The rows now wait in the database as well, and the Approve reads whichever copy matches the request's fingerprint | STG-1 (`src/services/stagedRows.js`; `specs/STG-1_STAGED_CONTAINER_SURVIVES_RESTART.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
