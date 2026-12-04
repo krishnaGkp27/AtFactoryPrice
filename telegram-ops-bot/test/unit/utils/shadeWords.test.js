@@ -65,3 +65,25 @@ test('shadeLabel: "Shade 3", and plain "Mixed" (never "Shade Mixed")', () => {
   assert.strictEqual(sw.shadeLabel('DEFAULT'), 'Mixed');
   assert.strictEqual(sw.shadeLabel(undefined), 'Mixed');
 });
+
+test('isStandInKey: only the non-empty keys a door minted; an empty shade is not one', () => {
+  for (const v of ['DEFAULT', 'default', ' Default ', '(NO-SHADE)', '(no-shade)']) {
+    assert.strictEqual(sw.isStandInKey(v), true, JSON.stringify(v));
+  }
+  for (const v of ['', '   ', null, undefined, '3', 'WHITE', '-', '—', 'Mixed']) {
+    assert.strictEqual(sw.isStandInKey(v), false, JSON.stringify(v));
+  }
+});
+
+test('keyWord: a stand-in key in a stored reference reads Mixed; everything else comes back as given', () => {
+  assert.strictEqual(sw.keyWord('DEFAULT'), 'Mixed');
+  assert.strictEqual(sw.keyWord('(NO-SHADE)'), 'Mixed');
+  assert.strictEqual(sw.keyWord('default'), 'Mixed');
+  assert.strictEqual(sw.keyWord('3 - Navy Blue'), '3 - Navy Blue');
+  assert.strictEqual(sw.keyWord('3'), '3');
+  // "No shade was named" on a request line is not "mixed colours": it stays empty.
+  assert.strictEqual(sw.keyWord(''), '');
+  assert.strictEqual(sw.keyWord(undefined), undefined);
+  assert.strictEqual(sw.keyWord(null), null);
+  assert.strictEqual(sw.keyWord(7), 7);
+});
