@@ -122,6 +122,22 @@ async function find(design, catalogSize, warehouse) {
   ) || null;
 }
 
+/**
+ * The one row of a design + size + place read AFRESH, or null when the sheet
+ * holds none. THROWS when the sheet could not be read: a writer must never
+ * take "could not be read" for "there is no such row" (it would add a second
+ * row for the same design + size + place).
+ * @returns {Promise<object|null>}
+ */
+async function findFresh(design, catalogSize, warehouse) {
+  invalidateCache();
+  const all = await getAllStrict();
+  const d = (design || '').toLowerCase();
+  const s = (catalogSize || '').toLowerCase();
+  const w = (warehouse || '').toLowerCase();
+  return all.find((r) => r.design.toLowerCase() === d && r.catalog_size.toLowerCase() === s && r.warehouse.toLowerCase() === w) || null;
+}
+
 async function findByDesign(design) {
   const all = await getAll();
   const d = (design || '').toLowerCase();
@@ -153,24 +169,42 @@ async function updateQty(rowIndex, inOfficeQty, withCustomersQty, withMarketersQ
 }
 
 /**
- * CAT-E1 — several NEW rows in ONE write. The append is sent once: on a 503
- * it is not re-sent (the first attempt may have landed), so a caller that
- * gets an error reads the sheet to see what is there.
+ * CAT-E1 — NEW rows as one part of an all-or-nothing write
+ * (sheetsClient.atomicWrite). The caller sends it together with its other
+ * parts and drops this cache afterwards.
  * @param {Array<object>} records the shape `append` takes
+ * @returns {{sheet: string, append: Array<Array>}|null} null when there is nothing to add
  */
-async function appendMany(records) {
+function appendOp(records) {
   const rows = (records || []).map(toRow).map((row) => exactCells(row, 0));
-  if (!rows.length) return;
-  await ensureHeader();
-  try { await sheets.appendRows(SHEET, rows, { retry503: false, raw: true }); } finally { invalidateCache(); }
+  return rows.length ? { sheet: SHEET, append: rows } : null;
 }
 
 /**
- * A row for an EXACT write (`raw`): every text cell is stored as the text it
- * is, so the row can be found again by its design, size and place. A design
- * that is a plain whole number (77019) is handed over as that number, which
- * is what the sheet holds for every row typed in the usual way; any other
- * code (0746, 10/11, 90253-A) stays the text it is.
+ * CAT-E1 — the numbers of existing rows as parts of an all-or-nothing write
+ * (sheetsClient.atomicWrite): D..H of each row, the total being the three
+ * numbers added up.
+ * @param {Array<{rowIndex: number, inOffice: number, withCustomers: number, withMarketers: number}>} updates
+ * @returns {Array<{sheet: string, row: number, col: number, values: Array<Array>}>}
+ */
+function quantityOps(updates) {
+  const now = new Date().toISOString();
+  return (updates || [])
+    .filter((u) => u && Number.isInteger(u.rowIndex) && u.rowIndex >= 2)
+    .map((u) => {
+      const inOffice = num(u.inOffice);
+      const withCust = num(u.withCustomers);
+      const withMkt = num(u.withMarketers);
+      return { sheet: SHEET, row: u.rowIndex, col: 4, values: [[inOffice + withCust + withMkt, inOffice, withCust, withMkt, now]] };
+    });
+}
+
+/**
+ * A row whose cells are stored exactly as given: every text cell is the
+ * text it is, so the row can be found again by its design, size and place.
+ * A design that is a plain whole number (77019) is handed over as that
+ * number, which is what the sheet holds for every row typed in the usual
+ * way; any other code (0746, 10/11, 90253-A) stays the text it is.
  * @param {Array} row @param {number} designAt index of the design cell
  */
 function exactCells(row, designAt) {
@@ -178,24 +212,6 @@ function exactCells(row, designAt) {
   const d = String(out[designAt] == null ? '' : out[designAt]).trim();
   out[designAt] = /^[1-9]\d{0,14}$/.test(d) ? Number(d) : d;
   return out;
-}
-
-/**
- * CAT-E1 — the numbers of several rows in ONE write: every row lands, or
- * the call fails as a whole. The total is the three numbers added up.
- * @param {Array<{rowIndex: number, inOffice: number, withCustomers: number, withMarketers: number}>} updates
- */
-async function applyQuantities(updates) {
-  const list = (updates || []).filter((u) => u && Number.isInteger(u.rowIndex) && u.rowIndex >= 2);
-  if (!list.length) return;
-  const now = new Date().toISOString();
-  const ranges = list.map((u) => {
-    const inOffice = num(u.inOffice);
-    const withCust = num(u.withCustomers);
-    const withMkt = num(u.withMarketers);
-    return { range: `D${u.rowIndex}:H${u.rowIndex}`, values: [[inOffice + withCust + withMkt, inOffice, withCust, withMkt, now]] };
-  });
-  try { await sheets.batchUpdateRanges(SHEET, ranges); } finally { invalidateCache(); }
 }
 
 async function getDesignsWithStock(warehouse) {
@@ -221,11 +237,12 @@ module.exports = {
   getAll,
   getAllStrict,
   find,
+  findFresh,
   findByDesign,
   findByWarehouse,
   append,
-  appendMany,
-  applyQuantities,
+  appendOp,
+  quantityOps,
   updateQty,
   getDesignsWithStock,
   ensureHeader,

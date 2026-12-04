@@ -930,10 +930,12 @@ async function renderItem(bot, chatId, userId, idx) {
   // APF-1 — the list is a snapshot; the row may have resolved since (the
   // other admin, an older card, a race). Re-read LIVE before offering
   // Approve/Reject: a resolved request renders as a record, not a decision.
+  let decidedStatus = '';
   try {
     const live = await approvalQueueRepository.getByRequestId(item.requestId);
     if (live && String(live.status || '').toLowerCase() !== 'pending') {
       const st = String(live.status).toLowerCase();
+      decidedStatus = st;
       const when = live.resolvedAt ? ` · ${fmtDate(live.resolvedAt)}` : '';  // TIME-1
       let card = '';
       // FIX-INBOX — `decided`: a record lists what the request carried. Built
@@ -973,6 +975,19 @@ async function renderItem(bot, chatId, userId, idx) {
     }
   } catch (e) {
     logger.warn(`approvalsInbox: live status re-check failed for ${item.requestId}: ${e.message}`);
+    if (decidedStatus) {
+      // The row IS decided and only its record could not be drawn (a card
+      // Telegram refused): never the snapshot card with ✅ Approve / ❌ Reject
+      // on a request that is closed.
+      try {
+        await render(bot, chatId, userId,
+          `${decidedStatus === 'approved' ? '✅' : '❌'} _Already ${decidedStatus} — no action needed._\n_Its full record could not be shown here._`,
+          [backRow('⬅ Back to list'), closeRow()]);
+      } catch (e2) {
+        logger.warn(`approvalsInbox: the short record of ${item.requestId} could not be shown either: ${e2.message}`);
+      }
+      return;
+    }
     // Fall through to the snapshot card — the executor still refuses.
   }
 

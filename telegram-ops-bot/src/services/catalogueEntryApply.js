@@ -5,38 +5,42 @@
  * waiting entry may still be rejected. The reading-and-writing half of
  * services/catalogueEntry.js (that file decides; this one reads and writes).
  *
- * THE ORDER, and why a second ✅ Approve is always safe:
+ * ONE WRITE. Everything an approval changes goes to Google as a single
+ * request (sheetsClient.atomicWrite), and Google applies it whole or not at
+ * all:
  *
- *   1. The decision (`catalogueEntry.decide`) is made ONCE, against the
- *      sheets as they are at the first tap, and written onto the request
- *      (`apply`) BEFORE anything else is written. Every later tap applies
- *      that same decision; nothing is decided twice.
- *   2. The customer lines' ledger rows: one append. A row this request
- *      already wrote is found by the request's id and never written again.
- *   3. A design + size + place that had no row: one append, with its numbers.
- *   4. Every other changed number: ONE update (all of it lands, or none).
- *      A number is written only while the sheet still holds the number it
- *      was; the new number already there means done; any other number means
- *      something else moved it, and that row is left and named.
- *   5. `apply.doneAt`: a later tap changes nothing and says the same again.
+ *   - the customer lines' rows on the CatalogLedger sheet;
+ *   - the rows of a design + size + place that had none, on CatalogStock;
+ *   - every other changed number on CatalogStock;
+ *   - the request's own cell on ApprovalQueue, with `apply.doneAt` and a
+ *     token made for this attempt.
  *
- * A step that fails leaves the request WAITING, and the next ✅ Approve goes
- * on from there. A write that answers with an error is looked for in the
- * sheet before anything is said about it. A read that fails stops the
- * approval: nothing is written on a guess.
+ * So an entry is never half saved. There is nothing to finish and nothing
+ * to undo: either none of it is in the sheets and the request waits, or all
+ * of it is and the request itself says so.
  *
- * A rejection is refused once any of it has landed (`rejectable`): an entry
- * that is partly saved can only be finished.
+ * (The first build wrote in three steps and, on a second tap, worked out
+ * from the numbers in the sheet whether its own step had landed. A review
+ * showed that reading to be wrong whenever another catalogue request moved
+ * the same row between the two taps: a customer's copy could be counted as
+ * saved when it was not. One write removes the question.)
  *
- * All of it runs inside the one catalogue lock (services/catalogueLock), so
- * a supply, a loan, a return or the admin's own tool cannot write the same
- * rows in between.
+ * The decision is made on a fresh read, inside the one catalogue lock
+ * (services/catalogueLock), so the numbers written are worked out from the
+ * numbers that are there and no supply, loan, return or admin correction
+ * can slip in between.
+ *
+ * When Google answers the write with an error, the request is read back:
+ * its cell carries this attempt's token only if the whole write landed. A
+ * read that fails stops the approval; nothing is written on a guess.
  */
 
+const crypto = require('crypto');
 const logger = require('../utils/logger');
 const entry = require('./catalogueEntry');
 const holdings = require('./catalogueHoldings');
 const { withCatalogueLock } = require('./catalogueLock');
+const sheets = require('../repositories/sheetsClient');
 const stockRepo = require('../repositories/catalogStockRepository');
 const ledgerRepo = require('../repositories/catalogLedgerRepository');
 const approvalQueueRepository = require('../repositories/approvalQueueRepository');
@@ -56,27 +60,15 @@ async function freshLedger() {
   return ledgerRepo.getAllStrict();
 }
 
-/**
- * Write the decision onto the request and read it back. True only when the
- * request now carries exactly this decision.
- */
-async function keepPlan(requestId, plan) {
-  try {
-    const written = await approvalQueueRepository.updateActionJSON(requestId, { apply: plan });
-    if (!written) return false;
-    const back = await approvalQueueRepository.getByRequestId(requestId);
-    return !!back && JSON.stringify((back.actionJSON || {}).apply) === JSON.stringify(plan);
-  } catch (e) {
-    logger.warn(`catalogueEntryApply: the decision of ${requestId} was not kept: ${why(e)}`);
-    return false;
-  }
-}
-
 /** The CatalogStock record of a design + size + place that had no row. */
 const newStockRow = (m) => ({
   design: m.design, catalog_size: m.size, warehouse: m.place,
   in_office_qty: m.inOffice, with_customers_qty: m.withCustomers, with_marketers_qty: 0,
 });
+
+/** Did an earlier approval of this request reach the sheets? Its own ledger rows say so. */
+const wroteLedger = (ledger, requestId) => (ledger || [])
+  .some((r) => String(r.approval_request_id || '').trim() === String(requestId));
 
 /**
  * Apply an approved catalogue entry.
@@ -93,135 +85,103 @@ function apply(p) {
 }
 
 async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
-  // An earlier tap finished everything; only the request was left open.
+  // An earlier tap saved everything; only the request itself stayed open.
   if (aj && aj.apply && aj.apply.doneAt) return { ok: true, note: entry.report(aj) };
 
   let stock;
   let ledger;
+  let decided;
+  let customers;
   try {
     stock = await freshStock();
     ledger = await freshLedger();
+    decided = await approvalQueueRepository.getResolved();
+    customers = await customersRepository.getAll();
   } catch (e) {
-    return refuse(`Nothing was saved: the catalogue sheets could not be read right now (${why(e)}). ${AGAIN}`);
+    return refuse(`Nothing was saved: the catalogue sheets, the requests or the customer list could not be read right now (${why(e)}). ${AGAIN}`);
   }
 
-  // 1. The decision: made once, kept on the request before anything is written.
-  let plan = aj && aj.apply;
-  if (!plan) {
-    let decided;
-    let customers;
+  // The request's mark was written over by another write of the same cell
+  // after an earlier tap had saved everything: its ledger rows are the proof.
+  if (wroteLedger(ledger, requestId)) {
+    return { ok: true, note: '📥 Catalogue entry saved by an earlier approval. Nothing was written again.' };
+  }
+
+  // The decision, on this very read. Nothing can move between here and the
+  // write: every writer of these numbers waits on the lock this runs under.
+  const plan = entry.decide(aj, { stock, held: holdings.outstanding(ledger, decided), customers });
+  const step = entry.settle(plan, stock);
+  if (step.moved.length) {
+    // Cannot happen (decided and settled on one read); never write on a contradiction.
+    logger.error(`catalogueEntryApply: ${requestId} decided and settled differently on one read`);
+    return refuse(`Nothing was saved: the catalogue stock could not be worked out consistently. ${AGAIN}`);
+  }
+  const now = new Date().toISOString();
+  const done = {
+    counts: plan.counts, holdings: plan.holdings,
+    by: String(approvedBy || ''), at: now, doneAt: now, token: crypto.randomBytes(8).toString('hex'),
+  };
+  const request = { ...aj, apply: done };
+  const owed = entry.ledgerRowsOwed(request, ledger, { requestId, approvedBy, requestedBy });
+
+  // The request's own cell is part of the write. From reading it to the end
+  // of the write no other writer of that cell runs (a 🔔 reminder's mark, a
+  // note): neither can write over the other.
+  const failed = await approvalQueueRepository.withDetails(requestId, async () => {
+    let mark;
     try {
-      decided = await approvalQueueRepository.getResolved();
-      customers = await customersRepository.getAll();
+      mark = await approvalQueueRepository.actionJSONOp(requestId, { apply: done });
     } catch (e) {
-      return refuse(`Nothing was saved: the requests and the customer list could not be read right now (${why(e)}). ${AGAIN}`);
+      return refuse(`Nothing was saved: the request could not be read right now (${why(e)}). ${AGAIN}`);
     }
-    plan = entry.decide(aj, { stock, held: holdings.outstanding(ledger, decided), customers });
-    plan.by = String(approvedBy || '');
-    plan.at = new Date().toISOString();
-    if (!await keepPlan(requestId, plan)) {
-      return refuse(`Nothing was saved: the decision could not be written on the request. ${AGAIN}`);
-    }
-  }
-  const request = { ...aj, apply: plan };
-  const who = { requestId, approvedBy, requestedBy };
+    if (!mark) return refuse('Nothing was saved: the request is no longer on the approvals sheet.');
 
-  // 2. Who holds what: the customer lines, in ONE append.
-  const owed = entry.ledgerRowsOwed(request, ledger, who);
-  if (owed.length) {
-    let failed = null;
-    try { await ledgerRepo.appendMany(owed); } catch (e) { failed = e; }
-    if (failed) {
-      // The rows of a write that answered with an error may still have arrived.
-      let after;
-      try { after = await freshLedger(); } catch (e) {
-        return refuse(`The customer lines were sent and the sheet could not be read to see whether they arrived (${why(e)}). ${AGAIN} Nothing is written twice.`);
+    try {
+      await sheets.atomicWrite([
+        ledgerRepo.appendOp(owed),
+        stockRepo.appendOp(step.missing.map(newStockRow)),
+        ...stockRepo.quantityOps(step.updates),
+        mark,
+      ]);
+    } catch (e) {
+      // One request: all of it landed, or none of it. The request says which.
+      let back;
+      try {
+        back = await approvalQueueRepository.getByRequestId(requestId);
+      } catch (e2) {
+        return refuse(`The entry was sent to the sheets, the answer was not clear, and the request could not be read back to see (${why(e2)}). ${AGAIN} Nothing is written twice.`);
       }
-      if (entry.ledgerRowsOwed(request, after, who).length) {
-        return refuse(`Nothing was saved: the customer lines could not be written (${why(failed)}). ${AGAIN}`);
-      }
+      const kept = back && back.actionJSON && back.actionJSON.apply;
+      if (!kept || kept.token !== done.token) return refuse(`Nothing was saved (${why(e)}). ${AGAIN}`);
+    } finally {
+      stockRepo.invalidateCache();
+      ledgerRepo.invalidateCache();
     }
-  }
-
-  // 3. A design + size + place with no row yet: ONE append, with its numbers.
-  let step = entry.settle(plan, stock);
-  if (step.missing.length) {
-    let failed = null;
-    try { await stockRepo.appendMany(step.missing.map(newStockRow)); } catch (e) { failed = e; }
-    try { stock = await freshStock(); } catch (e) {
-      return refuse(`New catalogue rows were sent and the sheet could not be read to see whether they arrived (${why(e)}). ${AGAIN} Nothing is written twice.`);
-    }
-    step = entry.settle(plan, stock);
-    if (step.missing.length) {
-      return refuse(`The numbers were not saved: new catalogue rows could not be added (${why(failed)}). ${AGAIN}`);
-    }
-  }
-
-  // 4. Every other number, in ONE update.
-  if (step.updates.length) {
-    let failed = null;
-    try { await stockRepo.applyQuantities(step.updates); } catch (e) { failed = e; }
-    if (failed) {
-      let after;
-      try { after = await freshStock(); } catch (e) {
-        return refuse(`The numbers were sent and the sheet could not be read to see whether they arrived (${why(e)}). ${AGAIN} Nothing is written twice.`);
-      }
-      const again = entry.settle(plan, after);
-      if (again.updates.length || again.missing.length) {
-        return refuse(`The numbers were not saved (${why(failed)}). ${AGAIN}`);
-      }
-      step = again;
-    }
-  }
-
-  // 5. Done: kept on the request, so a later tap changes nothing.
-  const done = { ...plan, moved: step.moved, doneAt: new Date().toISOString() };
-  try {
-    await approvalQueueRepository.updateActionJSON(requestId, { apply: done });
-  } catch (e) {
-    // Everything is saved; a later tap works it out again from the sheets.
-    logger.warn(`catalogueEntryApply: ${requestId} is applied, its "done" mark was not written: ${why(e)}`);
-  }
-  return { ok: true, note: entry.report({ ...aj, apply: done }) };
-}
-
-/** Has any write of this request's decision reached the sheets? */
-function landed(requestId, plan, stock, ledger) {
-  if ((ledger || []).some((r) => String(r.approval_request_id || '').trim() === String(requestId))) return true;
-  for (const r of plan.rows || []) {
-    const row = entry._internals.stockRow(stock, r.design, r.size, r.place);
-    if (!row) continue;
-    if (r.inOffice && r.inOffice.from !== r.inOffice.to && Number(row.in_office_qty) === r.inOffice.to) return true;
-    if (r.withCustomers && r.withCustomers.from !== r.withCustomers.to && Number(row.with_customers_qty) === r.withCustomers.to) return true;
-  }
-  return false;
+    return null;
+  });
+  if (failed) return failed;
+  return { ok: true, note: entry.report(request) };
 }
 
 /**
  * May a waiting catalogue entry be rejected? Yes, unless an approval of it
- * was started and part of it is saved: such an entry can only be finished.
+ * has saved it: then only the request is still open, and ✅ Approve closes
+ * it. (An entry is saved whole or not at all, so there is no in-between.)
  *
  * @param {{requestId: string, aj: object}} p
  * @returns {Promise<{ok: true}|{ok: false, message: string}>}
  */
 async function rejectable({ requestId, aj }) {
-  const plan = aj && aj.apply;
-  if (!plan) return { ok: true }; // no approval was ever started: nothing is written
-  if (plan.doneAt) return refuse('this entry is already saved. Tap ✅ Approve to close it.');
-  return withCatalogueLock(async () => {
-    let stock;
-    let ledger;
-    try {
-      stock = await freshStock();
-      ledger = await freshLedger();
-    } catch (e) {
-      return refuse(`an approval of this entry was started, and the catalogue sheets could not be read to see what it saved (${why(e)}). Try again in a minute.`);
-    }
-    if (landed(requestId, plan, stock, ledger)) {
-      return refuse('an approval of this entry stopped half-way and part of it is saved. It cannot be rejected: tap ✅ Approve to finish it.');
-    }
-    return { ok: true };
-  });
+  const saved = refuse('this entry is already saved: an approval wrote it, and only the request stayed open. Tap ✅ Approve to close it.');
+  if (aj && aj.apply && aj.apply.doneAt) return saved;
+  // The mark on the request can be written over by another write of the same
+  // cell. An entry with customer lines has a second witness: its ledger rows.
+  if (!aj || !Array.isArray(aj.holdings) || !aj.holdings.length) return { ok: true };
+  let ledger;
+  try { ledger = await freshLedger(); } catch (e) {
+    return refuse(`the catalogue ledger could not be read to see whether this entry was saved (${why(e)}). Try again in a minute.`);
+  }
+  return wroteLedger(ledger, requestId) ? saved : { ok: true };
 }
 
-module.exports = { apply, rejectable, _internals: { landed, keepPlan } };
+module.exports = { apply, rejectable };

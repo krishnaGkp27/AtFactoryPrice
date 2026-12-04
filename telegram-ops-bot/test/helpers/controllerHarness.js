@@ -35,7 +35,7 @@ const src = (rel) => require(path.join(SRC, rel));
 
 const SHEETS_METHODS = [
   'readRange', 'appendRows', 'updateRange', 'findRowIndex',
-  'batchUpdateRanges', 'getSheetNames', 'addSheet', 'getSheets', 'spreadsheetId',
+  'batchUpdateRanges', 'atomicWrite', 'getSheetNames', 'addSheet', 'getSheets', 'spreadsheetId',
 ];
 
 /**

@@ -413,7 +413,7 @@ test('report: what was saved, and each line that was left with its reason', () =
   const stock = [stockRow(2, '77019', 'Big', 'IDUMOTA', 0, 3), stockRow(3, '90252', 'Big', 'Kano office', 9)];
   const held = [...c.held, { design: '90252', size: 'Big', recipientType: 'customer', recipientName: 'Amina Stores', qty: 1, since: '' }];
   aj.apply = ce.decide(aj, { stock, held, customers: c.customers });
-  assert.equal(ce.report(aj, { moved: [] }),
+  assert.equal(ce.report(aj),
     '📥 Catalogue entry saved.\n1 count set · 1 already as counted · 1 customer line added\n\n'
     + '⚠️ Left as they were (2):\n'
     + '1. 77019 Big at IDUMOTA: the recorded number changed from 1 to 0 since this was entered. Count again.\n'
@@ -423,23 +423,31 @@ test('report: what was saved, and each line that was left with its reason', () =
   assert.equal(ce.report(clean), '📥 Catalogue entry closed.\n1 already as counted', 'nothing was written: it is closed, not saved');
 });
 
-test('report: a number the sheet had moved, and a row that was gone, are named; the record of a decided request lists them too', () => {
+test('the record of a decided request lists what the approval left; a waiting request shows no outcome', () => {
   const c = ctx();
   const aj = requestOf('77019, Big, IDUMOTA, 3\n90252, Big, Kano office, 5', c);
-  aj.apply = ce.decide(aj, { stock: c.stock, held: c.held, customers: c.customers });
-  const moved = [
-    { design: '77019', size: 'Big', place: 'IDUMOTA', field: 'with us', expected: { from: 1, to: 3 }, found: 2 },
-    { design: '90252', size: 'Big', place: 'Kano office', gone: true },
-  ];
-  assert.equal(ce.report(aj, { moved }),
-    '📥 Catalogue entry saved.\n2 counts set\n\n'
-    + '⚠️ Left as they were (2):\n'
-    + '77019 Big at IDUMOTA: the number with us is 2, not 1 or 3. Nothing was written for it. Check it in 🗂 Manage Catalog Stock.\n'
-    + '90252 Big at Kano office: its row is no longer in the catalogue stock sheet. Nothing was written for it.');
-  // What the approval recorded on the request is what the decided record shows.
-  aj.apply.moved = moved;
-  assert.match(ce.approvalSummary(aj, { decided: true }), /\n⚠️ Left as they were:\n77019 Big at IDUMOTA: the number with us is 2, not 1 or 3\./);
-  assert.doesNotMatch(ce.approvalSummary(aj), /Left as they were/, 'a waiting request shows no outcome');
+  // By the approval the first recorded number had moved from 1 to 0.
+  aj.apply = ce.decide(aj, { stock: [stockRow(2, '77019', 'Big', 'IDUMOTA', 0, 3), stockRow(3, '90252', 'Big', 'Kano office', 9)], held: c.held, customers: c.customers });
+  assert.match(ce.approvalSummary(aj, { decided: true }),
+    /\n⚠️ Left as they were:\n1\. 77019 Big at IDUMOTA: the recorded number changed from 1 to 0 since this was entered\. Count again\.$/);
+  assert.doesNotMatch(ce.approvalSummary(aj), /Left as they were/);
+});
+
+test('a design + size + place the stock sheet holds in TWO rows: not counted at the door, left alone at the approval', () => {
+  const twice = [stockRow(2, '77019', 'Big', 'IDUMOTA', 1, 2), stockRow(9, '77019', 'big', 'idumota', 4)];
+  const c = ctx({ stock: twice });
+  const entry = readText('77019, Big, IDUMOTA, 3\n77019, Big, IDUMOTA, 2, Bello Fabrics', c);
+  assert.deepEqual(why(entry), ['1: the catalogue stock sheet holds 2 rows for 77019 Big at IDUMOTA. An admin must make them one row before it can be counted']);
+  assert.equal(entry.holdings.length, 1, 'a customer line is still read: it adds to the row, and the sum stays right');
+
+  // The second row appeared between the entry and the approval.
+  const aj = requestOf('77019, Big, IDUMOTA, 3');
+  aj.apply = ce.decide(aj, { stock: twice, held: [], customers: c.customers });
+  assert.deepEqual(aj.apply.counts, [{ line: 1, verdict: 'doubled', now: 1 }]);
+  assert.deepEqual(aj.apply.rows, []);
+  assert.equal(ce.report(aj),
+    '📥 Catalogue entry closed.\nNothing needed changing.\n\n⚠️ Left as they were (1):\n'
+    + '1. 77019 Big at IDUMOTA: the catalogue stock sheet holds more than one row for it. An admin must make them one row; then count again.');
 });
 
 test('report: however many lines were left, it stays well inside one message', () => {
@@ -469,4 +477,145 @@ test('a customer renamed since the entry was made is written under the name the 
   // An unchanged name carries no extra field.
   const same = requestOf('77019, Big, IDUMOTA, 2, Bello Fabrics', c);
   assert.deepEqual(ce.decide(same, { stock: c.stock, held: [], customers: c.customers }).holdings, [{ line: 1, verdict: 'add' }]);
+});
+
+/* ── the review of 04-Dec-2026: inputs that were read wrongly ─────────── */
+
+test('REVIEW: a day with nobody named is a customer line that lost its customer: NEVER a count', () => {
+  // One comma too many puts the name in the day's place.
+  assert.deepEqual(why(readText('77019, Big, IDUMOTA, 2,, Bello Fabrics')),
+    ['1: a day is given ("Bello Fabrics") but no customer. A count has neither; a customer line has the name before the day']);
+  // A sheet row whose Customer cell is empty and whose day is filled.
+  const sheet = ce.read(ce.rowsFromSheet([['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'], [77019, 'Big', 'IDUMOTA', 2, '', 46218]]), ctx());
+  assert.equal(sheet.counts.length, 0);
+  assert.match(why(sheet)[0], /^2: a day is given \("46218"\) but no customer\./);
+});
+
+test('REVIEW: a first row that names a column the bot does not read stops the whole entry (its cells would be dropped unseen)', () => {
+  for (const name of ['Given to', 'Client', 'Buyer', 'Name', 'Number', 'S/N']) {
+    const laid = ce.rowsFromSheet([['Design', 'Size', 'Place', 'Qty', name, 'Given on'], [77019, 'Big', 'IDUMOTA', 2, 'Bello Fabrics', '15-Jul-2026']]);
+    assert.equal(laid.fatal, `The first row names a column the bot does not read: "${name}". The columns are Design, Size, Place, Quantity, Customer, Given on.`, name);
+    assert.equal(ce.read(laid, ctx()).counts.length, 0, name);
+  }
+});
+
+test('REVIEW: a first row that names one field twice stops the whole entry (which column would it be?)', () => {
+  const laid = ce.rowsFromSheet([['Qty', 'Design', 'Size', 'Place', 'Quantity'], [1, 77019, 'Big', 'IDUMOTA', 5]]);
+  assert.equal(laid.fatal, 'The first row names the quantity column twice ("Qty" and "Quantity"). Keep one.');
+  assert.equal(ce.rowsFromText('Design, Size, Store, Place, Qty\n77019, Big, x, IDUMOTA, 5').fatal,
+    'The first line names the place column twice ("Store" and "Place"). Keep one.');
+});
+
+test('REVIEW: a serial-number column with no name the bot knows is never read as the quantity', () => {
+  // "Number" is no longer a word for the quantity.
+  const laid = ce.rowsFromSheet([['Number', 'Design', 'Size', 'Place', 'Quantity'], [1, 77019, 'Big', 'IDUMOTA', 5]]);
+  assert.match(laid.fatal, /^The first row names a column the bot does not read: "Number"\./);
+});
+
+test('REVIEW: cells beyond the columns are never dropped unseen: the line is not read', () => {
+  assert.deepEqual(why(readText('77019, Big, IDUMOTA, 2, Bello Fabrics, 15-Jul-2026, 3')),
+    ['1: there are more cells than columns ("3"). A name with a comma in it goes inside "quotes"']);
+  assert.match(why(readText('77019, Big, IDUMOTA, 2, , , 5'))[0], /^1: there are more cells than columns \("5"\)/);
+  // A name with a comma, unquoted, is exactly this case.
+  const c = ctx({ customers: [{ name: 'Bello, Sons', aliases: [], status: 'Active' }], held: [] });
+  assert.match(why(readText('77019, Big, IDUMOTA, 2, Bello, Sons, 15-Jul-2026', c))[0], /^1: there are more cells than columns \("15-Jul-2026"\)/);
+  assert.equal(readText('77019, Big, IDUMOTA, 2, "Bello, Sons", 15-Jul-2026', c).holdings.length, 1);
+  // With named columns, a cell under no name.
+  const sheet = ce.read(ce.rowsFromSheet([['Design', 'Size', 'Place', 'Quantity'], [77019, 'Big', 'IDUMOTA', 3, 'Bello Fabrics']]), ctx());
+  assert.match(why(sheet)[0], /^2: there are more cells than columns \("Bello Fabrics"\)/);
+});
+
+test('REVIEW: a customer who was never approved (Pending) is not on the customer list', () => {
+  const c = ctx({ customers: [{ name: 'Old Reg', aliases: [], status: 'Pending' }] });
+  assert.match(why(readText('77019, Big, IDUMOTA, 2, Old Reg', c))[0], /^1: customer "Old Reg" is not on the customer list\./);
+});
+
+test('REVIEW: a customer\'s own name wins over another customer\'s other spelling (the house rule of the customer list)', () => {
+  const c = ctx({ customers: [{ name: 'Bello Fabrics', aliases: ['Bello'], status: 'Active' }, { name: 'Bello', aliases: [], status: 'Active' }], held: [] });
+  // The same reading as customersRepository.findByName: the exact name is the customer.
+  assert.equal(readText('77019, Big, IDUMOTA, 2, Bello', c).holdings[0].customer, 'Bello');
+  assert.equal(readText('77019, Big, IDUMOTA, 2, Bello Fabrics', c).holdings[0].customer, 'Bello Fabrics');
+  // A customer whose own other spelling repeats their name is still themselves.
+  const own = ctx({ customers: [{ name: 'Bello', aliases: ['bello'], status: 'Active' }], held: [] });
+  assert.equal(readText('77019, Big, IDUMOTA, 2, Bello', own).holdings.length, 1);
+});
+
+test('REVIEW: characters that cannot be seen (pasted from a chat) do not make a right line wrong', () => {
+  const zw = String.fromCharCode(0x200b);
+  const rlm = String.fromCharCode(0x200f);
+  const bom = String.fromCharCode(0xfeff);
+  const entry = readText(`${bom}77019${zw}, Big, IDUMOTA${rlm}, 2\n77019, Sm${zw}all, IDUMOTA, 1`);
+  assert.deepEqual(entry.notRead, []);
+  assert.deepEqual(entry.counts.map((c) => [c.design, c.size, c.place, c.qty]), [['77019', 'Big', 'IDUMOTA', 2], ['77019', 'Small', 'IDUMOTA', 1]]);
+});
+
+test('REVIEW: a day is a day: a real month, a year from 2000 on, nothing after it but a time', () => {
+  for (const [input, want] of [
+    ['15-Jul-2026', '2026-07-15'], ['15 July 2026', '2026-07-15'], ['15-Sept-2026', '2026-09-15'], ['1 May 26', '2026-05-01'],
+    ['2026-07-15 09:30', '2026-07-15'], ['2026-07-15T12:00:00.000Z', '2026-07-15'],
+    ['15-Junk-2026', ''], ['1-Decade-2025', ''], ['15-Ju-2026', ''], ['2026-07-15 garbage', ''], ['2026-07-15T', ''],
+    ['15-07-1899', ''], ['15-Jul-1995', ''], ['1999-12-31', ''],
+  ]) assert.equal(ce.dayFrom(input), want, input);
+  assert.equal(ce.dayFrom(36525), '', 'a day number before 2000');
+  assert.equal(ce.dayFrom(36526), '2000-01-01');
+});
+
+test('REVIEW: a quantity is digits only: "1.000" is not one, and not one thousand', () => {
+  for (const q of ['1.000', '2.0', '3.', '1,000', '1e3', '+3', '-1', '0x10', '٣']) {
+    const line = q.includes(',') ? `77019, Big, IDUMOTA, "${q}"` : `77019, Big, IDUMOTA, ${q}`;
+    assert.match(why(readText(line))[0] || '', /^1: the quantity is a whole number, not /, q);
+  }
+  // A sheet's number cell arrives as a number.
+  assert.equal(ce.read(ce.rowsFromSheet([[77019, 'Big', 'IDUMOTA', 3]]), ctx()).counts[0].qty, 3);
+  assert.match(why(ce.read(ce.rowsFromSheet([[77019, 'Big', 'IDUMOTA', 2.5]]), ctx()))[0], /^1: the quantity is a whole number, not "2\.5"/);
+});
+
+test('REVIEW: the check card keeps inside the room it is given (a notice above it, a line below it)', () => {
+  const designs = Array.from({ length: 80 }, (_, i) => `D${1000 + i}`);
+  const customers = Array.from({ length: 30 }, (_, i) => ({ name: `Customer With A Long Name Number ${i + 1}`, aliases: [], status: 'Active' }));
+  const lines = [
+    ...designs.slice(0, 20).map((d) => `${d}, Big, Kano office, 12`),
+    ...customers.slice(0, 18).map((c, i) => `${designs[20 + i]}, Small, Kano office, 2, ${c.name}, 15-Jul-2026`),
+    ...Array.from({ length: 110 }, (_, i) => `${designs[i % 80]}, Huge, Kano office, 12`),
+  ];
+  const entry = readText(lines.join('\n'), ctx({ designs, customers, held: [] }));
+  assert.equal(entry.notRead.length, 110);
+  for (const room of [3900, 3400, 3000, 2000]) {
+    const card = ce.checkCard(entry, room);
+    assert.ok(card.length <= room, `asked for ${room}, got ${card.length}`);
+    assert.match(card, /^📥 \*Catalogue entry\* · 38 lines read, 110 not read/);
+  }
+  assert.ok(ce.checkCard(entry).length <= ce.CHECK_CARD_MAX);
+});
+
+test('more lines than one entry takes is flagged, so the door can refuse the last message instead of the whole entry', () => {
+  const designs = Array.from({ length: 160 }, (_, i) => `D${1000 + i}`);
+  const entry = readText(designs.map((d) => `${d}, Big, Kano office, 1`).join('\n'), ctx({ designs }));
+  assert.equal(entry.tooMany, true);
+  assert.equal(readText('77019, Big, IDUMOTA, 1').tooMany, undefined);
+});
+
+test('REVIEW: the record of a decided entry is ONE message however many of its lines the approval left', () => {
+  const designs = Array.from({ length: 150 }, (_, i) => `D${1000 + i}`);
+  const make = (n) => readText(designs.slice(0, n).map((d) => `${d}, Big, Kano office, 12`).join('\n'), ctx({ designs, stock: [] }));
+  // The longest entry the door still sends.
+  let n = 60;
+  while (ce.fits(make(n + 1))) n += 1;
+  const aj = ce.toActionJSON(make(n), { userId: '1', source: 'sheet', fileName: 'x'.repeat(80), date: '2026-12-04' });
+  // By the approval every recorded number has moved: every line is left as it was.
+  const stock = designs.slice(0, n).map((d, i) => stockRow(i + 2, d, 'Big', 'Kano office', 40));
+  aj.apply = ce.decide(aj, { stock, held: [], customers: [] });
+  assert.equal(ce.leftLines(aj).length, n);
+  const record = ce.approvalSummary(aj, { decided: true });
+  assert.ok(record.length <= ce.RECORD_ROOM, `the record is ${record.length} characters`);
+  assert.match(record, /\n⚠️ Left as they were:\n/);
+  assert.match(record, /\n {2}…and \d+ more: \d+(, \d+)* …\+\d+ more$/, 'the lines that do not fit are named by number');
+  // The waiting card of the same request is untouched by the record's budget.
+  assert.doesNotMatch(ce.approvalSummary(aj), /Left as they were/);
+
+  // A short entry keeps every left line whole.
+  const short = ce.toActionJSON(make(2), { userId: '1', source: 'typed', date: '2026-12-04' });
+  short.apply = ce.decide(short, { stock, held: [], customers: [] });
+  assert.match(ce.approvalSummary(short, { decided: true }),
+    /\n⚠️ Left as they were:\n1\. D1000 Big at Kano office: the recorded number changed from 0 to 40 since this was entered\. Count again\.\n2\. D1001 Big at Kano office: .*Count again\.$/);
 });

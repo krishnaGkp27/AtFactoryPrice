@@ -60,7 +60,7 @@ const PREFIX_FEATURES = {
   'puq:': 'pending_users', // IDR-4 — the queue tile behind the pu: triage cards
   'cms:': 'customers',
   'csf:': 'catalog', 'clf:': 'catalog', 'crf:': 'catalog', 'mkr:': 'marketers',
-  'ctr:': 'catalog_tracker', 'mal:': 'allocate_marketer', 'mkp:': 'my_products',
+  'ctr:': 'catalog_tracker', 'cen:': 'catalog_entry', 'mal:': 'allocate_marketer', 'mkp:': 'my_products',
   'dab:': 'design_assets', 'das:': 'design_assets', 'dat:': 'design_assets',
   'dap:': 'design_assets', 'dam:': 'design_assets', 'dav:': 'design_assets',
   'shp:': 'shade_photos', // SHP-1 — per-shade garment photos upload door

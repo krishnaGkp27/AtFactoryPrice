@@ -2630,9 +2630,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // CAT-E1 (owner, 04-Dec-2026: "entries made for this through one admin
     // approval, entered by one of the employees") — counts and customer
     // lines, entered by typing or as a sheet. services/catalogueEntryApply
-    // makes the decision once, keeps it on the request, and then writes; a
-    // step that fails leaves the request waiting and the next Approve goes
-    // on from there, writing nothing twice.
+    // decides on a fresh read and sends everything (the ledger rows, the
+    // stock rows, the changed numbers and the request's own mark) as ONE
+    // write: it lands whole or not at all, so a failure leaves the request
+    // waiting with nothing saved.
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
@@ -2746,8 +2747,8 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   // Type-specific cleanup before marking rejected.
   const aj = item.actionJSON || {};
-  // CAT-E1 — a catalogue entry whose approval stopped half-way is partly
-  // saved: it can only be finished, never rejected.
+  // CAT-E1 — a catalogue entry an approval has already SAVED (only the
+  // request itself stayed open) cannot be rejected: ✅ Approve closes it.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };

@@ -83,7 +83,7 @@ test('what is not a short sheet is refused with a reason, before or instead of b
 
   const long = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, Array.from({ length: 1200 }, (_, i) => [7000 + i, 'Big', 'Store One', 1]), { origin: 'A1' }));
   assert.deepEqual(readSheetFile(long, 'xlsx'),
-    { ok: false, error: 'The sheet has more than 1000 rows. One entry takes up to 150 lines: send it in parts.' });
+    { ok: false, error: 'The sheet holds more than 1000 rows. One entry takes up to 150 lines: send it in parts.' });
 
   // A workbook whose own directory says it unpacks to more than 25 MB is not unpacked.
   const small = workbook((ws) => XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A1' }));
@@ -91,6 +91,45 @@ test('what is not a short sheet is refused with a reason, before or instead of b
   const lying = Buffer.from(small);
   lying.writeUInt32LE(900 * 1024 * 1024, lying.indexOf('PK\u0001\u0002', 0, 'latin1') + 24);
   assert.deepEqual(readSheetFile(lying, 'xlsx'), { ok: false, error: 'This workbook is too large. An entry is a short sheet: up to 150 rows.' });
+});
+
+test('REVIEW: the rows that HOLD something are the sheet, not the area it declares (formatting down to row 1,500 is not 1,500 rows)', () => {
+  // Two rows of entries; the sheet's own dimension reaches far below them.
+  const formatted = workbook((ws) => {
+    XLSX.utils.sheet_add_aoa(ws, [H, [77019, 'Big', 'Store One', 3]], { origin: 'A1' });
+    ws['!ref'] = 'A1:F1500';
+  });
+  const out = readSheetFile(formatted, 'xlsx');
+  assert.equal(out.ok, true);
+  assert.equal(out.aoa.length, 2);
+  assert.deepEqual(ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow }).rows.map((r) => [r.n, r.design, r.quantity]), [[2, '77019', '3']]);
+
+  // A cell that holds only spaces is not content either.
+  const spaces = workbook((ws) => {
+    XLSX.utils.sheet_add_aoa(ws, [H, [77019, 'Big', 'Store One', 3]], { origin: 'A1' });
+    XLSX.utils.sheet_add_aoa(ws, [['   ']], { origin: 'A1400' });
+  });
+  assert.equal(readSheetFile(spaces, 'xlsx').aoa.length, 2);
+
+  // Rows really filled more than 1,000 apart are too long a sheet.
+  const apart = workbook((ws) => {
+    XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A1' });
+    XLSX.utils.sheet_add_aoa(ws, [[77020, 'Big', 'Store One', 1]], { origin: 'A1400' });
+  });
+  assert.equal(readSheetFile(apart, 'xlsx').ok, false);
+});
+
+test('REVIEW: a hidden first tab is not the sheet the person filled in: the first one they can SEE is read', () => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['lookup', 'values'], [1, 2]]), 'Lists');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([H, [77019, 'Big', 'Store One', 3]]), 'Entries');
+  wb.Workbook = { Sheets: [{ Hidden: 1 }, { Hidden: 0 }] };
+  const out = readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx');
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.aoa[0].slice(0, 4), ['Design', 'Size', 'Place', 'Quantity']);
+  // Every tab hidden: the first one is read rather than nothing.
+  wb.Workbook = { Sheets: [{ Hidden: 1 }, { Hidden: 1 }] };
+  assert.deepEqual(readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx').aoa[0], ['lookup', 'values']);
 });
 
 test('a wide sheet is read 26 columns across, no further', () => {

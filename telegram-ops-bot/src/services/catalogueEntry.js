@@ -14,8 +14,8 @@
  *   - `read`        rows → an entry: counts, customer lines, and what was not read (and why)
  *   - `checkCard` / `approvalSummary`    what the person and the admin are shown
  *   - `fits`        an entry must fit ONE approval card: the admin sees every line he approves
- *   - `decide`      at the approval's first run: what each line does, frozen on the request
- *   - `settle`      the frozen decision + the sheet as it is now → the rows to add and the one update to write
+ *   - `decide`      at the approval: what each line does, on a fresh read
+ *   - `settle`      the decision → the rows to add and the numbers to write, all in ONE write
  *
  * The owner's rules (specs/CAT-E1_CATALOGUE_ENTRY.md, BUSINESS_RULES §23):
  *   D1  a line with no customer is a COUNT — it replaces the number recorded
@@ -46,20 +46,40 @@ const CELL_MAX = 120;
 const SIZES = { big: 'Big', small: 'Small' };
 const FIELDS = ['design', 'size', 'place', 'quantity', 'customer', 'since'];
 const REQUIRED = ['design', 'size', 'place', 'quantity'];
-/** Column names a sheet's first row may use, per field. */
+/**
+ * Column names a sheet's first row may use, per field. A short list on
+ * purpose: `Number` or `No.` is usually a row's serial number and `Name`
+ * could be anybody's, so neither is a column here. A first row that names a
+ * column outside this list, or one field twice, stops the whole entry.
+ */
 const HEADER_NAMES = {
-  design: ['design', 'design no', 'design no.', 'design number', 'design code', 'dgn', 'lot/dgn.', 'lot/dgn'],
+  design: ['design', 'design no', 'design no.', 'design number', 'design code'],
   size: ['size', 'catalog size', 'catalogue size'],
-  place: ['place', 'warehouse', 'store', 'office', 'location', 'where'],
-  quantity: ['quantity', 'qty', 'count', 'copies', 'number'],
-  customer: ['customer', 'customer name', 'holder', 'with customer', 'name'],
-  since: ['given on', 'given', 'date given', 'date out', 'date', 'day', 'since'],
+  place: ['place', 'warehouse', 'store', 'office', 'location'],
+  quantity: ['quantity', 'qty', 'copies'],
+  customer: ['customer', 'customer name', 'holder', 'with customer'],
+  since: ['given on', 'given', 'date given', 'date', 'day', 'since'],
 };
-/** Customer statuses that are not a customer any more (customersRepository's own list). */
-const HUSK_STATUSES = new Set(['merged', 'rejected', 'inactive']);
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const FIELD_WORDS = { design: 'Design', size: 'Size', place: 'Place', quantity: 'Quantity', customer: 'Customer', since: 'Given on' };
+/**
+ * Customer statuses that are not on the customer list as every picker shows
+ * it (customerEntity.HIDDEN_STATUSES): removed, merged away, never approved.
+ */
+const HUSK_STATUSES = new Set(['merged', 'rejected', 'inactive', 'pending']);
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+/** A month by its full name or its first three letters (`Sept` too); -1 for any other word. */
+function monthOf(word) {
+  const w = String(word || '').toLowerCase();
+  if (w === 'sept') return 8;
+  return MONTH_NAMES.findIndex((m) => m === w || m.slice(0, 3) === w);
+}
 
-const text = (v) => String(v == null ? '' : v).trim();
+/**
+ * One cell's text. Characters that cannot be seen (a zero-width space, a
+ * direction mark, a byte-order mark: text pasted from a chat often carries
+ * them) are dropped, so `77019` with one hidden behind it is still 77019.
+ */
+const text = (v) => String(v == null ? '' : v).replace(/\p{Cf}/gu, '').trim();
 const norm = (v) => text(v).toLowerCase().replace(/\s+/g, ' ');
 /** What a person sent, quoted back at them: one line, never longer than a card can carry. */
 const quoted = (v) => {
@@ -73,6 +93,7 @@ const keyOf = (design, size, place) => `${norm(design)}|${norm(size)}|${norm(pla
 /* ── a day, as a person writes it ──────────────────────────────────────── */
 
 function iso(y, m, d) {
+  if (y < 2000 || y > 2100) return ''; // not a year a catalogue was given in
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -83,7 +104,8 @@ const fullYear = (y) => (y < 100 ? 2000 + y : y);
  * A day typed by a person or held by a sheet cell → `YYYY-MM-DD`, or '' when
  * it is not a day. Day first, as written here: `15-Jul-2026`, `15 July 2026`,
  * `15/07/2026`, `15-07-26`, `2026-07-15`; a sheet's date cell (a Date, or the
- * spreadsheet's day number). Never a guess: `31-Feb-2026` is not a day.
+ * spreadsheet's day number). Never a guess: `31-Feb-2026` is not a day, nor
+ * is `15-Junk-2026`, nor a year before 2000.
  * @param {*} value
  * @returns {string}
  */
@@ -91,19 +113,22 @@ function dayFrom(value) {
   if (value == null || value === '') return '';
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : fmtDate.lagosDay(value);
   if (typeof value === 'number') {
-    // A spreadsheet's day number (days since 30-Dec-1899); 1990 … 2100 only.
-    if (!Number.isFinite(value) || value < 32874 || value > 73415) return '';
+    // A spreadsheet's day number (days since 30-Dec-1899); 2000 … 2100 only.
+    if (!Number.isFinite(value) || value < 36526 || value > 73415) return '';
     const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
     return iso(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
   }
   const s = text(value);
-  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ].*)?$/);
+  // 2026-07-15, alone or followed by a time of day.
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/);
   if (m) return iso(+m[1], +m[2], +m[3]);
+  // 15-Jul-2026, 15 July 2026, 15 Jul 26.
   m = s.match(/^(\d{1,2})[-/. ]+([A-Za-z]{3,9})\.?[-/., ]+(\d{2}|\d{4})$/);
   if (m) {
-    const mon = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
+    const mon = monthOf(m[2]);
     return mon < 0 ? '' : iso(fullYear(+m[3]), mon + 1, +m[1]);
   }
+  // 15/07/2026, day first.
   m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
   if (m) return iso(fullYear(+m[3]), +m[2], +m[1]);
   return '';
@@ -136,24 +161,39 @@ function headerField(cell) {
 function layOut(raw, unit) {
   const filled = (raw || []).filter((r) => r && (r.cells || []).some((c) => cellText(c) !== ''));
   if (!filled.length) return { rows: [], unit, fatal: '' };
+  const stop = (fatal) => ({ rows: [], unit, fatal });
+  const u = unit.toLowerCase();
   let map = FIELDS.map((f, i) => [f, i]);
   let body = filled;
-  const first = filled[0].cells.map(headerField);
-  if (first[0] === 'design' || first.filter(Boolean).length >= 3) {
+  const head = filled[0].cells;
+  const first = head.map(headerField);
+  if (first[0] === 'design' || first.filter(Boolean).length >= 2) {
+    // The first row names the columns. Every name must be one the bot reads,
+    // and each field is named once: a column it would have to ignore, or
+    // choose between, is exactly where a wrong number comes from.
+    const unknown = head.map(cellText).filter((c, i) => c !== '' && !first[i]);
+    if (unknown.length) {
+      return stop(`The first ${u} names a column the bot does not read: ${unknown.slice(0, 3).map(quoted).join(', ')}. The columns are ${FIELDS.map((f) => FIELD_WORDS[f]).join(', ')}.`);
+    }
+    const twice = FIELDS.find((f) => first.filter((x) => x === f).length > 1);
+    if (twice) {
+      const names = head.map(cellText).filter((c, i) => first[i] === twice);
+      return stop(`The first ${u} names the ${FIELD_WORDS[twice].toLowerCase()} column twice (${names.slice(0, 3).map(quoted).join(' and ')}). Keep one.`);
+    }
     const missing = REQUIRED.filter((f) => !first.includes(f));
     if (missing.length) {
-      return {
-        rows: [], unit,
-        fatal: `The first ${unit.toLowerCase()} names the columns, but there is no column called ${missing.map((f) => f[0].toUpperCase() + f.slice(1)).join(', ')}.`,
-      };
+      return stop(`The first ${u} names the columns, but there is no column called ${missing.map((f) => FIELD_WORDS[f]).join(', ')}.`);
     }
     map = FIELDS.filter((f) => first.includes(f)).map((f) => [f, first.indexOf(f)]);
     body = filled.slice(1);
   }
+  const used = new Set(map.map(([, i]) => i));
   const rows = body.map((r) => {
     const row = { n: r.n };
     for (const [f, i] of map) row[f] = f === 'since' ? r.cells[i] : cellText(r.cells[i]);
     for (const f of FIELDS) if (!(f in row)) row[f] = '';
+    // A cell that belongs to no column is never dropped in silence.
+    row.extra = r.cells.map((c, i) => (used.has(i) ? '' : cellText(c))).filter((c) => c !== '');
     return row;
   });
   return { rows, unit, fatal: '' };
@@ -230,9 +270,12 @@ function customerOf(customers, value) {
   const want = norm(value);
   const live = (customers || []).filter((c) => c && !HUSK_STATUSES.has(norm(c.status)));
   const byName = live.filter((c) => norm(c.name) === want);
-  if (byName.length === 1) return { customer: byName[0], why: '' };
+  const byAlias = live.filter((c) => norm(c.name) !== want && (c.aliases || []).some((a) => norm(a) === want));
   if (byName.length > 1) return { customer: null, why: `${byName.length} customers are called ${quoted(value)}` };
-  const byAlias = live.filter((c) => (c.aliases || []).some((a) => norm(a) === want));
+  // A customer's own name wins over another customer's other spelling: the
+  // house rule (customersRepository.findByName, CUS-2). Writing the name in
+  // full is the one way to say which of the two is meant.
+  if (byName.length === 1) return { customer: byName[0], why: '' };
   if (byAlias.length === 1) return { customer: byAlias[0], why: '' };
   if (byAlias.length > 1) return { customer: null, why: `${quoted(value)} is another spelling of ${byAlias.length} customers` };
   return { customer: null, why: `customer ${quoted(value)} is not on the customer list. Add them through ➕ Add Contact first` };
@@ -270,6 +313,16 @@ function stockRow(stock, design, size, place) {
 }
 
 /**
+ * How many rows the catalogue stock sheet holds for one design + size +
+ * place. More than one (a row typed in by hand, twice) means "the recorded
+ * number" is not one number: a count cannot replace it.
+ */
+function rowsOfKey(stock, design, size, place) {
+  const want = keyOf(design, size, place);
+  return (stock || []).filter((r) => r && keyOf(r.design, r.catalog_size, r.warehouse) === want).length;
+}
+
+/**
  * Rows → an entry.
  *
  * @param {{rows: Array<object>, unit: string, fatal: string}} laid  from rowsFromText / rowsFromSheet
@@ -289,6 +342,7 @@ function read(laid, ctx) {
   if (out.fatal) return out;
   if (rows.length > MAX_LINES) {
     out.fatal = `This entry has ${rows.length} lines. One entry takes up to ${MAX_LINES}: send it in parts.`;
+    out.tooMany = true;
     return out;
   }
   const seenCount = new Map();
@@ -299,6 +353,10 @@ function read(laid, ctx) {
     const line = r.n;
     const missing = REQUIRED.filter((f) => text(r[f]) === '');
     if (missing.length) { no(line, `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing`); continue; }
+    if ((r.extra || []).length) {
+      no(line, `there are more cells than columns (${quoted(r.extra[0])}). A name with a comma in it goes inside "quotes"`);
+      continue;
+    }
 
     const design = canonical(ctx.designs, r.design);
     if (!design) { no(line, `design ${quoted(r.design)} is not in the stock sheet`); continue; }
@@ -306,14 +364,20 @@ function read(laid, ctx) {
     if (!size) { no(line, `the size is Big or Small, not ${quoted(r.size)}`); continue; }
     const place = placeOf(ctx.places, r.place);
     if (!place) { no(line, `place ${quoted(r.place)} is not known`, 'place'); continue; }
-    const q = text(r.quantity).replace(/\.0+$/, '');
+    const q = text(r.quantity);
     if (!/^\d{1,6}$/.test(q)) { no(line, `the quantity is a whole number, not ${quoted(r.quantity)}`); continue; }
     const qty = parseInt(q, 10);
     if (qty > MAX_QTY) { no(line, `the quantity ${qty} is too large`); continue; }
 
+    const dayGiven = r.since instanceof Date || typeof r.since === 'number' || text(r.since) !== '';
     if (text(r.customer) === '') {
+      // A day with nobody named is a customer line that lost its customer
+      // (one comma too many, an empty cell in the sheet): never a count.
+      if (dayGiven) { no(line, `a day is given (${quoted(cellText(r.since))}) but no customer. A count has neither; a customer line has the name before the day`); continue; }
       const key = keyOf(design, size, place);
       if (seenCount.has(key)) { no(line, `the same design, size and place as ${unit.toLowerCase()} ${seenCount.get(key)}`); continue; }
+      const twice = rowsOfKey(ctx.stock, design, size, place);
+      if (twice > 1) { no(line, `the catalogue stock sheet holds ${twice} rows for ${design} ${size} at ${place}. An admin must make them one row before it can be counted`); continue; }
       seenCount.set(key, line);
       out.counts.push({ line, design, size, place, qty, was: recordedWithUs(ctx.stock, design, size, place) });
       continue;
@@ -323,7 +387,7 @@ function read(laid, ctx) {
     if (!who.customer) { no(line, who.why); continue; }
     if (qty < 1) { no(line, 'a customer line needs a quantity of 1 or more'); continue; }
     let since = '';
-    if (r.since instanceof Date || typeof r.since === 'number' || text(r.since) !== '') {
+    if (dayGiven) {
       since = dayFrom(r.since);
       if (!since) { no(line, `the day ${quoted(cellText(r.since))} is not a date. Write it like 15-Jul-2026`); continue; }
       if (ctx.today && since > ctx.today) { no(line, `the day ${fmtDate.short(since)} is in the future`); continue; }
@@ -398,11 +462,22 @@ function approvalSummary(aj, opts = {}) {
   if (holdings.length) parts.push('👤 With customers', ...block(holdings, (h) => holdingLine(h, same), whole ? Infinity : (counts.length ? 1100 : 3000)));
   if (aj && aj.source === 'sheet' && aj.fileName) parts.push(`Sent as a sheet: ${text(aj.fileName)}`);
   if (opts.decided && aj && aj.apply) {
-    const left = leftLines(aj, {});
-    if (left.length) parts.push('⚠️ Left as they were:', ...fitLines(left.map((l) => l.text), left.map((l) => l.code), { budget: 900, moreBudget: 150 }));
+    const left = leftLines(aj);
+    if (left.length) {
+      const heading = '⚠️ Left as they were:';
+      // The record is ONE message. The entry's own lines come first; the
+      // lines the approval left get the room that remains, and past it they
+      // are named by number (the approval's reply said why for each).
+      const used = parts.join('\n').length + heading.length + 2;
+      const budget = Math.max(0, Math.min(900, RECORD_ROOM - used - 150));
+      parts.push(heading, ...fitLines(left.map((l) => l.text), left.map((l) => l.code), { budget, moreBudget: 150 }));
+    }
   }
   return parts.join('\n');
 }
+
+/** What the record of a decided entry may take of one message (the screen that draws it adds a line or two of its own). */
+const RECORD_ROOM = 3700;
 
 /** Every line of an entry, with nothing cut: the measure of whether it fits one card. */
 function fullLength(entry) {
@@ -434,16 +509,24 @@ function partSize(entry) {
 /**
  * The check card: what was read, and what was not and why (Markdown).
  * @param {object} entry from {@link read}
+ * @param {number} [maxLen] the room the card has (a notice above it and a
+ *   line below it take some of one message's 4,096 characters)
  * @returns {string}
  */
-function checkCard(entry) {
+function checkCard(entry, maxLen = CHECK_CARD_MAX) {
   if (entry.fatal) return `📥 *Catalogue entry*\n\n⚠️ ${mdEscape(entry.fatal)}\n\nNothing was read.`;
   // Every read line whole when the card has the room (the usual case); a
   // card that would pass what one message holds names its last lines by
   // number instead. Only the PERSON's card is ever shortened this way: an
   // entry whose lines do not fit the admin's card is not sent at all.
+  const max = Math.max(900, Math.min(CHECK_CARD_MAX, Math.floor(maxLen) || CHECK_CARD_MAX));
   const whole = drawCheckCard(entry, { counts: Infinity, holdings: Infinity, notRead: 1500 });
-  return whole.length <= CHECK_CARD_MAX ? whole : drawCheckCard(entry, { counts: 1900, holdings: 1100, notRead: 400 });
+  if (whole.length <= max) return whole;
+  // The fixed lines of the card (its headings, three "…and N more" lines)
+  // take about 750 characters; the rest is shared out between the blocks.
+  const room = max - 750;
+  const tight = drawCheckCard(entry, { counts: Math.floor(room * 0.5), holdings: Math.floor(room * 0.3), notRead: Math.floor(room * 0.2) });
+  return tight.length <= max ? tight : drawCheckCard(entry, { counts: 0, holdings: 0, notRead: 0 });
 }
 
 /** What one message holds, less the room Markdown's own marks may take. */
@@ -520,19 +603,19 @@ function toActionJSON(entry, meta) {
 /* ── the approval ──────────────────────────────────────────────────────── */
 
 /**
- * The approval's FIRST run: what each line does, decided once against the
- * sheets as they are now and then frozen on the request (`aj.apply`), so a
- * second tap after a failure half-way applies the same thing and nothing
- * twice.
+ * The approval: what each line does, decided against the sheets as they are
+ * at the tap (read afresh, under the catalogue lock).
  *
  *  - a count whose recorded number is still what the card showed → `set`;
  *    already equal to the count → `same`; anything else → `changed` (left
  *    alone: a supply or a return approved in between is never overwritten);
+ *    a design + size + place the sheet now holds in two rows → `doubled`
+ *    (left alone: there is no one number to replace);
  *  - a customer line → `add`, unless the holding is on record by now
- *    (`on_record`).
+ *    (`on_record`) or the customer is no longer on the list (`no_customer`).
  *
  * `rows` are the numbers to write, one per design + size + place, each with
- * the number it was (`from`) and the number it becomes (`to`).
+ * the number it is (`from`) and the number it becomes (`to`).
  *
  * @param {object} aj the request
  * @param {{stock: Array<object>, held: Array<object>, customers: Array<object>}} now
@@ -548,7 +631,8 @@ function decide(aj, now) {
   const counts = ((aj && aj.counts) || []).map((c) => {
     const recorded = recordedWithUs(now.stock, c.design, c.size, c.place);
     let verdict = 'changed';
-    if (recorded === c.qty) verdict = 'same';
+    if (rowsOfKey(now.stock, c.design, c.size, c.place) > 1) verdict = 'doubled';
+    else if (recorded === c.qty) verdict = 'same';
     else if (recorded === c.was) verdict = 'set';
     if (verdict === 'set') rowFor(c.design, c.size, c.place).inOffice = { from: recorded, to: c.qty };
     return { line: c.line, verdict, now: recorded };
@@ -572,22 +656,23 @@ function decide(aj, now) {
 }
 
 /**
- * The frozen decision against the catalogue stock AS IT IS NOW → what to
- * write. Each number is written only while the sheet still holds the number
- * it was (`from`); a sheet that already holds the new number (`to`) is done;
- * any other number means something else moved it: that row is left and
- * named (`moved`).
+ * A decision against the catalogue stock it was made on → what to write.
  *
- * A design + size + place that had NO row when the decision was made is
- * added with its numbers (`missing`). One that had a row then and has none
- * now is not put back on a guess: it is `moved`.
+ * A design + size + place with no row is added with its numbers (`missing`);
+ * every other changed number is an update of its row (`updates`). The
+ * approval sends both, the ledger rows and the request's own mark as ONE
+ * write.
+ *
+ * Each number is written only where the sheet holds the number the decision
+ * saw (`from`). Decided and settled on one read, that is always so; `moved`
+ * names any row where it is not, and the approval then writes nothing at
+ * all rather than a number worked out from another one.
  *
  * @param {{rows: Array<object>}} apply  from {@link decide}
- * @param {Array<object>} stock catalogStockRepository rows, read afresh
+ * @param {Array<object>} stock catalogStockRepository rows: the read the decision was made on
  * @returns {{missing: Array<object>, updates: Array<object>, moved: Array<object>}}
- *   `missing`: `{design, size, place, inOffice, withCustomers}` rows to add in
- *   ONE append; `updates`: `{rowIndex, inOffice, withCustomers, withMarketers}`
- *   for ONE batch write.
+ *   `missing`: `{design, size, place, inOffice, withCustomers}`;
+ *   `updates`: `{rowIndex, inOffice, withCustomers, withMarketers}`.
  */
 function settle(apply, stock) {
   const missing = [];
@@ -622,8 +707,8 @@ function settle(apply, stock) {
 }
 
 /**
- * The ledger rows the customer lines need, leaving out the ones this request
- * already wrote (a second tap after a failure half-way).
+ * The ledger rows the customer lines need (never one this request already
+ * has on the ledger).
  *
  * The day a catalogue was given is written as an instant at noon of that
  * day, the form every other ledger row uses (a bare `2026-07-15` typed into
@@ -654,13 +739,11 @@ function ledgerRowsOwed(aj, ledgerRows, who) {
 
 /**
  * The lines an approval left as they were, each with a short code for the
- * "…and N more" line: what the plan decided, and what the sheet had moved by
- * the time the numbers were written.
+ * "…and N more" line.
  * @param {object} aj the request (with `apply`)
- * @param {{moved?: Array<object>}} [outcome] from {@link settle}; default: what the request recorded
  * @returns {Array<{code: string, text: string}>}
  */
-function leftLines(aj, outcome = {}) {
+function leftLines(aj) {
   const apply = (aj && aj.apply) || { counts: [], holdings: [] };
   const byLine = (list) => new Map((list || []).map((x) => [x.line, x]));
   const cv = byLine(apply.counts);
@@ -668,22 +751,15 @@ function leftLines(aj, outcome = {}) {
   const verdictOf = (map, line) => (map.get(line) || {}).verdict;
   const left = [];
   for (const c of (aj && aj.counts) || []) {
-    if (verdictOf(cv, c.line) !== 'changed') continue;
-    left.push({ code: String(c.line), text: `${c.line}. ${c.design} ${c.size} at ${c.place}: the recorded number changed from ${c.was} to ${cv.get(c.line).now} since this was entered. Count again.` });
+    const v = verdictOf(cv, c.line);
+    const where = `${c.line}. ${c.design} ${c.size} at ${c.place}`;
+    if (v === 'changed') left.push({ code: String(c.line), text: `${where}: the recorded number changed from ${c.was} to ${cv.get(c.line).now} since this was entered. Count again.` });
+    if (v === 'doubled') left.push({ code: String(c.line), text: `${where}: the catalogue stock sheet holds more than one row for it. An admin must make them one row; then count again.` });
   }
   for (const h of (aj && aj.holdings) || []) {
     const v = verdictOf(hv, h.line);
     if (v === 'on_record') left.push({ code: String(h.line), text: `${h.line}. ${h.customer} already holds ${h.design} ${h.size} on record.` });
     if (v === 'no_customer') left.push({ code: String(h.line), text: `${h.line}. ${h.customer} is no longer on the customer list.` });
-  }
-  for (const m of outcome.moved || apply.moved || []) {
-    const where = `${m.design} ${m.size} at ${m.place}`;
-    left.push({
-      code: where,
-      text: m.gone
-        ? `${where}: its row is no longer in the catalogue stock sheet. Nothing was written for it.`
-        : `${where}: the number ${m.field} is ${m.found}, not ${m.expected.from} or ${m.expected.to}. Nothing was written for it. Check it in 🗂 Manage Catalog Stock.`,
-    });
   }
   return left;
 }
@@ -692,16 +768,15 @@ function leftLines(aj, outcome = {}) {
  * What the approving admin and the person who entered it are told (plain
  * text, kept well inside one message).
  * @param {object} aj the request (with `apply`)
- * @param {{moved?: Array<object>}} [outcome]
  * @returns {string}
  */
-function report(aj, outcome = {}) {
+function report(aj) {
   const apply = (aj && aj.apply) || { counts: [], holdings: [] };
   const tally = (list, verdict) => (list || []).filter((x) => x.verdict === verdict).length;
   const set = tally(apply.counts, 'set');
   const asCounted = tally(apply.counts, 'same');
   const added = tally(apply.holdings, 'add');
-  const left = leftLines(aj, outcome);
+  const left = leftLines(aj);
   const done = [];
   if (set) done.push(plural(set, 'count set', 'counts set'));
   if (asCounted) done.push(`${asCounted} already as counted`);
@@ -715,10 +790,10 @@ function report(aj, outcome = {}) {
 }
 
 module.exports = {
-  MAX_LINES, CARD_ROOM,
+  MAX_LINES, CARD_ROOM, CHECK_CARD_MAX, RECORD_ROOM,
   rowsFromText, rowsFromSheet, read, hasLines, sendable, fits, partSize,
   checkCard, approvalSummary, detail, oneLine, entryHash, toActionJSON,
   decide, settle, ledgerRowsOwed, report, leftLines,
   dayFrom,
-  _internals: { layOut, cellText, splitCommas, placeOf, customerOf, heldBy, recordedWithUs, stockRow, keyOf, fullLength },
+  _internals: { layOut, cellText, splitCommas, placeOf, customerOf, heldBy, recordedWithUs, stockRow, rowsOfKey, keyOf, fullLength },
 };

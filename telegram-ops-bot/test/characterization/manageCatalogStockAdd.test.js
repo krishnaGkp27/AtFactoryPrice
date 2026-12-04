@@ -114,3 +114,52 @@ test('a row with a size and no copies left is a real catalogue: it stays on the 
   ]);
   assert.deepEqual(list.map((d) => d.design).sort(), ['7003', '7004'], 'only a row with NO size AND nothing on it is a leftover');
 });
+
+/* ── the review of 04-Dec-2026: a sheet that could not be read ─────────── */
+
+const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+/** The CatalogStock sheet cannot be read while `fn` runs. */
+async function unreadable(fn) {
+  const real = sheetsClient.readRange;
+  sheetsClient.readRange = async (name, ...rest) => {
+    if (name === 'CatalogStock') throw new Error('The service is currently unavailable.');
+    return real(name, ...rest);
+  };
+  catalogStockRepo.invalidateCache();
+  try { return await fn(); } finally { sheetsClient.readRange = real; catalogStockRepo.invalidateCache(); }
+}
+const UNREAD = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
+
+test('REVIEW: Add with the stock sheet unreadable adds NO second row for a design + size + place that has one; the quantity can be tapped again', async () => {
+  reset([['7001', 'Big', 'Store One', 4, 4, 0, 0, '']]);
+  const bot = createFakeBot();
+  await tap(bot, 'act:manage_catalog_stock');
+  await tap(bot, 'cms:add');
+  await tap(bot, 'cms:adg:7001');
+  await tap(bot, 'cms:asz:Big');
+  await tap(bot, 'cms:awh:Store One');
+  await unreadable(() => tap(bot, 'cms:aqt:5'));
+  assert.equal(lastText(bot), UNREAD);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]], 'before the fix a second row 7001 / Big / Store One = 5 was added');
+  assert.ok(sessionStore.get(A), 'the add is still open');
+  // The same tap once the sheet answers again raises the one row.
+  await tap(bot, 'cms:aqt:5');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 9, 9, 0, 0]]);
+});
+
+test('REVIEW: ± and "set exact" with the stock sheet unreadable say so (not "not found"), change nothing, and the typed number can be sent again', async () => {
+  reset([['7001', 'Big', 'Store One', 4, 4, 0, 0, '']]);
+  const bot = createFakeBot();
+  await unreadable(() => tap(bot, 'cms:adj:5|7001|Big|Store One'));
+  assert.equal(lastText(bot), UNREAD);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]]);
+
+  await tap(bot, 'cms:setqt|7001|Big|Store One');
+  const typed = (text) => controller.handleMessage(bot, { message_id: 9001, from: { id: A, first_name: 'X' }, chat: { id: A, type: 'private' }, text });
+  await unreadable(() => typed('9'));
+  assert.equal(lastText(bot), `${UNREAD} Then type the number again.`);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]]);
+  assert.equal(sessionStore.get(A).step, 'set_qty', 'the step is still open');
+  await typed('9');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 9, 9, 0, 0]]);
+});

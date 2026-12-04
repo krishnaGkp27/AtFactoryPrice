@@ -288,20 +288,13 @@ async function readRangeUnformatted(sheetName, range) {
  */
 async function appendRows(sheetName, rows, opts = {}) {
   const s = await getSheets();
-  // `raw: true` (CAT-E1) — the cells are stored EXACTLY as given: a string
-  // stays text, a number stays a number. Google parses nothing, so a code
-  // such as 0746 or 10/11, a name or a day cannot come back as another
-  // value, and nothing can be a formula (no apostrophe is added: it would be
-  // stored as a character). For a writer that must find its own rows again
-  // by the text it wrote. Every other append is typed in as before.
-  const raw = opts.raw === true;
   return governedWrite(async () => {
     await s.spreadsheets.values.append({
       spreadsheetId: spreadsheetId(),
       range: `${sheetName}!A1`,
-      valueInputOption: raw ? 'RAW' : 'USER_ENTERED',
+      valueInputOption: 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
-      requestBody: { values: raw ? rows : sanitizeRows(rows) },
+      requestBody: { values: sanitizeRows(rows) },
     });
     // `retry503: false` — the caller checks what landed before it sends the
     // rows again (inventoryRepository.appendBale, `confirm`).
@@ -406,6 +399,79 @@ async function batchUpdateRanges(sheetName, updates) {
   }, `batchUpdate(${sheetName})`);
 }
 
+/** The numeric id of every tab, read once: a tab keeps its id for as long as it exists. */
+let _sheetIds = null;
+async function sheetIdOf(title) {
+  if (!_sheetIds || !_sheetIds.has(title)) {
+    const s = await getSheets();
+    _sheetIds = await withRetry(async () => {
+      const res = await s.spreadsheets.get({ spreadsheetId: spreadsheetId(), fields: 'sheets.properties(sheetId,title)' });
+      return new Map((res.data.sheets || []).map((sh) => [sh.properties.title, sh.properties.sheetId]));
+    }, 'sheetIds');
+  }
+  if (!_sheetIds.has(title)) throw new Error(`The sheet "${title}" was not found in the workbook.`);
+  return _sheetIds.get(title);
+}
+
+/** One cell as Google stores it, typed explicitly: nothing is parsed, so nothing can become a number, a date or a formula. */
+function exactCell(v) {
+  if (v === null || v === undefined || v === '') return {};
+  if (typeof v === 'number') return Number.isFinite(v) ? { userEnteredValue: { numberValue: v } } : {};
+  if (typeof v === 'boolean') return { userEnteredValue: { boolValue: v } };
+  return { userEnteredValue: { stringValue: String(v) } };
+}
+
+/**
+ * CAT-E1 (04-Dec-2026) — several writes, to one sheet or to several, as ONE
+ * request: ALL of it is written, or NONE of it. (Google applies a
+ * `spreadsheets.batchUpdate` as a whole: if one of its requests fails, none
+ * of the changes is written.)
+ *
+ * For a change that must never be half done: rows added to one sheet,
+ * numbers changed on another and a mark on a third, together.
+ *
+ * Every cell is stored exactly as given: a string is text (a code such as
+ * 0746 or 10/11, a name, a day: never re-typed into a number, a date or a
+ * formula), a number is a number, '' or null leaves the cell empty.
+ *
+ * Sent ONCE when Google answers 503: that answer does not say whether the
+ * request was applied, and applying it twice would add the rows twice. So a
+ * caller puts a mark of its own in the same request and, on an error, reads
+ * the mark back to learn whether it landed. A quota refusal (nothing was
+ * written) is retried as for every other write.
+ *
+ * @param {Array<{sheet: string, append: Array<Array>}|{sheet: string, row: number, col: number, values: Array<Array>}|null>} ops
+ *   `append`: rows added after the last row of that sheet that holds data;
+ *   `row` / `col` (1-based) + `values`: cells written from that top-left cell.
+ */
+async function atomicWrite(ops) {
+  const list = (ops || []).filter(Boolean);
+  const requests = [];
+  for (const op of list) {
+    const rows = (op.append || op.values || []).map((cells) => ({ values: (cells || []).map(exactCell) }));
+    if (!rows.length) continue;
+    const sheetId = await sheetIdOf(op.sheet);
+    if (op.append) {
+      requests.push({ appendCells: { sheetId, rows, fields: 'userEnteredValue' } });
+    } else {
+      if (!(Number.isInteger(op.row) && op.row >= 1 && Number.isInteger(op.col) && op.col >= 1)) {
+        throw new Error('atomicWrite: a cell write needs a row and a column (1-based).');
+      }
+      requests.push({ updateCells: { start: { sheetId, rowIndex: op.row - 1, columnIndex: op.col - 1 }, rows, fields: 'userEnteredValue' } });
+    }
+  }
+  if (!requests.length) return;
+  const s = await getSheets();
+  try {
+    await governedWrite(async () => {
+      await s.spreadsheets.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { requests } });
+    }, 'atomicWrite', { retry503: false });
+  } catch (e) {
+    _sheetIds = null; // a tab deleted and made again has a new id: read them afresh next time
+    throw e;
+  }
+}
+
 async function addSheet(title) {
   const s = await getSheets();
   return governedWrite(async () => {
@@ -439,9 +505,10 @@ module.exports = {
   updateRange,
   findRowIndex,
   batchUpdateRanges,
+  atomicWrite,
   getSheetNames,
   addSheet,
   columnLetter,
   // Exported for unit tests only — writes are already guarded / governed.
-  _internals: { sanitizeCell, sanitizeRows, isQuotaError, isRetryableError, withRetry, governedWrite, acquireWriteSlot, governor: _governor, quotaExhaustedError, GOOGLE_WRITE_CAP, DEFAULT_WRITE_CAP },
+  _internals: { exactCell, sanitizeCell, sanitizeRows, isQuotaError, isRetryableError, withRetry, governedWrite, acquireWriteSlot, governor: _governor, quotaExhaustedError, GOOGLE_WRITE_CAP, DEFAULT_WRITE_CAP },
 };

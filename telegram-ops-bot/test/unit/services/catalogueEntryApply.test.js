@@ -2,12 +2,19 @@
 
 /**
  * CAT-E1 — what an approved catalogue entry writes, against in-memory sheets
- * with a write made to fail at every step.
+ * with the write made to fail in every way it can.
  *
- * The promise under test: a step that fails leaves the request waiting, the
- * next ✅ Approve goes on from there, and nothing is ever written twice. A
- * write that answers with an error but DID land is found in the sheet and
- * counted as done.
+ * The promise under test: an entry is saved WHOLE or NOT AT ALL. Everything
+ * an approval changes (the customer lines on the ledger, new stock rows, the
+ * changed numbers, the request's own mark) is one request to Google. So
+ * after a failure nothing is in the sheets, the next ✅ Approve decides
+ * afresh on the sheets as they are then, and a write that answered with an
+ * error but DID land is recognised by the mark on the request.
+ *
+ * The first build wrote in three steps and guessed, on a second tap, from
+ * the numbers in the sheet whether its own step had landed. A review showed
+ * the guess to be wrong when another catalogue request moved the same row in
+ * between; that case is pinned below.
  *
  * Every design, place and name below is made up.
  */
@@ -30,9 +37,11 @@ installFakeSheets(sheets);
 const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
 const stockRepo = require(path.join(SRC, 'repositories/catalogStockRepository'));
 const ledgerRepo = require(path.join(SRC, 'repositories/catalogLedgerRepository'));
+const queueRepo = require(path.join(SRC, 'repositories/approvalQueueRepository'));
 const customersRepository = require(path.join(SRC, 'repositories/customersRepository'));
 const ce = require(path.join(SRC, 'services/catalogueEntry'));
 const applyService = require(path.join(SRC, 'services/catalogueEntryApply'));
+const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
 
 const R = 'REQ-1';
 const CUSTOMERS = [
@@ -62,12 +71,12 @@ const LINES = [
   '7003, Big, Office Two, 1, Second Buyer',
 ].join('\n');
 
-let aj;
 let originals = null;
+function mended() { if (originals) { Object.assign(sheetsClient, originals); originals = null; } }
 
 function reset({ stock = STOCK, ledger = [], lines = LINES } = {}) {
-  if (originals) { Object.assign(sheetsClient, originals); originals = null; }
-  aj = ce.toActionJSON(ce.read(ce.rowsFromText(lines), CTX()), { userId: '4242', source: 'typed', date: '2026-12-04' });
+  mended();
+  const aj = ce.toActionJSON(ce.read(ce.rowsFromText(lines), CTX()), { userId: '4242', source: 'typed', date: '2026-12-04' });
   sheets._store.set('CatalogStock', [STOCK_H, ...stock.map((r) => [...r])]);
   sheets._store.set('CatalogLedger', [LEDGER_H, ...ledger.map((r) => [...r])]);
   sheets._store.set('ApprovalQueue', [QUEUE_H, [R, '4242', JSON.stringify(aj), 'x', 'pending', '2026-12-04T09:00:00.000Z', '', '']]);
@@ -81,34 +90,40 @@ const requestNow = () => JSON.parse(sheets._store.get('ApprovalQueue')[1][2]);
 const tapApprove = () => applyService.apply({ requestId: R, approvedBy: '777', requestedBy: '4242', aj: requestNow() });
 const stockCells = () => sheets._store.get('CatalogStock').slice(1).map((r) => r.slice(0, 7));
 const ledgerCells = () => sheets._store.get('CatalogLedger').slice(1).map((r) => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[14]]);
+const untouched = () => {
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)), 'no number was written');
+  assert.equal(ledgerCells().length, 0, 'no ledger row was written');
+  assert.equal(requestNow().apply, undefined, 'the request carries no mark');
+};
 
-/**
- * Make the n-th call of one client method on one sheet fail. `landed: true`
- * performs the write first (Google answered with an error, the rows arrived).
- * Returns the list of calls made.
- */
-function failing(method, sheetName, { nth = 1, landed = false } = {}) {
+function wrap(method, impl) {
   if (!originals) originals = {};
   if (!originals[method]) originals[method] = sheetsClient[method];
-  const real = originals[method];
-  let seen = 0;
-  sheetsClient[method] = async (name, ...rest) => {
-    if (name !== sheetName) return real(name, ...rest);
-    seen += 1;
-    if (seen !== nth) return real(name, ...rest);
-    if (landed) await real(name, ...rest);
+  const real = sheetsClient[method];
+  sheetsClient[method] = (...args) => impl(real, ...args);
+}
+/** The one write fails. `landed: true`: Google answered with an error, yet all of it was written. */
+function writeFails({ landed = false } = {}) {
+  let done = false;
+  wrap('atomicWrite', async (real, ops) => {
+    if (done) return real(ops);
+    done = true;
+    if (landed) await real(ops);
     throw new Error('The service is currently unavailable.');
-  };
+  });
+}
+/** One read of one sheet fails, the n-th from now. */
+function readFails(sheetName, nth = 1) {
+  let seen = 0;
+  wrap('readRange', async (real, name, range) => {
+    if (name === sheetName) { seen += 1; if (seen === nth) throw new Error('The service is currently unavailable.'); }
+    return real(name, range);
+  });
 }
 /** Count every write the client is asked for from now on. */
 function countWrites() {
-  if (!originals) originals = {};
-  const n = { appendRows: 0, updateRange: 0, batchUpdateRanges: 0 };
-  for (const m of Object.keys(n)) {
-    if (!originals[m]) originals[m] = sheetsClient[m];
-    const real = sheetsClient[m];
-    sheetsClient[m] = async (...args) => { n[m] += 1; return real(...args); };
-  }
+  const n = { atomicWrite: 0, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 };
+  for (const m of Object.keys(n)) wrap(m, async (real, ...args) => { n[m] += 1; return real(...args); });
   return n;
 }
 
@@ -124,142 +139,136 @@ const DONE_LEDGER = [
 ];
 const NOTE = '📥 Catalogue entry saved.\n2 counts set · 1 already as counted · 2 customer lines added';
 
-test('one tap: counts set, new rows added with their numbers, customer lines on the ledger, and the request marked done', async () => {
+test('one tap, ONE write: counts set, new rows added with their numbers, the customers on the ledger, the request marked', async () => {
   reset();
+  const n = countWrites();
   const res = await tapApprove();
   assert.deepEqual(res, { ok: true, note: NOTE });
+  assert.deepEqual(n, { atomicWrite: 1, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 }, 'everything went to the sheets as one request');
   assert.deepEqual(stockCells(), DONE_STOCK, 'the marketer\'s copy on the first row is untouched; the total is the three numbers added up');
   assert.deepEqual(ledgerCells(), DONE_LEDGER);
   const ids = sheets._store.get('CatalogLedger').slice(1).map((r) => r[0]);
   assert.ok(ids.every((id) => /^CLG-\d{8}-[0-9A-F]{8}$/.test(id)) && new Set(ids).size === 2, 'each ledger row has an id of its own');
-  const plan = requestNow().apply;
-  assert.equal(plan.by, '777');
-  assert.ok(plan.at && plan.doneAt);
-  assert.deepEqual(plan.moved, []);
-  assert.deepEqual(plan.counts.map((c) => c.verdict), ['set', 'same', 'set']);
-  assert.deepEqual(plan.holdings.map((h) => h.verdict), ['add', 'add']);
+  const mark = requestNow().apply;
+  assert.equal(mark.by, '777');
+  assert.ok(mark.doneAt && /^[0-9a-f]{16}$/.test(mark.token));
+  assert.deepEqual(mark.counts.map((c) => c.verdict), ['set', 'same', 'set']);
+  assert.deepEqual(mark.holdings.map((h) => h.verdict), ['add', 'add']);
+  assert.equal(requestNow().counts.length, 3, 'the rest of the request is kept as it was');
 });
 
-test('the whole entry takes at most three writes to the catalogue sheets, whatever its size', async () => {
+test('the one write is exactly four parts: ledger rows, new stock rows, the changed numbers, the request\'s mark', async () => {
   reset();
-  const n = countWrites();
+  let sent = null;
+  wrap('atomicWrite', async (real, ops) => { sent = ops.filter(Boolean); return real(ops); });
   await tapApprove();
-  assert.deepEqual(n, { appendRows: 2, updateRange: 2, batchUpdateRanges: 1 },
-    'one ledger append, one stock append, ONE update for every other number; the two single-cell writes are the decision and the done mark on the request');
+  assert.deepEqual(sent.map((op) => [op.sheet, op.append ? `append ${op.append.length}` : `row ${op.row} col ${op.col}`]), [
+    ['CatalogLedger', 'append 2'],
+    ['CatalogStock', 'append 2'],
+    ['CatalogStock', 'row 2 col 4'],
+    ['ApprovalQueue', 'row 2 col 3'],
+  ]);
+  assert.deepEqual(sent[2].values[0].slice(0, 4), [8, 3, 4, 1], 'total, with us, with customers, with marketers');
 });
 
 test('a second tap after everything is saved writes nothing and says the same again', async () => {
   reset();
   await tapApprove();
   const n = countWrites();
-  const again = await tapApprove();
-  assert.deepEqual(again, { ok: true, note: NOTE });
-  assert.deepEqual(n, { appendRows: 0, updateRange: 0, batchUpdateRanges: 0 });
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.deepEqual(n, { atomicWrite: 0, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 });
   assert.deepEqual(stockCells(), DONE_STOCK);
   assert.equal(ledgerCells().length, 2);
 });
 
-test('the catalogue sheets cannot be read: nothing is decided and nothing is written', async () => {
+test('a sheet that cannot be read stops the approval: nothing is decided and nothing is written', async () => {
+  for (const name of ['CatalogStock', 'CatalogLedger', 'Customers']) {
+    reset();
+    readFails(name);
+    const n = countWrites();
+    const res = await tapApprove();
+    assert.equal(res.ok, false, name);
+    assert.equal(res.message, 'Nothing was saved: the catalogue sheets, the requests or the customer list could not be read right now (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.', name);
+    assert.equal(n.atomicWrite, 0, name);
+    mended();
+    untouched();
+  }
+  // The decided requests are part of the reading too (who already holds what).
   reset();
-  failing('readRange', 'CatalogStock');
+  readFails('ApprovalQueue');
+  assert.equal((await tapApprove()).ok, false);
+  mended();
+  untouched();
+});
+
+test('the write fails: NOTHING is in the sheets, on any of the three; the next tap saves all of it, once', async () => {
+  reset();
+  writeFails();
+  const first = await tapApprove();
+  assert.deepEqual(first, { ok: false, message: 'Nothing was saved (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+  untouched();
+
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+});
+
+test('the write answers with an error but landed: the request\'s own mark says so, and nothing is written again', async () => {
+  reset();
+  writeFails({ landed: true });
   const n = countWrites();
-  const res = await tapApprove();
-  assert.equal(res.ok, false);
-  assert.equal(res.message, 'Nothing was saved: the catalogue sheets could not be read right now (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.');
-  assert.deepEqual(n, { appendRows: 0, updateRange: 0, batchUpdateRanges: 0 });
-  assert.equal(requestNow().apply, undefined, 'no decision was kept');
-});
-
-test('the customer list cannot be read: nothing is decided and nothing is written', async () => {
-  reset();
-  failing('readRange', 'Customers');
-  const res = await tapApprove();
-  assert.equal(res.ok, false);
-  assert.match(res.message, /^Nothing was saved: the requests and the customer list could not be read right now/);
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
-  assert.equal(ledgerCells().length, 0);
-});
-
-test('the decision cannot be written on the request: nothing else is written', async () => {
-  reset();
-  failing('updateRange', 'ApprovalQueue');
-  const res = await tapApprove();
-  assert.deepEqual(res, { ok: false, message: 'Nothing was saved: the decision could not be written on the request. Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
-  assert.equal(ledgerCells().length, 0);
-  // The next tap decides and saves everything.
-  Object.assign(sheetsClient, originals); originals = null;
   assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
   assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+  assert.equal(n.atomicWrite, 1, 'sent once');
+  // …and a later tap finds it done.
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.equal(ledgerCells().length, 2);
 });
 
-test('the ledger append fails outright: the request waits, and the next tap finishes it with every row written once', async () => {
+test('the write errors and the request cannot be read back: the admin is told to tap again, and that tap never writes twice', async () => {
+  // It had landed.
   reset();
-  failing('appendRows', 'CatalogLedger');
+  writeFails({ landed: true });
+  readFails('ApprovalQueue', 3); // 1: the decided requests · 2: the request's own cell · 3: the read-back
   const first = await tapApprove();
   assert.equal(first.ok, false);
-  assert.match(first.message, /^Nothing was saved: the customer lines could not be written \(The service is currently unavailable\.\)/);
-  assert.equal(ledgerCells().length, 0);
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)), 'no number moved before the customer lines were on record');
-  assert.ok(requestNow().apply && !requestNow().apply.doneAt, 'the decision is kept; the request is not done');
+  assert.match(first.message, /^The entry was sent to the sheets, the answer was not clear, and the request could not be read back to see \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\. Nothing is written twice\.$/);
+  mended();
+  const n = countWrites();
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
+  assert.equal(n.atomicWrite, 0, 'it was saved: the mark is there');
+  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.equal(ledgerCells().length, 2);
 
+  // It had not landed.
+  reset();
+  writeFails();
+  readFails('ApprovalQueue', 3);
+  assert.equal((await tapApprove()).ok, false);
+  mended();
+  untouched();
   assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
   assert.deepEqual(stockCells(), DONE_STOCK);
   assert.deepEqual(ledgerCells(), DONE_LEDGER);
 });
 
-test('the ledger append answers with an error but the rows arrived: they are found, and the approval goes on', async () => {
-  reset();
-  failing('appendRows', 'CatalogLedger', { landed: true });
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(ledgerCells(), DONE_LEDGER, 'not written a second time');
-  assert.deepEqual(stockCells(), DONE_STOCK);
-});
-
-test('the new rows cannot be added: the customer lines are on record, and the next tap adds the rows and the numbers, once', async () => {
-  reset();
-  failing('appendRows', 'CatalogStock');
-  const first = await tapApprove();
-  assert.equal(first.ok, false);
-  assert.match(first.message, /^The numbers were not saved: new catalogue rows could not be added \(The service is currently unavailable\.\)/);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
-
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER, 'the customer lines were not written again');
-});
-
-test('the new rows arrive although the append answered with an error: no second copy is added', async () => {
-  reset();
-  failing('appendRows', 'CatalogStock', { landed: true });
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-});
-
-test('the one update of the numbers fails: nothing of it lands, and the next tap writes it without adding a row twice', async () => {
-  reset();
-  failing('batchUpdateRanges', 'CatalogStock');
-  const first = await tapApprove();
-  assert.equal(first.ok, false);
-  assert.match(first.message, /^The numbers were not saved \(The service is currently unavailable\.\)/);
-  assert.deepEqual(stockCells(), [
-    ['7001', 'Big', 'Store One', 4, 1, 2, 1],
-    ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
-    [7003, 'Small', 'Store One', 4, 4, 0, 0],
-    [7003, 'Big', 'Office Two', 1, 0, 1, 0],
-  ], 'the new rows are there, the old row is as it was');
-
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
-});
-
-test('the update lands although it answered with an error: it is read back and counted as done', async () => {
-  reset();
-  failing('batchUpdateRanges', 'CatalogStock', { landed: true });
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
+test('REVIEW: another catalogue request moves the same row between a failed tap and the next: no copy is lost, none is counted twice', async () => {
+  // 7001 Big at Store One: 5 with us, nobody holds one. The entry: First Buyer holds 1.
+  reset({ stock: [['7001', 'Big', 'Store One', 5, 5, 0, 0, '']], lines: '7001, Big, Store One, 1, First Buyer' });
+  writeFails();
+  assert.equal((await tapApprove()).ok, false);
+  // Before the second tap a supply of 1 to Second Buyer is approved on the same row (with customers 0 → 1).
+  await withCatalogueLock(async () => {
+    const row = await stockRepo.find('7001', 'Big', 'Store One');
+    await stockRepo.updateQty(row.rowIndex, row.in_office_qty - 1, row.with_customers_qty + 1, row.with_marketers_qty);
+    await ledgerRepo.append({ design: '7001', catalogSize: 'Big', warehouse: 'Store One', quantity: 1, action: 'supply', recipientType: 'customer', recipientName: 'Second Buyer', status: 'active', dateOut: '2026-12-04T10:00:00.000Z', approvalRequestId: 'REQ-SUPPLY' });
+  });
+  // The three-step build read "with customers = 1 = my new number" as its own
+  // write having landed, wrote nothing, and reported "1 customer line added".
+  assert.deepEqual(await tapApprove(), { ok: true, note: '📥 Catalogue entry saved.\n1 customer line added' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 6, 4, 2, 0]], 'with customers is 2: the supply\'s copy and this entry\'s');
+  assert.deepEqual(ledgerCells().map((r) => r[6]).sort(), ['First Buyer', 'Second Buyer'], 'one ledger row each');
 });
 
 test('a recorded number that changed since the entry was made is left alone and named', async () => {
@@ -273,73 +282,67 @@ test('a recorded number that changed since the entry was made is left alone and 
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 0, 3, 1], ['7002', 'Big', 'Office Two', 5, 5, 0, 0]]);
 });
 
-test('a customer who holds that catalogue on record by the time of approval is not added again', async () => {
+test('a customer who holds that catalogue on record by the time of approval is not added again; the request is still closed', async () => {
   const held = [['CLG-OLD', '7001', 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T10:00:00.000Z', '', '4242', '777', 'R-OLD', '', '2026-07-15T10:00:00.000Z']];
   reset({ ledger: held, lines: '7001, Big, Store One, 2, First Buyer, 15-Jul-2026' });
   const res = await tapApprove();
   assert.equal(res.note, '📥 Catalogue entry closed.\nNothing needed changing.\n\n⚠️ Left as they were (1):\n1. First Buyer already holds 7001 Big on record.');
   assert.equal(ledgerCells().length, 1, 'no second ledger row');
   assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.ok(requestNow().apply.doneAt, 'the request is marked: what was left is on its record');
 });
 
-test('a number something else moved between a failed tap and the next one is left and named; the rest is written', async () => {
-  reset({ lines: '7001, Big, Store One, 3\n7002, Big, Office Two, 5' });
-  failing('batchUpdateRanges', 'CatalogStock');
-  assert.equal((await tapApprove()).ok, false);
-  // Meanwhile the admin's own tool set 7002 to 7.
-  sheets._store.get('CatalogStock')[2][4] = 7;
-  sheets._store.get('CatalogStock')[2][3] = 7;
-  const res = await tapApprove();
-  assert.equal(res.ok, true);
-  assert.equal(res.note,
-    '📥 Catalogue entry saved.\n2 counts set\n\n⚠️ Left as they were (1):\n'
-    + '7002 Big at Office Two: the number with us is 7, not 9 or 5. Nothing was written for it. Check it in 🗂 Manage Catalog Stock.');
-  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 6, 3, 2, 1], ['7002', 'Big', 'Office Two', 7, 7, 0, 0]]);
-  assert.equal(requestNow().apply.moved.length, 1, 'what was left is kept on the request for its record');
-});
-
-test('rejecting: allowed while nothing is saved, refused once any of it has landed', async () => {
+test('rejecting: allowed while nothing is saved (also after a failed write), refused once it is saved', async () => {
   reset();
   assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }), { ok: true }, 'no approval was ever started');
 
-  // An approval started and failed before any catalogue write.
-  failing('appendRows', 'CatalogLedger');
+  writeFails();
   await tapApprove();
-  Object.assign(sheetsClient, originals); originals = null;
-  assert.ok(requestNow().apply);
-  assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }), { ok: true }, 'a decision alone is nothing saved');
+  mended();
+  assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }), { ok: true }, 'a failed write left nothing behind');
 
-  // The customer lines landed, the numbers did not.
-  reset();
-  failing('appendRows', 'CatalogStock');
-  await tapApprove();
-  Object.assign(sheetsClient, originals); originals = null;
-  assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }),
-    { ok: false, message: 'an approval of this entry stopped half-way and part of it is saved. It cannot be rejected: tap ✅ Approve to finish it.' });
-
-  // Only numbers landed (an entry with no customer line).
-  reset({ lines: '7003, Small, Store One, 4\n7001, Big, Store One, 3' });
-  failing('batchUpdateRanges', 'CatalogStock');
-  await tapApprove();
-  Object.assign(sheetsClient, originals); originals = null;
-  assert.equal((await applyService.rejectable({ requestId: R, aj: requestNow() })).ok, false, 'the new row is in the sheet');
-
-  // Everything landed; only the request stayed open.
-  reset();
   await tapApprove();
   assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }),
-    { ok: false, message: 'this entry is already saved. Tap ✅ Approve to close it.' });
+    { ok: false, message: 'this entry is already saved: an approval wrote it, and only the request stayed open. Tap ✅ Approve to close it.' });
 });
 
-test('rejecting after a started approval, with the sheets unreadable: refused, never assumed clean', async () => {
+test('the request\'s mark written over by another write of the same cell: the ledger rows still say it was saved', async () => {
   reset();
-  failing('appendRows', 'CatalogLedger');
   await tapApprove();
-  Object.assign(sheetsClient, originals); originals = null;
-  failing('readRange', 'CatalogLedger');
+  // Another writer read the cell before the approval and wrote it back after: the mark is gone.
+  const row = sheets._store.get('ApprovalQueue')[1];
+  const without = JSON.parse(row[2]);
+  delete without.apply;
+  row[2] = JSON.stringify(without);
+
+  assert.equal((await applyService.rejectable({ requestId: R, aj: requestNow() })).ok, false, 'not rejectable: its customer lines are on the ledger');
+  const n = countWrites();
+  assert.deepEqual(await tapApprove(), { ok: true, note: '📥 Catalogue entry saved by an earlier approval. Nothing was written again.' });
+  assert.equal(n.atomicWrite, 0);
+  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.equal(ledgerCells().length, 2);
+
+  // With the ledger unreadable, an entry that has customer lines is not assumed unsaved.
+  readFails('CatalogLedger');
   const res = await applyService.rejectable({ requestId: R, aj: requestNow() });
   assert.equal(res.ok, false);
-  assert.match(res.message, /^an approval of this entry was started, and the catalogue sheets could not be read to see what it saved/);
+  assert.match(res.message, /^the catalogue ledger could not be read to see whether this entry was saved/);
+});
+
+test('a request whose cell cannot be read as JSON is never written over', async () => {
+  reset({ lines: '7002, Big, Office Two, 5' });
+  const aj = requestNow();
+  sheets._store.get('ApprovalQueue')[1][2] = '{"action":"catalog_entry", broken';
+  const res = await applyService.apply({ requestId: R, approvedBy: '777', requestedBy: '4242', aj });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /^Nothing was saved: the request could not be read right now/);
+  assert.equal(sheets._store.get('ApprovalQueue')[1][2], '{"action":"catalog_entry", broken');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  // A request that is gone from the sheet: nothing is written either.
+  sheets._store.set('ApprovalQueue', [QUEUE_H]);
+  assert.deepEqual(await applyService.apply({ requestId: R, approvedBy: '777', requestedBy: '4242', aj }),
+    { ok: false, message: 'Nothing was saved: the request is no longer on the approvals sheet.' });
+  assert.equal(await queueRepo.actionJSONOp('NOPE', { x: 1 }), null);
 });
 
 test('two approvals of two entries for the same row run one after the other: the second sees the first one\'s numbers', async () => {
@@ -356,4 +359,34 @@ test('two approvals of two entries for the same row run one after the other: the
     + '1. 7001 Big at Store One: the recorded number changed from 1 to 3 since this was entered. Count again.',
   'the second entry was counted against 1; by its turn the record says 3, so it is not written over');
   assert.deepEqual(stockCells()[0], ['7001', 'Big', 'Store One', 6, 3, 2, 1]);
+});
+
+test('REVIEW: another write of the request\'s own cell (a 🔔 reminder\'s mark) waits for the approval\'s write: neither writes over the other', async () => {
+  reset();
+  let arrived;
+  let release;
+  const inWrite = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  wrap('atomicWrite', async (real, ops) => { arrived(); await gate; return real(ops); });
+  const approving = tapApprove();
+  await inWrite;
+  // The approval has read the request and is sending its write. A reminder's
+  // mark is asked for now: it must not read the cell before the write lands.
+  const nudging = queueRepo.updateActionJSON(R, { nudges: [{ by: '4242', at: '2026-12-04T10:00:00.000Z' }] });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(requestNow().nudges, undefined, 'the reminder\'s mark waits');
+  release();
+  const res = await approving;
+  await nudging;
+  mended();
+  assert.equal(res.ok, true);
+  const cell = requestNow();
+  assert.ok(cell.apply && cell.apply.doneAt, 'the approval\'s mark is there');
+  assert.deepEqual(cell.nudges, [{ by: '4242', at: '2026-12-04T10:00:00.000Z' }], 'and so is the reminder\'s');
+  // The other order: a reminder first, the approval after it.
+  reset();
+  await queueRepo.updateActionJSON(R, { nudges: [{ by: '4242', at: '2026-12-04T10:00:00.000Z' }] });
+  assert.equal((await tapApprove()).ok, true);
+  assert.ok(requestNow().apply.doneAt);
+  assert.equal(requestNow().nudges.length, 1);
 });

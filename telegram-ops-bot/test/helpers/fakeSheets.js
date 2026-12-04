@@ -108,6 +108,30 @@ function createFakeSheets(initial = {}) {
       for (const u of updates) await api.updateRange(sheetName, u.range, u.values);
     },
 
+    /**
+     * CAT-E1 — several writes as ONE request: everything is checked first,
+     * then everything is written (the real call lands whole or not at all).
+     * `append` rows go after the last row; `row` / `col` are 1-based.
+     */
+    async atomicWrite(ops) {
+      const list = (ops || []).filter(Boolean);
+      for (const op of list) {
+        if (!op.sheet) throw new Error('atomicWrite: an operation names no sheet');
+        if (!op.append && !(Number.isInteger(op.row) && op.row >= 1 && Number.isInteger(op.col) && op.col >= 1)) {
+          throw new Error('atomicWrite: a cell write needs a row and a column (1-based).');
+        }
+      }
+      for (const op of list) {
+        const s = ensure(op.sheet);
+        if (op.append) { for (const r of op.append) s.push([...r]); continue; }
+        (op.values || []).forEach((cells, i) => {
+          const idx = op.row - 1 + i;
+          if (!s[idx]) s[idx] = [];
+          cells.forEach((v, j) => { s[idx][op.col - 1 + j] = v; });
+        });
+      }
+    },
+
     async getSheetNames() {
       return [...store.keys()];
     },

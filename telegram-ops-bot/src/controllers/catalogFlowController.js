@@ -1405,6 +1405,10 @@ async function showCmsAddQuantityPicker(bot, chatId, userId) {
     { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }
 
+/** A catalogue stock read that failed inside one of the admin tool's writes: nothing is written on it. */
+const CMS_UNREAD = Symbol('catalogue stock unread');
+const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
+
 async function submitCmsAdd(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session) return;
@@ -1417,10 +1421,12 @@ async function submitCmsAdd(bot, chatId, userId) {
 
   // CAT-E1 — read and written inside the ONE catalogue lock, on a fresh
   // read, so an approval that is writing the same row cannot be overwritten
-  // with the numbers this screen read before it.
+  // with the numbers this screen read before it. A sheet that could not be
+  // read is not a sheet without the row: nothing is added on a failed read
+  // (it would be a second row for the same design, size and place).
   const existing = await withCatalogueLock(async () => {
-    catalogStockRepo.invalidateCache();
-    const row = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+    let row;
+    try { row = await catalogStockRepo.findFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
     if (row) {
       await catalogStockRepo.updateQty(
         row.rowIndex,
@@ -1442,6 +1448,11 @@ async function submitCmsAdd(bot, chatId, userId) {
     catalogStockRepo.invalidateCache();
     return row;
   });
+  if (existing === CMS_UNREAD) {
+    // The session stays: the quantity can be tapped or typed again.
+    await bot.sendMessage(chatId, CMS_UNREAD_TEXT);
+    return;
+  }
 
   const action = existing ? 'Updated' : 'Added';
   const newTotal = existing ? existing.in_office_qty + qty : qty;
@@ -1696,14 +1707,15 @@ async function handleCmsCallback(bot, callbackQuery) {
     const [design, catalogSize, warehouse] = parts;
     // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
     const entry = await withCatalogueLock(async () => {
-      catalogStockRepo.invalidateCache();
-      const row = await catalogStockRepo.find(design, catalogSize, warehouse);
+      let row;
+      try { row = await catalogStockRepo.findFresh(design, catalogSize, warehouse); } catch (_) { return CMS_UNREAD; }
       if (!row) return null;
       const newInOffice = Math.max(0, row.in_office_qty + delta);
       await catalogStockRepo.updateQty(row.rowIndex, newInOffice, row.with_customers_qty, row.with_marketers_qty);
       catalogStockRepo.invalidateCache();
       return row;
     });
+    if (entry === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return true; }
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); return true; }
     await showCmsEditEntry(bot, chatId, uid, design, catalogSize, warehouse, messageId);
     return true;
@@ -1773,13 +1785,15 @@ async function _handleCmsText(bot, chatId, userId, text) {
     }
     // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
     const entry = await withCatalogueLock(async () => {
-      catalogStockRepo.invalidateCache();
-      const row = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+      let row;
+      try { row = await catalogStockRepo.findFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
       if (!row) return null;
       await catalogStockRepo.updateQty(row.rowIndex, qty, row.with_customers_qty, row.with_marketers_qty);
       catalogStockRepo.invalidateCache();
       return row;
     });
+    // The step stays open: the number can be typed again.
+    if (entry === CMS_UNREAD) { await bot.sendMessage(chatId, `${CMS_UNREAD_TEXT} Then type the number again.`); return true; }
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); sessionStore.clear(userId); return true; }
     sessionStore.clear(userId);
     await bot.sendMessage(chatId,

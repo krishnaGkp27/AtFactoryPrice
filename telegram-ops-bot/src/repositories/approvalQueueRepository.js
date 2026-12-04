@@ -213,27 +213,80 @@ function safeParse(str) {
 }
 
 /**
+ * CAT-E1 — one writer of a request's details (its ActionJSON cell) at a
+ * time. Every write of that cell is read → merge → write, and the sheet has
+ * no compare-and-set: two of them running together lose one patch (a 🔔
+ * reminder's mark written over an approval's, or the other way round).
+ * `updateActionJSON` runs under this lock by itself; a caller that builds
+ * the cell with {@link actionJSONOp} and sends it inside a larger write
+ * holds it from the read to the end of that write.
+ *
+ * Never call updateActionJSON from inside `fn` for the same request: it
+ * would wait for itself.
+ *
+ * @template T
+ * @param {string} requestId
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+function withDetails(requestId, fn) {
+  return mutex.runExclusive(`apq-details:${requestId}`, fn);
+}
+
+/**
+ * CAT-E1 — the write that merges `patch` into a request's ActionJSON, as one
+ * part of an all-or-nothing write together with other sheets
+ * (sheetsClient.atomicWrite): the request can then say for itself whether
+ * that write landed. Reads the row afresh. Call it, and send the write,
+ * inside {@link withDetails}.
+ *
+ * Unlike updateActionJSON, a cell that cannot be read as JSON is never
+ * written over: it throws.
+ *
+ * @param {string} requestId
+ * @param {object} patch
+ * @returns {Promise<{sheet: string, row: number, col: number, values: Array<Array>}|null>} null when the request is not on the sheet
+ */
+async function actionJSONOp(requestId, patch) {
+  const rows = await sheets.readRange(SHEET, 'A2:H');
+  const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
+  if (idx === -1) return null;
+  const cell = rows[idx][2];
+  let existing = {};
+  if (cell != null && String(cell).trim() !== '') {
+    existing = JSON.parse(cell);
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('the request holds no details');
+  }
+  return { sheet: SHEET, row: idx + 2, col: 3, values: [[JSON.stringify({ ...existing, ...patch })]] };
+}
+
+/**
  * Merge `patch` into the row's actionJSON and persist. Used by the
  * multi-stage supply-request flow to record stage transitions
  * (confirmedByDispatch, dispatchDecline, etc.) without bloating the
  * sheet schema. Returns true if the row was found and updated.
  *
+ * One at a time per request ({@link withDetails}): the read and the write
+ * of one call are never interleaved with another's.
+ *
  * @param {string} requestId
  * @param {object} patch
  * @returns {Promise<boolean>}
  */
-async function updateActionJSON(requestId, patch) {
-  const rows = await sheets.readRange(SHEET, 'A2:H');
-  const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
-  if (idx === -1) return false;
-  const rowIndex = idx + 2;
-  const existing = safeParse(rows[idx][2]);
-  const merged = { ...existing, ...patch };
-  await sheets.updateRange(SHEET, `C${rowIndex}`, [[JSON.stringify(merged)]]);
-  return true;
+function updateActionJSON(requestId, patch) {
+  return withDetails(requestId, async () => {
+    const rows = await sheets.readRange(SHEET, 'A2:H');
+    const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
+    if (idx === -1) return false;
+    const rowIndex = idx + 2;
+    const existing = safeParse(rows[idx][2]);
+    const merged = { ...existing, ...patch };
+    await sheets.updateRange(SHEET, `C${rowIndex}`, [[JSON.stringify(merged)]]);
+    return true;
+  });
 }
 
 module.exports = {
-  append, appendOnce, getAllPending, getResolved, updateStatus, updateActionJSON, getByRequestId,
+  append, appendOnce, getAllPending, getResolved, updateStatus, updateActionJSON, actionJSONOp, withDetails, getByRequestId,
   getAllWithRowIndex, renameRequestIdAtRow, ensureHeader,
 };

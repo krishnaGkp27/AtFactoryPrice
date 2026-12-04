@@ -3,8 +3,8 @@
 /**
  * CAT-E1 — 📥 Catalogue Entry, through the REAL controller: the tile, the
  * typed lines, a sheet, the template, ✅ Submit, the admin's card, ✅ Approve,
- * what lands in the two catalogue sheets, and a second tap after an approval
- * that stopped half-way.
+ * what lands in the two catalogue sheets, and an approval whose one write
+ * fails (nothing is saved, the request waits).
  *
  * Owner, 04-Dec-2026: "There will be entries made for this through one admin
  * approval, entered by one of the employees in the company as a sheet or in
@@ -97,18 +97,41 @@ function reset({ stock = STOCK, ledger = [], queue = [] } = {}) {
   customersRepository.invalidateCache();
   for (const u of USERS) sessionStore.clear(u.user_id);
 }
-/** Make the n-th call of one client method on one sheet fail (the write is not made). */
+/**
+ * Make the n-th call of one client method on one sheet fail (the write is
+ * not made). `sheetName` null: the n-th call whatever its first argument
+ * (the one all-or-nothing write names no single sheet).
+ */
 function failing(method, sheetName, nth = 1) {
   if (!failingOriginals) failingOriginals = {};
   if (!failingOriginals[method]) failingOriginals[method] = sheetsClient[method];
   const real = failingOriginals[method];
   let seen = 0;
   sheetsClient[method] = async (name, ...rest) => {
-    if (name === sheetName) { seen += 1; if (seen === nth) throw new Error('The service is currently unavailable.'); }
+    if (sheetName === null || name === sheetName) { seen += 1; if (seen === nth) throw new Error('The service is currently unavailable.'); }
     return real(name, ...rest);
   };
 }
 function mended() { if (failingOriginals) { Object.assign(sheetsClient, failingOriginals); failingOriginals = null; } }
+/**
+ * Hold the next call of one client method on one sheet until `release()` is
+ * called. `entered` resolves when the call has arrived (and is waiting).
+ */
+function holding(method, sheetName) {
+  if (!failingOriginals) failingOriginals = {};
+  if (!failingOriginals[method]) failingOriginals[method] = sheetsClient[method];
+  const real = failingOriginals[method];
+  let arrived;
+  let release;
+  const entered = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  sheetsClient[method] = async (name, ...rest) => {
+    if (!held && name === sheetName) { held = true; arrived(); await gate; }
+    return real(name, ...rest);
+  };
+  return { entered, release };
+}
 
 let mid = 2000;
 const kbOf = (c) => (((c.args.opts && c.args.opts.reply_markup) || {}).inline_keyboard || []).map((r) => r.map((b) => `${b.text}|${b.callback_data}`));
@@ -301,13 +324,26 @@ test('nothing could be read: no Submit button; too long for one approval card: n
   try {
     const bot2 = createFakeBot();
     await tap(bot2, EMP, 'cen:again');
-    await type(bot2, EMP, many.slice(0, 60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
-    await type(bot2, EMP, many.slice(60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
+    await type(bot2, EMP, many.map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
     const long = lastCard(bot2, EMP);
     assert.match(long.text, /^📥 \*Catalogue entry\* · 120 lines read\n\n⚠️ This is too long for one approval card: an admin must be able to read every line\.\nSend it in parts of about \d+ lines\./);
     assert.deepEqual(long.rows, [['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
     await tap(bot2, EMP, 'cen:submit');
     assert.equal(queueRows().length, 0, 'a tap on a Submit button it never had raises nothing');
+
+    // REVIEW — a card that CAN be sent is never spoiled by what is sent after
+    // it: lines that would make the entry too long are not added, and the
+    // card with its ✅ Submit stays.
+    const bot3 = createFakeBot();
+    await tap(bot3, EMP, 'cen:again');
+    await type(bot3, EMP, many.slice(0, 60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
+    assert.deepEqual(lastCard(bot3, EMP).rows, CHECK_ROWS);
+    await type(bot3, EMP, many.slice(60).map((r) => `${r[3]}, Big, Store One, 12`).join('\n'));
+    const kept = lastCard(bot3, EMP);
+    assert.match(kept.text, /^⚠️ With those lines the entry would be too long for one approval card, so they were not added\.\nSubmit what is on the card, then send the rest as a new entry\.\n\n📥 \*Catalogue entry\* · 60 lines read\n/);
+    assert.deepEqual(kept.rows, CHECK_ROWS);
+    await tap(bot3, EMP, 'cen:submit');
+    assert.equal(queueRows().at(-1).aj.counts.length, 60, 'the 60 lines on the card are what is sent');
   } finally {
     sheets._store.set('Inventory', [INV_H, ...INVENTORY]);
     require(path.join(SRC, 'repositories/inventoryRepository')).invalidateCache();
@@ -512,28 +548,60 @@ test('the person who entered it cannot approve it; a second admin can; an admin\
   assert.deepEqual(stockCells()[1], ['7002', 'Big', 'Office Two', 4, 4, 0, 0]);
 });
 
-test('an approval that stops half-way leaves the request waiting; it cannot be rejected; the next ✅ Approve finishes it, nothing twice', async () => {
+test('an approval is ONE write: when it fails NOTHING is saved, the request waits, and the next ✅ Approve saves all of it once', async () => {
   reset();
   const { bot, row } = await submitted();
-  failing('batchUpdateRanges', 'CatalogStock');
+  failing('atomicWrite', null);
   await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
   mended();
   const failed = cards(bot, A1).at(-1).args.text;
-  assert.match(failed, /The numbers were not saved \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\./);
+  assert.match(failed, /Nothing was saved \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\./);
   assert.equal(queueRows()[0].status, 'pending');
-  assert.equal(ledgerCells().length, 1, 'the customer line is on record');
-  assert.deepEqual(stockCells()[0], ['7001', 'Big', 'Store One', 3, 1, 2, 0], 'the old row is as it was');
-
-  // Rejecting now would leave half of it saved.
-  await controller.handleCallbackQuery(bot, cb(`reject:${row.requestId}`, A2, 3002));
-  await controller.handleMessage(bot, { message_id: (mid += 1), text: 'not needed', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
-  assert.equal(queueRows()[0].status, 'pending', 'not rejected');
-  assert.ok(cards(bot, A2).some((c) => /Rejection failed: an approval of this entry stopped half-way and part of it is saved\. It cannot be rejected: tap ✅ Approve to finish it\./.test(c.args.text)));
+  assert.equal(queueRows()[0].aj.apply, undefined, 'the request carries no mark of an approval');
+  assert.equal(ledgerCells().length, 0, 'no customer line was written');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)), 'no number moved and no row was added');
 
   await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A2, 3003));
   assert.equal(queueRows()[0].status, 'approved');
   assert.deepEqual(stockCells(), SAVED_STOCK);
+  assert.equal(ledgerCells().length, 1);
+});
+
+test('an approval whose write failed left nothing behind, so the request can be rejected', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  failing('atomicWrite', null);
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  mended();
+  await controller.handleCallbackQuery(bot, cb(`reject:${row.requestId}`, A2, 3002));
+  await controller.handleMessage(bot, { message_id: (mid += 1), text: 'not needed', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
+  assert.equal(queueRows()[0].status, 'rejected');
+  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.equal(ledgerCells().length, 0);
+});
+
+test('saved, and only the request itself stayed open: it cannot be rejected, and ✅ Approve closes it without writing anything again', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  // Everything is written; marking the request approved is what fails.
+  failing('batchUpdateRanges', 'ApprovalQueue');
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  mended();
+  assert.equal(queueRows()[0].status, 'pending');
+  assert.ok(queueRows()[0].aj.apply.doneAt, 'the request itself says the entry is saved');
+  assert.deepEqual(stockCells(), SAVED_STOCK);
+  assert.equal(ledgerCells().length, 1);
+
+  await controller.handleCallbackQuery(bot, cb(`reject:${row.requestId}`, A2, 3002));
+  await controller.handleMessage(bot, { message_id: (mid += 1), text: 'not needed', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
+  assert.equal(queueRows()[0].status, 'pending', 'not rejected');
+  assert.ok(cards(bot, A2).some((c) => /Rejection failed: this entry is already saved: an approval wrote it, and only the request stayed open\. Tap ✅ Approve to close it\./.test(c.args.text)));
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A2, 3003));
+  assert.equal(queueRows()[0].status, 'approved');
+  assert.deepEqual(stockCells(), SAVED_STOCK, 'no number was written a second time');
   assert.equal(ledgerCells().length, 1, 'the customer line was not written a second time');
+  assert.ok(cards(bot, A2).at(-1).args.text.includes('📥 Catalogue entry saved.'));
 });
 
 test('a count the record has moved away from since it was entered is left alone, and both people are told to count again', async () => {
@@ -576,6 +644,194 @@ test('🛂 Approvals: the entry sits with the catalogue requests and its card li
   await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
   const decided = await approvalCards.buildCardFromActionJSON(queueRows()[0].aj, { decided: true });
   assert.match(decided, /\n⚠️ Left as they were:\n1\. 7001 Big at Store One: the recorded number changed from 1 to 0 since this was entered\. Count again\.$/);
+});
+
+/* ── the review of 04-Dec-2026: the door ──────────────────────────────── */
+
+const stripped = (bot, messageId) => bot.callsTo('editMessageReplyMarkup')
+  .some((c) => Number(c.args.opts.message_id) === Number(messageId) && c.args.replyMarkup.inline_keyboard.length === 0);
+const toast = (bot) => { const o = bot.callsTo('answerCallbackQuery').at(-1).args.opts; return (o && o.text) || ''; };
+
+test('REVIEW: only the card at the bottom is the entry: an older card sends nothing, cancels nothing, and loses its buttons', async () => {
+  reset();
+  const bot = createFakeBot();
+  await controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, 50));
+  await type(bot, EMP, '7001, Big, Store One, 3\n7002, Big, Office Two, 5');
+  const cardA = sessionStore.get(EMP).flowMessageId;
+  // The tile is opened again from another menu message, and one line is typed.
+  await controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, 60));
+  await type(bot, EMP, '7001, Small, Store One, 8');
+  const cardB = sessionStore.get(EMP).flowMessageId;
+  assert.notEqual(cardA, cardB);
+
+  await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardA));
+  assert.equal(queueRows().length, 0, 'the older card sends nothing');
+  assert.ok(stripped(bot, cardA), 'and its buttons are taken off');
+  await controller.handleCallbackQuery(bot, cb('cen:cancel', EMP, cardA));
+  assert.ok(sessionStore.get(EMP), 'nor does it cancel the entry below');
+
+  await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardB));
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => [c.design, c.size, c.qty]), [['7001', 'Small', 8]]);
+
+  // A card of a door that is closed says so, and loses its buttons too.
+  await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardB));
+  assert.equal(toast(bot), 'That catalogue entry is closed. Open 📥 Catalogue Entry again.');
+  assert.equal(queueRows().length, 1);
+});
+
+test('REVIEW: what the person writes in a GROUP while the door is open is not the entry, and no card goes to the group', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 2, First Buyer');
+  const GROUP = -100555;
+  const before = sessionStore.get(EMP).flowMessageId;
+  await controller.handleMessage(bot, { message_id: (mid += 1), from: { id: EMP, first_name: 'X' }, chat: { id: GROUP, type: 'group' }, text: 'ok thanks everyone' });
+  FILE = workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]);
+  await controller.handleFileMessage(bot, { message_id: (mid += 1), from: { id: EMP }, chat: { id: GROUP, type: 'group' }, document: { file_id: 'DOC', file_name: 'count.xlsx', file_size: FILE.length } });
+  const inGroup = bot.calls.filter((c) => String(c.args.chatId) === String(GROUP) || String((c.args.opts || {}).chat_id) === String(GROUP));
+  assert.equal(inGroup.filter((c) => /Catalogue entry/.test(String(c.args.text || ''))).length, 0, 'no card in the group');
+  assert.equal(bot.callsTo('deleteMessage').filter((c) => String(c.args.chatId) === String(GROUP)).length, 0, 'nothing of the group is deleted');
+  const s = sessionStore.get(EMP);
+  assert.equal(s.flowMessageId, before, 'the card in the private chat is still the entry');
+  assert.equal(s.chunks.length, 1);
+  assert.equal(s.file, null);
+
+  // The door does not open in a group at all.
+  reset();
+  const bot2 = createFakeBot();
+  await controller.handleCallbackQuery(bot2, { id: 'cb', data: 'act:catalog_entry', from: { id: EMP }, message: { chat: { id: GROUP, type: 'group' }, message_id: 9 } });
+  const s2 = sessionStore.get(EMP);
+  assert.ok(!s2 || s2.type !== 'catalogue_entry_flow');
+});
+
+test('REVIEW: one line per message, as the door invites: every message is taken (the 13th was refused)', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const lines = [];
+  for (const d of ['7001', '7002', '7003', '0746']) for (const size of ['Big', 'Small']) for (const place of ['Store One', 'Office Two']) lines.push(`${d}, ${size}, ${place}, 1`);
+  for (const line of lines) await type(bot, EMP, line);
+  assert.equal(lines.length, 16);
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 16 lines read\n/);
+  assert.deepEqual(lastCard(bot, EMP).rows, CHECK_ROWS);
+});
+
+test('REVIEW: a sheet sent just before ✅ Submit is tapped: the tap sends nothing, the sheet is what the card then shows', async () => {
+  reset();
+  const bot = await entered(EMP, '7002, Big, Office Two, 4');
+  const realDownload = telegramFiles.downloadTelegramFile;
+  let arrived;
+  let release;
+  const inDownload = new Promise((r) => { arrived = r; });
+  const gate = new Promise((r) => { release = r; });
+  telegramFiles.downloadTelegramFile = async (...a) => { arrived(); await gate; return realDownload(...a); };
+  try {
+    const sending = sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'late.xlsx');
+    await inDownload;
+    await tap(bot, EMP, 'cen:submit');
+    assert.equal(queueRows().length, 0, 'the typed line the sheet replaces is not sent');
+    release();
+    await sending;
+  } finally { telegramFiles.downloadTelegramFile = realDownload; }
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n\n🏬 \*With us\*\n2\. 7003 · 📘 Big · Store One · 1 _\(recorded 0\)_\n\n_Sheet: late\.xlsx\./);
+  await tap(bot, EMP, 'cen:submit');
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => c.design), ['7003']);
+});
+
+test('REVIEW: while an entry is being sent, typed "cancel" does not claim that nothing was sent, and another flow opened meanwhile is not wiped', async () => {
+  reset();
+  const bot = await entered();
+  const hold = holding('appendRows', 'ApprovalQueue');
+  const sending = tap(bot, EMP, 'cen:submit');
+  await hold.entered;
+  await type(bot, EMP, 'cancel');
+  assert.equal(lastCard(bot, EMP).text, '⏳ This entry is being sent. Nothing was added.');
+  assert.ok(!bot.allText().includes('Catalogue entry cancelled'));
+  // The person opens something else before the request is on the sheet.
+  sessionStore.set(EMP, { type: 'another_flow', step: 'x' });
+  hold.release();
+  await sending;
+  mended();
+  assert.equal(queueRows().length, 1, 'the request was raised');
+  assert.equal(sessionStore.get(EMP).type, 'another_flow', 'the other flow is still there');
+  assert.ok(cards(bot, EMP).some((c) => /^📥 \*Catalogue entry\* · sent for approval\n/.test(c.args.text)), 'and the receipt was shown');
+});
+
+test('REVIEW: a check that cannot be made is not a "no": the entry is kept and the person is asked to try again', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  const real = departmentsRepo.findByName;
+  departmentsRepo.findByName = async () => { throw new Error('The service is currently unavailable.'); };
+  try {
+    await type(bot, EMP, '7002, Big, Office Two, 5');
+    assert.equal(lastCard(bot, EMP).text, '⚠️ It could not be checked just now whether Catalogue Entry is open to you. Nothing was lost: try again in a minute.');
+    assert.ok(sessionStore.get(EMP), 'the door is still open');
+    assert.equal(sessionStore.get(EMP).chunks.length, 2, 'and both messages are kept');
+  } finally { departmentsRepo.findByName = real; }
+  await tap(bot, EMP, 'cen:retry');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/, 'both lines are there');
+});
+
+test('REVIEW: once the request is raised the person is never told that nothing was saved, even when the receipt cannot be drawn', async () => {
+  reset();
+  const bot = await entered();
+  const realEdit = bot.editMessageText;
+  const realSend = bot.sendMessage;
+  const isReceipt = (text) => /sent for approval/.test(String(text));
+  bot.editMessageText = async (text, opts) => { if (isReceipt(text)) throw new Error('message to edit not found'); return realEdit.call(bot, text, opts); };
+  bot.sendMessage = async (chatId, text, opts) => {
+    if (isReceipt(text) && opts && opts.parse_mode) throw new Error("can't parse entities");
+    return realSend.call(bot, chatId, text, opts);
+  };
+  await tap(bot, EMP, 'cen:submit');
+  assert.equal(queueRows().length, 1);
+  const last = cards(bot, EMP).at(-1);
+  assert.match(last.args.text, /^📥 Catalogue entry · sent for approval\nR-[0-9A-F]{4} · 4 lines \(3 with us · 1 with customers\)\n\nOne admin approves it\. Nothing is saved before that\.$/);
+  assert.equal(last.args.opts.parse_mode, undefined, 'as plain text');
+  assert.ok(!cards(bot, EMP).some((c) => /could not be sent|Something went wrong/.test(c.args.text)));
+  assert.equal(sessionStore.get(EMP), null);
+});
+
+test('REVIEW: a long card with a notice above it and a line below it is still ONE message Telegram takes', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  // A name longer than the card shows: it is still read as the .xlsx it is.
+  const name = `${'a very long file name '.repeat(5).trim()}.xlsx`;
+  assert.ok(name.length > 100);
+  const rows = [['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'], [7001, 'Big', 'Store One', 3, '', '']];
+  for (let i = 0; i < 140; i += 1) rows.push([`NOT-A-DESIGN-WITH-A-LONG-CODE-${i}`, 'Big', 'Store One', 1, '', '']);
+  await sendFile(bot, EMP, workbook(rows), name);
+  await type(bot, EMP, '7002, Big, Office Two, 4');
+  const card = cards(bot, EMP).at(-1);
+  assert.match(card.args.text, /^📎 This entry came from the sheet \*a very long file name a very long file name a very long file…long file name\.xlsx\*, so typed lines are not added to it\./);
+  assert.match(card.args.text, /📥 \*Catalogue entry\* · 1 row read, 140 not read/);
+  assert.ok(flow._internals.plainOf(card.args.text).length <= 4096, `one message: ${flow._internals.plainOf(card.args.text).length}`);
+  assert.deepEqual(kbOf(card), CHECK_ROWS);
+});
+
+test('REVIEW: the record of a decided entry that Telegram refuses is never shown as a waiting card with ✅ Approve', async () => {
+  reset();
+  const { bot, row } = await submitted(EMP, '7001, Big, Store One, 3');
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  assert.equal(queueRows()[0].status, 'approved');
+  const inbox = require(path.join(SRC, 'flows/approvalsInboxFlow'));
+  const realBuild = approvalCards.buildCardFromActionJSON;
+  const view = createFakeBot();
+  const tooLong = (text) => String(text).length > 4096;
+  const realEdit = view.editMessageText;
+  const realSend = view.sendMessage;
+  view.editMessageText = async (text, opts) => { if (tooLong(text)) throw new Error('message is too long'); return realEdit.call(view, text, opts); };
+  view.sendMessage = async (chatId, text, opts) => { if (tooLong(text)) throw new Error('message is too long'); return realSend.call(view, chatId, text, opts); };
+  approvalCards.buildCardFromActionJSON = async (aj, opts) => (opts && opts.decided ? 'x'.repeat(5000) : realBuild(aj, opts));
+  try {
+    await inbox.start(view, A2, A2, null);
+    await controller.handleCallbackQuery(view, cb('abx:cat:decided', A2, sessionStore.get(A2).flowMessageId));
+    await controller.handleCallbackQuery(view, cb('abx:i:0', A2, sessionStore.get(A2).flowMessageId));
+  } finally { approvalCards.buildCardFromActionJSON = realBuild; }
+  const shown = cards(view, A2).at(-1);
+  assert.match(shown.args.text, /^✅ _Already approved — no action needed\._\n_Its full record could not be shown here\._$/);
+  assert.ok(!kbOf(shown).flat().some((b) => /abx:ok|abx:no/.test(b)), 'no Approve / Reject on a decided request');
+  sessionStore.clear(A2);
 });
 
 test('the door\'s own helpers: a card Telegram refuses for its marks still reaches the screen as plain text', async () => {

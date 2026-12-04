@@ -8,8 +8,9 @@ The layout and five choices were shown to him the same day (the second part
 of https://claude.ai/artifact/Rfh6vLmN94soQJCnDim97K). His answer: **"Go with
 your recommendations and deploy"**.
 
-Built 04-Dec-2026. Tested offline only: nothing here has run on a real phone
-or a real sheet yet (live check: §9).
+Built 04-Dec-2026, reviewed independently the same day (§11) and corrected.
+Tested offline only: nothing here has run on a real phone or a real sheet
+yet (live check: §9).
 
 ## 1. What was there
 
@@ -43,7 +44,14 @@ salesman or a customer never.
 The menu only hides a tile, so the door checks the person itself: at the
 tile, at every tap, at every typed line and at every file. A person whose
 department drops the tile while the door is open is shut out at the next
-step.
+step. A check that cannot be made (the Users or Departments sheet did not
+answer) is not a "no": the entry is kept and the person reads `It could not
+be checked just now whether Catalogue Entry is open to you. Nothing was
+lost: try again in a minute.`
+
+The door opens in the person's own chat with the bot and nowhere else. What
+they write or send in a group while the door is open is not the entry, and
+no card is ever drawn in a group.
 
 ```
 📥 Catalogue entry
@@ -71,12 +79,23 @@ Two ways in, one check card:
   between tabs (rows copied out of a spreadsheet). A cell written inside
   quotes keeps its commas (`"Bello, Sons"`). A first line that names the
   columns is the map and is passed over.
-- **A sheet** (.xlsx or .csv, up to 1 MB): the first sheet of the file, the
-  columns `Design · Size · Place · Quantity · Customer · Given on`, found by
-  their names when the first row names them, else by their position. A CSV
-  keeps every cell as the text it is. `📄 Get the sheet template` sends a
-  ready .xlsx: the sheet "Entries" holds the column names and nothing else,
-  the sheet "How to fill" the rules and the places.
+- **A sheet** (.xlsx or .csv, up to 1 MB): the first sheet of the file that
+  is not hidden, the columns `Design · Size · Place · Quantity · Customer ·
+  Given on`, found by their names when the first row names them, else by
+  their position. The sheet is the rows that HOLD something, from the first
+  filled cell to the last (up to 1,000 rows, 26 columns): borders or
+  formatting far below the entries do not make it long. A CSV keeps every
+  cell as the text it is. `📄 Get the sheet template` sends a ready .xlsx:
+  the sheet "Entries" holds the column names and nothing else, the sheet
+  "How to fill" the rules and the places.
+
+**A first row that names the columns** is the map (its first cell is
+`Design`, or two or more of its cells are column names). Every name in it
+must be one the bot reads, and each column is named once. Otherwise nothing
+is read and the card says why: `The first row names a column the bot does
+not read: "Serial". The columns are Design, Size, Place, Quantity, Customer,
+Given on.` A column the bot would have to ignore, or choose between, is
+where a wrong number comes from.
 
 ### Typed lines add up; a sheet replaces
 
@@ -84,14 +103,28 @@ Telegram cuts a long message into several. So the lines of every message
 sent while the card is open belong to ONE entry, numbered in the order they
 were sent, and one card is drawn for all the parts of one paste.
 
-- More typed lines are added to a typed entry.
+- More typed lines are added to a typed entry, one message after another
+  (one line per message is fine).
+- **A card that can be sent is never spoiled by what is sent after it.**
+  Lines that would take the entry past 150 lines, or past one approval card,
+  are not added: `With those lines the entry would be too long for one
+  approval card, so they were not added. Submit what is on the card, then
+  send the rest as a new entry.` An entry that was too long from its first
+  message is shown whole, with `Send it in parts of about N lines`.
 - A sheet replaces whatever the entry held.
 - Lines typed onto a sheet's card are not mixed in: the card says to correct
   the sheet and send it again, or to tap ✏️ Send again and type instead.
 - ✏️ Send again starts over with nothing kept.
+- While the door is open every typed line is the entry's. A line the door
+  cannot read is shown as not read, and is never sent.
 
-The card is always the last message: after typed lines or a file it is drawn
-as a new message under them, and the card above comes down.
+**One card.** The card is always the last message: after typed lines or a
+file it is drawn as a new message under them, and the card above comes down.
+Only that card's buttons work. A tap on an older card is answered (`That
+card is an older one. Use the card at the bottom.`) and its buttons are
+taken off; so is a tap on the card of a door that is closed. A sheet that is
+still being fetched when ✅ Submit is tapped is not overtaken: the tap sends
+nothing, and the card that follows shows the sheet.
 
 ### What a line must be
 
@@ -100,14 +133,26 @@ as a new message under them, and the card above comes down.
 | Design | a design the stock sheet or the catalogue stock knows (letter case and spaces do not matter; the card shows it as the sheet spells it) |
 | Size | `Big` or `Small` |
 | Place | an office, store or warehouse the bot knows; the full name, or a beginning of three letters or more that fits one place only (`kano` for `Kano office`) |
-| Quantity | a whole number: 0 or more for a count, 1 or more for a customer line; 9,999 at most |
-| Customer | empty for a catalogue that is with us; else a customer on the customer list (any registered spelling; not one that was merged, rejected or removed; two customers under one name is nobody) |
-| Given on | optional; a day not in the future, day first: `15-Jul-2026`, `15/07/2026`, `2026-07-15`, or a sheet's date cell |
+| Quantity | a whole number written in digits only (`3`; not `3.0`, `1,000` or `three`): 0 or more for a count, 1 or more for a customer line; 9,999 at most |
+| Customer | empty for a catalogue that is with us; else a customer on the customer list (any registered spelling; not one that is waiting for approval, merged, rejected or removed; two customers under one name is nobody; a customer's own name wins over another customer's other spelling, as everywhere on the customer list) |
+| Given on | only with a customer; optional; a day not in the future, day first: `15-Jul-2026`, `15 July 2026`, `15/07/2026`, `2026-07-15`, or a sheet's date cell. A real month, a year from 2000 on, nothing after it but a time |
 
 A line that breaks a rule is **not read**, and the card says which line and
-why. Nothing is guessed. Also not read: the same design, size and place
-counted twice in one entry; the same customer, design and size twice; a
-customer line for a holding that is already on record.
+why. Nothing is guessed. Also not read:
+
+- the same design, size and place counted twice in one entry; the same
+  customer, design and size twice; a customer line for a holding that is
+  already on record;
+- **a line with more cells than columns** (`there are more cells than columns
+  ("Sons"). A name with a comma in it goes inside "quotes"`): one comma too
+  many must never move a name into another column;
+- **a day with no customer** (`a day is given ("15-Jul-2026") but no
+  customer`): that is a customer line that lost its customer, never a count;
+- a count for a design, size and place that the catalogue stock sheet holds
+  in more than one row (an admin makes them one row first).
+
+Characters that cannot be seen (pasted from a chat: zero-width spaces,
+direction marks) are taken out before a cell is read.
 
 One entry carries at most 150 lines, and **all of it must fit ONE approval
 card** (§5).
@@ -143,6 +188,14 @@ More lines you send are added. ✏️ Send again starts over.
   line because the ledger was not there to say the catalogue is already
   held.
 - A card Telegram refuses for its marks is sent again as plain text.
+- The card, a notice above it and the line below it are always ONE message:
+  a long card names its last lines by number instead of passing 4,096
+  characters.
+- After ✅ Submit, once the request is on the approvals sheet the person is
+  never told that nothing was sent, whatever fails after that (the receipt
+  is sent again as plain text if it cannot be drawn). While an entry is
+  being sent, a typed line or `cancel` is answered `This entry is being
+  sent. Nothing was added.`
 
 ## 5. The approval
 
@@ -186,6 +239,7 @@ Decided on a fresh read at the tap, then:
 | a count, and the recorded number is still what the card showed | the number with us for that design, size and place becomes the count (a row is added when there was none) |
 | a count, and the recorded number already equals the count | nothing to change |
 | a count, and the recorded number changed since the entry was made | **left alone** and named in the reply: `… the recorded number changed from 1 to 0 since this was entered. Count again.` A supply or a return approved in between is never overwritten by an older count |
+| a count for a design, size and place the stock sheet now holds in more than one row | **left alone** and named: an admin makes them one row, then it is counted again |
 | a customer line | the number with customers for that design, size and place goes up by the quantity, and one ledger row is written (customer, size, quantity, the day given, the request), so the customer shows under 👤 With customers and the catalogue can be taken back with ↩️ Return Catalog |
 | a customer line whose holding is on record by now, or whose customer is no longer on the list | left alone and named in the reply |
 
@@ -198,35 +252,51 @@ list gives them now.
 The approving admin AND the person who entered it are told the same thing:
 what was saved, and every line that was left with its reason.
 
-### The order of the writes, and a failure half-way
+### One write: saved whole, or not at all
 
-1. **The decision is made once** and written onto the request (`apply`)
-   before anything else is written. Every later tap applies that same
-   decision.
-2. The customer lines' ledger rows: one append. A row this request already
-   wrote is found by the request's id and never written again.
-3. A design + size + place that had no row: one append, with its numbers.
-4. Every other changed number: ONE update. All of it lands, or none.
-5. `apply.doneAt`: a later tap changes nothing and says the same again.
+Everything an approval changes goes to Google as ONE request
+(`sheetsClient.atomicWrite`, a `spreadsheets.batchUpdate`), and Google
+applies such a request whole or not at all:
 
-At most three writes to the catalogue sheets for the whole entry, whatever
-its size (the sheet's write limit is 60 a minute).
+- the customer lines' rows on the CatalogLedger sheet;
+- the rows of a design + size + place that had none, on CatalogStock;
+- every other changed number on CatalogStock;
+- the request's own cell on the ApprovalQueue sheet, with `apply.doneAt`
+  and a token made for this attempt.
 
-- A step that fails leaves the request WAITING, and the next ✅ Approve goes
-  on from there. Nothing is written twice.
-- A write that answers with an error is looked for in the sheet before
-  anything is said about it: rows that did arrive count as done.
-- A number is written only while the sheet still holds the number it was
-  when the decision was made. The new number already there means done. Any
-  other number means something else moved it: that row is left and named
-  (`the number with us is 7, not 9 or 5 … Check it in 🗂 Manage Catalog
-  Stock`). A row that was there and is gone is not put back.
+So **an entry is never half saved.** There is nothing to finish and nothing
+to undo: either none of it is in the sheets and the request waits, or all of
+it is and the request itself says so. One write for the whole entry,
+whatever its size (the sheet's write limit is 60 a minute).
+
+- The decision is made on a fresh read of both catalogue sheets, the decided
+  requests and the customer list, inside the one catalogue lock (below).
+  Nothing can move between that read and the write.
+- **A write that fails saves nothing.** The admin reads `Nothing was saved
+  (…). Tap ✅ Approve again in a minute, from 🛂 Approvals.` The request
+  waits, can be approved again (it is decided afresh on the sheets as they
+  are then) and can be rejected.
+- **A write that answers with an error but did land** is recognised: the
+  request is read back, and its cell carries this attempt's token only if
+  the whole write landed. If the request cannot be read back the approval
+  stops and says so; the next tap finds the mark and writes nothing again.
+- **Saved, and only the request stayed open** (the entry was written and
+  marking the request approved is what failed): ❌ Reject answers `this
+  entry is already saved: an approval wrote it, and only the request stayed
+  open. Tap ✅ Approve to close it.` ✅ Approve closes it and writes nothing
+  again.
 - A read that fails stops the approval. Nothing is written on a guess.
-- **An entry that is partly saved cannot be rejected**: ❌ Reject answers
-  `an approval of this entry stopped half-way and part of it is saved. It
-  cannot be rejected: tap ✅ Approve to finish it.` A waiting entry that was
-  never started, or whose approval failed before any write, is rejected as
-  any other request.
+- **One writer of a request's own cell at a time.** Every write of a
+  request's details is read, merge, write, and the sheet has no
+  compare-and-set. They now run one at a time per request
+  (`approvalQueueRepository.withDetails`): a 🔔 reminder's mark and an
+  approval's mark cannot write over each other.
+
+The first build wrote in three steps and, on a second tap, worked out from
+the numbers in the sheet whether its own step had landed. The review showed
+that reading to be wrong whenever another catalogue request moved the same
+row between the two taps (a customer's copy counted as saved when it was
+not). One write removes the question.
 
 ### One lock for the catalogue stock numbers
 
@@ -236,18 +306,20 @@ All of them now run inside ONE lock (`services/catalogueLock`), each on a
 fresh read: this entry's approval, the three older approvals (supply, loan,
 return) and the admin's 🗂 Manage Catalog Stock (add, +/−, set exact).
 
-On the way, the supply, loan and return approvals stopped treating a sheet
-that cannot be read as "no stock" or "nothing to return": they refuse, and
-the request waits.
+A sheet that cannot be read is never "no stock", "no such row" or "nothing
+to return": the supply, loan and return approvals refuse and the request
+waits; the admin's tool says `The catalogue stock could not be read right
+now, so nothing was changed`, adds no second row for a design + size + place
+that has one, and keeps the step open.
 
 ### Exact text
 
-The rows this approval adds are written exactly as given (the Sheets
-client's `raw` option, new): a customer's name, a design code such as `0746`
-or `10/11`, and a day are stored as the text they are, never re-typed by the
-sheet into a number or a date. They have to be found again by that text. A
-design that is a plain whole number is handed over as that number, as the
-sheet holds it for every other row.
+Every cell of the one write is stored exactly as given (typed cells, never
+parsed by the sheet): a customer's name, a design code such as `0746` or
+`10/11`, and a day are the text they are, never re-typed into a number, a
+date or a formula. They have to be found again by that text. A design that
+is a plain whole number is handed over as that number, as the sheet holds it
+for every other row.
 
 ## 6. Rules
 
@@ -265,6 +337,8 @@ sheet holds it for every other row.
 - **Nothing typed outside the door.** The lines are read only while the door
   is open (the owner is reducing typed commands; this is a typed step inside
   a door opened by a tap). Typed `cancel` closes it.
+- **Saved whole or not at all.** No approval leaves an entry half in the
+  sheets.
 - Marketers are not entered here: a catalogue with a marketer goes through
   📋 Loan to Marketer.
 
@@ -287,15 +361,17 @@ catalogue list.
 | File | Role |
 |---|---|
 | `src/services/catalogueEntry.js` (pure) | lines and sheet rows → an entry; the rules of §3; the check card and the approval summary; the one-card rule; the decision (`decide`) and what it writes (`settle`, `ledgerRowsOwed`); the closing report |
-| `src/services/catalogueEntryApply.js` | the approval: fresh reads, the decision kept on the request, the three writes, the read-backs; `rejectable` |
+| `src/services/catalogueEntryApply.js` | the approval: fresh reads, the decision, the ONE write with the request's own mark, the read-back after an unclear answer; `rejectable` |
 | `src/services/catalogueLock.js` | the one lock of the catalogue stock writers |
 | `src/flows/catalogueEntryFlow.js` | the door: session `catalogue_entry_flow`, callbacks `cen:*`, typed lines, the file, the template, Submit |
 | `src/services/inventoryService.js` | the `catalog_entry` executor branch; the rejection guard; the older catalogue executors inside the lock |
-| `src/repositories/catalogStockRepository.js`, `catalogLedgerRepository.js` | one-call batch writes (`appendMany`, `applyQuantities`) |
-| `src/repositories/sheetsClient.js` | `appendRows(…, { raw: true })`: cells stored exactly as given |
+| `src/repositories/catalogStockRepository.js`, `catalogLedgerRepository.js` | the parts of the one write (`appendOp`, `quantityOps`); `findFresh` for a writer that must not take an unreadable sheet for a missing row |
+| `src/repositories/approvalQueueRepository.js` | `actionJSONOp` (the request's mark as a part of the one write) and `withDetails` (one writer of a request's cell at a time; `updateActionJSON` runs under it) |
+| `src/repositories/sheetsClient.js` | `atomicWrite(ops)`: rows added and cells changed on several sheets as ONE request, every cell stored exactly as given; sent once (never repeated on an unclear answer) |
 | `src/services/activityRegistry.js` | the tile |
 | `src/services/approvalRegistry.js`, `approvalCards.js`, `src/flows/approvalsInboxFlow.js` | the request type's name, its one line, its card, its inbox group |
-| `src/controllers/catalogFlowController.js` | the admin tool's three writes inside the lock |
+| `src/controllers/catalogFlowController.js` | the admin tool's three writes inside the lock, each on a strict fresh read |
+| `src/services/usageTracker.js` | the `cen:` taps counted under `catalog_entry` |
 | `src/controllers/telegramController.js` | the `act:` case, the `cen:` route, the typed step, the file step (owner's sign-off D5) |
 
 No sheet, no column, no Settings key. `src/risk/evaluate.js` and
@@ -305,11 +381,14 @@ Callbacks `cen:`: `tpl` the template · `submit` · `again` · `retry` ·
 `cancel`.
 
 Tests: `test/unit/services/catalogueEntry.test.js` (the rules, the cards,
-the decision), `test/unit/services/catalogueEntryApply.test.js` (a write
-made to fail at every step, then a second tap),
-`test/unit/flows/catalogueEntrySheet.test.js` (the sheet reader, the
-template), `test/characterization/catalogueEntryDoor.test.js` (the whole
-path through the real controller).
+the decision), `test/unit/services/catalogueEntryApply.test.js` (the one
+write made to fail in every way, then a second tap; another request moving
+the same row in between; a reminder's mark during the write),
+`test/unit/repositories/sheetsClient.atomicWrite.test.js` (the request sent
+to Google), `test/unit/flows/catalogueEntrySheet.test.js` (the sheet reader,
+the template), `test/characterization/catalogueEntryDoor.test.js` (the whole
+path through the real controller), `test/characterization/
+manageCatalogStockAdd.test.js` (the admin tool on an unreadable sheet).
 
 ## 9. Owner: before use, and the live check
 
@@ -335,3 +414,34 @@ path through the real controller).
 - Other kinds of files (.xls, a photo of a list) are answered, not read.
 - A marketer's holding cannot be entered here (📋 Loan to Marketer).
 - An entry longer than one approval card is not split automatically.
+- When an approval is refused (a sheet could not be read, the write failed)
+  the request is still WAITING, but the two generic lines every refused
+  approval sends still say otherwise: the admin's reply opens `Approved but
+  execution failed:` and the person who entered it is told their request
+  `was approved but could not be completed`. Both are in
+  `approvalEvents.js`, which needs the owner's word. The same file adds
+  `Changes applied.` to an approval that had nothing to change.
+- A typed line that is one of the bot's own (`Sell …`, a bale number) is
+  shown as not read while the door is open; it is not handed to its own
+  door. Handing it on would close the entry without a word: the owner's
+  call.
+- The new all-or-nothing write has never been sent to the real Google
+  Sheets. Its request was checked against the installed Google API
+  definitions. If Google refuses it, an approval answers `Nothing was saved`
+  and nothing is written.
+
+## 11. The review of 04-Dec-2026
+
+Five independent reviewers (the approval, the door, the reading of lines and
+sheets, the approval pipeline, the changes to code that already existed),
+each finding then attacked by a second reviewer: 35 findings (32 confirmed,
+1 held plausible, 2 refuted as the documented behaviour) and 1 more added
+by a verifier. All closed, or listed in §10.
+
+| Area | Found | What changed |
+|---|---|---|
+| The approval | A second tap after a failed step could count a customer's copy as saved when another request had moved the same row; a half-saved entry could be rejected; a reminder's mark could write over the approval's | ONE write for everything, with the request's own mark in it; one writer of a request's cell at a time |
+| The door | A typed `cancel` during Submit said nothing was sent; Submit wiped another flow opened meanwhile; an older card's buttons acted on the newer entry; a sheet that did not answer read as "not open to you"; a group chat's messages joined the entry; the 13th one-line message was refused; a sheet sent just before Submit was dropped; a short sheet with formatting below row 1,000 was refused; a hidden first tab was read; a receipt that could not be drawn read as "nothing was saved" | each closed in `catalogueEntryFlow.js`, each with a test |
+| Reading | A stray comma or an empty Customer cell turned a customer line into a COUNT; an unknown column name silently dropped that column; a column called `Number` was read as the quantity; a customer still waiting for approval counted as on the list; `1.000` read as 1; a word starting like a month read as a month | each closed in `catalogueEntry.js`, each with a test |
+| The pipeline | The record of a decided long entry could pass one message and was then shown as a WAITING card with ✅ Approve | the record is bounded; 🛂 Approvals never falls back to a waiting card for a decided request |
+| Older code | The admin tool added a second row when the stock sheet could not be read; the catalogue return closed part-done on a read that failed half-way, moved no number when returned to another place, or wrote a count below zero | the admin tool reads strictly; the return is rewritten as one write (FIX-CATRETURN, its own change) |
