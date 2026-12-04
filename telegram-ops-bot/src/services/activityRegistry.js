@@ -395,10 +395,17 @@ function filterByCodes(codes) {
     if (cd) resolved.push(cd);
   }
   // PWK-1 — whoever may upload a product photo also gets 📷 Photo Work,
-  // with no second Departments edit (spec PWK-1 §3).
+  // with no second Departments edit (spec PWK-1 §3) — but only beside
+  // another tile of the same top module: a department whose ONLY tile there
+  // is Upload Product Photo keeps that tile promoted onto its main menu (one
+  // tap, as before), and reaches its photo work from the reminder card.
+  // A department listing photo_work itself always has it.
   if (codes.includes('upload_design_photo') && !codes.includes('photo_work')) {
     const pw = byCode.get('photo_work');
-    if (pw) resolved.push(pw);
+    const up = byCode.get('upload_design_photo');
+    const top = up && topHubIdOf(up.hub);
+    const besides = resolved.some((a) => a !== up && a.hub && topHubIdOf(a.hub) === top);
+    if (pw && besides) resolved.push(pw);
   }
   return resolved;
 }

@@ -166,6 +166,20 @@ function finishedNotice(assigneeName, count) {
   return { text: `✅ ${assigneeName} finished the photo work · ${plural(count, 'design', 'designs')}.`, keyboard: kb([]) };
 }
 
+/**
+ * To the assigner, once, when Telegram refuses the card for good (the person
+ * never pressed Start, or blocked the bot). Names the 🔔 Remind now button as
+ * the tile prints it.
+ */
+function unreachableNotice(assigneeName) {
+  const button = `🔔 Remind now · ${short(assigneeName, NAME_ON_BUTTON)}`;
+  return {
+    text: `⚠️ Could not reach ${assigneeName} — the photo work card was not delivered. `
+      + `They must open the bot once (press Start); it is tried again tomorrow, or tap ${button}.`,
+    keyboard: kb([]),
+  };
+}
+
 /** An employee who holds no assignment (spec §3). */
 function noWorkCard() {
   return { text: '📷 No photo work is assigned to you.', keyboard: kb([]) };
@@ -183,6 +197,7 @@ module.exports = {
   doneCard,
   stoppedCard,
   finishedNotice,
+  unreachableNotice,
   noWorkCard,
   assignedLine,
   PREVIEW,

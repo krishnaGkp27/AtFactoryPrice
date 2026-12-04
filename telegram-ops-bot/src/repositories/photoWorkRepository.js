@@ -115,21 +115,40 @@ async function create({ assigneeId, assignedBy, designs = [], intervalMin = 0, n
 
 /**
  * Change some fields of one assignment.
+ *
+ * `ifActive` changes the row only while it is still `active` (in Postgres
+ * `… WHERE id = $1 AND status = 'active'`), so of two hands ending or
+ * claiming one assignment at once only one gets the row back.
+ * `ifLastSentAt` (present = checked; null = never sent) changes the row only
+ * while its last_sent_at is still that value: the claim of one reminder.
  * @param {number} id  @param {object} patch fields of the row shape
+ * @param {{ifActive?: boolean, ifLastSentAt?: string|null}} [cond]
  * @returns {Promise<object|null>} the row after the change, null when unknown
+ *   or when a condition did not hold (nothing was changed then)
  */
-async function update(id, patch = {}) {
-  const fields = Object.keys(patch).filter((k) => COLUMNS[k]);
+async function update(id, patch = {}, cond = {}) {
+  const fields = Object.keys(patch || {}).filter((k) => COLUMNS[k]);
+  const c = cond || {};
+  const checkSent = Object.prototype.hasOwnProperty.call(c, 'ifLastSentAt');
   if (pool.isEnabled()) {
-    if (!fields.length) return getById(id);
+    if (!fields.length && !c.ifActive && !checkSent) return getById(id);
+    const params = [Number(id), ...fields.map((f) => toDb(f, patch[f]))];
     const sets = fields.map((f, i) => `${COLUMNS[f]} = $${i + 2}${f === 'designs' ? '::jsonb' : ''}`);
+    if (!sets.length) sets.push('status = status');
+    let where = 'id = $1';
+    if (c.ifActive) where += " AND status = 'active'";
+    if (checkSent) {
+      params.push(iso(c.ifLastSentAt));
+      where += ` AND last_sent_at IS NOT DISTINCT FROM $${params.length}::timestamptz`;
+    }
     const res = await pool.query(
-      `UPDATE photo_work SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
-      [Number(id), ...fields.map((f) => toDb(f, patch[f]))]);
+      `UPDATE photo_work SET ${sets.join(', ')} WHERE ${where} RETURNING *`, params);
     return fromDb(res && res.rows && res.rows[0]);
   }
   const row = _rows.find((r) => r.id === Number(id));
   if (!row) return null;
+  if (c.ifActive && row.status !== 'active') return null;
+  if (checkSent && iso(row.lastSentAt) !== iso(c.ifLastSentAt)) return null;
   for (const f of fields) {
     const v = patch[f];
     if (f === 'designs') row.designs = (v || []).map(String);

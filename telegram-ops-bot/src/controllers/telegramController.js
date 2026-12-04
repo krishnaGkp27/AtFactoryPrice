@@ -12141,7 +12141,7 @@ async function showDesignAssetContainerPicker(bot, chatId, userId) {
   }
   rows.push([{ text: '🌐 Generic (all containers)', callback_data: 'dap:ct:generic' }]);
   rows.push([{ text: '❌ Cancel', callback_data: 'dap:cancel' }]);
-  await editOrSend(bot, chatId, session.flowMessageId,
+  await editOrSendAnchored(bot, chatId, userId,
     `📷 *Upload Product Photo*\n\nStep 2 / 4 — Which container (shipment) does *${session.design}* look like in this photo?\n_Shades can differ per shipment — the photo shows only for the container you pick._`,
     { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }

@@ -141,3 +141,13 @@ test('every callback_data stays under 64 bytes, with long names and big ids', ()
     for (const d of allData(kb)) assert.ok(Buffer.byteLength(d, 'utf8') < 64, d);
   }
 });
+
+test('unreachableNotice: the assigner is told the person must press Start', () => {
+  const n = cards.unreachableNotice('Yarima');
+  assert.equal(n.text, '⚠️ Could not reach Yarima — the photo work card was not delivered. They must open the bot once (press Start); it is tried again tomorrow, or tap 🔔 Remind now · Yarima.');
+  const long = cards.unreachableNotice('Abubakar Muhammadu Sani');
+  assert.match(long.text, /^⚠️ Could not reach Abubakar Muhammadu Sani — .* or tap 🔔 Remind now · Abubakar Muhammadu …\.$/, 'the button as the tile prints it');
+  assert.ok(cards.adminCard({ designs: [], byKey: new Map() }, [{ id: 1, status: 'active', assigneeId: 'a', designs: [], intervalMin: 0 }],
+    { a: 'Abubakar Muhammadu Sani' }, { forTile: true }).keyboard.inline_keyboard[0][0].text === '🔔 Remind now · Abubakar Muhammadu …');
+  assert.deepEqual(n.keyboard, { inline_keyboard: [] });
+});

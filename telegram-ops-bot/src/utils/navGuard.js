@@ -28,6 +28,7 @@ const activityRegistry = require('../services/activityRegistry');
 
 const NAV_TEXT = /(^|[\s(])(back|close|cancel|menu|done|exit|finish)\b|⬅|◀|🏠|❌|↩|✖|🔙/i;
 const WRAPPED = Symbol('navGuard');
+const RAW = Symbol('navGuard.raw');
 const _hubByUser = new Map();
 
 /** Remember the hub a person works under (every tile / hub tap); falsy forgets it (🏠 Menu). */
@@ -92,6 +93,7 @@ function wrap(bot, { chatId, userId, tapped }) {
   return new Proxy(bot, {
     get(target, key) {
       if (key === WRAPPED) return true;
+      if (key === RAW) return target;
       const m = METHODS[key];
       const fn = target[key];
       if (!m || typeof fn !== 'function') return fn;
@@ -108,4 +110,14 @@ function wrap(bot, { chatId, userId, tapped }) {
   });
 }
 
-module.exports = { wrap, rememberHub, footerFor, hasNav, _internals: { _hubByUser, NAV_TEXT } };
+/**
+ * The bot as it was before `wrap`, for a message that is NOT a flow screen —
+ * a standing card the person did not open from a tile (PWK-1: the photo-work
+ * reminder card). Redrawn through this, it never gains the footer, so its
+ * 🏠 Menu can never turn the standing card into the menu.
+ */
+function unwrap(bot) {
+  return (bot && bot[RAW]) || bot;
+}
+
+module.exports = { wrap, unwrap, rememberHub, footerFor, hasNav, _internals: { _hubByUser, NAV_TEXT } };

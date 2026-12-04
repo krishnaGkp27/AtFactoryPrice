@@ -1,6 +1,6 @@
 # PWK-1 — 📷 Photo Work: designs without a photo, assigned and reminded
 
-**Status:** BUILD (owner's go 04-Dec-2026).
+**Status:** SHIPPED 04-Dec-2026 (Telegram). Reviewed once (21 findings, none serious; 19 closed, two left as §9b says), then checked again.
 
 ## The owner's words (04-Dec-2026)
 
@@ -31,15 +31,17 @@ row (D1), compared trimmed and upper-cased. Derived at read time from the two
 sheets; nothing about it is stored. Order: most stock first (available thans,
 then yards), then the design number.
 
-A design whose photo has been uploaded and waits for approval (a `pending`
-DesignAssets row) is still missing, and is shown apart as **waiting for
-approval**: it is not offered for upload again. A rejected upload puts the
-design back among the ones left.
+A design whose photo has been uploaded and waits for approval is still
+missing, and is shown apart as **waiting for approval**: it is not offered
+for upload again. It waits only while its approval request is still open in
+🛂 Approvals: a rejected upload, or an upload left behind with no open
+request, puts the design back among the ones left.
 
 ## 2 · The admins' card
 
-Once a day at the set hour (D4), on a working day (D3), only when `missing` is
-not empty, to every admin through the 🔔 Notifications feed (a new entry
+Once a day at the first check at or after the set hour (D4) and before the
+reminders' closing hour — never in the evening or at night after a deploy —
+on a working day (D3), only when `missing` is not empty, to every admin through the 🔔 Notifications feed (a new entry
 `Designs without a photo`, default ON, each admin may switch it off):
 
 ```
@@ -51,8 +53,8 @@ With Abdul: 6 · With Yarima: 0 · Not assigned: 8
 
 First line = the count. Second line = up to five designs, then `…and N more`.
 Third line = one figure per person who holds an assignment, then the designs
-nobody holds; the line is left out when nobody holds any and it would only
-say `Not assigned: 14` (then the second line is followed by nothing else).
+nobody holds, then `Waiting for approval: N` when uploads wait; the line is
+left out when nobody holds any and nothing waits.
 Once a day across redeploys (Postgres `job_runs`).
 
 ## 3 · The tile
@@ -66,7 +68,10 @@ Once a day across redeploys (Postgres `job_runs`).
   employee who holds none: `📷 No photo work is assigned to you.`
 - The tile is offered to admins, and to any employee whose department lists
   `photo_work` OR `upload_design_photo` (so the people who can upload can
-  open it without a second sheet edit).
+  open it without a second sheet edit). One exception keeps a habit intact:
+  a department whose ONLY Inventory tile is Upload Product Photo keeps that
+  tile on its main menu as before and gets no second tile — that person
+  reaches the work from the reminder card.
 
 `📋 Show all` lists every missing design, twelve to a page, each with its
 stock in the rule-6c grammar and who holds it:
@@ -120,6 +125,18 @@ From Krishna · every 6 hours
   A design that got its photo meanwhile answers `✅ 9059 has its photo now.`
   and the card is redrawn.
 
+The card that a newer one replaces is deleted; when Telegram no longer
+allows that (a card older than 48 hours) its buttons are taken away instead,
+so an old card never keeps live chips. A chip for a design with no stock left
+answers `<design> has no stock on the shelf now — no photo needed.`
+
+If the card cannot be delivered at all (the person never opened the bot, or
+blocked it) the admin who assigned is told once — `Could not reach <name> —
+the photo work card was not delivered. They must open the bot once (press
+Start); it is tried again tomorrow, or tap Remind now.` — and the card is
+tried again a day later (sooner when the interval is shorter), also for
+`Once`.
+
 Reminders obey D3: one that falls due outside 08:00–18:00 Mon–Sat waits for
 the window to open. `Once` sends the first card only; the assignment stays
 (the designs remain "with Abdul") until it is done or stopped.
@@ -155,19 +172,31 @@ A design that sold out drops off the list by itself too (D2).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `PHOTO_WORK_ENABLED` | 1 | 0 = no admin card and no reminders are sent; the tile still shows the list |
-| `PHOTO_WORK_ADMIN_CARD` | 1 | 0 = the admins' daily card is not sent |
+| `PHOTO_WORK_ENABLED` | 1 | 0 (or off / no / false) = no admin card and no reminders are sent; the tile still shows the list |
+| `PHOTO_WORK_ADMIN_CARD` | 1 | 0 (or off / no / false) = the admins' daily card is not sent |
 | `PHOTO_WORK_ADMIN_HOUR` | 9 | Lagos hour of the admins' daily card |
 | `PHOTO_WORK_FROM_HOUR` | 8 | reminders start at this Lagos hour |
 | `PHOTO_WORK_TO_HOUR` | 18 | and stop at this hour |
-| `PHOTO_WORK_DAYS` | `Mon,Tue,Wed,Thu,Fri,Sat` | the days reminders and the admin card go out |
+| `PHOTO_WORK_DAYS` | `Mon,Tue,Wed,Thu,Fri,Sat` | the days reminders and the admin card go out; a range reads too (`Mon-Sat`) |
 
 ## 9 · What does not change
 
 The upload door's own steps and its approval; DesignAssets; every sheet; who
 approves a photo; `risk/evaluate.js`; `approvalEvents.js`. The one controller
 change: the `photo_work` tile, the `pwk:` route, and an optional design on
-`startDesignAssetUploadFlow` so a chip can open the door at a design.
+`startDesignAssetUploadFlow` so a chip can open the door at a design (its
+container step is anchored like the door opened from its own tile).
+
+## 9b · Left as it is
+
+- When a second admin assigns more designs to a person, the "finished"
+  notice goes to that second admin only.
+- With two machines running for a moment during a deploy, the admins' daily
+  card can arrive twice that morning (an employee's card cannot).
+- A reminder whose send timed out although Telegram delivered it is sent
+  again at the next check; the first copy keeps its chips.
+- The admins' card reports what is missing at the first check of the day; a
+  design that loses its photo later that day is on the next day's card.
 
 ## 10 · Owner steps
 

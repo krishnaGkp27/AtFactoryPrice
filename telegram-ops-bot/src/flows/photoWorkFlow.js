@@ -30,6 +30,7 @@
  *   all · pick           which: every design nobody holds / tick them
  *   t:<i> · tp:<page>    tick a design · a page of designs
  *   go                   the ticked designs → how often
+ *   ob                   ⬅ Back from how often: the tick screen (ticks kept) or which
  *   c:<minutes>          how often (0, 360, 720, 1440, 2880) → assign
  *   noop                 nothing
  */
@@ -37,6 +38,7 @@
 const sessionStore = require('../utils/sessionStore');
 const { makeRenderer, chunk } = require('../utils/flowKit');
 const { editOrSend } = require('../utils/telegramUI');
+const navGuard = require('../utils/navGuard');
 const auth = require('../middlewares/auth');
 const usersRepository = require('../repositories/usersRepository');
 const departmentsRepo = require('../repositories/departmentsRepository');
@@ -66,7 +68,8 @@ const INTERVALS = [
 
 const LOCK_SELF = '🔒 You cannot upload photos yet. Ask an admin to add upload_design_photo to your department.';
 const lockWarning = (name) => `⚠️ ${name} cannot open 📷 Upload Product Photo yet — add upload_design_photo to their department.`;
-const READ_FAILED = '⚠️ Could not read the stock sheet — try again in a minute.';
+const READ_FAILED = '⚠️ Could not read the sheets just now — try again in a minute.';
+const unreachableLine = (name) => `⚠️ Could not reach ${name} — they must open the bot once (press Start).`;
 
 const render = makeRenderer({ parseMode: null });
 
@@ -140,6 +143,20 @@ async function show(bot, chatId, messageId, card, top) {
 }
 
 /**
+ * The bot to redraw the tapped message with. The employee's live reminder
+ * card (the assignment's stored card) is a standing message, not a flow
+ * screen: it is redrawn WITHOUT the NAV-1 footer, so its 🏠 Menu can never
+ * turn the card into the menu that the next reminder deletes (review
+ * finding 7). Any other message (the tile) keeps the footer.
+ */
+function drawBotFor(bot, row, chatId, messageId) {
+  const standing = row && row.cardMessageId != null && messageId != null
+    && String(row.cardMessageId) === String(messageId)
+    && String(row.cardChatId || row.assigneeId) === String(chatId);
+  return standing ? navGuard.unwrap(bot) : bot;
+}
+
+/**
  * The employee's own card (spec §5). Nothing left and nothing waiting = the
  * work is finished here and then (spec §6) and the done card is shown.
  */
@@ -209,7 +226,7 @@ async function renderWho(bot, chatId, userId) {
   }));
   const rows = chunk(chips, 2);
   const nav = [];
-  if (s.page > 0) nav.push({ text: '◀ Back', callback_data: `${NS}:wp:${s.page - 1}` });
+  if (s.page > 0) nav.push({ text: '◀ Prev', callback_data: `${NS}:wp:${s.page - 1}` });
   if (s.page < pages - 1) nav.push({ text: 'Next ▶', callback_data: `${NS}:wp:${s.page + 1}` });
   if (nav.length) rows.push(nav);
   rows.push(homeRow());
@@ -253,7 +270,7 @@ async function renderPick(bot, chatId, userId) {
   }));
   const rows = chunk(chips, 2);
   const nav = [];
-  if (s.tpage > 0) nav.push({ text: '◀ Back', callback_data: `${NS}:tp:${s.tpage - 1}` });
+  if (s.tpage > 0) nav.push({ text: '◀ Prev', callback_data: `${NS}:tp:${s.tpage - 1}` });
   if (s.tpage < pages - 1) nav.push({ text: 'Next ▶', callback_data: `${NS}:tp:${s.tpage + 1}` });
   if (nav.length) rows.push(nav);
   if (s.ticked.length) rows.push([{ text: `✅ Continue (${s.ticked.length})`, callback_data: `${NS}:go` }]);
@@ -271,7 +288,7 @@ async function renderOften(bot, chatId, userId) {
   if (s.target.locked) lines.push(lockWarning(s.target.name));
   lines.push('How often should the reminder come?');
   const rows = INTERVALS.map(([min, label]) => [{ text: label, callback_data: `${NS}:c:${min}` }]);
-  rows.push([{ text: '⬅ Back', callback_data: `${NS}:w:${s.target.index}` }]);
+  rows.push([{ text: '⬅ Back', callback_data: `${NS}:ob` }]);
   await render(bot, chatId, userId, lines.join('\n'), rows);
 }
 
@@ -282,6 +299,7 @@ async function renderStep(bot, chatId, userId) {
   if (s.step === 'which') return renderWhich(bot, chatId, userId);
   if (s.step === 'pick') return renderPick(bot, chatId, userId);
   if (s.step === 'often') return renderOften(bot, chatId, userId);
+  if (s.step === 'assigning') return undefined; // the first tap is giving the work; its screen follows
   return renderWho(bot, chatId, userId);
 }
 
@@ -312,6 +330,8 @@ async function doAssign(bot, chatId, messageId, userId, s, minutes) {
     r = await photoWork.assign({ assigneeId: s.target.id, assignedBy: userId, designs: s.chosen, intervalMin: minutes });
   } catch (e) {
     logger.warn(`photoWorkFlow: assign failed: ${e.message}`);
+    s.step = 'often'; // the Try again chip works again
+    sessionStore.set(userId, s);
     await render(bot, chatId, userId, `${READ_FAILED}\nNothing was given.`,
       [[{ text: '🔁 Try again', callback_data: `${NS}:c:${minutes}` }], homeRow()]);
     return;
@@ -324,7 +344,11 @@ async function doAssign(bot, chatId, messageId, userId, s, minutes) {
     lines.push(`${r.refused.length} not given — taken by someone else, waiting for approval or done.`);
   }
   if (r.assignment) {
-    try { await reminder.sendCard(bot, r.assignment); } catch (e) {
+    try {
+      // The unreachable line is on this screen: no separate message to this admin.
+      const sent = await reminder.sendCard(bot, r.assignment, { tellAssigner: false });
+      if (sent && sent.undeliverable) lines.push(unreachableLine(s.target.name));
+    } catch (e) {
       logger.warn(`photoWorkFlow: card to ${s.target.id} failed: ${e.message}`);
       lines.push('⚠️ The card could not be sent now — it goes out with the next reminder.');
     }
@@ -334,14 +358,28 @@ async function doAssign(bot, chatId, messageId, userId, s, minutes) {
 
 /* ── the employee's chip ───────────────────────────────────────────── */
 
+/**
+ * A design off the card: its photo was approved, or it has no stock on the
+ * shelf any more (sold out, on the road). Unreadable = the photo answer.
+ */
+async function hasPhoto(design) {
+  try {
+    const key = photoWork.keyOf(design);
+    return (await photoWork._internals.readAssetStatuses()).some((a) => a.key === key && a.status === 'active');
+  } catch (_) {
+    return true;
+  }
+}
+
 async function handleChip(bot, answer, chatId, messageId, userId, rest) {
   const [aid, idx] = rest.split(':').map((x) => parseInt(x, 10));
   const row = Number.isFinite(aid) ? await repo.getById(aid) : null;
   if (!row || row.assigneeId !== userId) { await answer('This card is not yours.', true); return; }
+  const drawBot = drawBotFor(bot, row, chatId, messageId);
   if (row.status !== 'active') {
     await answer('This photo work has ended.');
     const card = row.status === 'stopped' ? cards.stoppedCard(await photoWork.nameOf(row.endedBy)) : cards.doneCard();
-    await show(bot, chatId, messageId, card);
+    await show(drawBot, chatId, messageId, card);
     return;
   }
   const design = row.designs[idx];
@@ -354,8 +392,9 @@ async function handleChip(bot, answer, chatId, messageId, userId, rest) {
   const entry = design == null ? null : m.byKey.get(photoWork.keyOf(design));
   if (!entry || entry.pending) {
     if (design == null) await answer();
-    else await answer(entry ? `⏳ ${design} is waiting for approval.` : `✅ ${design} has its photo now.`);
-    await show(bot, chatId, messageId, await employeeCardFor(bot, userId, { missing: m }));
+    else if (entry) await answer(`⏳ ${design} is waiting for approval.`);
+    else await answer(await hasPhoto(design) ? `✅ ${design} has its photo now.` : `${design} has no stock on the shelf now — no photo needed.`);
+    await show(drawBot, chatId, messageId, await employeeCardFor(bot, userId, { missing: m }));
     return;
   }
   const user = await usersRepository.findByUserId(userId);
@@ -380,11 +419,16 @@ async function remindNow(bot, answer, chatId, messageId, userId, id) {
   if (!row) { await answer('That photo work has already ended.'); await showHome(bot, chatId, messageId, userId); return; }
   const name = await photoWork.nameOf(row.assigneeId);
   try {
-    const r = await reminder.sendCard(bot, row);
-    await answer(r.finished ? `${name} has finished — nothing left.` : `🔔 Card sent to ${name}.`);
+    // The tapping admin sees the unreachable line here; only a different assigner is messaged.
+    const r = await reminder.sendCard(bot, row, { tellAssigner: String(row.assignedBy) !== String(userId) });
+    if (r.undeliverable) await answer(unreachableLine(name).replace(/^⚠️ /, ''), true);
+    else if (r.finished) await answer(`${name} has finished — nothing left.`);
+    else if (r.ended) await answer('That photo work has already ended.');
+    else if (r.busy) await answer(`A card is being sent to ${name} right now.`);
+    else await answer(`🔔 Card sent to ${name}.`);
   } catch (e) {
     logger.warn(`photoWorkFlow: remind ${id} failed: ${e.message}`);
-    await answer('Could not read the stock sheet — nothing sent.', true);
+    await answer(READ_FAILED.replace(/^⚠️ /, ''), true);
   }
   await showHome(bot, chatId, messageId, userId);
 }
@@ -404,14 +448,10 @@ async function askStop(bot, answer, chatId, messageId, userId, id) {
 }
 
 async function doStop(bot, answer, chatId, messageId, userId, id) {
-  const row = await activeRow(id);
-  const ended = row ? await photoWork.stop({ id: row.id, by: userId }) : null;
+  const ended = Number.isFinite(id) ? await reminder.stopAndRedraw(bot, { id, by: userId }) : null;
   if (!ended) { await answer('That photo work has already ended.'); await showHome(bot, chatId, messageId, userId); return; }
   await answer('Stopped.');
-  const [byName, name] = [await photoWork.nameOf(userId), await photoWork.nameOf(row.assigneeId)];
-  try { await reminder.redraw(bot, row, cards.stoppedCard(byName)); } catch (e) {
-    logger.warn(`photoWorkFlow: stopped card ${row.id}: ${e.message}`);
-  }
+  const name = await photoWork.nameOf(ended.assigneeId);
   await showHome(bot, chatId, messageId, userId, `⏹ ${name}'s photo work is stopped.`);
 }
 
@@ -451,7 +491,8 @@ async function handleCallback(bot, query) {
     if (!isAdmin(userId)) {
       await answer('Admins only.', true);
       endSession(userId, 'cancelled');
-      await showHome(bot, chatId, messageId, userId);
+      const own = await repo.getActiveFor(userId).catch(() => null);
+      await showHome(drawBotFor(bot, own, chatId, messageId), chatId, messageId, userId);
       return true;
     }
 
@@ -503,6 +544,7 @@ async function handleCallback(bot, query) {
     if (rest === 'all' && s.step === 'which' && s.pickable.length) {
       s.chosen = s.pickable.slice();
       s.step = 'often';
+      s.from = 'which';
       sessionStore.set(userId, s);
       await renderOften(bot, chatId, userId);
       return true;
@@ -534,14 +576,28 @@ async function handleCallback(bot, query) {
     if (rest === 'go' && s.step === 'pick' && s.ticked.length) {
       s.chosen = s.ticked.slice().sort((a, b) => a - b).map((i) => s.pickable[i]).filter(Boolean);
       s.step = 'often';
+      s.from = 'pick';
       sessionStore.set(userId, s);
       await renderOften(bot, chatId, userId);
       return true;
     }
-    if (rest.startsWith('c:') && s.step === 'often' && s.chosen.length) {
+    if (rest === 'ob' && s.step === 'often') {
+      s.step = s.from === 'pick' ? 'pick' : 'which'; // the ticks are kept
+      sessionStore.set(userId, s);
+      await renderStep(bot, chatId, userId);
+      return true;
+    }
+    if (rest.startsWith('c:')) {
+      // Read the session afresh and mark it in the same turn: a second tap on
+      // the chip (two updates at once) finds it giving the work and draws
+      // nothing — no second card, no "Nothing new was given".
+      const cur = sessionStore.get(userId);
       const minutes = parseInt(rest.slice(2), 10);
-      if (INTERVALS.some(([min]) => min === minutes)) {
-        await doAssign(bot, chatId, messageId, userId, s, minutes);
+      if (cur && cur.type === SESSION_TYPE && cur.step === 'often' && cur.chosen.length
+        && INTERVALS.some(([min]) => min === minutes)) {
+        cur.step = 'assigning';
+        sessionStore.set(userId, cur);
+        await doAssign(bot, chatId, messageId, userId, cur, minutes);
         return true;
       }
     }

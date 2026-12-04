@@ -55,6 +55,7 @@ const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
 const departmentsRepo = require(path.join(SRC, 'repositories/departmentsRepository'));
 const repo = require(path.join(SRC, 'repositories/photoWorkRepository'));
 const reminder = require(path.join(SRC, 'services/photoWorkReminder'));
+const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 
 const person = (user_id, name, role, dept) => ({ user_id, name, role, departments: dept ? [dept] : [], department: dept || '', status: 'active', warehouses: ['Lagos'] });
 const USERS = [
@@ -94,6 +95,7 @@ const screens = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c
 const last = (bot) => { const s = screens(bot); return s[s.length - 1]; };
 const lastText = (bot) => String((last(bot) && last(bot).args.text) || '');
 const buttons = (call) => kbOf(call).flat().map((b) => `${b.text}|${b.callback_data}`);
+const NAV_FOOTER = /act:__back__|act:__hub__:/;
 const sentTo = (bot, chat) => bot.calls.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === chat);
 const toast = (bot) => {
   const a = bot.calls.find((c) => c.method === 'answerCallbackQuery');
@@ -127,9 +129,15 @@ let yarimaId;
 
 /* ── the tile ── */
 
-test('who sees the tile: an admin, a department listing upload_design_photo or photo_work — not anyone else', async () => {
+test('who sees the tile: an admin, a department listing photo_work — not anyone else', async () => {
   assert.ok((await menuButtons('777')).some((b) => b.endsWith('|act:photo_work')), 'admin');
-  assert.ok((await menuButtons('a1')).some((b) => b === '📷 Photo Work|act:photo_work'), 'upload_design_photo opens it');
+  // Finding 9: a department whose ONLY Inventory tile is Upload Product Photo
+  // keeps that tile promoted onto its main menu (one tap); no Photo Work tile
+  // is added beside it. Abdul still reaches his card (the tile code and the
+  // pwk: taps are authorised by the assignment, below).
+  const abdul = await menuButtons('a1');
+  assert.ok(abdul.includes('📷 Upload Product Photo|act:upload_design_photo'), 'the one tile stays one tap');
+  assert.ok(!abdul.some((b) => b.endsWith('|act:photo_work')), 'no Photo Work tile beside a lone upload tile');
   assert.ok((await menuButtons('y1')).some((b) => b.endsWith('|act:photo_work')), 'photo_work listed');
   assert.ok(!(await menuButtons('x1')).some((b) => b.endsWith('|act:photo_work')), 'Accounts: no tile');
 });
@@ -175,7 +183,21 @@ test('Assign: who → pick two → every 6 hours; Abdul\'s card arrives at once'
   bot = await tap('777', 'pwk:t:1');
   assert.ok(buttons(last(bot)).includes('☑ 44200|pwk:t:0'));
   assert.ok(buttons(last(bot)).includes('✅ Continue (2)|pwk:go'));
+  // Finding 11: the page chip is ◀ Prev, so the screen has ONE Back (the step exit).
+  bot = await tap('777', 'pwk:tp:1');
+  assert.ok(buttons(last(bot)).includes('◀ Prev|pwk:tp:0'));
+  assert.equal(buttons(last(bot)).filter((b) => /Back/.test(b)).length, 1, 'one Back button');
+  await tap('777', 'pwk:tp:0');
 
+  bot = await tap('777', 'pwk:go');
+  assert.equal(lastText(bot), '📷 Assign to Abdul · 2 designs\nHow often should the reminder come?');
+  assert.ok(buttons(last(bot)).includes('⬅ Back|pwk:ob'));
+  // Finding 11: ⬅ Back from How often returns to the tick screen with the ticks kept.
+  bot = await tap('777', 'pwk:ob');
+  assert.match(lastText(bot), /Tick the designs, then Continue\./);
+  assert.ok(buttons(last(bot)).includes('☑ 44200|pwk:t:0'));
+  assert.ok(buttons(last(bot)).includes('☑ 9059|pwk:t:1'));
+  assert.ok(buttons(last(bot)).includes('✅ Continue (2)|pwk:go'));
   bot = await tap('777', 'pwk:go');
   assert.equal(lastText(bot), '📷 Assign to Abdul · 2 designs\nHow often should the reminder come?');
   assert.deepEqual(buttons(last(bot)).slice(0, 5), ['🔔 Once|pwk:c:0', '🔁 Every 6 hours|pwk:c:360', '🔁 Every 12 hours|pwk:c:720', '🔁 Daily|pwk:c:1440', '🔁 Every 2 days|pwk:c:2880']);
@@ -212,12 +234,23 @@ test('assigning again to the same person ADDS designs; a locked person gets the 
   assert.equal(lastText(bot), '📷 Assign to Yarima\n⚠️ Yarima cannot open 📷 Upload Product Photo yet — add upload_design_photo to their department.\nWhich designs?');
   assert.equal(buttons(last(bot))[0], '✅ All 12 not assigned|pwk:all');
   await tap('888', 'pwk:all');
-  bot = await tap('888', 'pwk:c:720');
+  // Finding 11: ⬅ Back from How often after All returns to Which.
+  bot = await tap('888', 'pwk:ob');
+  assert.match(lastText(bot), /Which designs\?$/);
+  await tap('888', 'pwk:all');
+  // Finding 10: two taps on the interval chip at once give ONE card and no
+  // "Nothing new was given" screen.
+  const [b1, b2] = await Promise.all([tap('888', 'pwk:c:720'), tap('888', 'pwk:c:720')]);
   yarimaId = (await repo.getActiveFor('y1')).id;
-  const yc = sentTo(bot, 'y1')[0];
+  const cardsSent = [...sentTo(b1, 'y1'), ...sentTo(b2, 'y1')];
+  assert.equal(cardsSent.length, 1, 'one card to Yarima');
+  for (const b of [b1, b2]) assert.ok(!/Nothing new was given/.test(lastText(b)), lastText(b));
+  assert.equal((await repo.getById(yarimaId)).sentCount, 1);
+  const yc = cardsSent[0];
   assert.equal(yc.args.text, '📷 Photos to upload · 12 left\nFrom Musa · every 12 hours');
   assert.equal(buttons(yc).length, 12);
-  assert.match(lastText(bot), /^✅ 12 designs given to Yarima · every 12 hours/);
+  assert.ok([b1, b2].some((b) => /^✅ 12 designs given to Yarima · every 12 hours/.test(lastText(b))));
+  assert.equal(sessionStore.get('888'), null, 'the Assign session is over');
 });
 
 test('an employee cannot run the admin screens', async () => {
@@ -245,6 +278,17 @@ test('a chip opens the upload door at THAT design — its container step', async
   const s = sessionStore.get('a1');
   assert.equal(s.type, 'design_asset_flow');
   assert.equal(s.design, '9059');
+  // Finding 8: the door opened from a chip is anchored on its picker, so the
+  // next step edits that one message in place (as from the tile).
+  const picker = last(bot);
+  assert.equal(picker.method, 'sendMessage');
+  assert.equal(s.flowMessageId, 1001, 'the picker is the flow message');
+  const next = await tap('a1', 'dap:ct:0', s.flowMessageId);
+  const prompt = last(next);
+  assert.equal(prompt.method, 'editMessageText', 'the photo prompt edits the picker');
+  assert.equal(prompt.args.opts.message_id, 1001);
+  assert.match(prompt.args.text, /Step 3 \/ 4 — \*Send the product photo\*/);
+  assert.equal(next.calls.filter((c) => c.method === 'sendMessage').length, 0, 'nothing sent under it');
   sessionStore.clear('a1');
 });
 
@@ -286,6 +330,46 @@ test('a chip whose design got its photo meanwhile answers so and redraws the car
   assert.equal(lastText(bot), '📷 Photos to upload · 2 left\nFrom Krishna · every 6 hours');
 });
 
+test('the standing reminder card is redrawn without the menu footer; a later reminder still replaces it', async () => {
+  const cardId = (await repo.getById(abdulId)).cardMessageId;
+  assert.ok(cardId, 'the card is on record');
+  // Finding 7: a tap on the REMINDER card that changes nothing redraws it
+  // without ⬅ Back / 🏠 Menu, so the card can never become the menu.
+  let bot = await tap('a1', `pwk:u:${abdulId}:1`, cardId);
+  const redraw = last(bot);
+  assert.equal(redraw.method, 'editMessageText');
+  assert.equal(redraw.args.opts.message_id, cardId);
+  assert.ok(!buttons(redraw).some((b) => NAV_FOOTER.test(b)), buttons(redraw).join(' ; '));
+  // A forged admin tap on the card is drawn without the footer too.
+  bot = await tap('a1', `pwk:now:${abdulId}`, cardId);
+  assert.ok(!buttons(last(bot)).some((b) => NAV_FOOTER.test(b)), buttons(last(bot)).join(' ; '));
+  // The same card opened from the tile is a flow screen: it keeps its way back.
+  bot = await tap('a1', `pwk:u:${abdulId}:1`, 5);
+  assert.ok(buttons(last(bot)).some((b) => NAV_FOOTER.test(b)), 'the tile view keeps the footer');
+
+  bot = createFakeBot();
+  const r = await reminder.sendCard(bot, await repo.getById(abdulId));
+  assert.equal(r.sent, true);
+  assert.ok(bot.calls.some((c) => c.method === 'deleteMessage' && c.args.messageId === cardId), 'the old card is taken down');
+  assert.equal(sentTo(bot, 'a1').length, 1, 'a new card');
+});
+
+test('a chip whose design has no stock left says so (not "has its photo")', async () => {
+  const rows = fake._store.get('Inventory');
+  const saved = rows.filter((r) => r[3] === '9060').map((r) => r[7]);
+  for (const r of rows) if (r[3] === '9060') r[7] = 'sold';
+  inventoryRepository.invalidateCache();
+  try {
+    const bot = await tap('a1', `pwk:u:${abdulId}:2`);
+    assert.equal(toast(bot), '9060 has no stock on the shelf now — no photo needed.');
+    assert.equal(lastText(bot), '📷 Photos to upload · 1 left\nFrom Krishna · every 6 hours');
+  } finally {
+    let i = 0;
+    for (const r of rows) if (r[3] === '9060') r[7] = saved[i++];
+    inventoryRepository.invalidateCache();
+  }
+});
+
 test('all done: the card becomes the done text and the assigner is told', async () => {
   setAsset('44200', 'active');
   setAsset('9060', 'active');
@@ -312,6 +396,33 @@ test('🔔 Remind now re-sends the employee\'s card (the old one taken down)', a
   assert.match(lastText(bot), /👤 Yarima · 12 left · every 12 hours/);
 });
 
+test('🔔 Remind now: an unreachable person and an unplaced failure are worded as such', async () => {
+  const real = reminder.sendCard;
+  try {
+    reminder.sendCard = async () => ({ sent: false, undeliverable: true });
+    let bot = await tap('777', `pwk:now:${yarimaId}`);
+    assert.equal(toast(bot), 'Could not reach Yarima — they must open the bot once (press Start).');
+    reminder.sendCard = async () => { throw new Error('ETIMEDOUT'); };
+    bot = await tap('777', `pwk:now:${yarimaId}`);
+    assert.equal(toast(bot), 'Could not read the sheets just now — try again in a minute.');
+    // Remind now answers by what happened.
+    reminder.sendCard = async () => ({ sent: false, ended: true });
+    bot = await tap('777', `pwk:now:${yarimaId}`);
+    assert.equal(toast(bot), 'That photo work has already ended.');
+    reminder.sendCard = async () => ({ sent: false, busy: true });
+    bot = await tap('777', `pwk:now:${yarimaId}`);
+    assert.equal(toast(bot), 'A card is being sent to Yarima right now.');
+    // The assigner (Musa) sees the line on the toast: no separate message to him; another admin's tap leaves it.
+    const seen = [];
+    reminder.sendCard = async (b, row, opts) => { seen.push(opts && opts.tellAssigner); return { sent: false, undeliverable: true }; };
+    await tap('888', `pwk:now:${yarimaId}`);
+    await tap('777', `pwk:now:${yarimaId}`);
+    assert.deepEqual(seen, [false, true]);
+  } finally {
+    reminder.sendCard = real;
+  }
+});
+
 test('⏹ Stop asks first, then stops and redraws the employee\'s card', async () => {
   let bot = await tap('888', `pwk:stop:${yarimaId}`);
   assert.equal(lastText(bot), '⏹ Stop Yarima\'s photo work?');
@@ -326,6 +437,44 @@ test('⏹ Stop asks first, then stops and redraws the employee\'s card', async (
 
   bot = await tap('888', `pwk:stopx:${yarimaId}`);
   assert.equal(toast(bot), 'That photo work has already ended.');
+});
+
+test('Assign to a person Telegram cannot reach: the screen says so instead of the card line', async () => {
+  const real = reminder.sendCard;
+  try {
+    const seen = [];
+    reminder.sendCard = async (b, row, opts) => { seen.push(opts && opts.tellAssigner); return { sent: false, undeliverable: true }; };
+    await tap('777', 'pwk:as');
+    await tap('777', 'pwk:w:2');
+    await tap('777', 'pwk:pick');
+    await tap('777', 'pwk:t:0');
+    await tap('777', 'pwk:go');
+    const bot = await tap('777', 'pwk:c:0');
+    assert.match(lastText(bot), /^✅ 1 design given to Yarima · once\n⚠️ Could not reach Yarima — they must open the bot once \(press Start\)\./);
+    assert.deepEqual(seen, [false], 'shown on this screen: no separate message to the assigner');
+  } finally {
+    reminder.sendCard = real;
+  }
+});
+
+test('an assignment that cannot be saved is worded as the sheets, not the stock sheet', async () => {
+  const photoWork = require(path.join(SRC, 'services/photoWork'));
+  const real = photoWork.assign;
+  try {
+    photoWork.assign = async () => { throw new Error('db down'); };
+    await tap('777', 'pwk:as');
+    await tap('777', 'pwk:w:2');
+    await tap('777', 'pwk:pick');
+    await tap('777', 'pwk:t:0');
+    await tap('777', 'pwk:go');
+    const bot = await tap('777', 'pwk:c:0');
+    assert.equal(lastText(bot), '⚠️ Could not read the sheets just now — try again in a minute.\nNothing was given.');
+    assert.ok(buttons(last(bot)).includes('🔁 Try again|pwk:c:0'));
+    assert.equal(sessionStore.get('777').step, 'often', 'Try again still works');
+  } finally {
+    photoWork.assign = real;
+    sessionStore.clear('777');
+  }
 });
 
 test('every callback drawn stays under Telegram\'s 64 bytes', () => {

@@ -14,7 +14,7 @@
  *   📝 Orders (three tiles) under 📋 Tasks & Planning.
  */
 process.env.ADMIN_IDS = '777';
-process.env.EMPLOYEE_IDS = 's1,s2,d1,o1,sb1,p1,c1,m1,sm1';
+process.env.EMPLOYEE_IDS = 's1,s2,d1,o1,sb1,p1,u1,c1,m1,sm1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -47,6 +47,7 @@ const USERS = [
   person('o1', 'Ola', 'employee', 'Operations', ['Lagos', 'Kano office']),
   person('sb1', 'Seller', 'employee', 'Seller', ['Lagos']),
   person('p1', 'Photo', 'employee', 'Photo'),
+  person('u1', 'Uploader', 'employee', 'Upload'),
   person('c1', 'Cat', 'employee', 'Catalog'),
   person('m1', 'Mark', 'marketer', 'Sales', ['Lagos']),
   person('sm1', 'Sam', 'salesman', 'Sales', ['Lagos']),
@@ -59,6 +60,7 @@ const DEPTS = {
   Operations: ['supply_request', 'sell_bale', 'check_stock', 'list_packages', 'transfer_stock', 'transfers_view'],
   Seller: ['sell_bale'],
   Photo: ['shade_photos', 'upload_design_photo'],
+  Upload: ['upload_design_photo'],
   Catalog: ['loan_catalog', 'return_catalog'],
 };
 departmentsRepo.findByName = async (n) => (DEPTS[n] ? { dept_name: n, status: 'active', allowed_activities: DEPTS[n] } : null);
@@ -272,6 +274,13 @@ test('an OPERATIONS employee: the door, and Sell Bale inside Inventory', async (
 test('a seller whose only Inventory tile is Sell Bale: promoted onto the main menu under its own name', async () => {
   assert.deepEqual(await menuRows('sb1'), [
     '💰 Sell Bale <act:sell_bale> | 💳 Payments <act:payments>',
+    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
+  ]);
+});
+
+test('PWK-1: a department whose only Inventory tile is Upload Product Photo keeps it promoted (no Photo Work beside it)', async () => {
+  assert.deepEqual(await menuRows('u1'), [
+    '📷 Upload Product Photo <act:upload_design_photo> | 💳 Payments <act:payments>',
     '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
   ]);
 });

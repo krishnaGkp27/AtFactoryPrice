@@ -49,6 +49,33 @@ test('memory store: create / update / getActiveFor / listActive / getById, small
   assert.equal((await repo.create({ assigneeId: 'x', assignedBy: 'y' })).id, 1);
 });
 
+test('memory store: update only while active, and only while lastSentAt is unchanged (the claim)', async () => {
+  const a = await repo.create({ assigneeId: '111', assignedBy: '222', designs: ['9059'] });
+  const t1 = '2026-12-07T09:00:00.000Z';
+  const c1 = await repo.update(a.id, { lastSentAt: t1, sentCount: 1 }, { ifActive: true, ifLastSentAt: null });
+  assert.equal(c1.lastSentAt, t1);
+  assert.equal(await repo.update(a.id, { lastSentAt: '2026-12-07T10:00:00Z' }, { ifLastSentAt: null }), null,
+    'a second claim on the same send is refused');
+  assert.equal((await repo.getById(a.id)).lastSentAt, t1, 'and changed nothing');
+  assert.ok(await repo.update(a.id, { sentCount: 2 }, { ifLastSentAt: new Date(t1) }));
+  assert.ok(await repo.update(a.id, { status: 'done' }, { ifActive: true }));
+  assert.equal(await repo.update(a.id, { status: 'stopped' }, { ifActive: true }), null, 'not active: nothing changed');
+  assert.equal((await repo.getById(a.id)).status, 'done');
+});
+
+test('Postgres: the conditional update sends AND status = active and the lastSentAt check', async () => {
+  const q = [];
+  pool.isEnabled = () => true;
+  pool.query = async (text, params) => { q.push({ text: String(text).replace(/\s+/g, ' ').trim(), params }); return { rows: [] }; };
+  const r = await repo.update(4, { status: 'done' }, { ifActive: true });
+  assert.equal(r, null, 'no row back = the condition did not hold');
+  assert.equal(q[0].text, "UPDATE photo_work SET status = $2 WHERE id = $1 AND status = 'active' RETURNING *");
+  await repo.update(4, { sentCount: 3 }, { ifActive: true, ifLastSentAt: null });
+  assert.equal(q[1].text,
+    "UPDATE photo_work SET sent_count = $2 WHERE id = $1 AND status = 'active' AND last_sent_at IS NOT DISTINCT FROM $3::timestamptz RETURNING *");
+  assert.deepEqual(q[1].params, [4, 3, null]);
+});
+
 test('Postgres: the SQL sent and the row read back', async () => {
   const q = [];
   pool.isEnabled = () => true;
