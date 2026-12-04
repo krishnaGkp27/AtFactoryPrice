@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * STG-1 (04-Dec-2026) — `staged_uploads` (Postgres, migration 006): the rows
+ * STG-1 (04-Dec-2026) — `staged_uploads` (Postgres, migration 008): the rows
  * of a whole-container upload while its request waits for the second admin.
  *
  * A container is too large for the ApprovalQueue cell, so between ✅ Submit

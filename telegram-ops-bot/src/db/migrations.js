@@ -206,7 +206,8 @@ const MIGRATIONS = [
     // disk, which every deploy replaces. Keyed by the payload's SHA-256,
     // the fingerprint the request already carries. A working copy: deleted
     // when the container lands, swept after 30 days, never backed up.
-    id: '006_staged_uploads',
+    // Numbered 008: 006 stays reserved for WA-1 and 007 is Photo Work.
+    id: '008_staged_uploads',
     sql: `
       CREATE TABLE IF NOT EXISTS staged_uploads (
         sha256      TEXT PRIMARY KEY,

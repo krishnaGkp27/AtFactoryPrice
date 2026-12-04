@@ -89,7 +89,7 @@ With no database configured at all (a test bench) the card is unchanged.
 
 ## 4. Storage
 
-Migration **006** (`006_staged_uploads`), run at boot by `src/db/migrations.js`:
+Migration **008** (`008_staged_uploads`), run at boot by `src/db/migrations.js`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS staged_uploads (
@@ -104,9 +104,11 @@ CREATE INDEX IF NOT EXISTS staged_uploads_created_idx ON staged_uploads (created
 A container of 730 bales (4,363 rows) is about 0.7 MB of text. No sheet, no
 Settings key, no action code.
 
-The WhatsApp spec (WA-1) had earmarked the number 006 for its own four
-tables, which are not approved and not written. They take the next free
-number when they are; the WA-1 text now says so.
+The number is 008 because the two before it are spoken for: 006 is
+reserved for the four WhatsApp tables (WA-1, asked and not yet approved),
+and 007 is Photo Work (PWK-1), which went live on 04-Dec-2026 while this
+was being built. The steps are applied by name, each once, so a number
+that is skipped does no harm.
 
 ## 5. Code
 
@@ -116,7 +118,7 @@ number when they are; the WA-1 text now says so.
 | `src/services/stagedRows.js` (new) | `stage(rows)` (file + database) · `read(aj)` (file, then database, each checked against the fingerprint) · `drop(aj)` · `failureMessage(res)`; every database call bounded by `DB_WAIT_MS` |
 | `src/flows/bulkReceiveFlow.js` | Submit stages through `stagedRows.stage`; the mark `stagedInDb` on the request; the one warning line |
 | `src/services/inventoryService.js` | the `bulk_receive_goods` executor reads through `stagedRows.read` and removes through `stagedRows.drop` |
-| `src/db/migrations.js` | migration 006 |
+| `src/db/migrations.js` | migration 008 |
 | `src/services/offsiteBackup.js` | `staged_uploads` in `EXCLUDED_TABLES` |
 
 ## 6. Not done

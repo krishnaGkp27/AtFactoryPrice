@@ -291,11 +291,14 @@ test('a database copy that does not match the request\'s fingerprint is never wr
   assert.equal((await queue()).pop().status, 'pending');
 });
 
-test('the table is created by migration 006 and is left out of the offsite backup', () => {
+test('the table is created by migration 008 and is left out of the offsite backup', () => {
   const migrations = require(path.join(SRC, 'db/migrations'));
   const ids = migrations._internals.MIGRATIONS.map((m) => m.id);
-  assert.equal(ids[ids.length - 1], '006_staged_uploads', 'appended, never inserted');
-  const m = migrations._internals.MIGRATIONS.find((x) => x.id === '006_staged_uploads');
+  assert.ok(ids.includes('008_staged_uploads'));
+  assert.ok(!ids.some((id) => id.startsWith('006')), '006 stays reserved for WA-1');
+  assert.ok(ids.indexOf('008_staged_uploads') > ids.indexOf('007_photo_work'), 'appended after the step that is already live, never inserted before it');
+  assert.deepEqual(ids, [...ids].sort(), 'append-only, in order');
+  const m = migrations._internals.MIGRATIONS.find((x) => x.id === '008_staged_uploads');
   assert.match(m.sql, /CREATE TABLE IF NOT EXISTS staged_uploads/);
   assert.match(m.sql, /sha256\s+TEXT PRIMARY KEY/);
   const offsiteBackup = require(path.join(SRC, 'services/offsiteBackup'));

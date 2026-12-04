@@ -7913,8 +7913,8 @@ function runS48() {
   } else fail('S48.4b', 'the door stages the rows itself');
   const migSrc48 = fs.readFileSync(path.join(__dirname, '../src/db/migrations.js'), 'utf8');
   const bkpSrc48 = fs.readFileSync(path.join(__dirname, '../src/services/offsiteBackup.js'), 'utf8');
-  if (migSrc48.includes("id: '006_staged_uploads'") && bkpSrc48.includes('staged_uploads:')) {
-    pass('S48.4c staged_uploads: created by migration 006, left out of the offsite backup');
+  if (migSrc48.includes("id: '008_staged_uploads'") && bkpSrc48.includes('staged_uploads:')) {
+    pass('S48.4c staged_uploads: created by migration 008, left out of the offsite backup');
   } else fail('S48.4c', 'staged_uploads migration or backup exclusion missing');
 
   const cliSrc48 = fs.readFileSync(path.join(__dirname, 'convert-packing-list.js'), 'utf8');

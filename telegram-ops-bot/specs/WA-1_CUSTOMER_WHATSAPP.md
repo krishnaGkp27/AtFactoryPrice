@@ -363,10 +363,8 @@ customer's accounts (the first one set). One function in
 `linkedAccessService` resolves both, and every reader and the one write door
 use it. The allocation page shows one line per customer. No sheet change.
 
-_(Numbering, 04-Dec-2026: this was written as migration 006. That number went to STG-1's `staged_uploads` table, which shipped first; migrations are append-only, so these four tables take the next free number, 007 as of that day. Still not approved and not written.)_
-
 **In the Railway database** (logs and event trails never go to a sheet),
-migration 007:
+migration 006:
 
 | Table | Holds | In the offsite backup |
 |---|---|---|
@@ -392,7 +390,7 @@ With no database the WhatsApp side answers nothing and tells admins once.
 | `test/helpers/fakeMeta.js` | A stand-in for Meta's API for the tests. It refuses what Meta refuses and keeps its own copy of the limits, so a wrong number in the bot's copy cannot agree with itself. By default it behaves as the live platform does: it accepts a message first and reports it afterwards, fails a free-form message outside the 24-hour window, refuses more than Meta allows to one person, sends only an approved template, expires a picture id after 30 days, and keeps one record per person. It can lose Meta's answer on purpose, and it builds signed incoming calls in Meta's shapes. |
 | `scripts/wa-register-number.js` | The one-off call that registers the real number with its PIN |
 | `web/privacy.html` | The privacy page, with a "how to have your data deleted" section |
-| Migration 007 | The four tables |
+| Migration 006 | The four tables |
 
 **Files that need the owner's word, for sign-off:**
 
@@ -539,7 +537,7 @@ asked on its own, the protected files last. Section 12 stays out.
 
 | # | D13 item | State |
 |---|---|---|
-| 1 | Migration 007: the four database tables of section 8 | Asked 29-Nov-2026 |
+| 1 | Migration 006: the four database tables of section 8 | Asked 29-Nov-2026 |
 | 2 | The identity sheet: columns P and Q, the minted id in column A, the two header cells in `schemaMapper.js` | Not yet asked |
 | 3 | `server.js`: the raw-body reader for `/wa/webhook`, and `GET /privacy` | Not yet asked |
 | 4 | `docs/BUSINESS_RULES.md`: section 16's wording and the new section | Not yet asked |
