@@ -120,6 +120,7 @@ const EXCLUDED_TABLES = {
   app_logs: 'the console log (kept 14 days, not a business record)',
   inventory_rows: 'a copy of the Inventory sheet (rebuilt from the sheet)',
   mirror_meta: 'bookkeeping of that copy (rebuilt)',
+  staged_uploads: 'container rows waiting for approval (a working copy of an uploaded file, removed when it lands)',
 };
 const SAFE_NAME = /^[a-z_][a-z0-9_]*$/;
 const KEYSET_TYPE = /^(bigint|integer|smallint|text|uuid|character varying(\(\d+\))?)$/;
