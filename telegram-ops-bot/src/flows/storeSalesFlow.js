@@ -46,6 +46,7 @@ const unitDisplayService = require('../services/unitDisplayService');
 const { baleGroupKey, cmpNumericAware } = require('../utils/inventoryPickers');
 const { normalizeSalesDate } = require('../utils/dates');
 const salesAccessService = require('../services/salesAccessService');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 const SESSION_TYPE = 'store_sales_flow';
 const NS = 'sfs';
@@ -358,7 +359,8 @@ function dayCardLines(day, label) {
     for (const d of c.designs) {
       lines.push(` 🧵 ${bold(d.design)}`);
       for (const s of d.shades) {
-        lines.push(`  • Shade ${mdEsc(s.shade || '—')} ×${label(s.rows)} (${s.bales.map(mdEsc).join(', ')})`);
+        const sh = shadeWords.isNoShade(s.shade) ? shadeWords.MIXED : `Shade ${mdEsc(s.shade)}`;
+        lines.push(`  • ${sh} ×${label(s.rows)} (${s.bales.map(mdEsc).join(', ')})`);
       }
     }
     lines.push('');

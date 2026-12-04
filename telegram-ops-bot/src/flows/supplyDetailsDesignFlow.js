@@ -77,6 +77,17 @@ const auth = require('../middlewares/auth');
 const logger = require('../utils/logger');
 const saleDocReconcile = require('../services/saleDocReconcile');
 const unitDisplayService = require('../services/unitDisplayService');
+const shadeWords = require('../utils/shadeWords');
+
+/**
+ * MIX-1 — this flow keys an empty shade cell as '—'; that key prints
+ * "Mixed" (never "Shade —"). A real shade prints `Shade <value>` as before.
+ * @param {string} key
+ * @returns {string}
+ */
+function shadeLabelOfKey(key) {
+  return shadeWords.shadeLabel(key === '—' ? '' : key);
+}
 
 const SESSION_TYPE = 'supply_details_design_flow';
 const { closeRow, backRow } = rowsFor('sdg');
@@ -347,7 +358,7 @@ async function renderDates(bot, chatId, userId) {
   // Shade context in the header when the design only ever sold in one shade —
   // the same "promote the constant" rule the flat report used.
   const shades = new Set(mine.map((r) => r.shade || '—'));
-  const shadeNote = shades.size === 1 ? ` · Shade ${[...shades][0]}` : '';
+  const shadeNote = shades.size === 1 ? ` · ${shadeLabelOfKey([...shades][0])}` : '';
   const entry = (session._designs || []).find((d) => d.design === session.design);
   const pair = entry ? `\nSupplied ${entry.supplied}B of ${entry.total}B` : '';
 
@@ -433,7 +444,7 @@ async function renderDetail(bot, chatId, userId, opts = {}) {
   const shadeBlocks = byShadeOf(mine).map(([sh, e]) => {
     const yards = e.rows.reduce((s, r) => s + (Number(r.yards) || 0), 0);
     const nums = e.bales.length ? ` (${saleDocReconcile.dotted(e.bales, session._verified)})` : '';
-    return ` • Shade ${sh} ×${label(e.rows)}${nums}\n   ${fmtQty(yards)} yds${moneySuffix(e.rows, session.showMoney)}`;
+    return ` • ${shadeLabelOfKey(sh)} ×${label(e.rows)}${nums}\n   ${fmtQty(yards)} yds${moneySuffix(e.rows, session.showMoney)}`;
   });
 
   if (!session._docsLoaded) {

@@ -55,6 +55,7 @@ const { baleGroupKey } = require('../utils/inventoryPickers');
 const saleDocReconcile = require('../services/saleDocReconcile');
 const unitDisplayService = require('../services/unitDisplayService');
 const salesAccessService = require('../services/salesAccessService');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 const SESSION_TYPE   = 'sold_bales_flow';
 const TILES_PER_ROW  = 2;
@@ -373,7 +374,7 @@ async function renderSummary(bot, chatId, userId, opts = {}) {
     body += `\n🧵 *${design}*${cat ? ` · ${cat}` : ''}\n`;
     for (const [shade, e] of shades) {
       const nums = saleDocReconcile.dotted(e.bales, [...verified]);
-      body += ` • Shade ${shade || '—'} ×${label(e.rows)} (${nums})\n`;
+      body += ` • ${shadeWords.shadeLabel(shade)} ×${label(e.rows)} (${nums})\n`;
     }
   }
   const rows = [];
@@ -521,7 +522,7 @@ async function renderDetail(bot, chatId, userId) {
     if (shown >= MAX_DETAIL_BALES) continue;
     shown += 1;
     const nameMap = nameMaps.get(g.design) || new Map();
-    const shadeRef = formatShadeRef(g.shade, nameMap.get(String(g.shade))) || (g.shade || '—');
+    const shadeRef = formatShadeRef(g.shade, nameMap.get(String(g.shade))) || shadeWords.shadeWord(g.shade);
     const thanNos = g.thans.slice().sort((a, b) => a - b).map((t) => `#${t}`).join(',');
     // DCAT-1: category label rides along with the design number.
     const cat = designCategoriesRepository.categoryOfSync(g.design);

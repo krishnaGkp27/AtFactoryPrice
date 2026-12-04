@@ -28,6 +28,7 @@ const transactionsRepository = require('../repositories/transactionsRepository')
 const auditLogRepository = require('../repositories/auditLogRepository');
 const mutex = require('../utils/asyncMutex');
 const transferGhosts = require('./transferGhosts');
+const { isNoShade, sameShade } = require('../utils/shadeWords');
 const logger = require('../utils/logger');
 
 const ACTION = 'transfer_stock';
@@ -46,12 +47,13 @@ function norm(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
 function availableBales(inventory, warehouse, design, shade) {
   const w = norm(warehouse);
   const d = norm(design);
-  const s = norm(shade);
   const seen = new Set();
   const out = [];
   for (const r of (inventory || [])) {
     if (r.status !== AVAILABLE) continue;
-    if (norm(r.warehouse) !== w || norm(r.design) !== d || norm(r.shade) !== s) continue;
+    // MIX-1 — an empty cell and the stand-ins ('DEFAULT', '(NO-SHADE)') are
+    // one shade: a line keyed 'DEFAULT' finds the bales whose cell is empty.
+    if (norm(r.warehouse) !== w || norm(r.design) !== d || !sameShade(r.shade, shade)) continue;
     const pkg = String(r.packageNo);
     if (!seen.has(pkg)) { seen.add(pkg); out.push(pkg); }
   }
@@ -183,7 +185,9 @@ async function uniqueTransferId() {
 async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force }) {
   const cleanLines = (lines || [])
     .map((l) => {
-      const line = { design: l.design, shade: l.shade, qty: Math.max(0, parseInt(l.qty, 10) || 0) };
+      // MIX-1 — a no-shade line is stored as the cell itself (''), whichever
+      // door built it (the tile and the cart used to write 'DEFAULT').
+      const line = { design: l.design, shade: isNoShade(l.shade) ? '' : l.shade, qty: Math.max(0, parseInt(l.qty, 10) || 0) };
       // TRF-14 — typed orders pin the REQUESTED bale numbers to the line so
       // the dispatcher picker pre-selects exactly those (not FIFO stand-ins).
       const req = Array.isArray(l.bales)
@@ -365,7 +369,7 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
     && String(r.packageNo) === String(pkg)
     && norm(r.warehouse) === norm(aj.from)
     && norm(r.design) === norm(l.design)
-    && norm(r.shade) === norm(l.shade));
+    && sameShade(r.shade, l.shade));
   const pickedRows = [];
   const lineRowRefs = []; // per line: Map(pkg -> its resolved rows), captured AT PICK TIME
   for (let i = 0; i < lines.length; i += 1) {
@@ -659,7 +663,8 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   await transactionsRepository.append({
     user: String(byUserId || ''), action: ACTION,
     design: txnLines.map((l) => l.design).join('+'),
-    color: txnLines.map((l) => l.shade).join('+'),
+    // MIX-1 — an older open row may still carry 'DEFAULT': never into the sheet.
+    color: txnLines.map((l) => (isNoShade(l.shade) ? '' : l.shade)).join('+'),
     qty: series ? picked.length : totalSent, before: aj.from || '', after: aj.to || '', status: 'completed',
     // TRF-16 — the physical departure date the dispatcher chose. The
     // SalesDate column is this sheet's business-date column; backdatedStamp

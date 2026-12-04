@@ -38,6 +38,7 @@ const { todayInLagos } = require('../utils/dates');
 const config = require('../config');
 const logger = require('../utils/logger');
 const fmtDate = require('../utils/formatDate');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — a bale with no shade reads "Mixed"
 const { rememberRequesterCard } = require('../utils/requesterCard');
 const { balesForNumber, exactBales } = require('../utils/baleNumberMatch');
 
@@ -247,7 +248,7 @@ async function showConfirm(bot, chatId, userId) {
   // BEFORE the bale is committed.
   const readBack = session.ocr ? `📸 Read from label: ${readBackLine(session.ocr)}\n\n` : '';
   await render(bot, chatId, userId,
-    `${readBack}✅ *Matched bale — confirm dispatch*\n\n📦 Bale *${mdEscape(b.packageNo)}* — ${mdEscape(b.design)} · shade ${mdEscape(b.shade || '—')}\n`
+    `${readBack}✅ *Matched bale — confirm dispatch*\n\n📦 Bale *${mdEscape(b.packageNo)}* — ${mdEscape(b.design)} · ${shadeWords.isNoShade(b.shade || '') ? shadeWords.MIXED : `shade ${mdEscape(b.shade)}`}\n`
     + `🏭 ${mdEscape(b.warehouse)} · ${b.availableThans} thans · ${Math.round(b.availableYards)} yds available\n📅 ${fmtDate(todayInLagos())}\n\n`
     + '_The label photo is attached as the sale document._\n'
     + '_The admin assigns the customer, rate and payment when approving — you will get the customer name and number back here once it is approved._',

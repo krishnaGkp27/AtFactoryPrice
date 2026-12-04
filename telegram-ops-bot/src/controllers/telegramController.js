@@ -22,6 +22,7 @@ const { trackAux, disposeAux } = require('../utils/flowKit');
 const { buildShadeNameMap, buildShadeLabel, layoutShadeRows, buildSelectAllLines, formatShadeRef } = require('../utils/shadeButtons');
 const { cmpNumericAware, aggregateStockModel } = require('../utils/inventoryPickers');
 const cartFormat = require('../utils/cartFormat');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — `Mixed` for a no-shade stand-in key
 const settingsRepo = require('../repositories/settingsRepository');
 const usersRepository = require('../repositories/usersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
@@ -11498,7 +11499,7 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         delete session.recordDesign;
         delete session.recordShade;
       }
-      await bot.answerCallbackQuery(callbackQuery.id, { text: `Removed ${removed.design} ${removed.shade}.` });
+      await bot.answerCallbackQuery(callbackQuery.id, { text: `Removed ${removed.design} ${shadeWords.keyWord(removed.shade)}.` });
     } else {
       await bot.answerCallbackQuery(callbackQuery.id);
     }
