@@ -68,7 +68,8 @@ test('back to the place it was given from: the count out goes down, "with us" go
 test('REVIEW: back to ANOTHER place that has no row: the place it was given from stops counting it out, and the return place gets a row with it', async () => {
   reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
   const res = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' });
-  assert.deepEqual(res, { ok: true, note: '' });
+  // REVIEW 3 — a row the return ADDED is named, so the same copies are not also counted on another row by hand.
+  assert.deepEqual(res, { ok: true, note: 'ℹ️ A new row was added to the stock sheet: 7001 Big at Office Two · 2 with us.' });
   assert.deepEqual(stockCells(), [
     ['7001', 'Big', 'Store One', 1, 1, 0, 0],
     [7001, 'Big', 'Office Two', 2, 2, 0, 0],
@@ -109,7 +110,9 @@ test('a count is never written below zero: the stock sheet counted fewer out tha
   // The place it was given from has no row at all (deleted by hand, or spelled another way).
   reset([], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
   const none = await approve({ returnItems: [{ ledgerId: 'L1' }] });
-  assert.equal(none.note, '⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from, so no count was lowered there. If another row still counts them out, correct that row in the sheet.');
+  assert.equal(none.note,
+    '⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from, so no count was lowered there. If another row still counts them out, lower that count in the sheet. This return has counted them with us already.\n'
+    + 'ℹ️ A new row was added to the stock sheet: 7001 Big at Store One · 2 with us.');
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 2, 2, 0, 0]], 'the catalogues that came back are counted with us');
 });
 
@@ -212,8 +215,10 @@ test('REVIEW 2: two lines against one short count say the count as the sheet hel
   // No row at the place they were given from: said once for both lines.
   reset([], [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
   const none = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
-  assert.equal(none.note.split('\n').length, 1);
-  assert.match(none.note, /^⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from/);
+  const said = none.note.split('\n');
+  assert.equal(said.length, 2, 'once for both lines, and the one row that was added');
+  assert.match(said[0], /^⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from/);
+  assert.match(said[1], /A new row was added to the stock sheet: 7001 Big at Store One · 2 with us\.$/);
 });
 
 test('REVIEW 2: a ledger line that is neither active nor returned is named by its own status, not called "already returned"', async () => {
@@ -235,4 +240,68 @@ test('REVIEW 2: a refusal Google states reads "Nothing was changed"; any other e
   const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
   mended();
   assert.deepEqual(res, { ok: false, message: 'Nothing was changed (Google Sheets is rate-limiting writes right now). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+});
+
+/* ── the third review of 04-Dec-2026 ───────────────────────────────────── */
+
+const TWICE = 'Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2 and 3). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.';
+
+test('REVIEW 3: the place a catalogue was given from is on TWO rows of the stock sheet: the return chooses neither, writes nothing, names the rows and waits', async () => {
+  // `Store One` and `Store  One` (a doubled space typed by hand). Before: the first of them was lowered,
+  // whichever of the two really counted the copies out.
+  const two = [['7001', 'Big', 'Store One', 4, 4, 0, 0], ['7001', 'Big', 'Store  One', 5, 3, 2, 0]];
+  reset(two, [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  let writes = 0;
+  wrap('atomicWrite', (real, ops) => { writes += 1; return real(ops); });
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.deepEqual(res, { ok: false, message: TWICE });
+  assert.equal(writes, 0);
+  assert.deepEqual(stockCells(), two);
+  assert.deepEqual(ledgerState(), [['L1', 'active', '888']], 'the catalogue is still out on the ledger');
+
+  // The place it comes BACK to is the one on two rows: the same.
+  reset([['7001', 'Big', 'Office Two', 3, 1, 2, 0], ...two], [out('L1', '7001', 'Big', 'Office Two', 2, 'customer', 'First Buyer')]);
+  const back = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'store one' });
+  assert.equal(back.ok, false);
+  assert.equal(back.message, 'Nothing was changed: the CatalogStock sheet holds 7001 Big at store one in 2 rows (rows 3 and 4). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+  assert.equal(writes, 0);
+  mended();
+
+  // An admin makes them one row: the same ✅ Approve now does all of it.
+  reset([['7001', 'Big', 'Store One', 9, 7, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  assert.deepEqual(await approve({ returnItems: [{ ledgerId: 'L1' }] }), { ok: true, note: '' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 9, 9, 0, 0]]);
+});
+
+test('REVIEW 3: two rows of a design + size + place this return does not touch hold nothing up; a return with nothing left to do is not refused for them either', async () => {
+  const other = [['7002', 'Big', 'Store One', 4, 4, 0, 0], ['7002', 'Big', 'STORE ONE', 1, 1, 0, 0]];
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0], ...other], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  assert.deepEqual(await approve({ returnItems: [{ ledgerId: 'L1' }] }), { ok: true, note: '' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0], ...other]);
+
+  // Everything already returned, at a place that is on two rows: nothing to write, so nothing to refuse.
+  reset([['7001', 'Big', 'Store One', 4, 4, 0, 0], ['7001', 'Big', 'Store  One', 5, 3, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer', 'returned')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.equal(res.ok, true);
+  assert.match(res.note, /^ℹ️ Nothing was written: no catalogue of this request is still out on the ledger\./);
+});
+
+test('REVIEW 3: the plan names every doubled place it would read or write, once; the refusal stays one short message', () => {
+  const row = (rowIndex, design, place, inOffice, out_) => ({ rowIndex, design, catalog_size: 'Big', warehouse: place, in_office_qty: inOffice, with_customers_qty: out_, with_marketers_qty: 0 });
+  const led = (id, design, place) => ({ rowIndex: 2, ledger_id: id, design, catalog_size: 'Big', warehouse: place, quantity: 1, recipient_type: 'customer', status: 'active' });
+  const stock = [];
+  const ledger = [];
+  for (let i = 0; i < 5; i += 1) {
+    stock.push(row(2 + i * 2, `70${i}`, 'Store One', 1, 1), row(3 + i * 2, `70${i}`, 'store one', 1, 1));
+    ledger.push(led(`L${i}`, `70${i}`, 'Store One'), led(`M${i}`, `70${i}`, 'Store One'));
+  }
+  const p = cr.plan({ returnItems: ledger.map((l) => ({ ledgerId: l.ledger_id })) }, { stock, ledger });
+  assert.deepEqual(p.doubled.map((d) => [d.design, d.rows.map((r) => r.rowIndex)]), [['700', [2, 3]], ['701', [4, 5]], ['702', [6, 7]], ['703', [8, 9]], ['704', [10, 11]]]);
+  const text = cr.doubledRefusal(p);
+  assert.equal(text,
+    'Nothing was changed: the CatalogStock sheet holds 700 Big at Store One in 2 rows (rows 2 and 3); '
+    + 'the CatalogStock sheet holds 701 Big at Store One in 2 rows (rows 4 and 5); '
+    + 'the CatalogStock sheet holds 702 Big at Store One in 2 rows (rows 6 and 7), and 2 more. '
+    + 'Make each of them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+  assert.equal(cr.doubledRefusal(cr.plan({ returnItems: [] }, { stock, ledger })), '');
 });

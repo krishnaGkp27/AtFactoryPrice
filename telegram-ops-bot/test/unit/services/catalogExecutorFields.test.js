@@ -123,3 +123,37 @@ test('CAT-E1: the catalogue executors run one at a time (the one catalogue lock)
   assert.ok(invalidated >= 1, 'the cached copy is dropped before the read');
   assert.equal(calls.updateQty.length, 1);
 });
+
+/* ── the third review of 04-Dec-2026: two rows of ONE design + size + place ── */
+
+test('REVIEW 3: a supply or a loan from a design + size + place the sheet holds in TWO rows is refused: neither row is chosen, nothing is written, the request waits', async () => {
+  // One row typed by hand with a doubled space. Before: the first row was taken, whichever of the two the request screen had shown.
+  const TWIN = { ...STOCK, rowIndex: 8, warehouse: 'Lagos ' + ' Store', in_office_qty: 30 };
+  const FIRST = { ...STOCK, warehouse: 'Lagos Store' };
+  for (const action of ['catalog_supply', 'catalog_loan']) {
+    const calls = arm({ action, design: '9006', catalogSize: 'Big', warehouse: 'Lagos Store', quantity: 2, recipientName: 'ABBA' }, FIRST);
+    catalogStockRepo.getAllStrict = async () => [{ ...FIRST }, { ...TWIN }];
+    const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+    assert.equal(res.ok, false, action);
+    assert.equal(res.message,
+      'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos Store in 2 rows (rows 7 and 8). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+    assert.deepEqual([calls.updateQty.length, calls.ledgerAppend.length, calls.status.length], [0, 0, 0], 'no number, no ledger row, the request stays pending');
+  }
+  // A row of ANOTHER size or place beside it is no twin.
+  const calls = arm({ action: 'catalog_supply', design: '9006', catalogSize: 'Big', warehouse: 'Lagos Store', quantity: 2, recipientName: 'ABBA' }, FIRST);
+  catalogStockRepo.getAllStrict = async () => [{ ...FIRST }, { ...FIRST, rowIndex: 8, catalog_size: 'Small' }, { ...FIRST, rowIndex: 9, warehouse: 'Kano office' }];
+  const ok = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+  assert.equal(ok.ok, true, ok.message);
+  assert.deepEqual(calls.updateQty[0], [7, 7, 3, 2]);
+});
+
+test('REVIEW 3: a return whose place is on two rows is refused through the executor as well; the request waits', async () => {
+  const ledger = [{ rowIndex: 4, ledger_id: 'L1', design: '9006', catalog_size: 'Big', warehouse: 'Lagos', quantity: 2, action: 'supply', recipient_type: 'customer', recipient_name: 'ABBA', status: 'active' }];
+  const calls = arm({ action: 'catalog_return', recipientType: 'customer', recipientName: 'ABBA', returnItems: [{ ledgerId: 'L1' }] }, STOCK, ledger);
+  catalogStockRepo.getAllStrict = async () => [{ ...STOCK }, { ...STOCK, rowIndex: 12, warehouse: 'LAGOS' }];
+  const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
+  assert.equal(res.ok, false);
+  assert.equal(res.message,
+    'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos in 2 rows (rows 7 and 12). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+  assert.deepEqual([calls.atomic.length, calls.status.length], [0, 0]);
+});

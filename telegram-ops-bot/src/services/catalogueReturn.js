@@ -30,14 +30,20 @@
  *   - a row is found by the one reading of "the same design, size and
  *     place" every catalogue writer uses (utils/catalogueKey): letter case,
  *     doubled spaces and characters that cannot be seen do not hide it;
+ *   - a design + size + place the stock sheet holds in MORE THAN ONE row is
+ *     written by nobody: the return changes nothing, names the rows and
+ *     waits until an admin has made them one row (review, round 3: the first
+ *     of the rows was taken, whichever of them really counted the copies);
  *   - a count is never written below zero: when the stock sheet counts fewer
  *     out than came back, it becomes 0 and the approving admin is told;
+ *   - a row ADDED at the place a catalogue came back to is named in the
+ *     reply, so nobody corrects another row for the same copies;
  *   - a ledger row already marked returned is passed over, so a second ✅
  *     Approve after an unclear answer writes nothing twice.
  */
 
 const { withCatalogueLock } = require('./catalogueLock');
-const { text, norm, keyOf, isRow } = require('../utils/catalogueKey');
+const { text, norm, keyOf, rowsOf, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
 const sheets = require('../repositories/sheetsClient');
 const stockRepo = require('../repositories/catalogStockRepository');
 const ledgerRepo = require('../repositories/catalogLedgerRepository');
@@ -64,6 +70,9 @@ const WORDS = { withCustomers: 'with customers', withMarketers: 'with marketers'
  *   gone: number,             items no longer on the ledger (passed over)
  *   other: Array<string>,     the status of items that are neither active nor returned (passed over)
  *   short: Array<object>,     counts the stock sheet held lower than what came back, one per row and count
+ *   doubled: Array<{design: string, size: string, place: string, rows: Array<object>}>,
+ *                             a design + size + place this return would read or write that the
+ *                             sheet holds in more than one row: the return then writes NOTHING
  *   copies: number            catalogues this return brings back
  * }}
  */
@@ -74,13 +83,14 @@ function plan(aj, now) {
   const rowFor = (design, size, place) => {
     const key = keyOf(design, size, place);
     if (!rows.has(key)) {
-      const found = stock.find((r) => isRow(r, design, size, place)) || null;
+      const held = rowsOf(stock, design, size, place);
+      const found = held[0] || null;
       const was = {
         withCustomers: found ? num(found.with_customers_qty) : 0,
         withMarketers: found ? num(found.with_marketers_qty) : 0,
       };
       rows.set(key, {
-        found, design: text(design), size: text(size), place: text(place),
+        found, twins: held.length > 1 ? held : null, design: text(design), size: text(size), place: text(place),
         inOffice: found ? num(found.in_office_qty) : 0,
         withCustomers: was.withCustomers, withMarketers: was.withMarketers,
         was, came: { withCustomers: 0, withMarketers: 0 }, touched: false,
@@ -89,7 +99,7 @@ function plan(aj, now) {
     return rows.get(key);
   };
 
-  const out = { done: [], updates: [], missing: [], returned: 0, gone: 0, other: [], short: [], copies: 0 };
+  const out = { done: [], updates: [], missing: [], returned: 0, gone: 0, other: [], short: [], doubled: [], copies: 0 };
   const seen = new Set();
   for (const ri of (aj && aj.returnItems) || []) {
     const id = text(ri && ri.ledgerId);
@@ -110,6 +120,10 @@ function plan(aj, now) {
     if (qty > 0) { back.inOffice += qty; back.touched = true; }
     out.copies += qty;
     out.done.push(lr);
+  }
+  for (const r of rows.values()) {
+    // The place a copy was given from, or came back to, is on two rows: no row is chosen.
+    if (r.twins) out.doubled.push({ design: r.design, size: r.size, place: r.place, rows: r.twins });
   }
   for (const r of rows.values()) {
     // One line per row and count, with the number as the sheet held it and all that came back against it.
@@ -150,11 +164,32 @@ function note(p) {
   }
   for (const s of p.short.slice(0, 6)) {
     lines.push(s.noRow
-      ? `⚠️ The stock sheet has no row for ${s.design} ${s.size} at ${s.place}, the place ${s.came === 1 ? 'this catalogue was' : 'these catalogues were'} given from, so no count was lowered there. If another row still counts ${itThem(s.came)} out, correct that row in the sheet.`
+      ? `⚠️ The stock sheet has no row for ${s.design} ${s.size} at ${s.place}, the place ${s.came === 1 ? 'this catalogue was' : 'these catalogues were'} given from, so no count was lowered there. If another row still counts ${itThem(s.came)} out, lower that count in the sheet. This return has counted ${itThem(s.came)} with us already.`
       : `⚠️ The stock sheet counted ${s.counted} ${s.what} for ${s.design} ${s.size} at ${s.place}, and ${s.came} came back: that count is 0 now.`);
   }
   if (p.short.length > 6) lines.push(`…and ${p.short.length - 6} more counts that did not match.`);
+  // A row this return ADDED (the place the copies came back to had none):
+  // said, so the same copies are not also counted on another row by hand.
+  for (const m of p.missing.slice(0, 6)) {
+    lines.push(`ℹ️ A new row was added to the stock sheet: ${m.design} ${m.catalog_size} at ${m.warehouse} · ${m.in_office_qty} with us.`);
+  }
+  if (p.missing.length > 6) lines.push(`…and ${p.missing.length - 6} more new rows.`);
   return lines.join('\n');
+}
+
+/**
+ * Why a return that touches a doubled design + size + place writes nothing.
+ * Plain text. '' when no row it touches is doubled.
+ * @param {ReturnType<typeof plan>} p
+ * @returns {string}
+ */
+function doubledRefusal(p) {
+  const d = (p && p.doubled) || [];
+  if (!d.length) return '';
+  const first = d.slice(0, 3).map((x) => doubledText(x.design, x.size, x.place, x.rows));
+  const more = d.length > 3 ? `, and ${d.length - 3} more` : '';
+  const them = d.length === 1 ? MAKE_ONE : 'Make each of them one row in the sheet first.';
+  return `Nothing was changed: ${first.join('; ')}${more}. ${them} Then tap ✅ Approve again, from 🛂 Approvals.`;
 }
 
 /**
@@ -176,6 +211,8 @@ function apply({ approvedBy, aj }) {
     }
     const p = plan(aj, { stock, ledger });
     if (!p.done.length) return { ok: true, note: note(p) };
+    // No row is chosen between two of the same design + size + place.
+    if (p.doubled.length) return refuse(doubledRefusal(p));
     try {
       await sheets.atomicWrite([
         ...ledgerRepo.returnedOps(p.done.map((r) => r.rowIndex), approvedBy, new Date().toISOString()),
@@ -208,4 +245,4 @@ function apply({ approvedBy, aj }) {
   });
 }
 
-module.exports = { apply, plan, note };
+module.exports = { apply, plan, note, doubledRefusal };
