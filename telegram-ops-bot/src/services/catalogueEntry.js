@@ -429,11 +429,11 @@ function read(laid, ctx) {
   // Where a long message was cut in two: a cut in the middle of a line never
   // leaves two whole, valid lines. If either line beside the cut is not
   // read, neither is (the other may be `…, 1` of a `…, 12`).
-  const bad = new Map(first.notRead.map((x) => [x.line, x.why]));
-  // line → the reason it was not read on its own ('' when it read cleanly)
+  const bad = new Map(first.notRead.map((x) => [x.line, x]));
+  // line → how it was not read on its own (`{why, kind}`), or null when it read cleanly
   const cut = new Map();
   for (const [a, b] of seams) {
-    if (bad.has(a) || bad.has(b)) { cut.set(a, bad.get(a) || ''); cut.set(b, bad.get(b) || ''); }
+    if (bad.has(a) || bad.has(b)) { cut.set(a, bad.get(a) || null); cut.set(b, bad.get(b) || null); }
   }
   return cut.size ? readOnce(laid, ctx, cut) : first;
 }
@@ -451,8 +451,9 @@ function twoWays(v) {
 
 /**
  * One reading of the rows. `cut`: the lines that sit beside a cut message
- * and are not to be read, each with the reason it was not read on its own
- * ('' when it read cleanly: then the cut is the only reason).
+ * and are not to be read, each with how it was not read on its own
+ * (`{why, kind}`; null when it read cleanly: then the cut is the only
+ * reason). The kind is kept: an unknown place still lists the places.
  */
 function readOnce(laid, ctx, cut) {
   const unit = (laid && laid.unit) || 'Line';
@@ -474,8 +475,9 @@ function readOnce(laid, ctx, cut) {
     if (cut && cut.has(line)) {
       const own = cut.get(line);
       no(line, own
-        ? `${own}. This line also sits where a long message was cut in two: send it again together with the line beside it`
-        : 'a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again');
+        ? `${own.why}. This line also sits where a long message was cut in two: send it again together with the line beside it`
+        : 'a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again',
+      own ? own.kind : undefined);
       continue;
     }
     const missing = REQUIRED.filter((f) => text(r[f]) === '');

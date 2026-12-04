@@ -145,19 +145,23 @@ const inTurn = (userId, fn) => mutex.runExclusive(`cen:${userId}`, fn);
  * tap of a double tap arrives after the door is closed and the card it was
  * made on has become that message. It is answered for what it is, and the
  * message keeps its own buttons (🔔 Remind approvers, 📋 Status, 🏠).
+ * `strip`: the receipt could not be drawn on the tapped card and went out
+ * as a message of its own, so the tapped card is still the old check card:
+ * the answer is the same, and that card loses its buttons.
  * In memory, a few minutes: after that such a tap is an old card's tap.
  */
 const CLOSED_ON_MS = 10 * 60 * 1000;
 const closedOn = new Map();
-function rememberClosedOn(userId, messageId, answer) {
+function rememberClosedOn(userId, messageId, answer, { strip = false } = {}) {
   if (!messageId) return;
   const now = Date.now();
   for (const [k, v] of closedOn) if (now - v.at > CLOSED_ON_MS) closedOn.delete(k);
-  closedOn.set(String(userId), { messageId: Number(messageId), answer, at: now });
+  closedOn.set(String(userId), { messageId: Number(messageId), answer, strip: !!strip, at: now });
 }
-function closedOnAnswer(userId, messageId) {
+/** What was remembered for the card a tap was made on, or null. */
+function closedOnEntry(userId, messageId) {
   const c = closedOn.get(String(userId));
-  return c && Date.now() - c.at <= CLOSED_ON_MS && Number(messageId) === c.messageId ? c.answer : '';
+  return c && Date.now() - c.at <= CLOSED_ON_MS && Number(messageId) === c.messageId ? c : null;
 }
 
 /* ── who may use the door ─────────────────────────────────────────────── */
@@ -674,7 +678,12 @@ async function handleText(bot, msg) {
   await inTurn(userId, async () => {
     const session = mine(userId, sid);
     if (!session) {
-      if (!leaving) await say(bot, chatId, '📥 Those lines arrived after the catalogue entry was closed. Nothing was added.');
+      // Its turn came after ✅ Submit or ❌ Cancel; or after the tile was tapped again, and a new entry is open.
+      if (!leaving) {
+        await say(bot, chatId, mine(userId)
+          ? '📥 Those lines arrived just as the catalogue entry was opened again. Nothing was added: send them again.'
+          : '📥 Those lines arrived after the catalogue entry was closed. Nothing was added.');
+      }
       return;
     }
     if (leaving) { await cancel(bot, chatId, userId, sid, true); return; }
@@ -714,8 +723,10 @@ async function handleFile(bot, msg) {
 
   await inTurn(userId, async () => {
     if (!mine(userId, sid)) {
-      // A tap that was ahead of it (✅ Submit, ❌ Cancel) closed the door meanwhile.
-      await say(bot, chatId, '📎 What you sent arrived after the catalogue entry was closed. Nothing was added: open 📥 Catalogue Entry and send it again.');
+      // A tap that was ahead of it closed the door meanwhile (✅ Submit, ❌ Cancel), or opened it anew (the tile).
+      await say(bot, chatId, mine(userId)
+        ? '📎 What you sent arrived just as the catalogue entry was opened again. Nothing was added: send it again.'
+        : '📎 What you sent arrived after the catalogue entry was closed. Nothing was added: open 📥 Catalogue Entry and send it again.');
       return;
     }
     const a = await access(userId);
@@ -860,18 +871,21 @@ async function submit(bot, chatId, userId, sid) {
     [{ text: '🔔 Remind approvers', callback_data: `apg:nudge:${requestId}` }, { text: '📋 Status', callback_data: `apg:st:${requestId}` }],
     menuRow(),
   ] };
+  // Is the tapped card the receipt now? Then a second tap on it must not take
+  // its buttons away. If the receipt went out as a message of its own, the
+  // tapped card is still the check card: a second tap on it is told the same,
+  // and that card loses its buttons.
+  let onCard = false;
   try {
     const shown = await editOrSend(bot, chatId, cardId, text, { parse_mode: 'Markdown', reply_markup: markup });
-    // The tapped card IS the receipt now: a second tap on it must not take its buttons away.
-    if (shown && typeof shown === 'object' && Number(shown.message_id) === Number(cardId)) {
-      rememberClosedOn(userId, cardId, `Already sent for approval (${approvalCards.shortRequestRef(requestId)}).`);
-    }
+    onCard = !!(shown && typeof shown === 'object' && Number(shown.message_id) === Number(cardId));
   } catch (e) {
     logger.warn(`catalogueEntryFlow: the receipt of ${requestId} was refused as drawn: ${e.message}`);
     try { await bot.sendMessage(chatId, plainOf(text), { reply_markup: markup }); } catch (e2) {
       logger.error(`catalogueEntryFlow: the receipt of ${requestId} could not be shown: ${e2.message}`);
     }
   }
+  rememberClosedOn(userId, cardId, `Already sent for approval (${approvalCards.shortRequestRef(requestId)}).`, { strip: !onCard });
 }
 
 /* ── the other taps ───────────────────────────────────────────────────── */
@@ -891,7 +905,8 @@ async function cancel(bot, chatId, userId, sid, below = false) {
       return;
     }
     const shown = await editOrSend(bot, chatId, mid, text, opts);
-    if (shown && typeof shown === 'object' && Number(shown.message_id) === Number(mid)) rememberClosedOn(userId, mid, 'Already cancelled. Nothing was sent.');
+    const onCard = !!(shown && typeof shown === 'object' && Number(shown.message_id) === Number(mid));
+    rememberClosedOn(userId, mid, 'Already cancelled. Nothing was sent.', { strip: !onCard });
   } catch (e) {
     // The door IS closed; only the answer did not get through.
     logger.warn(`catalogueEntryFlow: the cancel answer for ${userId} was not shown: ${e && e.message}`);
@@ -924,8 +939,12 @@ async function handleCallback(bot, query) {
       const session = mine(userId);
       if (!session || String(session.chatId) !== String(chatId)) {
         // A second tap on the card the door was just closed on (a double tap of ✅ Submit, a tap while it was being sent).
-        const was = !session ? closedOnAnswer(userId, tapped) : '';
-        if (was) { await answer(was); return; }
+        const was = !session ? closedOnEntry(userId, tapped) : null;
+        if (was) {
+          await answer(was.answer);
+          if (was.strip) await stripButtons(bot, chatId, tapped); // the receipt is another message: this one is the old card
+          return;
+        }
         await answer('That catalogue entry is closed. Open 📥 Catalogue Entry again.');
         await stripButtons(bot, chatId, tapped);
         return;
@@ -953,7 +972,8 @@ async function handleCallback(bot, query) {
           await answer(now.entry
             ? 'More came in after this card was drawn. It is updated now: check it, then tap ✅ Submit again.'
             : 'This card was not ready to send. It is updated now: check it, then tap ✅ Submit again.', true);
-          await refresh(bot, chatId, userId, sid);
+          // Below: what the card did not show was typed after it, and the card is always the last message.
+          await refresh(bot, chatId, userId, sid, { below: true });
           return;
         }
         await answer();

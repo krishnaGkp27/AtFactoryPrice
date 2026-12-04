@@ -672,6 +672,18 @@ test('REVIEW 3: a line beside a cut that has a fault of its OWN keeps that reaso
   assert.deepEqual(entry.counts.map((c) => [c.line, c.design]), [[4, '77019']]);
 });
 
+test('REVIEW 4: a line beside a cut that names an unknown place still gets the list of places (the kind of its own reason is kept)', () => {
+  const pad = 'x'.repeat(ce._internals.SPLIT_PART);
+  const laid = ce.rowsFromMessages([`${pad}\n77019, Big, IDUMOTA, 12`, '90252, Big, Nowhere Town, 2\n77019, Small, IDUMOTA, 4']);
+  const entry = ce.read(laid, ctx());
+  const beside = entry.notRead.find((x) => x.line === 3);
+  assert.equal(beside.why, 'place "Nowhere Town" is not known. This line also sits where a long message was cut in two: send it again together with the line beside it');
+  assert.equal(beside.kind, 'place');
+  assert.match(ce.checkCard(entry), /\nPlaces: IDUMOTA · Kano office · Kano annex · Lagos/, 'as the same fault prints anywhere else on the card');
+  // The whole line on the other side of the cut has no kind of its own.
+  assert.equal(entry.notRead.find((x) => x.line === 2).kind, undefined);
+});
+
 test('REVIEW 3: a sheet name is cut by whole characters in the request too (an emoji cut in half reached the admin as another character)', () => {
   const name = `a${'📊'.repeat(100)}.xlsx`;
   const aj = ce.toActionJSON(readText('77019, Big, IDUMOTA, 3'), { userId: '1', source: 'sheet', fileName: name, date: '2026-12-04' });

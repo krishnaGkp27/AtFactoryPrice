@@ -8,8 +8,8 @@ The layout and five choices were shown to him the same day (the second part
 of https://claude.ai/artifact/Rfh6vLmN94soQJCnDim97K). His answer: **"Go with
 your recommendations and deploy"**.
 
-Built 04-Dec-2026, reviewed independently three times the same day (§11) and
-corrected after each round. Tested offline only: nothing here has run on a real phone or a real sheet
+Built 04-Dec-2026, reviewed independently three times the same day, then once
+more on the last corrections alone (§11), and corrected after each round. Tested offline only: nothing here has run on a real phone or a real sheet
 yet (live check: §9).
 
 ## 1. What was there
@@ -131,8 +131,9 @@ were sent, and one card is drawn for all the parts of one paste.
   before the cut and the line after it are refused TOGETHER unless both are
   whole, valid lines: `a long message was cut in two here, and this line or
   the one beside it may have lost a part. Send both lines again`. A line
-  beside the cut that is not read for a reason of its own keeps that reason,
-  with the cut said after it.
+  beside the cut that is not read for a reason of its own keeps that reason
+  (and, for an unknown place, the list of places), with the cut said after
+  it.
 - A sheet replaces whatever the entry held. A line typed while the sheet was
   on its way is answered with the sheet's notice, not dropped in silence.
 - Lines typed onto a sheet's card are not mixed in: the card says to correct
@@ -161,15 +162,20 @@ after the door was closed is taken down again.
   Submit, a ❌ Cancel tapped while the entry was being sent) is answered for
   what happened: `Already sent for approval (R-4F72).`, or `Already
   cancelled. Nothing was sent.` The receipt keeps its 🔔 Remind approvers,
-  📋 Status and 🏠 buttons. One request is raised, never two.
+  📋 Status and 🏠 buttons. One request is raised, never two. (When the
+  receipt could not be drawn on the tapped card and went out as a message of
+  its own, the tap is told the same and the old card loses its buttons.)
 - **✅ Submit on a card that does not show the whole entry** (a line joined
-  the entry and its own card has not come) sends nothing, brings the card up
-  to date and says `More came in after this card was drawn. It is updated
-  now: check it, then tap ✅ Submit again.`
+  the entry and its own card has not come) sends nothing, draws the card
+  anew under the person's last message and says `More came in after this
+  card was drawn. It is updated now: check it, then tap ✅ Submit again.`
 - **A sheet whose turn comes after the door was closed** (it was sent while
   ✅ Submit or ❌ Cancel was on its way) is answered: `What you sent arrived
   after the catalogue entry was closed. Nothing was added: open 📥 Catalogue
-  Entry and send it again.`
+  Entry and send it again.` When the tile was tapped again meanwhile, a new
+  entry is already open, and the answer says so: `… arrived just as the
+  catalogue entry was opened again. Nothing was added: send it again.` (the
+  same for typed lines).
 - **🔄 Try again with nothing kept** shows the door again, not an empty card.
 
 A file's name is drawn as plain text, outside bold and italics (a name with
@@ -570,3 +576,18 @@ confirmed, 2 held plausible, none refuted). All closed.
 Found while testing the round-3 corrections: 📋 View stock sorted the
 repository's own cached list in place, so "the first row" of a key depended
 on whether the list had been opened. It sorts a copy now.
+
+**A last narrow check**, on the round-3 corrections alone. Two checkers (the
+stock rows and the writers' replies; the door), each finding attacked by a
+verifier. The stock rows: nothing found; every writer was driven with two
+rows of one key and none wrote. The door: every round-3 point closed, and
+four small points, none of which writes or sends anything wrong. All four
+closed:
+
+- the card a stale ✅ Submit brings up to date was redrawn in place, above
+  the line the person had just typed: it is drawn under it now;
+- when the receipt could not be drawn on the tapped card, a second tap was
+  still told the entry was closed: it is told the entry was sent;
+- a sheet or a line whose turn came just after the tile was tapped again was
+  told to open the door that was already open;
+- a line beside a cut that named an unknown place lost the list of places.

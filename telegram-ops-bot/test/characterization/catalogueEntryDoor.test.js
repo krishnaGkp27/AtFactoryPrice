@@ -1222,11 +1222,16 @@ test('REVIEW 3: ✅ Submit on a card that is behind the entry sends nothing and 
   s.chunks.push({ id: 9999, mark: 'feedf00d', text: '7002, Big, Office Two, 5' });
   s.rev += 1;
   sessionStore.set(EMP, s);
+  const behind = sessionStore.get(EMP).flowMessageId;
   await tap(bot, EMP, 'cen:submit');
   assert.equal(queueRows().length, 0, 'nothing is sent by a tap on a card that does not show the whole entry');
   const said = bot.callsTo('answerCallbackQuery').at(-1).args.opts;
   assert.deepEqual([said.text, said.show_alert], ['More came in after this card was drawn. It is updated now: check it, then tap ✅ Submit again.', true]);
   assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/);
+  // REVIEW 4 — what the card did not show was typed after it: the updated card is drawn UNDER it, and the old one comes down.
+  assert.equal(lastCard(bot, EMP).method, 'sendMessage');
+  assert.notEqual(sessionStore.get(EMP).flowMessageId, behind);
+  assert.ok(bot.callsTo('deleteMessage').some((c) => Number(c.args.messageId) === Number(behind)), 'the card that was behind is taken down');
   await tap(bot, EMP, 'cen:submit');
   assert.deepEqual(queueRows()[0].aj.counts.map((c) => [c.design, c.qty]), [['7001', 3], ['7002', 5]]);
 });
@@ -1237,4 +1242,67 @@ test('REVIEW 3: a customer line for a place the stock sheet holds on TWO rows is
   const card = lastCard(bot, EMP);
   assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read, 2 not read\n/);
   assert.match(card.text, /Line 1: the catalogue stock sheet holds 2 rows for 7001 Big at Store One\. An admin must make them one row before it can be counted\nLine 2: the catalogue stock sheet holds 2 rows for 7001 Big at Store One\. An admin must make them one row before a catalogue given from there can be recorded/);
+});
+
+/* ── the last narrow check of 04-Dec-2026 (four small points) ──────────── */
+
+test('REVIEW 4: the receipt could not be drawn on the tapped card: a second tap of ✅ Submit is still told the entry was sent, and the old card loses its buttons', async () => {
+  reset();
+  const bot = await entered();
+  const card = sessionStore.get(EMP).flowMessageId;
+  const realEdit = bot.editMessageText;
+  bot.editMessageText = async (text, opts) => {
+    if (/sent for approval/.test(String(text))) throw new Error('Bad Request: message to edit not found');
+    return realEdit.call(bot, text, opts);
+  };
+  await Promise.all([
+    controller.handleCallbackQuery(bot, cb('cen:submit', EMP, card)),
+    controller.handleCallbackQuery(bot, cb('cen:submit', EMP, card)),
+  ]);
+  assert.equal(queueRows().length, 1);
+  const receipt = cards(bot, EMP).filter((c) => /sent for approval/.test(String(c.args.text))).pop();
+  assert.equal(receipt.method, 'sendMessage', 'the receipt went out as a message of its own');
+  assert.equal(toast(bot), `Already sent for approval (${approvalCards.shortRequestRef(queueRows()[0].requestId)}).`,
+    'before: "That catalogue entry is closed. Open 📥 Catalogue Entry again."');
+  assert.ok(stripped(bot, card), 'the tapped card is still the old check card: its ✅ Submit is taken off');
+});
+
+test('REVIEW 4: a sheet or a line whose turn comes just after the tile was tapped again is told the entry was opened again, not to open it', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  const oldSid = sessionStore.get(EMP).sid;
+  // A typed line is being read (its records are on their way) when the person taps the tile again and sends at once.
+  catalogStockRepo.invalidateCache();
+  const hold = holding('readRange', 'CatalogStock');
+  const typing = type(bot, EMP, '7002, Big, Office Two, 5');
+  await hold.entered;
+  // The tile's own turn is waiting (behind the line that is being read) before the sheet and the next line are sent.
+  const realStart = flow.start;
+  let waiting;
+  const tileWaiting = new Promise((r) => { waiting = r; });
+  flow.start = (...args) => { const p = realStart(...args); waiting(); return p; };
+  let reopening;
+  let file;
+  let typing2;
+  try {
+    reopening = controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, 77));
+    await tileWaiting;
+    file = sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'late.xlsx');
+    typing2 = type(bot, EMP, '7003, Big, Store One, 1');
+    hold.release();
+    await Promise.all([typing, reopening, file, typing2]);
+  } finally {
+    flow.start = realStart;
+    mended();
+  }
+  const now = sessionStore.get(EMP);
+  assert.notEqual(now.sid, oldSid, 'a new entry is open');
+  assert.deepEqual([now.chunks.length, now.file], [0, null], 'and nothing of the old one is in it');
+  const said = cards(bot, EMP).map((c) => String(c.args.text));
+  assert.ok(said.includes('📎 What you sent arrived just as the catalogue entry was opened again. Nothing was added: send it again.'), said.slice(-3).join(' | '));
+  assert.ok(said.includes('📥 Those lines arrived just as the catalogue entry was opened again. Nothing was added: send them again.'));
+  assert.ok(!said.some((t) => /open 📥 Catalogue Entry and send it again/.test(t)), 'the person is not sent to a door that is already open');
+  // Sent again, the sheet is read into the open entry.
+  await sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'late.xlsx');
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 1 row read\n/);
 });
