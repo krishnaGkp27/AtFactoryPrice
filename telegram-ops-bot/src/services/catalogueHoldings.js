@@ -31,6 +31,17 @@ function norm(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
 function text(v) { return String(v == null ? '' : v).trim(); }
 function qty(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
 
+/**
+ * FIX-CATSTOCK — a row with NO size and NO copies anywhere is what the
+ * admin's "Add Catalog Stock" wrote before 04-Dec-2026 in place of the stock
+ * it was given. It says nothing about any catalogue, so it does not make a
+ * design appear on the list. (A row WITH a size and no copies left is real:
+ * that catalogue existed and is gone.)
+ */
+function isLeftover(r) {
+  return !text(r.catalog_size) && qty(r.in_office_qty) === 0 && qty(r.with_customers_qty) === 0 && qty(r.with_marketers_qty) === 0;
+}
+
 /** Big first, then the other sizes A–Z. */
 function bySize(a, b) {
   const x = norm(a.size) === BIG ? 0 : 1;
@@ -53,6 +64,7 @@ function designs(stockRows) {
   for (const r of stockRows || []) {
     const key = norm(r && r.design);
     if (!key) continue;
+    if (isLeftover(r)) continue;
     if (!map.has(key)) map.set(key, { design: text(r.design), withUs: 0, withCustomers: 0, withMarketers: 0 });
     const d = map.get(key);
     d.withUs += qty(r.in_office_qty);
@@ -180,4 +192,4 @@ function heldTotal(list) {
   return (list || []).reduce((s, h) => s + h.total, 0);
 }
 
-module.exports = { designs, totals, findDesign, withUs, outstanding, holders, heldTotal };
+module.exports = { designs, totals, findDesign, withUs, outstanding, holders, heldTotal, isLeftover };

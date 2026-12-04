@@ -33,19 +33,32 @@ function parseRow(r, rowIndex) {
   };
 }
 
+/**
+ * FIX-CATSTOCK (04-Dec-2026) — 🗂 Manage Catalog Stock hands a NEW row over in
+ * camelCase (`catalogSize`, `inOfficeQty` …) while this function read
+ * snake_case only. So "➕ Add Catalog Stock" for a design + size + place that
+ * had no row yet wrote a row with NO size and ZERO quantity, and told the
+ * admin "Added: 5". The next add could not find that row (it has no size)
+ * and wrote another. Both spellings are read now.
+ */
+function pick(o, snake, camel) {
+  const v = o[snake];
+  return (v === undefined || v === null || v === '') ? o[camel] : v;
+}
+
 function toRow(o) {
-  const inOffice = num(o.in_office_qty);
-  const withCust = num(o.with_customers_qty);
-  const withMkt = num(o.with_marketers_qty);
+  const inOffice = num(pick(o, 'in_office_qty', 'inOfficeQty'));
+  const withCust = num(pick(o, 'with_customers_qty', 'withCustomersQty'));
+  const withMkt = num(pick(o, 'with_marketers_qty', 'withMarketersQty'));
   return [
     o.design ?? '',
-    o.catalog_size ?? '',
+    pick(o, 'catalog_size', 'catalogSize') ?? '',
     o.warehouse ?? '',
     inOffice + withCust + withMkt,
     inOffice,
     withCust,
     withMkt,
-    o.updated_at ?? new Date().toISOString(),
+    pick(o, 'updated_at', 'updatedAt') ?? new Date().toISOString(),
   ];
 }
 
@@ -158,6 +171,7 @@ async function getDesignsWithStock(warehouse) {
 module.exports = {
   SHEET,
   HEADERS,
+  _internals: { toRow },
   getAll,
   getAllStrict,
   find,
