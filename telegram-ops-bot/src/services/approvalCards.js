@@ -26,6 +26,7 @@ const usersRepository = require('../repositories/usersRepository');
 const { fmtQty } = require('../utils/format');
 const fmtDate = require('../utils/formatDate');
 const { isNoShade, MIXED } = require('../utils/shadeWords');
+const { fitLines } = require('../utils/textBudget');
 // CUR-1 — every money figure on a card states its side (BUSINESS_RULES §17).
 // This file is SIDE B throughout: the sale, return-credit, customer-payment-IN,
 // credit-limit and "Owes" lines are the printed output of approvals that
@@ -1365,11 +1366,9 @@ function buildReceiveDetail(aj) {
       byDesign.set(key, d);
     }
     lines.push('Designs:');
-    let i = 0;
-    for (const [design, d] of byDesign) {
-      if (i++ >= 12) { lines.push(`  …+${byDesign.size - 12} more designs`); break; }
-      lines.push(`  • ${design}: ${d.pkgs.size} bale${d.pkgs.size === 1 ? '' : 's'}, ${fmtQty(d.yards)} yds`);
-    }
+    // PGN-1 — every design, within the card's room (textBudget.fitLines).
+    const per = [...byDesign].map(([design, d]) => `  • ${design}: ${d.pkgs.size} bale${d.pkgs.size === 1 ? '' : 's'}, ${fmtQty(d.yards)} yds`);
+    lines.push(...fitLines(per, [...byDesign.keys()]));
   } else if (aj.stagedCount) {
     // PL-3c — a whole container's rows wait in a staged file, so the card
     // had nothing to show and told the approver to "review the source file"
@@ -1378,10 +1377,8 @@ function buildReceiveDetail(aj) {
     const staged = Array.isArray(aj.stagedByDesign) ? aj.stagedByDesign : [];
     if (staged.length) {
       lines.push('Designs:');
-      staged.slice(0, 12).forEach((d) => {
-        lines.push(`  • ${d.design}: ${fmtQty(d.bales)} bale${Number(d.bales) === 1 ? '' : 's'}, ${fmtQty(d.thans)} thans, ${fmtQty(d.yards)} yds`);
-      });
-      if (staged.length > 12) lines.push(`  …+${staged.length - 12} more designs`);
+      const per = staged.map((d) => `  • ${d.design}: ${fmtQty(d.bales)} bale${Number(d.bales) === 1 ? '' : 's'}, ${fmtQty(d.thans)} thans, ${fmtQty(d.yards)} yds`);
+      lines.push(...fitLines(per, staged.map((d) => String(d.design))));
       lines.push(`ℹ️ ${fmtQty(aj.stagedCount)} rows wait in a staged file (too many for this card). Check the store, the container and these totals against the packing list before approving.`);
     } else {
       lines.push(`⚠️ ${aj.stagedCount} rows staged locally (too large for the queue row) — review the source file before approving.`);

@@ -29,6 +29,7 @@
  * Callback namespace `trf:*` (wizard callbacks need the session; the
  * acc/dec/rcv/rej action callbacks are session-FREE, keyed by requestId):
  *   trf:wh:<i> · trf:dg:<i> · trf:sh:<i> · trf:qty:<n> · trf:dest:<i>
+ *   trf:dgpg:<n>                 PGN-1 a page of the design list
  *   trf:dp:<i> · trf:rc:<i>      dispatcher / receiver pickers
  *   trf:send · trf:back · trf:cancel · trf:list
  *   trf:pl:go                    typed-preload review → continue (TRF-8b)
@@ -65,6 +66,8 @@ const { isNotModified } = require('../utils/telegramUI');
 // MIX-1 — a bale with no shade reads "Mixed"; its lookups treat the empty
 // cell and the stand-ins as one shade.
 const { isNoShade, sameShade, shadeWord, shadeLabel } = require('../utils/shadeWords');
+// PGN-1 — a list of chips is paged, never cut.
+const listPager = require('../utils/listPager');
 // APX-4b — human-readable transfer refs (TR-20260724-003 → "24Jul·03");
 // display-only, callbacks and sheet rows keep the full id.
 const { shortTransferRef } = require('../services/approvalCards');
@@ -78,6 +81,9 @@ const LIST_MAX = 15;
 
 const SESSION_TYPE = 'transfer_flow';
 const QTY_CHIPS = [1, 2, 5, 10];
+// PGN-1 — design chips on one page of the tile (the old cap, so a store that
+// fitted is drawn exactly as before).
+const DESIGNS_PER_PAGE = 30;
 
 const render = makeRenderer({ requireSession: true });
 
@@ -131,22 +137,30 @@ async function showDesigns(bot, chatId, userId) {
     agg.get(r.design).add(r.packageNo);
   }
   const designs = [...agg.entries()].map(([design, pkgs]) => ({ design, bales: pkgs.size }))
-    .sort((a, b) => b.bales - a.bales).slice(0, 30);
+    .sort((a, b) => b.bales - a.bales);
   if (!designs.length) {
     // Back matters here — the user should be able to pick a different source.
     await render(bot, chatId, userId, `⚠️ No available stock in *${session.from}*.`, [navRow()]);
     return;
   }
+  // PGN-1 — the session keeps the WHOLE list; one page is drawn, and a chip
+  // carries its absolute index so a tap means the same on any page.
+  const pg = listPager.paginate(designs, session._dgPage, DESIGNS_PER_PAGE);
+  session._dgPage = pg.page;
   session._designs = designs.map((d) => d.design); session.step = 'design'; sessionStore.set(userId, session);
   // DCAT-1: chips carry the category label ("80045 · Senator (12 bls)").
   let catMap = new Map();
   try { catMap = await designCategoriesRepository.getMap(); } catch { /* bare chips */ }
-  const rows = chunk(designs.map((d, i) => {
+  const rows = chunk(pg.items.map((d, i) => {
     const cat = catMap.get(designCategoriesRepository.normalizeDesign(d.design)) || '';
-    return { text: `${d.design}${cat ? ` · ${cat}` : ''} (${d.bales} bls)`, callback_data: `trf:dg:${i}` };
+    return { text: `${d.design}${cat ? ` · ${cat}` : ''} (${d.bales} bls)`, callback_data: `trf:dg:${pg.start + i}` };
   }), 2);
-  rows.push(navRow());
-  await render(bot, chatId, userId, `🚚 *Transfer from ${session.from}*\n\nPick a design:`, rows);
+  const nav = listPager.navRow(pg, (n) => `trf:dgpg:${n}`);
+  if (nav.length) rows.push(nav);
+  // Two "Back"s on a paged list: the step-back one names where it goes.
+  rows.push(pg.pages > 1 ? navRow('⬅ Back to warehouses') : navRow());
+  await render(bot, chatId, userId,
+    `🚚 *Transfer from ${session.from}*\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 async function showShades(bot, chatId, userId) {
@@ -3374,7 +3388,15 @@ async function handleCallback(bot, query) {
   const pick = (list, i) => (Array.isArray(list) ? list[i] : undefined);
   if (data.startsWith('trf:wh:')) {
     const w = pick(session._whs, parseInt(data.slice(7), 10));
-    if (w) { session.from = w; sessionStore.set(userId, session); await showDesigns(bot, chatId, userId); }
+    if (w) { session.from = w; session._dgPage = 0; sessionStore.set(userId, session); await showDesigns(bot, chatId, userId); }
+    return true;
+  }
+  if (data.startsWith('trf:dgpg:')) {
+    // PGN-1 — a page of the design list, redrawn in place.
+    if (session.step !== 'design') return true;
+    session._dgPage = parseInt(data.slice(9), 10) || 0;
+    sessionStore.set(userId, session);
+    await showDesigns(bot, chatId, userId);
     return true;
   }
   if (data.startsWith('trf:dg:')) {

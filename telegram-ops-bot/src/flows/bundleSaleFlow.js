@@ -106,6 +106,13 @@ const {
   buildShadeNameMap, buildShadeLabel, layoutShadeRows, formatShadeRef,
 } = require('../utils/shadeButtons');
 const shadeWords = require('../utils/shadeWords');
+const listPager = require('../utils/listPager');
+
+// PGN-1 — page sizes. The design list keeps its old cut (12); the bale list
+// of one shade had no cap and draws two buttons a bale, so a no-shade design
+// (every bale in one group) could pass Telegram's 100 buttons.
+const DESIGNS_PER_PAGE = 12;
+const BALES_PER_PAGE = 20;
 
 // This flow sells in individual than(s), so the shade/bale buttons count
 // thans rather than the "bale" unit the Supply picker uses.
@@ -553,6 +560,7 @@ async function openBaleFromPreload(bot, chatId, userId, packageNo) {
   session.warehouse = session.warehouse || row.warehouse;
   session._grouped = null;
   session.shadeKey = '';
+  session._blPage = 0;
   sessionStore.set(userId, session);
   // Find the shade bucket that holds this bale, then open its detail card.
   const grouped = await inventoryRepository.groupByBaleAndShade(session.design, session.warehouse, { arrivalBatch: '' });
@@ -695,7 +703,11 @@ async function renderDesignPicker(bot, chatId, userId) {
     );
     return;
   }
-  const rows = list.slice(0, 12).map((d) => {
+  // PGN-1 — paged. Chips carry the design key, so only the page is state.
+  const pg = listPager.paginate(list, session._dgPage, DESIGNS_PER_PAGE);
+  session._dgPage = pg.page;
+  sessionStore.set(userId, session);
+  const rows = pg.items.map((d) => {
     // MIX-1 — a design with no named shade reads "Mixed"; one with named
     // shades AND no-shade rows counts the no-shade group too, so the number
     // is the number of shade chips on the next screen.
@@ -706,13 +718,17 @@ async function renderDesignPicker(bot, chatId, userId) {
       callback_data: `bs:design:${d.designKey}`,
     }];
   });
-  if (list.length > 12) {
-    rows.push([{ text: `… ${list.length - 12} more designs (refine via search next round)`, callback_data: 'bs:noop' }]);
-  }
-  rows.push(backRow());
+  const nav = listPager.navRow(pg, (n) => `bs:dgpg:${n}`);
+  if (nav.length) rows.push(nav);
+  // Beside ◀ Back the step back is named for where bs:back leads from here
+  // (stepBack, 'pick_design'): the store picker when there were several
+  // stores, else the container picker.
+  rows.push(pg.pages > 1
+    ? backRow(session._multiWarehouse ? '⬅ Back to warehouses' : '⬅ Back to containers')
+    : backRow());
   rows.push(cancelRow());
   await render(bot, chatId, userId,
-    `🧵 *Bundle Sale — ${escapeMd(session.warehouse || 'all warehouses')}*\n🚢 Container: *${escapeMd(session.arrivalBatch)}*\n\nPick a design to drill into:`,
+    `🧵 *Bundle Sale — ${escapeMd(session.warehouse || 'all warehouses')}*\n🚢 Container: *${escapeMd(session.arrivalBatch)}*\n\nPick a design to drill into:${listPager.pageSuffix(pg, '\n\n')}`,
     rows,
   );
 }
@@ -818,9 +834,14 @@ async function renderBalePicker(bot, chatId, userId) {
   if (!resolved) { await renderError(bot, chatId, userId, 'Shade no longer available.'); return; }
   const { shadeBucket, emoji, shadeRef } = resolved;
 
+  // PGN-1 — 20 bales a page (40 buttons); a take, an untake and the way
+  // back from the bale card redraw the same page.
+  const pg = listPager.paginate(shadeBucket.bales, session._blPage, BALES_PER_PAGE);
+  session._blPage = pg.page;
+  sessionStore.set(userId, session);
   const inCart = new Set(session.cart.lines.map((l) => l._key));
   const rows = [];
-  for (const bale of shadeBucket.bales) {
+  for (const bale of pg.items) {
     const total = bale.thans.length;
     const takenCount = bale.thans.filter((t) => inCart.has(thanKey(t))).length;
     // ⬜ none · ◪ partial · ✅ whole bale selected.
@@ -835,6 +856,8 @@ async function renderBalePicker(bot, chatId, userId) {
       { text: '➡️', callback_data: `bs:bale:${baleKeyOf(bale)}` },
     ]);
   }
+  const nav = listPager.navRow(pg, (n) => `bs:blpg:${n}`);
+  if (nav.length) rows.push(nav);
 
   const totals = bundleSaleService.totals(session.cart);
   const cr = cartRow(totals.yards, totals.thans);
@@ -844,7 +867,8 @@ async function renderBalePicker(bot, chatId, userId) {
 
   const header = `🧵 *${escapeMd(session.design)}*  ${emoji} *${escapeMd(shadeRef || '—')}*  @ ${escapeMd(session.warehouse || '—')}\n\n`
     + 'Tap a *bale number* to take the whole bale, or *➡️* to pick thans inside it.\n'
-    + '⬜ none · ◪ some · ✅ whole bale.';
+    + '⬜ none · ◪ some · ✅ whole bale.'
+    + listPager.pageSuffix(pg, '\n\n');
   await render(bot, chatId, userId, header, rows);
 }
 
@@ -1462,6 +1486,7 @@ async function handleCallback(bot, query) {
     session.design = '';
     session.shadeKey = '';
     session._grouped = null;
+    session._dgPage = 0;
     sessionStore.set(userId, session);
     await renderWarehousePicker(bot, chatId, userId);
     return true;
@@ -1470,8 +1495,23 @@ async function handleCallback(bot, query) {
   if (data.startsWith('bs:wh:')) {
     session.warehouse = data.slice('bs:wh:'.length);
     session.step = 'pick_design';
+    session._dgPage = 0;
     sessionStore.set(userId, session);
     await renderDesignPicker(bot, chatId, userId);
+    return true;
+  }
+
+  // PGN-1 — design and bale paging; set() also slides this flow's 5-minute session.
+  if (data.startsWith('bs:dgpg:')) {
+    session._dgPage = parseInt(data.slice('bs:dgpg:'.length), 10) || 0;
+    sessionStore.set(userId, session);
+    await renderDesignPicker(bot, chatId, userId);
+    return true;
+  }
+  if (data.startsWith('bs:blpg:')) {
+    session._blPage = parseInt(data.slice('bs:blpg:'.length), 10) || 0;
+    sessionStore.set(userId, session);
+    await renderBalePicker(bot, chatId, userId);
     return true;
   }
 
@@ -1482,6 +1522,7 @@ async function handleCallback(bot, query) {
     const match = all.find((r) => r.status === 'available' && r.design.toUpperCase() === dk && (!w || r.warehouse.toLowerCase() === w));
     session.designKey = dk;
     session.design = match ? match.design : dk;
+    session._blPage = 0;
     session.step = 'pick_shade';
     sessionStore.set(userId, session);
     await renderShadePicker(bot, chatId, userId);
@@ -1490,6 +1531,7 @@ async function handleCallback(bot, query) {
 
   if (data.startsWith('bs:shade:')) {
     session.shadeKey = data.slice('bs:shade:'.length);
+    session._blPage = 0;
     session.step = 'pick_bales';
     sessionStore.set(userId, session);
     await renderBalePicker(bot, chatId, userId);
@@ -1678,6 +1720,7 @@ async function handleCallback(bot, query) {
     // Keep the cart; drop into the normal design picker for this store.
     session.step = 'pick_design';
     session._grouped = null;
+    session._dgPage = 0;
     sessionStore.set(userId, session);
     if (session.warehouse) await renderDesignPicker(bot, chatId, userId);
     else await renderWarehousePicker(bot, chatId, userId);
