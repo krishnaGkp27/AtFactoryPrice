@@ -190,6 +190,28 @@ async function markReturned(rowIndex, approvedBy, dateReturned) {
   invalidateCache();
 }
 
+/**
+ * FIX-CATRETURN — rows marked returned, as parts of an all-or-nothing write
+ * (sheetsClient.atomicWrite): the same three cells {@link markReturned}
+ * writes (the status, when it came back, who approved the return). The
+ * caller drops this cache after the write.
+ * @param {number[]} rowIndexes sheet rows (2 = the first data row)
+ * @param {string} approvedBy
+ * @param {string} [dateReturned] ISO instant; now when left out
+ * @returns {Array<{sheet: string, row: number, col: number, values: Array<Array>}>}
+ */
+function returnedOps(rowIndexes, approvedBy, dateReturned) {
+  const when = dateReturned || new Date().toISOString();
+  const ops = [];
+  for (const rowIndex of rowIndexes || []) {
+    if (!Number.isInteger(rowIndex) || rowIndex < 2) continue;
+    ops.push({ sheet: SHEET, row: rowIndex, col: 9, values: [['returned']] });
+    ops.push({ sheet: SHEET, row: rowIndex, col: 11, values: [[when]] });
+    ops.push({ sheet: SHEET, row: rowIndex, col: 13, values: [[String(approvedBy ?? '')]] });
+  }
+  return ops;
+}
+
 async function getRecent(limit) {
   const all = await getAll();
   const sorted = [...all].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
@@ -209,6 +231,7 @@ module.exports = {
   findByApprovalRequestId,
   findActiveByIds,
   markReturned,
+  returnedOps,
   getRecent,
   ensureHeader,
   invalidateCache,

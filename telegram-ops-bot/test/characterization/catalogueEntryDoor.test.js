@@ -834,6 +834,35 @@ test('REVIEW: the record of a decided entry that Telegram refuses is never shown
   sessionStore.clear(A2);
 });
 
+test('FIX-CATRETURN: a catalogue entered through the door is taken back with ↩️ Return Catalog, to ANOTHER place: both places end up right', async () => {
+  reset();
+  const { bot, row } = await submitted();
+  await controller.handleCallbackQuery(bot, cb(`approve:${row.requestId}`, A1, 3001));
+  assert.deepEqual(stockCells()[0], ['7001', 'Big', 'Store One', 7, 3, 4, 0], 'First Buyer holds 2 more from Store One');
+
+  // An admin raises the return of what First Buyer holds, to Office Two.
+  const back = createFakeBot();
+  for (const data of ['act:return_catalog', 'crf:type:customer', 'crf:person:First Buyer', 'crf:select_all', 'crf:confirm_items', 'crf:rtwh:Office Two', 'crf:submit']) {
+    await tap(back, A1, data);
+  }
+  const ret = queueRows().at(-1);
+  assert.deepEqual([ret.aj.action, ret.aj.returnWarehouse, ret.aj.returnItems.length, ret.status], ['catalog_return', 'Office Two', 1, 'pending']);
+  await controller.handleCallbackQuery(back, cb(`approve:${ret.requestId}`, A2, 3005));
+  assert.equal(queueRows().at(-1).status, 'approved');
+  assert.deepEqual(stockCells(), [
+    ['7001', 'Big', 'Store One', 5, 3, 2, 0],
+    ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
+    [7001, 'Small', 'Store One', 1, 1, 0, 0],
+    [7001, 'Big', 'Office Two', 2, 2, 0, 0],
+  ], 'Store One no longer counts the 2 out; Office Two has them with us (before the fix: nothing moved at all)');
+  assert.equal(sheets._store.get('CatalogLedger')[1][8], 'returned');
+  // The catalogue screens: nobody is named for 7001 any more.
+  const view = createFakeBot();
+  await controller.handleCallbackQuery(view, cb('act:catalog_tracker', A1, 5));
+  await controller.handleCallbackQuery(view, cb('ctr:dv:c:0:7001', A1, 5));
+  assert.doesNotMatch(lastCard(view, A1).text, /First Buyer/);
+});
+
 test('the door\'s own helpers: a card Telegram refuses for its marks still reaches the screen as plain text', async () => {
   reset();
   const bot = createFakeBot();

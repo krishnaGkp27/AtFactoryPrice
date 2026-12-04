@@ -1,0 +1,188 @@
+'use strict';
+
+/**
+ * FIX-CATRETURN (04-Dec-2026) — what an approved ↩️ Return Catalog writes,
+ * against in-memory sheets.
+ *
+ * The review of the catalogue entry door found the return wrong in three
+ * ways (each pinned below as it now behaves):
+ *   - a catalogue returned to ANOTHER place than it was given from moved no
+ *     number at all, or wrote a count below zero at the return place;
+ *   - a sheet that failed to read in the middle of a return closed the
+ *     request with part of it done;
+ *   - the ledger row and the numbers were two writes, so one could land
+ *     without the other.
+ *
+ * Every design, place and name below is made up.
+ */
+
+const path = require('path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createFakeSheets } = require('../../helpers/fakeSheets');
+const { installFakeSheets, SRC } = require('../../helpers/controllerHarness');
+
+const STOCK_H = ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt'];
+const LEDGER_H = ['LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action', 'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned', 'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt'];
+
+const sheets = createFakeSheets({ CatalogStock: [STOCK_H], CatalogLedger: [LEDGER_H] });
+installFakeSheets(sheets);
+
+const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+const stockRepo = require(path.join(SRC, 'repositories/catalogStockRepository'));
+const ledgerRepo = require(path.join(SRC, 'repositories/catalogLedgerRepository'));
+const cr = require(path.join(SRC, 'services/catalogueReturn'));
+
+const out = (id, design, size, place, qty, type, who, status = 'active') =>
+  [id, design, size, place, qty, type === 'marketer' ? 'loan' : 'supply', type, who, status, '2026-08-06T10:00:00.000Z', '', '4242', '888', `R-${id}`, '', '2026-08-06T10:00:00.000Z'];
+
+let originals = null;
+function mended() { if (originals) { Object.assign(sheetsClient, originals); originals = null; } }
+function wrap(method, impl) {
+  if (!originals) originals = {};
+  if (!originals[method]) originals[method] = sheetsClient[method];
+  const real = sheetsClient[method];
+  sheetsClient[method] = (...args) => impl(real, ...args);
+}
+function reset(stock, ledger) {
+  mended();
+  sheets._store.set('CatalogStock', [STOCK_H, ...stock.map((r) => [...r, ''])]);
+  sheets._store.set('CatalogLedger', [LEDGER_H, ...ledger.map((r) => [...r])]);
+  stockRepo.invalidateCache();
+  ledgerRepo.invalidateCache();
+}
+const stockCells = () => sheets._store.get('CatalogStock').slice(1).map((r) => r.slice(0, 7));
+const ledgerState = () => sheets._store.get('CatalogLedger').slice(1).map((r) => [r[0], r[8], r[12]]);
+const approve = (aj) => cr.apply({ requestId: 'REQ-RET', approvedBy: '777', aj: { action: 'catalog_return', ...aj } });
+
+test('back to the place it was given from: the count out goes down, "with us" goes up, the ledger row is returned; the plain case says nothing extra', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.deepEqual(res, { ok: true, note: '' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]]);
+  assert.deepEqual(ledgerState(), [['L1', 'returned', '777']]);
+  assert.match(sheets._store.get('CatalogLedger')[1][10], /^\d{4}-\d{2}-\d{2}T/, 'the day it came back is written');
+});
+
+test('REVIEW: back to ANOTHER place that has no row: the place it was given from stops counting it out, and the return place gets a row with it', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' });
+  assert.deepEqual(res, { ok: true, note: '' });
+  assert.deepEqual(stockCells(), [
+    ['7001', 'Big', 'Store One', 1, 1, 0, 0],
+    [7001, 'Big', 'Office Two', 2, 2, 0, 0],
+  ], 'before the fix nothing moved: 2 stayed "with customers" at Store One with nobody named, and the 2 that came back were on no row');
+  assert.deepEqual(ledgerState(), [['L1', 'returned', '777']]);
+});
+
+test('REVIEW: back to another place that HAS a row: no count goes below zero there, and the place it was given from is the one lowered', async () => {
+  reset(
+    [['7001', 'Big', 'Store One', 3, 1, 2, 0], ['7001', 'Big', 'Office Two', 1, 1, 0, 0]],
+    [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' });
+  assert.deepEqual(stockCells(), [
+    ['7001', 'Big', 'Store One', 1, 1, 0, 0],
+    ['7001', 'Big', 'Office Two', 3, 3, 0, 0],
+  ], 'before the fix: Office Two read 3 with us and -2 with customers, Store One still 2 with customers');
+});
+
+test('a marketer\'s loan lowers "with marketers"; two lines on the same rows add up in one write', async () => {
+  reset(
+    [['7001', 'Big', 'Store One', 6, 1, 2, 3]],
+    [out('L1', '7001', 'Big', 'Store One', 2, 'marketer', 'Field One'), out('L2', '7001', 'Big', 'Store One', 1, 'marketer', 'Field One'), out('L3', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
+  let writes = 0;
+  wrap('atomicWrite', (real, ops) => { writes += 1; return real(ops); });
+  await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }, { ledgerId: 'L3' }, { ledgerId: 'L1' }] });
+  mended();
+  assert.equal(writes, 1);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 6, 5, 1, 0]], 'a ledger row named twice in one request comes back once');
+  assert.deepEqual(ledgerState().map((r) => r[1]), ['returned', 'returned', 'returned']);
+});
+
+test('a count is never written below zero: the stock sheet counted fewer out than came back, so it becomes 0 and the admin is told', async () => {
+  reset([['7001', 'Big', 'Store One', 2, 1, 1, 0]], [out('L1', '7001', 'Big', 'Store One', 3, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, and 3 came back: that count is 0 now.');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]], 'all 3 are back with us; "with customers" is 0, not -2');
+
+  // The place it was given from has no row at all (deleted by hand, or spelled another way).
+  reset([], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const none = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.equal(none.note, '⚠️ The stock sheet has no row for 7001 Big at Store One, so no count was lowered there.');
+  assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 2, 2, 0, 0]], 'the catalogues that came back are counted with us');
+});
+
+test('REVIEW: a sheet that cannot be read stops the whole return before anything is written (it used to close the request part-done)', async () => {
+  const ledger = [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')];
+  for (const sheet of ['CatalogStock', 'CatalogLedger']) {
+    reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], ledger);
+    wrap('readRange', async (real, name, ...rest) => { if (name === sheet) throw new Error('The service is currently unavailable.'); return real(name, ...rest); });
+    const res = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
+    mended();
+    assert.deepEqual(res, { ok: false, message: 'Nothing was changed: the catalogue sheets could not be read right now (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' }, sheet);
+    assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 1, 2, 0]], sheet);
+    assert.deepEqual(ledgerState().map((r) => r[1]), ['active', 'active'], sheet);
+  }
+});
+
+test('REVIEW: the one write fails: NOTHING is changed (no ledger row returned without its numbers), and the next ✅ Approve does all of it once', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  let failed = false;
+  wrap('atomicWrite', async (real, ops) => { if (!failed) { failed = true; throw new Error('The service is currently unavailable.'); } return real(ops); });
+  const first = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.deepEqual(first, { ok: false, message: 'Nothing was changed (The service is currently unavailable.). Tap ✅ Approve again in a minute, from 🛂 Approvals.' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 1, 2, 0]]);
+  assert.deepEqual(ledgerState().map((r) => r[1]), ['active']);
+  const second = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  mended();
+  assert.equal(second.ok, true);
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]]);
+});
+
+test('the write answered with an error but DID land: it is recognised, and a second tap writes nothing again', async () => {
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  let first = true;
+  wrap('atomicWrite', async (real, ops) => { await real(ops); if (first) { first = false; throw new Error('The service is currently unavailable.'); } });
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.deepEqual(res, { ok: true, note: '' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]]);
+  const again = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  mended();
+  assert.deepEqual(again, { ok: true, note: 'ℹ️ Nothing was written: the catalogues of this request were already marked returned or are no longer on the ledger.' });
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 3, 3, 0, 0]], 'not added a second time');
+
+  // The answer was not clear AND the ledger cannot be read back: the request waits, and says why.
+  reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  let reads = 0;
+  wrap('atomicWrite', async () => { throw new Error('socket hang up'); });
+  wrap('readRange', async (real, name, ...rest) => {
+    if (name === 'CatalogLedger') { reads += 1; if (reads > 1) throw new Error('The service is currently unavailable.'); }
+    return real(name, ...rest);
+  });
+  const unclear = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  mended();
+  assert.equal(unclear.ok, false);
+  assert.match(unclear.message, /^The return was sent to the sheets, the answer was not clear, and the ledger could not be read back to see \(.*\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\. Nothing is written twice\.$/);
+});
+
+test('one line already returned and one no longer on the ledger: the rest is done, and the reply says which were passed over', async () => {
+  reset(
+    [['7001', 'Big', 'Store One', 4, 1, 3, 0]],
+    [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer', 'returned'), out('L2', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }, { ledgerId: 'L-GONE' }] });
+  assert.equal(res.ok, true);
+  assert.equal(res.note, 'ℹ️ 1 catalogue line was already marked returned. Nothing was written for it.\n⚠️ 1 catalogue line is no longer on the ledger. Nothing was written for it.');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 3, 1, 0]]);
+});
+
+test('the plan is pure: the same read gives the same writes, and a return with nothing to do writes nothing', () => {
+  const stock = [{ rowIndex: 2, design: '7001', catalog_size: 'Big', warehouse: 'Store One', in_office_qty: 1, with_customers_qty: 2, with_marketers_qty: 0 }];
+  const ledger = [{ rowIndex: 2, ledger_id: 'L1', design: '7001', catalog_size: 'big', warehouse: 'store one', quantity: 2, recipient_type: 'customer', status: 'active' }];
+  const p = cr.plan({ returnItems: [{ ledgerId: 'L1' }] }, { stock, ledger });
+  assert.deepEqual(p.updates, [{ rowIndex: 2, inOffice: 3, withCustomers: 0, withMarketers: 0 }], 'the row is found whatever the letter case');
+  assert.deepEqual([p.done.length, p.missing.length, p.copies, p.short.length], [1, 0, 2, 0]);
+  const none = cr.plan({ returnItems: [] }, { stock, ledger });
+  assert.deepEqual([none.done.length, none.updates.length, none.missing.length], [0, 0, 0]);
+  assert.equal(cr.note(none), '');
+});

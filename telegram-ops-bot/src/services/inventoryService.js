@@ -2588,44 +2588,16 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     });
     if (refusal) return refusal;
   } else if (aj.action === 'catalog_return') {
-    const catalogStockRepo = require('../repositories/catalogStockRepository');
-    const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
-    const returnItems = aj.returnItems || [];
-    // CAT-E1 — inside the ONE catalogue lock, on fresh reads (see above). A
-    // sheet that cannot be read used to pass as "nothing to return" and the
-    // request was closed with nothing done: it waits now.
-    const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
-      try {
-        catalogStockRepo.invalidateCache();
-        catalogLedgerRepo.invalidateCache();
-        await catalogStockRepo.getAllStrict();
-        await catalogLedgerRepo.getAllStrict();
-      } catch (e) {
-        return { ok: false, message: `Nothing was changed: the catalogue sheets could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
-      }
-      for (const ri of returnItems) {
-        const ledgerRow = (await catalogLedgerRepo.getAll()).find(
-          (r) => r.ledger_id === ri.ledgerId && r.status === 'active'
-        );
-        if (!ledgerRow) continue;
-        await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
-        const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
-        const stockRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
-        if (stockRow) {
-          const isMarketer = ledgerRow.recipient_type === 'marketer';
-          await catalogStockRepo.updateQty(
-            stockRow.rowIndex,
-            stockRow.in_office_qty + ledgerRow.quantity,
-            isMarketer ? stockRow.with_customers_qty : stockRow.with_customers_qty - ledgerRow.quantity,
-            isMarketer ? stockRow.with_marketers_qty - ledgerRow.quantity : stockRow.with_marketers_qty,
-          );
-        }
-      }
-      catalogStockRepo.invalidateCache();
-      catalogLedgerRepo.invalidateCache();
-      return null;
-    });
-    if (refusal) return refusal;
+    // FIX-CATRETURN (04-Dec-2026) — services/catalogueReturn: one fresh read
+    // of both catalogue sheets inside the ONE catalogue lock, the whole
+    // return worked out from it, and ONE write for every ledger row and
+    // every number (saved whole or not at all). The count out is lowered at
+    // the place the catalogue was given from; "with us" is raised at the
+    // place it came back to. A sheet that cannot be read is never "nothing
+    // to return": the request waits.
+    const res = await require('./catalogueReturn').apply({ requestId, approvedBy, aj });
+    if (!res.ok) return { ok: false, message: res.message };
+    if (res.note) closingNote = res.note;
   } else if (aj.action === 'catalog_entry') {
     // CAT-E1 (owner, 04-Dec-2026: "entries made for this through one admin
     // approval, entered by one of the employees") — counts and customer

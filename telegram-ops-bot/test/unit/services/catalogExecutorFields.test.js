@@ -15,9 +15,12 @@ const catalogStockRepo = require('../../../src/repositories/catalogStockReposito
 const catalogLedgerRepo = require('../../../src/repositories/catalogLedgerRepository');
 const auditLogRepository = require('../../../src/repositories/auditLogRepository');
 const transactionsRepository = require('../../../src/repositories/transactionsRepository');
+const sheetsClient = require('../../../src/repositories/sheetsClient');
 
 function arm(aj, stockRow, ledgerRows = []) {
-  const calls = { updateQty: [], ledgerAppend: [], markReturned: [], status: [] };
+  const calls = { updateQty: [], ledgerAppend: [], markReturned: [], status: [], atomic: [] };
+  // FIX-CATRETURN — a return is ONE all-or-nothing write; its parts are kept here.
+  sheetsClient.atomicWrite = async (ops) => { calls.atomic.push((ops || []).filter(Boolean)); };
   const item = { requestId: 'R-CAT-1', user: 'abdul', status: 'pending', actionJSON: aj };
   approvalQueueRepository.getAllPending = async () => [item];
   approvalQueueRepository.getByRequestId = async () => item;
@@ -63,14 +66,22 @@ test('catalog_loan credits with-marketers; a short office count is refused BEFOR
   assert.equal(short.status.length, 0, 'row stays pending');
 });
 
-test('catalog_return finds the ledger row by its own id, marks it returned and credits the office', async () => {
+test('catalog_return finds the ledger row by its own id, marks it returned and credits the office, in ONE write', async () => {
   const ledger = [{ rowIndex: 4, ledger_id: 'L1', design: '9006', catalog_size: 'Big', warehouse: 'Lagos', quantity: 2, action: 'loan', recipient_type: 'marketer', recipient_name: 'Musa', status: 'active' }];
   const calls = arm({ action: 'catalog_return', recipientType: 'marketer', recipientName: 'Musa', returnItems: [{ ledgerId: 'L1' }] }, STOCK, ledger);
   const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(res.ok, true, res.message);
-  assert.equal(calls.markReturned.length, 1, 'the ledger row was found');
-  assert.equal(calls.markReturned[0][0], 4);
-  assert.deepEqual(calls.updateQty[0], [7, 11, 1, 0], 'office 9→11, marketers 2→0');
+  assert.equal(calls.atomic.length, 1, 'one write for the ledger row and the numbers together');
+  const ops = calls.atomic[0];
+  // The ledger row (sheet row 4): status, the day it came back, who approved the return.
+  assert.deepEqual(ops.filter((o) => o.sheet === 'CatalogLedger').map((o) => [o.row, o.col, o.col === 11 ? 'when' : o.values[0][0]]),
+    [[4, 9, 'returned'], [4, 11, 'when'], [4, 13, '777']]);
+  // The stock row (sheet row 7): office 9→11, customers unchanged, marketers 2→0; the total follows.
+  const stock = ops.filter((o) => o.sheet === 'CatalogStock');
+  assert.deepEqual(stock.map((o) => [o.row, o.col, o.values[0].slice(0, 4)]), [[7, 4, [12, 11, 1, 0]]]);
+  assert.equal(calls.markReturned.length + calls.updateQty.length, 0, 'nothing is written one cell range after the other any more');
+  assert.equal(res.note, null, 'the plain case adds no line to the reply');
+  assert.deepEqual(calls.status, ['approved']);
 });
 
 test('CAT-E1: a catalogue sheet that cannot be read stops a supply and a return; nothing is written and the request waits', async () => {
@@ -88,7 +99,7 @@ test('CAT-E1: a catalogue sheet that cannot be read stops a supply and a return;
   const b = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(b.ok, false);
   assert.match(b.message, /^Nothing was changed: the catalogue sheets could not be read right now \(sheet unavailable\)\./);
-  assert.deepEqual([back.markReturned.length, back.updateQty.length, back.status.length], [0, 0, 0]);
+  assert.deepEqual([back.atomic.length, back.markReturned.length, back.updateQty.length, back.status.length], [0, 0, 0, 0]);
 });
 
 test('CAT-E1: the catalogue executors run one at a time (the one catalogue lock), each on a fresh read', async () => {
