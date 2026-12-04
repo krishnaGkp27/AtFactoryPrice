@@ -68,10 +68,34 @@ function draw(bot, chatId, session, text, rows) {
     { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }
 
+/**
+ * The stock sheet's rows, or null when it could not be read. The repository's
+ * plain `getAll` turns a failed read into an empty list; this screen would
+ * then say "no catalogue stock is recorded" about a sheet it failed to read.
+ */
+async function readStock() {
+  try {
+    return await catalogStockRepo.getAllStrict();
+  } catch (e) {
+    logger.warn(`catalogueHoldingsView: the catalogue stock sheet could not be read: ${e.message}`);
+    return null;
+  }
+}
+
+/** Nothing is shown rather than a wrong count; `retry` is the tap that led here. */
+function unreadable(bot, chatId, session, retry) {
+  return draw(bot, chatId, session,
+    '📚 *Sample catalogues*\n\n⚠️ The catalogue stock sheet could not be read just now, so nothing is shown. Tap 🔄 Try again in a minute.',
+    [[{ text: '🔄 Try again', callback_data: cbSafe(retry) }],
+      [{ text: '📊 More views', callback_data: 'ctr:back' }, MENU_ROW[0]]]);
+}
+
 /* ── the list ──────────────────────────────────────────────────────── */
 
 async function showList(bot, chatId, session, page) {
-  const list = holdings.designs(await catalogStockRepo.getAll());
+  const stock = await readStock();
+  if (!stock) return unreadable(bot, chatId, session, `ctr:dv:l:${parseInt(page, 10) || 0}`);
+  const list = holdings.designs(stock);
   if (!list.length) {
     return draw(bot, chatId, session,
       '📚 *Sample catalogues*\n\n_No catalogue stock is recorded yet. Add it in 🗂 Manage Catalog Stock._',
@@ -98,22 +122,40 @@ async function showList(bot, chatId, session, page) {
 
 /* ── one design ────────────────────────────────────────────────────── */
 
-/** Everything the three detail cards need, read once per tap. */
+/**
+ * Everything the three detail cards need, read once per tap.
+ *
+ * The names come from two records together: the ledger says which catalogues
+ * came back, the approved requests name the ones the ledger cannot. An
+ * unread ledger must therefore name NOBODY (`ledgerUnread`): read as empty
+ * it would make every catalogue ever supplied look still out, the returned
+ * ones included (review, 04-Dec).
+ * @returns {Promise<object>} `{ unreadable: true }` when the stock sheet could not be read
+ */
 async function load(design) {
-  const stock = await catalogStockRepo.getAll();
+  const stock = await readStock();
+  if (!stock) return { unreadable: true };
   const entry = holdings.findDesign(holdings.designs(stock), design);
+  const name = entry ? entry.design : String(design);
+  let ledger = null;
+  try {
+    ledger = await catalogLedgerRepo.getAllStrict();
+  } catch (e) {
+    logger.warn(`catalogueHoldingsView: the catalogue ledger could not be read: ${e.message}`);
+  }
   let decided = [];
   let queueUnread = false;
-  try {
-    decided = await approvalQueueRepository.getResolved();
-  } catch (e) {
-    queueUnread = true;
-    logger.warn(`catalogueHoldingsView: the approvals sheet could not be read: ${e.message}`);
+  if (ledger) {
+    try {
+      decided = await approvalQueueRepository.getResolved();
+    } catch (e) {
+      queueUnread = true;
+      logger.warn(`catalogueHoldingsView: the approvals sheet could not be read: ${e.message}`);
+    }
   }
-  const out = holdings.outstanding(await catalogLedgerRepo.getAll(), decided);
-  const name = entry ? entry.design : String(design);
+  const out = ledger ? holdings.outstanding(ledger, decided) : [];
   return {
-    stock, entry, name, queueUnread,
+    stock, entry, name, queueUnread, ledgerUnread: !ledger,
     customers: holdings.holders(out, name, 'customer'),
     marketers: holdings.holders(out, name, 'marketer'),
   };
@@ -134,6 +176,7 @@ function backRows(name) {
 
 async function showDesign(bot, chatId, session, design) {
   const v = await load(design);
+  if (v.unreadable) return unreadable(bot, chatId, session, `ctr:dv:d:${design}`);
   if (!v.entry) return gone(bot, chatId, session, design);
   const d = v.entry;
   // The figures on this card are the stock sheet's own counts, the same as
@@ -157,6 +200,7 @@ async function showDesign(bot, chatId, session, design) {
 
 async function showWithUs(bot, chatId, session, design) {
   const v = await load(design);
+  if (v.unreadable) return unreadable(bot, chatId, session, `ctr:dv:u:${design}`);
   if (!v.entry) return gone(bot, chatId, session, design);
   const places = holdings.withUs(v.stock, v.name);
   let text = `📚 *${mdEscape(v.name)}* — with us\n`;
@@ -175,8 +219,10 @@ async function showWithUs(bot, chatId, session, design) {
  */
 async function showHolders(bot, chatId, session, design, type, page) {
   const v = await load(design);
-  if (!v.entry) return gone(bot, chatId, session, design);
   const isMkt = type === 'marketer';
+  const again = `ctr:dv:${isMkt ? 'm' : 'c'}:${parseInt(page, 10) || 0}:${design}`;
+  if (v.unreadable) return unreadable(bot, chatId, session, again);
+  if (!v.entry) return gone(bot, chatId, session, design);
   const list = isMkt ? v.marketers : v.customers;
   const named = holdings.heldTotal(list);
   const counted = isMkt ? v.entry.withMarketers : v.entry.withCustomers;
@@ -184,6 +230,13 @@ async function showHolders(bot, chatId, session, design, type, page) {
   const icon = isMkt ? '🧑‍💼' : '👤';
   let text = `📚 *${mdEscape(v.name)}* — with ${who}\n`;
   const rows = [];
+  if (v.ledgerUnread) {
+    // No names at all rather than wrong ones; the count is the stock sheet's.
+    text += `\n⚠️ The catalogue ledger could not be read just now, so nobody is named here.\nThe stock sheet counts *${counted}* with ${who}. Tap 🔄 Try again in a minute.`;
+    rows.push([{ text: '🔄 Try again', callback_data: cbSafe(again) }]);
+    rows.push(...backRows(v.name));
+    return draw(bot, chatId, session, text, rows);
+  }
   if (!list.length) {
     text += `\n_No ${isMkt ? 'marketer' : 'customer'} is named as holding this catalogue._\n`;
   } else {

@@ -110,12 +110,27 @@ async function ensureHeader() {
 
 const _cache = ttlCache(10000, async () => {
   await ensureHeader();
-  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch(() => []);
-  return rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.ledger_id);
+  let failed = null;
+  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch((e) => { failed = e || new Error('read failed'); return []; });
+  return { rows: rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.ledger_id), failed };
 });
 function invalidateCache() { _cache.invalidate(); }
 
-async function getAll() { return _cache.get(); }
+/** The readable ledger rows. A read that fails comes back as an EMPTY list (as it always did). */
+async function getAll() { return (await _cache.get()).rows; }
+
+/**
+ * The readable ledger rows, or a throw when the sheet could not be read.
+ * For a caller that draws a conclusion from a row being ABSENT (CAT-H1: "no
+ * ledger row answers for this request, so the catalogue is still out"): to
+ * such a caller an unread ledger must not look like an empty one.
+ * @returns {Promise<Array<object>>}
+ */
+async function getAllStrict() {
+  const c = await _cache.get();
+  if (c.failed) { _cache.invalidate(); throw c.failed; }
+  return c.rows;
+}
 
 async function append(record) {
   await ensureHeader();
@@ -172,6 +187,7 @@ module.exports = {
   HEADERS,
   _internals: { toRow, mintId },
   getAll,
+  getAllStrict,
   append,
   findByRecipient,
   findActive,

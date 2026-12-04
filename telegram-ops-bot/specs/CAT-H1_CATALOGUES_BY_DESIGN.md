@@ -1,6 +1,12 @@
 # CAT-H1 — sample catalogues by design, and FIX-CATLEDGER
 
-Shipped 04-Dec-2026 (on the session branch; deployed on the owner's word).
+Built 04-Dec-2026 on the session branch. **Not deployed, and the layout is
+not yet approved**: after the build was started the owner wrote "Show me the
+layout before implementation, please." The four screens below were shown to
+him the same day (in chat and as the page
+https://claude.ai/artifact/Rfh6vLmN94soQJCnDim97K) with three choices: where
+the view opens, the `With marketers` button, and the order of the list. It
+is changed or dropped on his word, and goes live only after his yes.
 
 Owner, 04-Dec-2026, with two pictures (the Supply Request design screen and
 the Stock by shade card): "I want to see the sample catalogue same like the
@@ -100,6 +106,26 @@ one of the two in silence.
 
 Nothing is stored: every figure is computed when the card is drawn (rule 5b).
 
+**A sheet that could not be read is not an empty sheet.** The names are
+worked out from two records together: the ledger says which catalogues came
+back, the approved requests name the ones the ledger cannot. So when the
+ledger cannot be read (a quota refusal, a moment's outage) the card names
+**nobody** and says why, with `🔄 Try again`:
+
+```
+📚 8001 — with customers
+
+⚠️ The catalogue ledger could not be read just now, so nobody is named here.
+The stock sheet counts 0 with customers. Tap 🔄 Try again in a minute.
+```
+
+Read as empty, the ledger would have made every catalogue ever supplied look
+still out, the returned ones included. In the same way, when the stock sheet
+cannot be read no screen says "no catalogue stock is recorded": it says the
+sheet could not be read and offers `🔄 Try again`. When only the approvals
+sheet cannot be read, the names the ledger holds are shown with the line
+`⚠️ The approvals sheet could not be read just now: a name may be missing.`
+
 ## 4. FIX-CATLEDGER: the ledger row had no customer on it
 
 Found while building this. The approval executor hands the ledger row to the
@@ -148,7 +174,8 @@ approved requests wherever the ledger cannot (section 3).
 | `src/services/catalogueHoldings.js` (new) | pure: `designs`, `totals`, `withUs`, `outstanding`, `holders` |
 | `src/flows/catalogueHoldingsView.js` (new) | the four screens; callbacks `ctr:dv:*` |
 | `src/controllers/catalogFlowController.js` | the tile opens on the list; `ctr:dv:` is handed to the view; the menu's first row |
-| `src/repositories/catalogLedgerRepository.js` | FIX-CATLEDGER: both spellings, an id when missing |
+| `src/repositories/catalogLedgerRepository.js` | FIX-CATLEDGER: both spellings, an id when missing; `getAllStrict` (throws when the sheet could not be read; `getAll` still answers an empty list, as before) |
+| `src/repositories/catalogStockRepository.js` | `getAllStrict`, the same |
 | `scripts/repair-catalog-ledger.js` (new) | the one-off for the rows already in the sheet |
 
 Callbacks (inside the tracker's namespace, so the main controller is not
@@ -184,3 +211,15 @@ marketers. No sheet, column, Settings key or action code.
 4. Run `node scripts/repair-catalog-ledger.js`, read the list, then
    `--commit`; open 📊 More views → 👤 By Customer: the older supplies are
    there too.
+
+## 8. Review, 04-Dec-2026
+
+An independent review found the matching and counting sound (nothing is
+counted twice before or after the one-off; a returned catalogue is not named
+from its request; loans and supplies never cross; the one-off is idempotent
+and its cell ranges match the sheet), and one fault, closed the same day:
+a CatalogLedger read that failed was read as an empty ledger, so the With
+customers card named every catalogue ever supplied, returned ones included,
+with no warning. Section 3 above ("a sheet that could not be read is not an
+empty sheet") is the fix.
+

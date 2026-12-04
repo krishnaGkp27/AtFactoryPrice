@@ -76,12 +76,26 @@ async function ensureHeader() {
 
 const _cache = ttlCache(10000, async () => {
   await ensureHeader();
-  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch(() => []);
-  return rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.design);
+  let failed = null;
+  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch((e) => { failed = e || new Error('read failed'); return []; });
+  return { rows: rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.design), failed };
 });
 function invalidateCache() { _cache.invalidate(); }
 
-async function getAll() { return _cache.get(); }
+/** The stock rows. A read that fails comes back as an EMPTY list (as it always did). */
+async function getAll() { return (await _cache.get()).rows; }
+
+/**
+ * The stock rows, or a throw when the sheet could not be read. For a screen
+ * that would otherwise say "no catalogue stock is recorded" about a sheet it
+ * simply failed to read (CAT-H1).
+ * @returns {Promise<Array<object>>}
+ */
+async function getAllStrict() {
+  const c = await _cache.get();
+  if (c.failed) { _cache.invalidate(); throw c.failed; }
+  return c.rows;
+}
 
 async function find(design, catalogSize, warehouse) {
   const all = await getAll();
@@ -145,6 +159,7 @@ module.exports = {
   SHEET,
   HEADERS,
   getAll,
+  getAllStrict,
   find,
   findByDesign,
   findByWarehouse,

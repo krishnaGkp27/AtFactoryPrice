@@ -280,3 +280,93 @@ test('FIX-CATLEDGER: an approved supply writes a ledger row the bot can read, an
   assert.match(t, /👤 \*2\* catalogues · 1 customer\n\n\d{2}-[A-Z][a-z]{2}-\d{2} — New Buyer \(2\)\n📘 Big ×2$/);
   assert.ok(!t.includes('ℹ️'), 'the stock sheet and the names agree: counted once, not twice');
 });
+
+/* ── review, 04-Dec: a sheet that could not be read is not an empty sheet ── */
+
+const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+/** While `fn` runs, the data read of one sheet fails (a quota refusal, a 503). */
+async function unread(sheetName, fn) {
+  const orig = sheetsClient.readRange;
+  sheetsClient.readRange = async (name, range, ...rest) => {
+    if (name === sheetName && /^A2:/.test(String(range))) throw new Error('Quota exceeded');
+    return orig(name, range, ...rest);
+  };
+  catalogStockRepo.invalidateCache();
+  catalogLedgerRepo.invalidateCache();
+  try {
+    return await fn();
+  } finally {
+    sheetsClient.readRange = orig;
+    catalogStockRepo.invalidateCache();
+    catalogLedgerRepo.invalidateCache();
+  }
+}
+
+test('the ledger cannot be read: nobody is named (a returned catalogue is NOT shown as still out), the card says why, and Try again reads it', async () => {
+  // Supplied after the fix, then given back: the ledger row says "returned".
+  const stock = [['8001', 'Big', 'Store One', 5, 5, 0, 0, '']];
+  const ledger = [['CLG-9', '8001', 'Big', 'Store One', 2, 'supply', 'customer', 'Gone Buyer', 'returned', '2026-12-01T09:00:00.000Z', '2026-12-03T09:00:00.000Z', '4242', '777', 'R-9', '', '2026-12-01T09:00:00.000Z']];
+  const queue = [q('R-9', { action: 'catalog_supply', design: '8001', catalogSize: 'Big', warehouse: 'Store One', quantity: 2, recipientName: 'Gone Buyer' }, 'approved', '2026-12-01T09:00:00.000Z')];
+  reset({ stock, ledger, queue });
+  const bot = createFakeBot();
+  await tap(bot, 'act:catalog_tracker');
+  await tap(bot, 'ctr:dv:c:0:8001');
+  assert.equal(last(bot).text, '📚 *8001* — with customers\n\n_No customer is named as holding this catalogue._', 'a healthy read: it came back');
+
+  await unread('CatalogLedger', async () => {
+    await tap(bot, 'ctr:dv:c:0:8001');
+    const s = last(bot);
+    assert.equal(s.text, '📚 *8001* — with customers\n\n'
+      + '⚠️ The catalogue ledger could not be read just now, so nobody is named here.\n'
+      + 'The stock sheet counts *0* with customers. Tap 🔄 Try again in a minute.');
+    assert.ok(!/Gone Buyer/.test(s.text), 'the returned catalogue is not shown as held');
+    assert.deepEqual(s.rows, [
+      ['🔄 Try again|ctr:dv:c:0:8001'],
+      ['⬅️ 8001|ctr:dv:d:8001', '⬅️ Designs|ctr:dv:ls'],
+      ['🏠 Back to menu|act:__back__'],
+    ]);
+    // The design card still opens: its figures are the stock sheet's.
+    await tap(bot, 'ctr:dv:d:8001');
+    assert.equal(last(bot).text, '📚 *8001* — sample catalogue\n📊 5 / 5 _(with us / total)_');
+  });
+
+  await tap(bot, 'ctr:dv:c:0:8001');
+  assert.equal(last(bot).text, '📚 *8001* — with customers\n\n_No customer is named as holding this catalogue._', 'read again once the sheet answers');
+});
+
+test('the stock sheet cannot be read: no screen says "no catalogue stock is recorded"; each offers Try again', async () => {
+  reset();
+  const bot = createFakeBot();
+  await unread('CatalogStock', async () => {
+    await tap(bot, 'act:catalog_tracker');
+    const list = last(bot);
+    assert.equal(list.text, '📚 *Sample catalogues*\n\n⚠️ The catalogue stock sheet could not be read just now, so nothing is shown. Tap 🔄 Try again in a minute.');
+    assert.deepEqual(list.rows, [['🔄 Try again|ctr:dv:l:0'], ['📊 More views|ctr:back', '🏠 Back to menu|act:__back__']]);
+    assert.ok(!/No catalogue stock is recorded/.test(list.text));
+
+    await tap(bot, 'ctr:dv:d:7001');
+    assert.deepEqual(last(bot).rows[0], ['🔄 Try again|ctr:dv:d:7001']);
+    assert.ok(!/any more/.test(last(bot).text), 'not "no stock is recorded for this design any more"');
+    await tap(bot, 'ctr:dv:u:7001');
+    assert.deepEqual(last(bot).rows[0], ['🔄 Try again|ctr:dv:u:7001']);
+    await tap(bot, 'ctr:dv:c:0:7001');
+    assert.deepEqual(last(bot).rows[0], ['🔄 Try again|ctr:dv:c:0:7001']);
+  });
+  await tap(bot, 'ctr:dv:l:0');
+  assert.match(last(bot).text, /^📚 \*Sample catalogues\* · 🏬 All places\n📊 42 \/ 56/, 'Try again draws the list once the sheet answers');
+});
+
+test('the repositories: getAll still answers an empty list for a failed read; getAllStrict throws and reads afresh afterwards', async () => {
+  reset();
+  await unread('CatalogLedger', async () => {
+    assert.deepEqual(await catalogLedgerRepo.getAll(), [], 'as it always did');
+    await assert.rejects(() => catalogLedgerRepo.getAllStrict(), /Quota exceeded/);
+  });
+  assert.equal((await catalogLedgerRepo.getAllStrict()).length, 2, 'the two readable rows');
+  await unread('CatalogStock', async () => {
+    assert.deepEqual(await catalogStockRepo.getAll(), []);
+    await assert.rejects(() => catalogStockRepo.getAllStrict(), /Quota exceeded/);
+  });
+  assert.equal((await catalogStockRepo.getAllStrict()).length, stockRows().length);
+});
+
