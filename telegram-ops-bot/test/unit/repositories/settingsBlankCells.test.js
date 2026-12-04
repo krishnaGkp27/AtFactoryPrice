@@ -71,6 +71,12 @@ const IN_DEFAULTS = {
   OFFSITE_BACKUP_ENABLED: 'number',        // BKP-4 — default 0 (OFF); an empty cell is off too
   OFFSITE_BACKUP_HOUR: 'number',           // BKP-2 — default 2 (02:00 Lagos); an empty cell is not midnight
   OFFSITE_BACKUP_IDS: 'text',              // BKP-4 — blank = NOBODY holds a backup
+  PHOTO_WORK_ENABLED: 'number',            // PWK-1 — default 1 (on); an empty cell is on
+  PHOTO_WORK_ADMIN_CARD: 'number',         // PWK-1 — default 1 (on)
+  PHOTO_WORK_ADMIN_HOUR: 'number',         // PWK-1 — default 9 (Lagos); an empty cell is not midnight
+  PHOTO_WORK_FROM_HOUR: 'number',          // PWK-1 — default 8
+  PHOTO_WORK_TO_HOUR: 'number',            // PWK-1 — default 18
+  PHOTO_WORK_DAYS: 'text',                 // PWK-1 — empty = the default Mon–Sat (photoWork.settings)
   ASKED_ADMIN_WIDEN_HOURS: 'number',       // PRC-2
   AI_TEXT_PARSER: 'number',                // default 0; `reads` is a filled cell
   PAYMENT_FINANCE_REMINDER_HOURS: 'number',

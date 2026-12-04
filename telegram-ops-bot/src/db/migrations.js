@@ -171,6 +171,34 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS job_runs_job_day_idx ON job_runs (job, day);
     `,
   },
+  {
+    // PWK-1 (04-Dec-2026) — 📷 Photo Work: who was given which designs to
+    // photograph, how often they are reminded, and where their live card
+    // sits. Operational state — Postgres, never a sheet (rule 5b). One live
+    // assignment per person (the partial unique index). 006 stays reserved
+    // for WA-1.
+    id: '007_photo_work',
+    sql: `
+      CREATE TABLE IF NOT EXISTS photo_work (
+        id               SERIAL PRIMARY KEY,
+        assignee_id      TEXT NOT NULL,
+        assigned_by      TEXT NOT NULL,
+        designs          JSONB NOT NULL DEFAULT '[]'::jsonb,
+        interval_min     INT NOT NULL DEFAULT 0,
+        status           TEXT NOT NULL DEFAULT 'active',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_sent_at     TIMESTAMPTZ,
+        next_due_at      TIMESTAMPTZ,
+        sent_count       INT NOT NULL DEFAULT 0,
+        card_chat_id     TEXT,
+        card_message_id  BIGINT,
+        ended_at         TIMESTAMPTZ,
+        ended_by         TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS photo_work_one_active_idx
+        ON photo_work (assignee_id) WHERE status = 'active';
+    `,
+  },
 ];
 
 /**

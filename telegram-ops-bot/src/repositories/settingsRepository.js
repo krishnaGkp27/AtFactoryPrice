@@ -109,6 +109,16 @@ const DEFAULTS = {
   OFFSITE_BACKUP_ENABLED: 0,
   OFFSITE_BACKUP_HOUR: 2,
   OFFSITE_BACKUP_IDS: '',
+  // PWK-1 (owner, 04-Dec-2026) — 📷 Photo Work. ENABLED 0 = no admin card
+  // and no reminders (the tile still shows the list); ADMIN_CARD 0 = the
+  // admins' daily card is not sent; ADMIN_HOUR = its Lagos hour; reminders
+  // go out from FROM_HOUR to TO_HOUR (Lagos) on DAYS (first three letters).
+  PHOTO_WORK_ENABLED: 1,
+  PHOTO_WORK_ADMIN_CARD: 1,
+  PHOTO_WORK_ADMIN_HOUR: 9,
+  PHOTO_WORK_FROM_HOUR: 8,
+  PHOTO_WORK_TO_HOUR: 18,
+  PHOTO_WORK_DAYS: 'Mon,Tue,Wed,Thu,Fri,Sat',
   // APX-2 — minutes within which two IDENTICAL requests from the same person
   // are treated as one double-tapped Submit rather than two real requests.
   // Only ever flags a card, never rejects. Widen it if submissions are slow

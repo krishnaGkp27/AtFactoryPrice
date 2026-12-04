@@ -156,10 +156,10 @@ test('admin: Inventory, Designs, CRM, Marketers, Tasks & Planning and Orders as 
     '⬅ Back <act:__back__>',
   ]);
   assert.deepEqual(await hubRows('777', 'designs'), [
-    '📷 Upload Product Photo <act:upload_design_photo> | 🖼️ Manage Product Photos <act:manage_design_photos>',
-    '🎨 Shade Photos <act:shade_photos> | 📖 Browse Catalog <act:browse_catalog>',
-    '🔎 Search Design Photo <act:search_design_photo> | 📊 Catalog Stats <act:catalog_stats>',
-    '🏷️ Set Design Category <act:set_design_category>',
+    '📷 Upload Product Photo <act:upload_design_photo> | 📷 Photo Work <act:photo_work>', // PWK-1
+    '🖼️ Manage Product Photos <act:manage_design_photos> | 🎨 Shade Photos <act:shade_photos>',
+    '📖 Browse Catalog <act:browse_catalog> | 🔎 Search Design Photo <act:search_design_photo>',
+    '📊 Catalog Stats <act:catalog_stats> | 🏷️ Set Design Category <act:set_design_category>',
     '⬅ Inventory <act:__hub__:inventory> | 🏠 Menu <act:__back__>',
   ]);
   assert.deepEqual(await hubRows('777', 'crm'), [
@@ -284,6 +284,7 @@ test('a photo person reaches 🎨 Designs under Inventory; a catalogue-book pers
   assert.deepEqual(await hubRows('p1', 'inventory'), ['🎨 Designs <act:__hub__:designs>', '⬅ Back <act:__back__>']);
   assert.deepEqual(await hubRows('p1', 'designs'), [
     '🎨 Shade Photos <act:shade_photos> | 📷 Upload Product Photo <act:upload_design_photo>',
+    '📷 Photo Work <act:photo_work>', // PWK-1 — whoever may upload a photo gets Photo Work too
     '⬅ Inventory <act:__hub__:inventory> | 🏠 Menu <act:__back__>',
   ]);
   assert.deepEqual(await menuRows('c1'), [

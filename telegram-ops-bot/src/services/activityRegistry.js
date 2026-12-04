@@ -96,6 +96,9 @@ const ACTIVITIES = [
 
   // ── Inventory › Designs (photo catalog; NAV-3: moved whole from Sales & Marketing) ──
   { code: 'upload_design_photo',   label: 'Upload Product Photo',      icon: '📷', callback: 'act:upload_design_photo',  hub: 'designs' },
+  // PWK-1 — designs on the shelf with no photo, given to a person and reminded.
+  // Admins; a department listing photo_work OR upload_design_photo (filterByCodes).
+  { code: 'photo_work',            label: 'Photo Work',                icon: '📷', callback: 'act:photo_work',           hub: 'designs' },
   { code: 'manage_design_photos',  label: 'Manage Product Photos',     icon: '🖼️', callback: 'act:manage_design_photos', hub: 'designs' },
   // SHP-1 — one garment photo per shade tab; shown on the shade tap in
   // Orders / My Collection. Same single-admin photo approval as pages.
@@ -390,6 +393,12 @@ function filterByCodes(codes) {
   if (hasLegacyRead && !hasNewEntry) {
     const cd = byCode.get('customer_details');
     if (cd) resolved.push(cd);
+  }
+  // PWK-1 — whoever may upload a product photo also gets 📷 Photo Work,
+  // with no second Departments edit (spec PWK-1 §3).
+  if (codes.includes('upload_design_photo') && !codes.includes('photo_work')) {
+    const pw = byCode.get('photo_work');
+    if (pw) resolved.push(pw);
   }
   return resolved;
 }

@@ -7774,6 +7774,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['myp:'], handle: (bot, cq) => require('../flows/myProductsFlow').handleCallback(bot, cq) },
   // Catalog hub: design assets / browse / search / catalog + CMS flows.
   { prefixes: ['dap:', 'dam:'], handle: (bot, cq) => handleDesignAssetCallback(bot, cq) },
+  // PWK-1 — 📷 Photo Work (designs without a photo, assigned and reminded).
+  { prefixes: ['pwk:'], handle: (bot, cq) => require('../flows/photoWorkFlow').handleCallback(bot, cq) },
   { prefixes: ['dav:'], handle: (bot, cq) => handleDesignAssetViewCallback(bot, cq) },
   { prefixes: ['dab:', 'das:', 'dat:'], handle: (bot, cq) => handleCatalogBrowseSearchCallback(bot, cq) },
   { prefixes: ['csf:', 'clf:', 'crf:', 'mkr:', 'ctr:'], handle: (bot, cq) => catalogFlows.handleCatalogFlowCallback(bot, cq) },
@@ -10839,6 +10841,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       case 'upload_design_photo':
         await startDesignAssetUploadFlow(bot, chatId, uid);
         break;
+      case 'photo_work':
+        // PWK-1 — 📷 Photo Work: the admins' list and assignments, or the employee's own card.
+        await require('../flows/photoWorkFlow').start(bot, chatId, uid, messageId);
+        break;
       case 'manage_design_photos':
         await startManageDesignPhotos(bot, chatId, uid, messageId);
         break;
@@ -12034,7 +12040,7 @@ const DAP_MAX_DESIGN_LEN = 30;
 // as long as the session is read-modify-written (the pattern this flow uses).
 const DESIGN_ASSET_TTL_MS = 30 * 60 * 1000;
 
-async function startDesignAssetUploadFlow(bot, chatId, userId) {
+async function startDesignAssetUploadFlow(bot, chatId, userId, opts = {}) {
   sessionStore.clear(userId);
   sessionStore.set(userId, {
     type: 'design_asset_flow',
@@ -12042,7 +12048,29 @@ async function startDesignAssetUploadFlow(bot, chatId, userId) {
     shadeNames: [],
     ttlMs: DESIGN_ASSET_TTL_MS,
   });
+  // PWK-1 — a Photo Work chip opens the door already set to its design (as a
+  // tap on that design's chip would); a design not in Inventory gets the picker.
+  if (opts.design) {
+    const want = String(opts.design).trim().toUpperCase();
+    let found = null;
+    try {
+      found = (await inventoryRepository.getDistinctDesigns())
+        .map((d) => String(d.design || '').trim())
+        .find((d) => d && d.toUpperCase() === want) || null;
+    } catch (_) { /* no stock read — the picker below */ }
+    if (found) {
+      await pickDesignAssetDesign(bot, chatId, userId, sessionStore.get(userId), found);
+      return;
+    }
+  }
   await showDesignAssetDesignPicker(bot, chatId, userId);
+}
+
+/** PWK-1 — one design chosen (its picker chip, or a Photo Work chip): on to the container step. */
+async function pickDesignAssetDesign(bot, chatId, userId, session, design) {
+  session.design = design;
+  sessionStore.set(userId, session);
+  await showDesignAssetContainerPicker(bot, chatId, userId);
 }
 
 async function showDesignAssetDesignPicker(bot, chatId, userId) {
@@ -12781,10 +12809,8 @@ async function handleDesignAssetCallback(bot, callbackQuery) {
       await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired.' });
       return true;
     }
-    session.design = design;
-    sessionStore.set(uid, session);
     await bot.answerCallbackQuery(callbackQuery.id);
-    await showDesignAssetContainerPicker(bot, chatId, uid);
+    await pickDesignAssetDesign(bot, chatId, uid, session, design);
     return true;
   }
   // CAT-C1 — container pick (index into session.containerChoices, or generic).
@@ -13896,4 +13922,5 @@ module.exports = {
   showSampleQuantityPicker,
   showSampleCustomerPicker,
   showHeldFlowCustomerPicker, // CON-2 — a paused flow returned to its picker
+  startDesignAssetUploadFlow, // PWK-1 — a Photo Work chip opens the upload door at its design
 };

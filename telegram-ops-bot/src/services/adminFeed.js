@@ -70,6 +70,8 @@ const CATALOG = Object.freeze([
   ['po.created',       'Procurement Order drafted',          'inventory', true ],
   ['po.received',      'Procurement Order fully received',   'inventory', true ],
   ['po.partial',       'Procurement Order partially received','inventory', false],
+  // PWK-1 (owner, 04-Dec-2026) — the daily 📷 Photos needed card, on from day one.
+  ['photo.missing',    'Designs without a photo',            'inventory', true ],
 
   // ATT-N1 (owner, 26-Oct-2026): "broadcast to all the admins" — default-ON
   // by the owner's word, unlike other T2-era additions. Each admin can still
