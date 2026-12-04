@@ -437,17 +437,27 @@ test('a design + size + place the stock sheet holds in TWO rows: not counted at 
   const twice = [stockRow(2, '77019', 'Big', 'IDUMOTA', 1, 2), stockRow(9, '77019', 'big', 'idumota', 4)];
   const c = ctx({ stock: twice });
   const entry = readText('77019, Big, IDUMOTA, 3\n77019, Big, IDUMOTA, 2, Bello Fabrics', c);
-  assert.deepEqual(why(entry), ['1: the catalogue stock sheet holds 2 rows for 77019 Big at IDUMOTA. An admin must make them one row before it can be counted']);
-  assert.equal(entry.holdings.length, 1, 'a customer line is still read: it adds to the row, and the sum stays right');
+  // REVIEW 3 — a customer line is not read either: its "with customers" number would go to one of the two rows, and no row is chosen.
+  assert.deepEqual(why(entry), [
+    '1: the catalogue stock sheet holds 2 rows for 77019 Big at IDUMOTA. An admin must make them one row before it can be counted',
+    '2: the catalogue stock sheet holds 2 rows for 77019 Big at IDUMOTA. An admin must make them one row before a catalogue given from there can be recorded',
+  ]);
+  assert.equal(entry.holdings.length, 0);
+  // The other size at that place, and the same design elsewhere, are read as ever.
+  const beside = readText('77019, Small, IDUMOTA, 3\n77019, Big, Lagos, 2, Bello Fabrics', c);
+  assert.deepEqual([beside.counts.length, beside.holdings.length, why(beside)], [1, 1, []]);
 
   // The second row appeared between the entry and the approval.
-  const aj = requestOf('77019, Big, IDUMOTA, 3');
-  aj.apply = ce.decide(aj, { stock: twice, held: [], customers: c.customers });
-  assert.deepEqual(aj.apply.counts, [{ line: 1, verdict: 'doubled', now: 1 }]);
-  assert.deepEqual(aj.apply.rows, []);
+  const aj = requestOf('77019, Big, IDUMOTA, 3\n77019, Big, IDUMOTA, 2, Bello Fabrics\n90252, Big, Kano office, 4');
+  aj.apply = ce.decide(aj, { stock: [...twice, stockRow(3, '90252', 'Big', 'Kano office', 9)], held: [], customers: c.customers });
+  assert.deepEqual(aj.apply.counts, [{ line: 1, verdict: 'doubled', now: 1 }, { line: 3, verdict: 'set', now: 9 }]);
+  assert.deepEqual(aj.apply.holdings, [{ line: 2, verdict: 'doubled' }]);
+  assert.deepEqual(aj.apply.rows.map((r) => [r.design, r.place]), [['90252', 'Kano office']], 'no number of the doubled place is written; the rest of the entry is');
+  assert.deepEqual(ce.ledgerRowsOwed(aj, [], { requestId: 'R-1', approvedBy: '777', requestedBy: '4242' }), [], 'and no ledger row for the customer line');
   assert.equal(ce.report(aj),
-    '📥 Catalogue entry closed.\nNothing needed changing.\n\n⚠️ Left as they were (1):\n'
-    + '1. 77019 Big at IDUMOTA: the catalogue stock sheet holds more than one row for it. An admin must make them one row; then count again.');
+    '📥 Catalogue entry saved.\n1 count set\n\n⚠️ Left as they were (2):\n'
+    + '1. 77019 Big at IDUMOTA: the catalogue stock sheet holds more than one row for it. An admin must make them one row; then count again.\n'
+    + '2. Bello Fabrics, 77019 Big from IDUMOTA: the catalogue stock sheet holds more than one row for that design, size and place. An admin must make them one row; then enter it again.');
 });
 
 test('report: however many lines were left, it stays well inside one message', () => {
@@ -639,7 +649,8 @@ test('REVIEW 2: a long text Telegram cut in two: the line before the cut and the
   assert.deepEqual(entry.counts.map((c) => [c.line, c.design, c.qty]), [[4, '90252', 9]], 'the count of 1 is NOT read: its number may be 12');
   const reasons = why(entry);
   assert.ok(reasons.includes('2: a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again'), reasons.join(' | '));
-  assert.ok(reasons.includes('3: a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again'));
+  // REVIEW 3 — the line that was not read on its own says why, and that it sits at the cut.
+  assert.ok(reasons.includes('3: size, place, quantity are missing. This line also sits where a long message was cut in two: send it again together with the line beside it'), reasons.join(' | '));
 
   // Cut exactly between two lines: both are whole and valid, both are read.
   const clean = ce.read(ce.rowsFromMessages([`${pad}\n77019, Big, IDUMOTA, 12`, '90252, Big, Kano office, 9']), ctx());
@@ -647,6 +658,36 @@ test('REVIEW 2: a long text Telegram cut in two: the line before the cut and the
   // Short messages (one line each, as the door invites) have no seam.
   assert.deepEqual(ce.rowsFromMessages(['77019, Big, IDUMOTA, 1', 'not a line']).seams, []);
   assert.equal(filler.length > 0, true);
+});
+
+test('REVIEW 3: a line beside a cut that has a fault of its OWN keeps that reason (it used to be told only "send both lines again", and failed again)', () => {
+  const pad = 'x'.repeat(ce._internals.SPLIT_PART);
+  // The cut fell exactly between two whole lines; the second names a customer who is not on the list.
+  const laid = ce.rowsFromMessages([`${pad}\n77019, Big, IDUMOTA, 12`, '90252, Big, Kano office, 2, Nobody Known\n77019, Small, IDUMOTA, 4']);
+  assert.deepEqual(laid.seams, [[2, 3]]);
+  const entry = ce.read(laid, ctx());
+  const reasons = why(entry);
+  assert.ok(reasons.some((r) => /^3: .*Nobody Known.*\. This line also sits where a long message was cut in two: send it again together with the line beside it$/.test(r)), reasons.join(' | '));
+  assert.ok(reasons.includes('2: a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again'), 'the whole line beside it is still not read: it may be a part');
+  assert.deepEqual(entry.counts.map((c) => [c.line, c.design]), [[4, '77019']]);
+});
+
+test('REVIEW 3: a sheet name is cut by whole characters in the request too (an emoji cut in half reached the admin as another character)', () => {
+  const name = `a${'📊'.repeat(100)}.xlsx`;
+  const aj = ce.toActionJSON(readText('77019, Big, IDUMOTA, 3'), { userId: '1', source: 'sheet', fileName: name, date: '2026-12-04' });
+  assert.equal(Array.from(aj.fileName).length, 80);
+  assert.equal(aj.fileName, `a${'📊'.repeat(79)}`);
+  assert.doesNotMatch(aj.fileName, /[\uD800-\uDBFF]$/, 'no half of a character at the end');
+  assert.equal(JSON.parse(JSON.stringify(aj)).fileName, aj.fileName, 'and it survives the request cell');
+});
+
+test('REVIEW 3: "already saved … on <day>" is the day in LAGOS, not the day in UTC', () => {
+  const aj = ce.toActionJSON(readText('77019, Big, IDUMOTA, 3'), { userId: '1', source: 'typed', date: '2026-12-04' });
+  // 23:30 UTC on 04-Dec is 00:30 on 05-Dec in Lagos.
+  aj.apply = { counts: [{ line: 1, verdict: 'set', now: 1 }], holdings: [], doneAt: '2026-12-04T23:30:00.000Z', by: '777' };
+  assert.match(ce.approvalSummary(aj), /Already saved by an approval on 05-Dec-26\./);
+  aj.apply.doneAt = 'not a time';
+  assert.match(ce.approvalSummary(aj), /Already saved by an approval\. Only the request is still open/, 'a mark that is not a time names no day');
 });
 
 test('REVIEW 2: a workbook that counts its days from 1904 is read to the right day (it was read 4 years and a day early)', () => {

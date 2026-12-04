@@ -197,14 +197,98 @@ test('REVIEW 2: the new row is sent once. An error with the row in the sheet is 
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]]);
   assert.match(lastText(bot), /^✅ \*Added Catalog Stock\*/);
 
-  // The write failed and nothing arrived.
+  // Google REFUSED the write (a quota, a request it would not take): nothing was written, and that is said as a fact.
   reset();
   const bot2 = createFakeBot();
-  sheetsClient.atomicWrite = async () => { throw new Error('The service is currently unavailable.'); };
+  sheetsClient.atomicWrite = async () => { throw Object.assign(new Error('Quota exceeded for quota metric'), { code: 429 }); };
   try { await add(bot2, '7001', 'Big', 'Store One', 5); } finally { sheetsClient.atomicWrite = real; }
   assert.deepEqual(stockCells(), []);
   assert.equal(lastText(bot2), '⚠️ The catalogue stock could not be saved right now. Nothing was added. Try again in a minute.');
   assert.ok(sessionStore.get(A), 'the add is still open');
   await tap(bot2, 'cms:aqt:5');
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]]);
+});
+
+test('REVIEW 3: an error that does not say whether the row was written never reads "Nothing was added" (a row that lands late would be raised twice)', async () => {
+  reset();
+  const bot = createFakeBot();
+  const real = sheetsClient.atomicWrite;
+  // The connection broke; the row is not in the sheet at the moment it is looked for.
+  sheetsClient.atomicWrite = async () => { throw new Error('The service is currently unavailable.'); };
+  try { await add(bot, '7001', 'Big', 'Store One', 5); } finally { sheetsClient.atomicWrite = real; }
+  assert.deepEqual(stockCells(), []);
+  assert.equal(lastText(bot),
+    '⚠️ The row was sent and the answer was not clear. The sheet does not show it right now. Open 📋 View stock in a minute BEFORE adding again: the row may still arrive.');
+  assert.ok(sessionStore.get(A), 'the add is still open');
+});
+
+/* ── the third review of 04-Dec-2026: two rows of ONE design + size + place ── */
+
+const DOUBLED = '⚠️ Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2 and 3). Make them one row in the sheet first. Until then the bot changes neither.';
+const typed = (bot, text) => controller.handleMessage(bot, { message_id: 9101, from: { id: A, first_name: 'X' }, chat: { id: A, type: 'private' }, text });
+const lastRows = (bot) => {
+  const c = bot.calls.filter((x) => ['sendMessage', 'editMessageText'].includes(x.method)).pop();
+  return (((c.args.opts || {}).reply_markup || {}).inline_keyboard || []).map((r) => r.map((b) => b.callback_data));
+};
+
+test('REVIEW 3: two rows of one design + size + place (one typed with a doubled space): the list shows both, and the tool changes NEITHER, whichever is tapped', async () => {
+  // Before: 📋 View stock listed both rows, and ➖ / ✏️ on the second one changed the FIRST.
+  const TWO = [['7001', 'Big', 'Store One', 4, 4, 0, 0, ''], ['7001', 'Big', 'Store  One', 3, 3, 0, 0, '']];
+  const same = [['7001', 'Big', 'Store One', 4, 4, 0, 0], ['7001', 'Big', 'Store  One', 3, 3, 0, 0]];
+  reset(TWO);
+  const bot = createFakeBot();
+  await tap(bot, 'cms:list');
+  assert.deepEqual(lastRows(bot).slice(0, 2), [['cms:edit:7001|Big|Store  One'], ['cms:edit:7001|Big|Store One']], 'both rows are listed');
+
+  // The card of either row: no numbers of one row with buttons that change the other.
+  for (const place of ['Store  One', 'Store One']) {
+    await tap(bot, `cms:edit:7001|Big|${place}`);
+    assert.equal(lastText(bot),
+      `⚠️ 7001 Big · 🏭 ${place}\n\n`
+      + 'The CatalogStock sheet holds this design, size and place in 2 rows (rows 2 and 3):\n'
+      + '• row 2: 4 in office · 0 with customers · 0 with marketers\n'
+      + '• row 3: 3 in office · 0 with customers · 0 with marketers\n\n'
+      + 'Make them one row in the sheet first. Until then the bot changes neither.');
+    assert.deepEqual(lastRows(bot), [['cms:list']], 'no ± and no Set exact');
+  }
+
+  // A button of an older card, for either spelling.
+  for (const place of ['Store  One', 'Store One']) {
+    await tap(bot, `cms:adj:-1|7001|Big|${place}`);
+    assert.equal(lastText(bot), DOUBLED);
+    await tap(bot, `cms:adj:+5|7001|Big|${place}`);
+    assert.equal(lastText(bot), DOUBLED);
+    assert.deepEqual(stockCells(), same);
+  }
+
+  // Set exact: the typed number changes nothing, and the step is closed with the rows named.
+  await tap(bot, 'cms:setqt|7001|Big|Store  One');
+  await typed(bot, '0');
+  assert.equal(lastText(bot), DOUBLED);
+  assert.deepEqual(stockCells(), same);
+  assert.equal(sessionStore.get(A), null, 'the step is closed');
+
+  // Add: said on the quantity screen, refused at the tap, and no third row.
+  await tap(bot, 'act:manage_catalog_stock');
+  await tap(bot, 'cms:add');
+  await tap(bot, 'cms:adg:7001');
+  await tap(bot, 'cms:asz:Big');
+  await tap(bot, 'cms:awh:Store One');
+  assert.match(lastText(bot), /⚠️ The sheet holds this design, size and place in 2 rows \(rows 2 and 3\)\. Nothing can be added until they are one row\.$/);
+  await tap(bot, 'cms:aqt:5');
+  assert.equal(lastText(bot), DOUBLED);
+  assert.deepEqual(stockCells(), same);
+
+  // Another design at the same place, and the other size, are not held up.
+  await tap(bot, 'cms:adj:+5|7001|Small|Store One');
+  assert.equal(lastText(bot), '⚠️ Stock entry not found.');
+});
+
+test('REVIEW 3: once the two rows are one row in the sheet, the tool works on it again', async () => {
+  reset([['7001', 'Big', 'Store One', 7, 7, 0, 0, '']]);
+  const bot = createFakeBot();
+  await tap(bot, 'cms:adj:-1|7001|Big|Store  One');
+  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 6, 6, 0, 0]], 'a doubled space in the button of an old card still finds the one row');
+  await tap(bot, 'cms:edit:7001|Big|Store One');
+  assert.match(lastText(bot), /In office: \*6\*/);
 });

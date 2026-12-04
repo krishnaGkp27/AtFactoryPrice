@@ -429,9 +429,12 @@ function read(laid, ctx) {
   // Where a long message was cut in two: a cut in the middle of a line never
   // leaves two whole, valid lines. If either line beside the cut is not
   // read, neither is (the other may be `…, 1` of a `…, 12`).
-  const bad = new Set(first.notRead.map((x) => x.line));
-  const cut = new Set();
-  for (const [a, b] of seams) if (bad.has(a) || bad.has(b)) { cut.add(a); cut.add(b); }
+  const bad = new Map(first.notRead.map((x) => [x.line, x.why]));
+  // line → the reason it was not read on its own ('' when it read cleanly)
+  const cut = new Map();
+  for (const [a, b] of seams) {
+    if (bad.has(a) || bad.has(b)) { cut.set(a, bad.get(a) || ''); cut.set(b, bad.get(b) || ''); }
+  }
   return cut.size ? readOnce(laid, ctx, cut) : first;
 }
 
@@ -446,7 +449,11 @@ function twoWays(v) {
   return !!m && +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2];
 }
 
-/** One reading of the rows. `cut`: line numbers that sit beside a cut message and are not to be read. */
+/**
+ * One reading of the rows. `cut`: the lines that sit beside a cut message
+ * and are not to be read, each with the reason it was not read on its own
+ * ('' when it read cleanly: then the cut is the only reason).
+ */
 function readOnce(laid, ctx, cut) {
   const unit = (laid && laid.unit) || 'Line';
   const out = { unit, fatal: (laid && laid.fatal) || '', counts: [], holdings: [], notRead: [], places: [...((ctx && ctx.places) || [])] };
@@ -465,7 +472,10 @@ function readOnce(laid, ctx, cut) {
     const line = r.n;
     if (r.above) { no(line, 'it is above the row that names the columns'); continue; }
     if (cut && cut.has(line)) {
-      no(line, 'a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again');
+      const own = cut.get(line);
+      no(line, own
+        ? `${own}. This line also sits where a long message was cut in two: send it again together with the line beside it`
+        : 'a long message was cut in two here, and this line or the one beside it may have lost a part. Send both lines again');
       continue;
     }
     const missing = REQUIRED.filter((f) => text(r[f]) === '');
@@ -521,6 +531,9 @@ function readOnce(laid, ctx, cut) {
     const customer = text(who.customer.name);
     const key = `${norm(customer)}|${norm(design)}|${norm(size)}`;
     if (seenHolding.has(key)) { no(line, `the same customer, design and size as ${unit.toLowerCase()} ${seenHolding.get(key)}`); continue; }
+    // The count "with customers" of that place is on two rows: no row is chosen (as for a count).
+    const twice = rowsOfKey(ctx.stock, design, size, place);
+    if (twice > 1) { no(line, `the catalogue stock sheet holds ${twice} rows for ${design} ${size} at ${place}. An admin must make them one row before a catalogue given from there can be recorded`); continue; }
     const has = heldBy(ctx.held, who.customer, design, size);
     if (has) {
       no(line, `${customer} already holds ${design} ${size} on record (${has.qty}${has.since ? `, since ${fmtDate.short(has.since)}` : ''})`);
@@ -590,7 +603,7 @@ function approvalSummary(aj, opts = {}) {
   // Saved, and only the request itself stayed open (marking it approved is
   // what failed): the waiting card says so before anyone taps ❌ Reject.
   if (!opts.decided && aj && aj.apply && aj.apply.doneAt) {
-    const day = dayFrom(String(aj.apply.doneAt).slice(0, 10));
+    const day = dayFrom(new Date(aj.apply.doneAt)); // the Lagos day of the write, not the UTC one
     parts.push(`✅ Already saved by an approval${day ? ` on ${fmtDate.short(day)}` : ''}. Only the request is still open: ✅ Approve closes it (❌ Reject is refused).`);
   }
   if (opts.decided && aj && aj.apply) {
@@ -723,7 +736,8 @@ function toActionJSON(entry, meta) {
   return {
     action: 'catalog_entry',
     source: meta.source,
-    ...(meta.fileName ? { fileName: text(meta.fileName).slice(0, 80) } : {}),
+    // By whole characters (an emoji cut in half reaches the admin as another character).
+    ...(meta.fileName ? { fileName: Array.from(text(meta.fileName)).slice(0, 80).join('') } : {}),
     entryHash: entryHash(entry),
     counts: entry.counts.map((c) => ({ line: c.line, design: c.design, size: c.size, place: c.place, qty: c.qty, was: c.was })),
     holdings: entry.holdings.map((h) => ({ line: h.line, design: h.design, size: h.size, place: h.place, qty: h.qty, customer: h.customer, since: h.since || '' })),
@@ -744,7 +758,9 @@ function toActionJSON(entry, meta) {
  *    a design + size + place the sheet now holds in two rows → `doubled`
  *    (left alone: there is no one number to replace);
  *  - a customer line → `add`, unless the holding is on record by now
- *    (`on_record`) or the customer is no longer on the list (`no_customer`).
+ *    (`on_record`), the customer is no longer on the list (`no_customer`),
+ *    or the sheet now holds the place it was given from in two rows
+ *    (`doubled`: no row is chosen, nothing is written for the line).
  *
  * `rows` are the numbers to write, one per design + size + place, each with
  * the number it is (`from`) and the number it becomes (`to`).
@@ -774,6 +790,7 @@ function decide(aj, now) {
     const has = who.customer ? heldBy(now.held, who.customer, h.design, h.size) : null;
     if (!who.customer) return { line: h.line, verdict: 'no_customer' };
     if (has) return { line: h.line, verdict: 'on_record' };
+    if (rowsOfKey(now.stock, h.design, h.size, h.place) > 1) return { line: h.line, verdict: 'doubled' };
     const row = rowFor(h.design, h.size, h.place);
     const stock = stockRow(now.stock, h.design, h.size, h.place);
     const from = row.withCustomers ? row.withCustomers.from : (stock ? num(stock.with_customers_qty) : 0);
@@ -895,6 +912,7 @@ function leftLines(aj) {
     const v = verdictOf(hv, h.line);
     if (v === 'on_record') left.push({ code: String(h.line), text: `${h.line}. ${h.customer} already holds ${h.design} ${h.size} on record.` });
     if (v === 'no_customer') left.push({ code: String(h.line), text: `${h.line}. ${h.customer} is no longer on the customer list.` });
+    if (v === 'doubled') left.push({ code: String(h.line), text: `${h.line}. ${h.customer}, ${h.design} ${h.size} from ${h.place}: the catalogue stock sheet holds more than one row for that design, size and place. An admin must make them one row; then enter it again.` });
   }
   return left;
 }

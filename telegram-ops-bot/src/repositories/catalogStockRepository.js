@@ -63,7 +63,7 @@ function toRow(o) {
 }
 
 const { columnLetter } = require('./sheetsClient');
-const { isRow } = require('../utils/catalogueKey');
+const { isRow, rowsOf } = require('../utils/catalogueKey');
 
 let _headerReady = false;
 
@@ -116,6 +116,10 @@ async function getAllStrict() {
  * "the same design, size and place" every catalogue writer uses
  * (utils/catalogueKey: letter case, doubled spaces and characters that
  * cannot be seen do not make two rows of one).
+ *
+ * FOR A SCREEN ONLY. A writer never takes "the first one": it asks for
+ * every row of the key ({@link findAllFresh}) and writes nothing when the
+ * sheet holds more than one.
  */
 async function find(design, catalogSize, warehouse) {
   const all = await getAll();
@@ -123,16 +127,30 @@ async function find(design, catalogSize, warehouse) {
 }
 
 /**
- * The one row of a design + size + place read AFRESH, or null when the sheet
- * holds none. THROWS when the sheet could not be read: a writer must never
- * take "could not be read" for "there is no such row" (it would add a second
- * row for the same design + size + place).
+ * Is there a row of this design + size + place? Read AFRESH; the first one,
+ * or null when the sheet holds none. THROWS when the sheet could not be
+ * read: "could not be read" is never "there is no such row". For asking
+ * whether a row is there (did a write land?), never for choosing the row to
+ * write: see {@link findAllFresh}.
  * @returns {Promise<object|null>}
  */
 async function findFresh(design, catalogSize, warehouse) {
   invalidateCache();
   const all = await getAllStrict();
   return all.find((r) => isRow(r, design, catalogSize, warehouse)) || null;
+}
+
+/**
+ * EVERY row of a design + size + place, read AFRESH: what a writer asks
+ * for. None = there is no row (a new one may be added); one = the row; more
+ * than one = the sheet holds the same design, size and place twice, and the
+ * writer changes neither (utils/catalogueKey.doubledText names them).
+ * THROWS when the sheet could not be read.
+ * @returns {Promise<Array<object>>}
+ */
+async function findAllFresh(design, catalogSize, warehouse) {
+  invalidateCache();
+  return rowsOf(await getAllStrict(), design, catalogSize, warehouse);
 }
 
 async function findByDesign(design) {
@@ -235,6 +253,7 @@ module.exports = {
   getAllStrict,
   find,
   findFresh,
+  findAllFresh,
   findByDesign,
   findByWarehouse,
   append,

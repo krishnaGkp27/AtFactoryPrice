@@ -139,6 +139,27 @@ function mine(userId, sid) {
 /** One thing at a time per person: a message, a file or a tap is finished before the next begins. */
 const inTurn = (userId, fn) => mutex.runExclusive(`cen:${userId}`, fn);
 
+/**
+ * The message a door was closed ON, per person: the check card that became
+ * the receipt, or the cancel notice. Taps wait their turn, so the second
+ * tap of a double tap arrives after the door is closed and the card it was
+ * made on has become that message. It is answered for what it is, and the
+ * message keeps its own buttons (🔔 Remind approvers, 📋 Status, 🏠).
+ * In memory, a few minutes: after that such a tap is an old card's tap.
+ */
+const CLOSED_ON_MS = 10 * 60 * 1000;
+const closedOn = new Map();
+function rememberClosedOn(userId, messageId, answer) {
+  if (!messageId) return;
+  const now = Date.now();
+  for (const [k, v] of closedOn) if (now - v.at > CLOSED_ON_MS) closedOn.delete(k);
+  closedOn.set(String(userId), { messageId: Number(messageId), answer, at: now });
+}
+function closedOnAnswer(userId, messageId) {
+  const c = closedOn.get(String(userId));
+  return c && Date.now() - c.at <= CLOSED_ON_MS && Number(messageId) === c.messageId ? c.answer : '';
+}
+
 /* ── who may use the door ─────────────────────────────────────────────── */
 
 /**
@@ -465,6 +486,11 @@ async function put(bot, chatId, userId, sid, text, rows, { below = false } = {})
 }
 
 async function showDoor(bot, chatId, userId, sid, opts = {}) {
+  const before = mine(userId, sid);
+  if (!before) return;
+  // What the entry held when this card was begun. A line that arrives while
+  // the card is on its way is NOT shown by it: its own turn draws its card.
+  const rev = before.rev;
   let places = [];
   let design = '';
   try { places = await placeNames(); } catch (_) { /* the card stands without the places line */ }
@@ -476,7 +502,7 @@ async function showDoor(bot, chatId, userId, sid, opts = {}) {
   const text = doorText(places.map(inCode), inCode(design));
   const mid = await put(bot, chatId, userId, sid, opts.notice ? `${opts.notice}\n\n${text}` : text, doorRows(), { below: !!opts.below });
   const s = mine(userId, sid);
-  if (s && mid) { s.step = 'door'; s.entry = null; s.shownRev = s.rev; sessionStore.set(userId, s); }
+  if (s && mid) { s.step = 'door'; s.entry = null; s.shownRev = rev; sessionStore.set(userId, s); }
 }
 
 /**
@@ -487,6 +513,7 @@ async function showDoor(bot, chatId, userId, sid, opts = {}) {
 async function keptCard(bot, chatId, userId, sid, reason, opts = {}) {
   const session = mine(userId, sid);
   if (!session) return;
+  const rev = session.rev;
   session.entry = null;
   sessionStore.set(userId, session);
   const head = opts.notice ? `${opts.notice}\n\n` : '';
@@ -494,7 +521,7 @@ async function keptCard(bot, chatId, userId, sid, reason, opts = {}) {
     `${head}📥 *Catalogue entry*\n\n⚠️ ${reason}\n${opts.kept || KEPT}`,
     [[{ text: '🔄 Try again', callback_data: 'cen:retry' }], againRow()], { below: !!opts.below });
   const s = mine(userId, sid);
-  if (s && mid) { s.shownRev = s.rev; sessionStore.set(userId, s); }
+  if (s && mid) { s.shownRev = rev; sessionStore.set(userId, s); }
 }
 
 /** The typed messages of the entry, in the order they were sent. */
@@ -586,6 +613,8 @@ async function start(bot, chatId, userId, messageId = null) {
       }
       const session = newSession(chatId, messageId);
       sessionStore.set(id, session);
+      // The door may be drawn on the very message the last one was closed on (receipt → menu → tile).
+      closedOn.delete(id);
       await showDoor(bot, chatId, id, session.sid);
     });
   } catch (e) {
@@ -684,7 +713,11 @@ async function handleFile(bot, msg) {
   if (live._submitting) { await say(bot, chatId, BEING_SENT); return true; }
 
   await inTurn(userId, async () => {
-    if (!mine(userId, sid)) return;
+    if (!mine(userId, sid)) {
+      // A tap that was ahead of it (✅ Submit, ❌ Cancel) closed the door meanwhile.
+      await say(bot, chatId, '📎 What you sent arrived after the catalogue entry was closed. Nothing was added: open 📥 Catalogue Entry and send it again.');
+      return;
+    }
     const a = await access(userId);
     if (a === 'no') { await shutOut(bot, chatId, userId, sid); return; }
     if (a === 'unknown') {
@@ -828,7 +861,11 @@ async function submit(bot, chatId, userId, sid) {
     menuRow(),
   ] };
   try {
-    await editOrSend(bot, chatId, cardId, text, { parse_mode: 'Markdown', reply_markup: markup });
+    const shown = await editOrSend(bot, chatId, cardId, text, { parse_mode: 'Markdown', reply_markup: markup });
+    // The tapped card IS the receipt now: a second tap on it must not take its buttons away.
+    if (shown && typeof shown === 'object' && Number(shown.message_id) === Number(cardId)) {
+      rememberClosedOn(userId, cardId, `Already sent for approval (${approvalCards.shortRequestRef(requestId)}).`);
+    }
   } catch (e) {
     logger.warn(`catalogueEntryFlow: the receipt of ${requestId} was refused as drawn: ${e.message}`);
     try { await bot.sendMessage(chatId, plainOf(text), { reply_markup: markup }); } catch (e2) {
@@ -853,7 +890,8 @@ async function cancel(bot, chatId, userId, sid, below = false) {
       await takeDown(bot, chatId, mid);
       return;
     }
-    await editOrSend(bot, chatId, mid, text, opts);
+    const shown = await editOrSend(bot, chatId, mid, text, opts);
+    if (shown && typeof shown === 'object' && Number(shown.message_id) === Number(mid)) rememberClosedOn(userId, mid, 'Already cancelled. Nothing was sent.');
   } catch (e) {
     // The door IS closed; only the answer did not get through.
     logger.warn(`catalogueEntryFlow: the cancel answer for ${userId} was not shown: ${e && e.message}`);
@@ -885,6 +923,9 @@ async function handleCallback(bot, query) {
     await inTurn(userId, async () => {
       const session = mine(userId);
       if (!session || String(session.chatId) !== String(chatId)) {
+        // A second tap on the card the door was just closed on (a double tap of ✅ Submit, a tap while it was being sent).
+        const was = !session ? closedOnAnswer(userId, tapped) : '';
+        if (was) { await answer(was); return; }
         await answer('That catalogue entry is closed. Open 📥 Catalogue Entry again.');
         await stripButtons(bot, chatId, tapped);
         return;
@@ -905,14 +946,27 @@ async function handleCallback(bot, query) {
       if (!now) { await answer(); return; }
       if (op === 'submit') {
         // The entry is what THIS card shows. Lines that arrived since wait for their own card.
-        if (!now.entry || now.entryRev !== now.rev) { await answer('This card is being updated. Use the card at the bottom.'); return; }
+        if (!now.entry || now.entryRev !== now.rev) {
+          // Lines came in that this card does not show (their own card is on
+          // its way, or its turn broke). The card is brought up to date here,
+          // so ✅ Submit can never stay dead; nothing is sent by this tap.
+          await answer(now.entry
+            ? 'More came in after this card was drawn. It is updated now: check it, then tap ✅ Submit again.'
+            : 'This card was not ready to send. It is updated now: check it, then tap ✅ Submit again.', true);
+          await refresh(bot, chatId, userId, sid);
+          return;
+        }
         await answer();
         await submit(bot, chatId, userId, sid);
         return;
       }
       await answer();
       if (op === 'tpl') { await sendTemplate(bot, chatId); return; }
-      if (op === 'retry') { await refresh(bot, chatId, userId, sid); return; }
+      if (op === 'retry') {
+        if (!now.file && !(now.chunks || []).length) await showDoor(bot, chatId, userId, sid);
+        else await refresh(bot, chatId, userId, sid);
+        return;
+      }
       if (op === 'again') {
         now.chunks = []; now.file = null; now.rev += 1; now.entry = null; now.sendable = false; now.okCount = 0; now.full = false; now.step = 'door';
         sessionStore.set(userId, now);
@@ -930,5 +984,5 @@ async function handleCallback(bot, query) {
 module.exports = {
   SESSION_TYPE, CODE,
   start, handleCallback, handleText, handleFile,
-  _internals: { access, loadContext, readSheetFile, buildTemplate, doorText, declaredUnpackedBytes, plainOf, nameShown, utf8Text },
+  _internals: { access, loadContext, readSheetFile, buildTemplate, doorText, declaredUnpackedBytes, plainOf, nameShown, utf8Text, closedOn },
 };

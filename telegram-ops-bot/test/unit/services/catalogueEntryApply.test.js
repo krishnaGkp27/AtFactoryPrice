@@ -416,3 +416,35 @@ test('REVIEW: another write of the request\'s own cell (a 🔔 reminder\'s mark)
   assert.ok(requestNow().apply.doneAt);
   assert.equal(requestNow().nudges.length, 1);
 });
+
+/* ── the third review of 04-Dec-2026 ───────────────────────────────────── */
+
+test('REVIEW 3: by the approval the stock sheet holds a line\'s place on TWO rows: nothing is written for that line (no number, no ledger row), the rest of the entry is saved', async () => {
+  // A second row for 7001 Big at Store One was typed in by hand after the entry was made.
+  reset({ stock: [...STOCK, ['7001', 'Big', 'STORE  ONE', 5, 5, 0, 0, '']] });
+  const res = await tapApprove();
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(stockCells(), [
+    ['7001', 'Big', 'Store One', 4, 1, 2, 1],      // neither of the two rows is touched:
+    ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
+    ['7001', 'Big', 'STORE  ONE', 5, 5, 0, 0],     // not the count (1 → 3), not First Buyer's 2
+    [7003, 'Small', 'Store One', 4, 4, 0, 0],
+    [7003, 'Big', 'Office Two', 1, 0, 1, 0],
+  ]);
+  assert.deepEqual(ledgerCells().map((r) => [r[0], r[6]]), [[7003, 'Second Buyer']], 'First Buyer is on no ledger row: nobody is named for a copy no number counts');
+  assert.deepEqual(requestNow().apply.counts.map((c) => c.verdict), ['doubled', 'same', 'set']);
+  assert.deepEqual(requestNow().apply.holdings.map((h) => h.verdict), ['doubled', 'add']);
+  assert.match(res.note, /⚠️ Left as they were \(2\):\n1\. 7001 Big at Store One: the catalogue stock sheet holds more than one row for it\. An admin must make them one row; then count again\.\n4\. First Buyer, 7001 Big from Store One: the catalogue stock sheet holds more than one row for that design, size and place\. An admin must make them one row; then enter it again\.$/);
+});
+
+test('REVIEW 3: "saved by an earlier approval on <day>" names the day in LAGOS', async () => {
+  reset();
+  await tapApprove();
+  // The write was made at 23:30 UTC on 04-Dec: 00:30 on 05-Dec in Lagos.
+  const cell = requestNow();
+  cell.apply.doneAt = '2026-12-04T23:30:00.000Z';
+  sheets._store.get('ApprovalQueue')[1][2] = JSON.stringify(cell);
+  const again = await tapApprove();
+  assert.equal(again.ok, true);
+  assert.match(again.note, /\nℹ️ It was saved by an earlier approval on 05-Dec-26\. This tap closed the request and wrote nothing again\.$/);
+});

@@ -8,7 +8,7 @@ The layout and five choices were shown to him the same day (the second part
 of https://claude.ai/artifact/Rfh6vLmN94soQJCnDim97K). His answer: **"Go with
 your recommendations and deploy"**.
 
-Built 04-Dec-2026, reviewed independently twice the same day (§11) and
+Built 04-Dec-2026, reviewed independently three times the same day (§11) and
 corrected after each round. Tested offline only: nothing here has run on a real phone or a real sheet
 yet (live check: §9).
 
@@ -130,7 +130,9 @@ were sent, and one card is drawn for all the parts of one paste.
   and `2`. So where a full-size message is followed by another, the line
   before the cut and the line after it are refused TOGETHER unless both are
   whole, valid lines: `a long message was cut in two here, and this line or
-  the one beside it may have lost a part. Send both lines again`.
+  the one beside it may have lost a part. Send both lines again`. A line
+  beside the cut that is not read for a reason of its own keeps that reason,
+  with the cut said after it.
 - A sheet replaces whatever the entry held. A line typed while the sheet was
   on its way is answered with the sheet's notice, not dropped in silence.
 - Lines typed onto a sheet's card are not mixed in: the card says to correct
@@ -141,7 +143,9 @@ were sent, and one card is drawn for all the parts of one paste.
 
 **One thing at a time.** A message, a file and a tap of one person are each
 finished before the next begins. A tap never meets a card that is half
-drawn.
+drawn. A line that arrives while a card is being drawn is not taken as shown
+by that card: its own turn draws its card (also just after the tile, and
+just after ✏️ Send again).
 
 **One card, and ✅ Submit sends what it shows.** The card is always the last
 message: after typed lines or a file it is drawn as a new message under
@@ -152,6 +156,21 @@ that is closed. A tap that comes while a sheet is being fetched, or while a
 new card is on its way, waits its turn and then finds its card is the older
 one: nothing is sent that the tapped card did not show. A card that arrives
 after the door was closed is taken down again.
+
+- **A second tap on the card the door was closed on** (a double tap of ✅
+  Submit, a ❌ Cancel tapped while the entry was being sent) is answered for
+  what happened: `Already sent for approval (R-4F72).`, or `Already
+  cancelled. Nothing was sent.` The receipt keeps its 🔔 Remind approvers,
+  📋 Status and 🏠 buttons. One request is raised, never two.
+- **✅ Submit on a card that does not show the whole entry** (a line joined
+  the entry and its own card has not come) sends nothing, brings the card up
+  to date and says `More came in after this card was drawn. It is updated
+  now: check it, then tap ✅ Submit again.`
+- **A sheet whose turn comes after the door was closed** (it was sent while
+  ✅ Submit or ❌ Cancel was on its way) is answered: `What you sent arrived
+  after the catalogue entry was closed. Nothing was added: open 📥 Catalogue
+  Entry and send it again.`
+- **🔄 Try again with nothing kept** shows the door again, not an empty card.
 
 A file's name is drawn as plain text, outside bold and italics (a name with
 `_` or `*` in it must not break the card), and a long name is cut in the
@@ -181,8 +200,9 @@ why. Nothing is guessed. Also not read:
   space, not a column;
 - **a day with no customer** (`a day is given ("15-Jul-2026") but no
   customer`): that is a customer line that lost its customer, never a count;
-- a count for a design, size and place that the catalogue stock sheet holds
-  in more than one row (an admin makes them one row first).
+- a count, or a customer line, for a design, size and place that the
+  catalogue stock sheet holds in more than one row (an admin makes them one
+  row first; no row is chosen between two, §5).
 
 Characters that cannot be seen (pasted from a chat: zero-width spaces,
 direction marks) are taken out before a cell is read.
@@ -272,7 +292,7 @@ Decided on a fresh read at the tap, then:
 | a count, and the recorded number is still what the card showed | the number with us for that design, size and place becomes the count (a row is added when there was none) |
 | a count, and the recorded number already equals the count | nothing to change |
 | a count, and the recorded number changed since the entry was made | **left alone** and named in the reply: `… the recorded number changed from 1 to 0 since this was entered. Count again.` A supply or a return approved in between is never overwritten by an older count |
-| a count for a design, size and place the stock sheet now holds in more than one row | **left alone** and named: an admin makes them one row, then it is counted again |
+| a count, or a customer line, for a design, size and place the stock sheet now holds in more than one row | **left alone** and named: an admin makes them one row, then it is counted or entered again. No number and no ledger row is written for it; the rest of the entry is saved |
 | a customer line | the number with customers for that design, size and place goes up by the quantity, and one ledger row is written (customer, size, quantity, the day given, the request), so the customer shows under 👤 With customers and the catalogue can be taken back with ↩️ Return Catalog |
 | a customer line whose holding is on record by now, or whose customer is no longer on the list | left alone and named in the reply |
 
@@ -352,13 +372,34 @@ used by every one of them to find its row: letter case, spaces at the ends
 or doubled inside, and characters that cannot be seen never make two rows
 of one. A row one writer can reach, all of them can.
 
+**Two rows of one design, size and place are written by nobody.** A sheet
+typed by hand can hold the same design, size and place on two rows (`Store
+One` and `Store  One`). No writer chooses between them: each asks for every
+row of the key, and when there are several it writes nothing and names the
+rows, `the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2
+and 3). Make them one row in the sheet first.`
+
+| Writer | With two rows of the key |
+|---|---|
+| 📥 Catalogue Entry, at the door | a count or a customer line for it is not read, and the card says why |
+| its approval | such a line is left alone and named; the rest of the entry is saved |
+| a supply, a loan, a return | refused, nothing is written, the request waits: `… Then tap ✅ Approve again, from 🛂 Approvals.` A return is refused only for a place it would read or write |
+| 🗂 Manage Catalog Stock | the entry's card shows both rows with their numbers and no ± or Set exact; ➕ Add, ± and Set exact change neither row |
+
+(The third review: with one reading for every writer, each took the FIRST of
+two such rows. The admin's tool listed both rows and changed the first one
+whichever was tapped.)
+
 A sheet that cannot be read is never "no stock", "no such row" or "nothing
 to return": the supply, loan and return approvals refuse and the request
 waits; the admin's tool says `The catalogue stock could not be read right
 now, so nothing was changed`, adds no second row for a design + size + place
 that has one, and keeps the step open. Its NEW rows are sent once, with
 their cells stored exactly as given, and looked for in the sheet after an
-error before anything is said.
+error before anything is said: `Nothing was added` only when Google refused
+the write; after any other error, `The row was sent and the answer was not
+clear. The sheet does not show it right now. Open 📋 View stock in a minute
+BEFORE adding again: the row may still arrive.`
 
 ### Exact text
 
@@ -474,6 +515,10 @@ manageCatalogStockAdd.test.js` (the admin tool on an unreadable sheet).
   shown as not read while the door is open; it is not handed to its own
   door. Handing it on would close the entry without a word: the owner's
   call.
+- Two rows of one design, size and place are not made one by the bot: an
+  admin does that in the sheet. The request screens of 📦 Supply Catalog and
+  📋 Loan to Marketer still show each row's own number; the approval is
+  where it is refused.
 - The new all-or-nothing write has never been sent to the real Google
   Sheets. Its request was checked against the installed Google API
   definitions. If Google refuses it, an approval answers `Nothing was saved`
@@ -509,3 +554,19 @@ listed in §10.
 | Reading | A UTF-8 CSV with no mark was read letter by letter (`Adébáyọ̀` garbled and refused); a 1904-system workbook's days came out 4 years early; a column beyond the 26th was dropped (customers read as counts); a `Date` column refused every count; a CSV day written month first was read day first | each closed, each with a test |
 | The approval's words | An unclear error read "Nothing was saved" as a fact; a saved-but-open request looked like any waiting one | wording by whether Google refused; a line on the waiting card |
 | The admin's Add | A new row could be sent twice on a retried error, and `0746` was stored as 746 and not found again | sent once, cells exact, looked for after an error |
+
+**Round 3**, on the corrections of round 2. Three re-checkers (the door, the
+reading, the writes), each finding attacked by a verifier. Every round-2
+finding was found closed. 10 new points: 1 major, 5 minor, 4 small (8
+confirmed, 2 held plausible, none refuted). All closed.
+
+| Area | Found in round 3 | What changed |
+|---|---|---|
+| The stock rows (major) | With one reading for every writer, two rows that differ only in spacing became one key, and each writer took the FIRST of them: the admin's tool listed both rows and changed the first whichever was tapped | no writer chooses between two rows of one key: each names the rows and writes nothing (§5) |
+| The door | A line typed while the door card was being drawn joined the entry and no card showed it; a sheet sent while ✅ Submit or ❌ Cancel was on its way was dropped without a word; a double tap of ✅ Submit took the receipt's buttons off and said the entry was closed; 🔄 Try again with nothing kept showed an empty card | a card counts as shown at the state it was drawn from; the sheet is answered; the card a door was closed on is remembered for ten minutes; the door is shown |
+| Reading | A sheet's name was cut in the middle of a character on the request; a line beside a cut lost its own reason | cut by whole characters; both reasons are said |
+| The replies | The admin's Add said "Nothing was added" after an error that does not say; a return that added a row did not say so; "saved on <day>" named the day in UTC | wording by whether Google refused; the added row is named; the day in Lagos |
+
+Found while testing the round-3 corrections: 📋 View stock sorted the
+repository's own cached list in place, so "the first row" of a key depended
+on whether the list had been opened. It sorts a copy now.

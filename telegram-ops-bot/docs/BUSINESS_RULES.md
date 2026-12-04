@@ -1617,6 +1617,13 @@ deploy"*.
   writer finds its row with `utils/catalogueKey`: letter case, spaces at
   the ends or doubled inside, and characters that cannot be seen never make
   two rows of one. A row one writer can reach, all of them can.
+- **Two rows of one design, size and place are written by nobody.** Where
+  the stock sheet holds the same design, size and place on more than one
+  row (typed by hand, twice), no catalogue writer chooses between them: the
+  entry door does not read a line for it, an approval leaves such a line
+  alone, a supply, a loan and a return wait, and the admin's own tool
+  changes neither row. Each names the rows; an admin makes them one row in
+  the sheet.
 - **A sheet that could not be read is not an empty sheet.** No catalogue
   writer takes "could not be read" for "no stock", "no such row" or
   "nothing to return": it stops, writes nothing, and says so.
@@ -1695,5 +1702,6 @@ Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 | 04-Dec-2026 | Sample catalogues could be entered only one at a time: an admin's direct tool with no approval, or one supply / loan / return request per catalogue. An employee had no way to say "this is what we hold" or "this customer already holds one". Owner: *"There will be entries made for this through one admin approval, entered by one of the employees in the company as a sheet or in the typing."* A line with no customer is a count that replaces the recorded number; a customer line names a customer on the list; one admin approves a card that shows every line | §23 (CAT-E1, `specs/CAT-E1_CATALOGUE_ENTRY.md`) |
 | 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
 | 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer. A second round on those corrections found the return matching its stock row by letter case alone while the entry door matched by the fuller reading (a catalogue entered against a hand-typed row `Store  One` came back as a second row), and a tap at the door that could send lines the tapped card did not show: one reading of a row for every catalogue writer, and one thing at a time at the door | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`; `src/utils/catalogueKey.js`) |
+| 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

@@ -90,7 +90,7 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
   // The reply says so: the admin closing it now is not the one whose
   // approval wrote the entry.
   if (aj && aj.apply && aj.apply.doneAt) {
-    const day = entry.dayFrom(String(aj.apply.doneAt).slice(0, 10));
+    const day = entry.dayFrom(new Date(aj.apply.doneAt)); // the Lagos day of the write, not the UTC one
     return { ok: true, note: `${entry.report(aj)}\nℹ️ It was saved by an earlier approval${day ? ` on ${fmtDate.short(day)}` : ''}. This tap closed the request and wrote nothing again.` };
   }
 

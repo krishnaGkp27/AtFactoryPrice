@@ -2547,13 +2547,21 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // cannot write the same row in between. A sheet that cannot be read is
     // not "no stock": the request waits.
     const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
+      const catalogueKey = require('../utils/catalogueKey');
+      let held;
       try {
         catalogStockRepo.invalidateCache();
-        await catalogStockRepo.getAllStrict();
+        held = catalogueKey.rowsOf(await catalogStockRepo.getAllStrict(), aj.design, aj.catalogSize, aj.warehouse);
       } catch (e) {
         return { ok: false, message: `Nothing was changed: the catalogue stock could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
       }
-      const stockRow = await catalogStockRepo.find(aj.design, aj.catalogSize, aj.warehouse);
+      // Review, round 3 — the sheet holds this design + size + place in more
+      // than one row: neither is chosen (the request screen may have shown
+      // the other one's number). Nothing is written; the request waits.
+      if (held.length > 1) {
+        return { ok: false, message: `Nothing was changed: ${catalogueKey.doubledText(aj.design, aj.catalogSize, aj.warehouse, held)}. ${catalogueKey.MAKE_ONE} Then tap ✅ Approve again, from 🛂 Approvals.` };
+      }
+      const stockRow = held[0] || null;
       if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
       const qty = parseInt(aj.quantity, 10) || 1;
       // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository

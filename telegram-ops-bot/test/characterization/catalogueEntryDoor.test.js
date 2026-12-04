@@ -673,9 +673,20 @@ test('REVIEW: only the card at the bottom is the entry: an older card sends noth
   await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardB));
   assert.deepEqual(queueRows()[0].aj.counts.map((c) => [c.design, c.size, c.qty]), [['7001', 'Small', 8]]);
 
-  // A card of a door that is closed says so, and loses its buttons too.
+  // REVIEW 3 — a second tap on the card that became the receipt is told the entry was sent, and the receipt keeps its buttons.
   await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardB));
+  assert.equal(toast(bot), `Already sent for approval (${approvalCards.shortRequestRef(queueRows()[0].requestId)}).`);
+  assert.equal(stripped(bot, cardB), false);
+  assert.equal(queueRows().length, 1);
+
+  // A card of a door that is closed (it ran out, another screen took its place) says so, and loses its buttons too.
+  await controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, 70));
+  await type(bot, EMP, '7002, Big, Office Two, 4');
+  const cardC = sessionStore.get(EMP).flowMessageId;
+  sessionStore.clear(EMP);
+  await controller.handleCallbackQuery(bot, cb('cen:submit', EMP, cardC));
   assert.equal(toast(bot), 'That catalogue entry is closed. Open 📥 Catalogue Entry again.');
+  assert.ok(stripped(bot, cardC));
   assert.equal(queueRows().length, 1);
 });
 
@@ -1031,7 +1042,7 @@ test('REVIEW 2: a text Telegram cut in the middle of a line: neither half is rea
   await type(bot, EMP, '2\n7002, Big, Office Two, 5');
   const card = lastCard(bot, EMP);
   assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read, 3 not read\n\n🏬 \*With us\*\n4\. 7002 · 📘 Big · Office Two · 5 _\(recorded 9\)_\n/);
-  assert.match(card.text, /Line 2: a long message was cut in two here, and this line or the one beside it may have lost a part\. Send both lines again\nLine 3: a long message was cut in two here/);
+  assert.match(card.text, /Line 2: a long message was cut in two here, and this line or the one beside it may have lost a part\. Send both lines again\nLine 3: size, place, quantity are missing\. This line also sits where a long message was cut in two: send it again together with the line beside it/);
 });
 
 test('FIX-CATRETURN: a catalogue entered through the door is taken back with ↩️ Return Catalog, to ANOTHER place: both places end up right', async () => {
@@ -1079,4 +1090,151 @@ test('the door\'s own helpers: a card Telegram refuses for its marks still reach
   assert.match(card.args.text, /^📥 Catalogue entry · 1 line read\n\n🏬 With us\n1\. 7001 · 📘 Big · Store One · 3 \(recorded 1\)/);
   assert.deepEqual(kbOf(card), [['✅ Submit for approval|cen:submit'], ['✏️ Send again|cen:again', '❌ Cancel|cen:cancel']]);
   assert.equal(flow.SESSION_TYPE, 'catalogue_entry_flow');
+});
+
+/* ── the third review of 04-Dec-2026: the door ─────────────────────────── */
+
+test('REVIEW 3: a double tap of ✅ Submit sends ONE request; the second tap is told so, and the receipt keeps its buttons', async () => {
+  reset();
+  const bot = await entered();
+  const card = sessionStore.get(EMP).flowMessageId;
+  // Both taps are in before the first is finished: taps wait their turn.
+  await Promise.all([
+    controller.handleCallbackQuery(bot, cb('cen:submit', EMP, card)),
+    controller.handleCallbackQuery(bot, cb('cen:submit', EMP, card)),
+  ]);
+  assert.equal(queueRows().length, 1);
+  const ref = approvalCards.shortRequestRef(queueRows()[0].requestId);
+  assert.equal(toast(bot), `Already sent for approval (${ref}).`, 'before: "That catalogue entry is closed. Open 📥 Catalogue Entry again."');
+  assert.equal(stripped(bot, card), false, 'before: 🔔 Remind approvers · 📋 Status · 🏠 were taken off the receipt');
+  const receipt = lastCard(bot, EMP);
+  assert.match(receipt.text, /^📥 \*Catalogue entry\* · sent for approval\n/);
+  assert.equal(receipt.messageId, card, 'the tapped card IS the receipt');
+  // ❌ Cancel tapped on it while it was being sent: the entry WAS sent, and that is what is said.
+  await controller.handleCallbackQuery(bot, cb('cen:cancel', EMP, card));
+  assert.equal(toast(bot), `Already sent for approval (${ref}).`);
+  assert.equal(stripped(bot, card), false);
+  assert.equal(queueRows().length, 1);
+
+  // The door opened again ON that message (receipt → menu → tile): its taps are the new door's taps.
+  await controller.handleCallbackQuery(bot, cb('act:catalog_entry', EMP, card));
+  assert.equal(sessionStore.get(EMP).flowMessageId, card);
+  await controller.handleCallbackQuery(bot, cb('cen:cancel', EMP, card));
+  assert.equal(lastCard(bot, EMP).text, '❌ Catalogue entry cancelled. Nothing was sent.');
+  // …and a second tap of that ❌ Cancel is answered for what it is.
+  const strips = bot.callsTo('editMessageReplyMarkup').length;
+  await controller.handleCallbackQuery(bot, cb('cen:cancel', EMP, card));
+  assert.equal(toast(bot), 'Already cancelled. Nothing was sent.');
+  assert.equal(bot.callsTo('editMessageReplyMarkup').length, strips, 'the cancel notice keeps its 🏠 button');
+});
+
+test('REVIEW 3: a line typed while the door card is still being drawn gets its OWN card (it joined the entry and no card showed it)', async () => {
+  // Just after the tile.
+  reset();
+  const bot = createFakeBot();
+  const hold = holding('readRange', 'CatalogStock');
+  const opening = tap(bot, EMP, 'act:catalog_entry');
+  await hold.entered;
+  const typing = type(bot, EMP, '7001, Big, Store One, 3');
+  hold.release();
+  await Promise.all([opening, typing]);
+  mended();
+  let card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read\n\n🏬 \*With us\*\n1\. 7001 · 📘 Big · Store One · 3 _\(recorded 1\)_/);
+  assert.deepEqual(card.rows, CHECK_ROWS);
+  assert.equal(sessionStore.get(EMP).shownRev, sessionStore.get(EMP).rev);
+
+  // Just after ✏️ Send again.
+  catalogStockRepo.invalidateCache();
+  const hold2 = holding('readRange', 'CatalogStock');
+  const again = tap(bot, EMP, 'cen:again');
+  await hold2.entered;
+  const typing2 = type(bot, EMP, '7002, Big, Office Two, 5');
+  hold2.release();
+  await Promise.all([again, typing2]);
+  mended();
+  card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read\n\n🏬 \*With us\*\n1\. 7002 · 📘 Big · Office Two · 5 _\(recorded 9\)_/);
+  assert.deepEqual(card.rows, CHECK_ROWS);
+  // What that card shows is what ✅ Submit sends.
+  await tap(bot, EMP, 'cen:submit');
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => [c.design, c.qty]), [['7002', 5]]);
+});
+
+test('REVIEW 3: a sheet sent while ✅ Submit (or ❌ Cancel) is on its way is told it was not added (it was dropped without a word)', async () => {
+  const AFTER = '📎 What you sent arrived after the catalogue entry was closed. Nothing was added: open 📥 Catalogue Entry and send it again.';
+  /** The door's own check of who may use it waits until `release()`; `arrived` resolves once it is waiting. */
+  const heldCheck = () => {
+    const real = departmentsRepo.findByName;
+    let release;
+    let arrive;
+    const arrived = new Promise((r) => { arrive = r; });
+    const gate = new Promise((r) => { release = r; });
+    let held = false;
+    departmentsRepo.findByName = async (n) => { if (!held) { held = true; arrive(); await gate; } return real(n); };
+    return { arrived, release: () => { departmentsRepo.findByName = real; release(); } };
+  };
+  const sheet = workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]);
+
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  const check = heldCheck();
+  const sending = tap(bot, EMP, 'cen:submit');
+  await check.arrived;
+  const file = sendFile(bot, EMP, sheet, 'late.xlsx');
+  check.release();
+  await Promise.all([sending, file]);
+  assert.equal(queueRows().length, 1, 'the typed entry was sent');
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => c.design), ['7001']);
+  assert.equal(lastCard(bot, EMP).text, AFTER);
+  assert.equal(sessionStore.get(EMP), null);
+
+  // The same after ❌ Cancel… which needs no check, so the sheet is simply sent right behind it.
+  reset();
+  const bot2 = await entered(EMP, '7001, Big, Store One, 3');
+  const cancelling = tap(bot2, EMP, 'cen:cancel');
+  const file2 = sendFile(bot2, EMP, sheet, 'late.xlsx');
+  await Promise.all([cancelling, file2]);
+  assert.equal(queueRows().length, 0);
+  assert.equal(lastCard(bot2, EMP).text, AFTER);
+});
+
+test('REVIEW 3: 🔄 Try again with nothing kept shows the door, not an empty check card', async () => {
+  reset();
+  const bot = createFakeBot();
+  await tap(bot, EMP, 'act:catalog_entry');
+  const door = lastCard(bot, EMP);
+  // A sheet is sent while the check of who may use the door cannot be made: nothing of it is kept.
+  await departmentsDown(() => sendFile(bot, EMP, workbook([['Design', 'Size', 'Place', 'Quantity'], [7003, 'Big', 'Store One', 1]]), 'x.xlsx'));
+  assert.deepEqual(lastCard(bot, EMP).rows, KEPT_ROWS);
+  assert.deepEqual([sessionStore.get(EMP).file, sessionStore.get(EMP).chunks.length], [null, 0]);
+  await tap(bot, EMP, 'cen:retry');
+  const card = lastCard(bot, EMP);
+  assert.equal(card.text, door.text, 'before: "0 lines read · Nothing was found in what you sent"');
+  assert.deepEqual(card.rows, door.rows, 'with the 📄 sheet button');
+});
+
+test('REVIEW 3: ✅ Submit on a card that is behind the entry sends nothing and brings the card up to date; the next tap sends what it then shows', async () => {
+  reset();
+  const bot = await entered(EMP, '7001, Big, Store One, 3');
+  // A line joined the entry and its own card never came (its turn broke).
+  const s = sessionStore.get(EMP);
+  s.chunks.push({ id: 9999, mark: 'feedf00d', text: '7002, Big, Office Two, 5' });
+  s.rev += 1;
+  sessionStore.set(EMP, s);
+  await tap(bot, EMP, 'cen:submit');
+  assert.equal(queueRows().length, 0, 'nothing is sent by a tap on a card that does not show the whole entry');
+  const said = bot.callsTo('answerCallbackQuery').at(-1).args.opts;
+  assert.deepEqual([said.text, said.show_alert], ['More came in after this card was drawn. It is updated now: check it, then tap ✅ Submit again.', true]);
+  assert.match(lastCard(bot, EMP).text, /^📥 \*Catalogue entry\* · 2 lines read\n/);
+  await tap(bot, EMP, 'cen:submit');
+  assert.deepEqual(queueRows()[0].aj.counts.map((c) => [c.design, c.qty]), [['7001', 3], ['7002', 5]]);
+});
+
+test('REVIEW 3: a customer line for a place the stock sheet holds on TWO rows is not read at the door, like a count there', async () => {
+  reset({ stock: [...STOCK, ['7001', 'Big', 'Store  One', 5, 5, 0, 0, '']] });
+  const bot = await entered(EMP, '7001, Big, Store One, 3\n7001, Big, Store One, 2, First Buyer\n7002, Big, Office Two, 4');
+  const card = lastCard(bot, EMP);
+  assert.match(card.text, /^📥 \*Catalogue entry\* · 1 line read, 2 not read\n/);
+  assert.match(card.text, /Line 1: the catalogue stock sheet holds 2 rows for 7001 Big at Store One\. An admin must make them one row before it can be counted\nLine 2: the catalogue stock sheet holds 2 rows for 7001 Big at Store One\. An admin must make them one row before a catalogue given from there can be recorded/);
 });
