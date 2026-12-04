@@ -36,3 +36,22 @@ test('empty cart → no lines, empty text', () => {
   assert.deepEqual(formatCartBlock([]), []);
   assert.equal(formatCart([]), '');
 });
+
+/* ── MIX-1 — the stand-in key of a no-shade line reads "Mixed" on every supply card ── */
+
+test('MIX-1: a cart line keyed DEFAULT prints Mixed; a named shade and an empty reference print as given', () => {
+  const { formatCartBlock, formatCart, formatCartPeek } = require('../../../src/utils/cartFormat');
+  const rows = [
+    { design: '90253-A', shadeRef: 'DEFAULT', quantity: 2 },
+    { design: '9006', shadeRef: '3 - Navy Blue', quantity: 1 },
+    { design: '44200', shadeRef: '', quantity: 5 }, // a design-level request: no shade was named
+  ];
+  assert.deepStrictEqual(formatCartBlock(rows), [
+    '90253-A', '  • Mixed · 2B',
+    '9006', '  • 3 - Navy Blue · 1B',
+    '44200', '  •  · 5B',
+  ]);
+  assert.ok(formatCart(rows).includes('  • Mixed · 2B'));
+  assert.ok(formatCartPeek(rows).includes('  • Mixed · 2B'));
+  assert.ok(!formatCart(rows).includes('DEFAULT'));
+});
