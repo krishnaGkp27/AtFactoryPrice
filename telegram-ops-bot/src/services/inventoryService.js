@@ -864,6 +864,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   let paymentNote = null;
   // BKP-3 — the same closing line for an action that is not a payment.
   let closingNote = null;
+  // AUD-D2 — for an executor whose second run changes nothing: what the
+  // approving admin is told when the action was applied but the request
+  // could not be marked approved (a plain Approve finishes it), and a step
+  // to run once the request IS marked approved. Null for every other action.
+  let afterApplyHint = null;
+  let afterClosed = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
   // Collected (not thrown) and returned so approvalEvents can warn the
@@ -2625,9 +2631,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // approve their own request), writes the store's own Settings row and
     // nothing else, and tells every admin. A sheet that cannot be written
     // changes nothing and the request waits.
-    const res = await require('./auditUnit').applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    const auditUnit = require('./auditUnit');
+    const res = await auditUnit.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
+    afterApplyHint = auditUnit.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2663,6 +2672,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {
+    // AUD-D2 — an executor that said a second run changes nothing: the
+    // request is finished by a plain Approve, whatever stopped this write.
+    // (The wording below names "Mark as done", which only a sale is offered.)
+    if (afterApplyHint) {
+      const quota = !!(e && e.code === 'SHEETS_QUOTA');
+      const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
+      done.cause = e;
+      throw done;
+    }
     // QTA-1 — by now the action IS applied and booked; only the row's status
     // is unwritten. "Tap again" would be read as "re-run": say what is true.
     if (e && e.code === 'SHEETS_QUOTA') {
@@ -2686,6 +2706,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       throw done;
     }
     throw e;
+  }
+  // AUD-D2 — the request is marked approved: only now is it closed. A step
+  // an executor left for this moment never fails the approval it follows.
+  if (typeof afterClosed === 'function') {
+    try { await afterClosed(); } catch (e) { logger.warn(`afterClosed for ${requestId} failed: ${e.message}`); }
   }
   // CUR-2 §7 — the who-chose-it trail: the customer-copy multiplier the
   // approving admin answered at the wizard's Step 5 rides on the existing

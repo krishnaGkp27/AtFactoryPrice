@@ -43,6 +43,10 @@ test('bound: every admin the bot knows, except the ones named; a failed chat is 
     assert.deepEqual(await adminNotice.tell('for one', { only: ['888', '4242'] }), { bound: true, sent: 1, failed: 0 });
     assert.deepEqual(sent, [['888', 'for one']]);
     assert.deepEqual(await adminNotice.tell('for nobody', { only: ['4242'] }), { bound: true, sent: 0, failed: 0 });
+    // An empty `only` list is nobody (never "everyone"), and `except` still holds beside `only`.
+    assert.deepEqual(await adminNotice.tell('for nobody', { only: [] }), { bound: true, sent: 0, failed: 0 });
+    assert.deepEqual(await adminNotice.tell('for nobody', { only: ['888'], except: ['888'] }), { bound: true, sent: 0, failed: 0 });
+    assert.deepEqual(sent, [['888', 'for one']]);
   } finally {
     auth._internals.snapshotAdmins = saved;
     adminNotice.bind(null);
