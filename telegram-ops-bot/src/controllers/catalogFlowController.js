@@ -461,7 +461,11 @@ async function renderRecipientPicker(bot, chatId, userId, session, fc) {
     }
     rows.push(row);
   }
-  rows.push([{ text: fc.newLabel, callback_data: fc.newCb }]);
+  // CAT-F2 (05-Dec-2026) — only a flow that has a ➕ door draws one. Supply
+  // Catalog lost its button at CUS-1, and the row was still pushed with no
+  // text: Telegram refuses a button without text (400), so the customer
+  // picker never appeared and the door stopped at the quantity step.
+  if (fc.newCb) rows.push([{ text: fc.newLabel, callback_data: fc.newCb }]);
   rows.push([{ text: '◀️ Back', callback_data: `${fc.prefix}:back:qty` }, { text: '❌ Cancel', callback_data: `${fc.prefix}:cancel` }]);
   const header = buildBreadcrumb(session, fc.recipientLabel);
   const msg = await editOrSend(bot, chatId, session.flowMessageId, header + `${fc.recipientIcon} Select ${fc.recipientLabel.toLowerCase()}:`, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });

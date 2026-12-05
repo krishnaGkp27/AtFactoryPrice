@@ -8,6 +8,7 @@
 const sheets = require('./sheetsClient');
 const { ttlCache } = require('../utils/ttlCache');
 const { str, num } = require('../utils/text');
+const idGenerator = require('../utils/idGenerator');
 
 const SHEET = 'CatalogLedger';
 const HEADERS = [
@@ -42,24 +43,37 @@ function parseRow(r, rowIndex) {
   };
 }
 
+/** First defined value among the given spellings (snake_case or camelCase). */
+function pick(o, ...keys) {
+  for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k];
+  return undefined;
+}
+
+/**
+ * CAT-F2 (05-Dec-2026) — accepts BOTH spellings of every field. The only
+ * caller (the catalog_supply / catalog_loan executor) passes camelCase and
+ * no id; the snake_case-only reads wrote a row with a blank LedgerId, size,
+ * recipient, dates and approvers, which `getAll()` then dropped — the
+ * hand-out was invisible to the tracker and could never be returned.
+ */
 function toRow(o) {
   return [
-    o.ledger_id ?? '',
-    o.design ?? '',
-    o.catalog_size ?? '',
-    o.warehouse ?? '',
+    str(pick(o, 'ledger_id', 'ledgerId')),
+    str(o.design),
+    str(pick(o, 'catalog_size', 'catalogSize')),
+    str(o.warehouse),
     o.quantity ?? 0,
     o.action ?? '',
-    o.recipient_type ?? '',
-    o.recipient_name ?? '',
+    str(pick(o, 'recipient_type', 'recipientType')),
+    str(pick(o, 'recipient_name', 'recipientName')),
     o.status ?? 'active',
-    o.date_out ?? '',
-    o.date_returned ?? '',
-    o.requested_by ?? '',
-    o.approved_by ?? '',
-    o.approval_request_id ?? '',
+    pick(o, 'date_out', 'dateOut') ?? '',
+    pick(o, 'date_returned', 'dateReturned') ?? '',
+    str(pick(o, 'requested_by', 'requestedBy')),
+    str(pick(o, 'approved_by', 'approvedBy')),
+    str(pick(o, 'approval_request_id', 'approvalRequestId')),
     o.notes ?? '',
-    o.created_at ?? new Date().toISOString(),
+    pick(o, 'created_at', 'createdAt') ?? new Date().toISOString(),
   ];
 }
 
@@ -97,10 +111,18 @@ function invalidateCache() { _cache.invalidate(); }
 
 async function getAll() { return _cache.get(); }
 
+/**
+ * Appends one ledger row. With no id given one is minted
+ * (`CLG-YYYYMMDD-XXXXXXXX`, the house idGenerator shape: never all digits,
+ * random suffix so two appends in one millisecond differ). Returns the id
+ * written.
+ */
 async function append(record) {
   await ensureHeader();
-  await sheets.appendRows(SHEET, [toRow(record)]);
+  const ledgerId = str(pick(record, 'ledger_id', 'ledgerId')) || idGenerator.generate('CLG');
+  await sheets.appendRows(SHEET, [toRow({ ...record, ledger_id: ledgerId, ledgerId })]);
   invalidateCache();
+  return ledgerId;
 }
 
 async function findByRecipient(recipientName, recipientType) {

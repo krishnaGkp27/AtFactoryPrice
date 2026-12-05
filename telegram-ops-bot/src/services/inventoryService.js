@@ -2587,26 +2587,80 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const catalogStockRepo = require('../repositories/catalogStockRepository');
     const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
     const returnItems = aj.returnItems || [];
+    // CAT-F2 (05-Dec-2026) — the copies are counted OUT at the place they
+    // left (the ledger row's warehouse) and come back IN at the return place.
+    // Before, the out-count was taken off the RETURN place's row (wrong when
+    // it differs) and a return place with no row for that design + size
+    // marked the hand-out returned and moved nothing. Now an item whose
+    // stock row is missing at either end is left active and named, and an
+    // item that was already returned is named instead of skipped in silence.
+    const left = [];
+    const gone = [];
+    let returned = 0;
     for (const ri of returnItems) {
       const ledgerRow = (await catalogLedgerRepo.getAll()).find(
         (r) => r.ledger_id === ri.ledgerId && r.status === 'active'
       );
-      if (!ledgerRow) continue;
-      await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
-      const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
-      const stockRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
-      if (stockRow) {
-        const isMarketer = ledgerRow.recipient_type === 'marketer';
-        await catalogStockRepo.updateQty(
-          stockRow.rowIndex,
-          stockRow.in_office_qty + ledgerRow.quantity,
-          isMarketer ? stockRow.with_customers_qty : stockRow.with_customers_qty - ledgerRow.quantity,
-          isMarketer ? stockRow.with_marketers_qty - ledgerRow.quantity : stockRow.with_marketers_qty,
-        );
+      if (!ledgerRow) {
+        gone.push([ri.design || ri.ledgerId, ri.catalogSize, ri.quantity ? `×${ri.quantity}` : ''].filter(Boolean).join(' '));
+        continue;
       }
+      const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
+      const what = `${ledgerRow.design} ${ledgerRow.catalog_size} ×${ledgerRow.quantity} (${ledgerRow.recipient_name})`;
+      const outRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, ledgerRow.warehouse);
+      const inRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
+      // Each entry carries two endings: what to do while the request still
+      // waits (nothing returned), and what to do once it has closed (some
+      // items returned — this one needs a new return request).
+      if (!outRow) {
+        left.push({
+          why: `${what}: no catalog stock row at ${ledgerRow.warehouse}, where it went out from.`,
+          waiting: 'Add it back in Manage Catalog Stock, then approve again.',
+          closed: 'Add it back in Manage Catalog Stock, then raise a new return for it.',
+        });
+        continue;
+      }
+      if (!inRow) {
+        left.push({
+          why: `${what}: no catalog stock row for ${ledgerRow.design} ${ledgerRow.catalog_size} at ${returnWarehouse}.`,
+          waiting: `Add it in Manage Catalog Stock and approve again, or reject this request and raise the return to ${ledgerRow.warehouse}.`,
+          closed: `Add it in Manage Catalog Stock, or raise a new return to ${ledgerRow.warehouse}.`,
+        });
+        continue;
+      }
+      await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
+      const isMarketer = ledgerRow.recipient_type === 'marketer';
+      const q = ledgerRow.quantity;
+      if (outRow.rowIndex === inRow.rowIndex) {
+        await catalogStockRepo.updateQty(
+          outRow.rowIndex,
+          outRow.in_office_qty + q,
+          isMarketer ? outRow.with_customers_qty : outRow.with_customers_qty - q,
+          isMarketer ? outRow.with_marketers_qty - q : outRow.with_marketers_qty,
+        );
+      } else {
+        await catalogStockRepo.updateQty(
+          outRow.rowIndex,
+          outRow.in_office_qty,
+          isMarketer ? outRow.with_customers_qty : outRow.with_customers_qty - q,
+          isMarketer ? outRow.with_marketers_qty - q : outRow.with_marketers_qty,
+        );
+        await catalogStockRepo.updateQty(inRow.rowIndex, inRow.in_office_qty + q, inRow.with_customers_qty, inRow.with_marketers_qty);
+      }
+      returned += 1;
     }
     catalogStockRepo.invalidateCache();
     catalogLedgerRepo.invalidateCache();
+    const bullets = (list) => list.map((l) => `• ${l}`).join('\n');
+    if (left.length && !returned) {
+      // The request stays waiting: the admin can add the row and approve
+      // again, or reject it.
+      return { ok: false, message: `Nothing was returned and nothing was changed. The request is still waiting.\n${bullets(left.map((l) => `${l.why} ${l.waiting}`))}` };
+    }
+    const notes = [];
+    if (left.length) notes.push(`⚠️ Not returned (still out):\n${bullets(left.map((l) => `${l.why} ${l.closed}`))}`);
+    if (gone.length) notes.push(`ℹ️ ${returned ? 'Not counted again' : 'Nothing was returned'} — already returned earlier:\n${bullets(gone)}`);
+    if (notes.length) closingNote = notes.join('\n');
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }

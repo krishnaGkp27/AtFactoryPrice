@@ -33,19 +33,32 @@ function parseRow(r, rowIndex) {
   };
 }
 
+/** First defined value among the given spellings (snake_case or camelCase). */
+function pick(o, ...keys) {
+  for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k];
+  return undefined;
+}
+
+/**
+ * CAT-F2 (05-Dec-2026) — accepts BOTH spellings of every field. The only
+ * caller (the admin's ➕ Add Catalog Stock, `submitCmsAdd`) passes camelCase;
+ * the snake_case-only reads wrote a NEW row with a blank size and zero
+ * quantities, which `find()` could then never match. TotalQty is always the
+ * sum of the three quantities, never taken from the caller.
+ */
 function toRow(o) {
-  const inOffice = num(o.in_office_qty);
-  const withCust = num(o.with_customers_qty);
-  const withMkt = num(o.with_marketers_qty);
+  const inOffice = num(pick(o, 'in_office_qty', 'inOfficeQty'));
+  const withCust = num(pick(o, 'with_customers_qty', 'withCustomersQty'));
+  const withMkt = num(pick(o, 'with_marketers_qty', 'withMarketersQty'));
   return [
-    o.design ?? '',
-    o.catalog_size ?? '',
-    o.warehouse ?? '',
+    str(o.design),
+    str(pick(o, 'catalog_size', 'catalogSize')),
+    str(o.warehouse),
     inOffice + withCust + withMkt,
     inOffice,
     withCust,
     withMkt,
-    o.updated_at ?? new Date().toISOString(),
+    pick(o, 'updated_at', 'updatedAt') ?? new Date().toISOString(),
   ];
 }
 
