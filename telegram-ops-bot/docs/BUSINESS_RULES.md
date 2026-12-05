@@ -1769,7 +1769,9 @@ On the layout and its four choices: *"Go with all your recommendations"*.
 - **Two admins move one store.** One admin asks, a DIFFERENT admin approves;
   only admins can ask; one request per store at a time; every admin is told
   when it changes. The admin who asked cannot approve it, and the write
-  itself refuses a pair that is not two different admins.
+  itself refuses a pair that is not two different admins. A request that
+  such a pair has already written can always be closed (closing writes
+  nothing), so none is left that can be neither approved nor rejected.
 - **Only the audit report changes.** The unit decides the view the card
   arrives in. It does not change the count, the match / recount decision,
   what the auditor is told, 🔬 Deep inspect, 📐 Display Units, or any sale

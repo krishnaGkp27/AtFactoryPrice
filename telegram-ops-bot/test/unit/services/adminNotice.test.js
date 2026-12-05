@@ -38,6 +38,11 @@ test('bound: every admin the bot knows, except the ones named; a failed chat is 
     sent.length = 0;
     assert.deepEqual(await adminNotice.tell('again', { except: [777, '999'] }), { bound: true, sent: 1, failed: 0 });
     assert.deepEqual(sent, [['888', 'again']]);
+    // `only`: those of the admins alone; an id that is not an admin is never messaged.
+    sent.length = 0;
+    assert.deepEqual(await adminNotice.tell('for one', { only: ['888', '4242'] }), { bound: true, sent: 1, failed: 0 });
+    assert.deepEqual(sent, [['888', 'for one']]);
+    assert.deepEqual(await adminNotice.tell('for nobody', { only: ['4242'] }), { bound: true, sent: 0, failed: 0 });
   } finally {
     auth._internals.snapshotAdmins = saved;
     adminNotice.bind(null);

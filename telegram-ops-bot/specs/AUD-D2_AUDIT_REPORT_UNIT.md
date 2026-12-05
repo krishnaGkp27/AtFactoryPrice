@@ -236,7 +236,9 @@ the asker and the approver are two DIFFERENT admins, so the one case the
 handler lets through (a sole admin approving their own request) moves no
 store either. An Approve tap is accepted from the Railway `ADMIN_IDS` only
 (the house rule of every approval), so "another admin" at the Ask means
-another id in that list.
+another id in that list. Nothing is ever WRITTEN without that pair. The one
+thing the executor does without it is close a request that such a pair has
+already written (see "no dead end" below): that writes nothing to Settings.
 
 **What an approval writes.** The store's own row: a row the store already has,
 under any spelling of the prefix or the name, is the row that is written (two
@@ -244,7 +246,9 @@ spellings: both); a store with none gets `AUDIT_UNIT.<store>`. One cell per
 row, through `settingsRepository.set`; no list is rewritten. It applies the
 requested end state, so a second Approve after a half-finished one changes
 nothing twice. AuditLog gets `audit_unit_changed` (store, from, to, changed,
-the rows written, who asked, who approved).
+the rows written, who asked, who approved). One change is one line that
+counts: a later Approve of the same request, once the admins were told, writes
+its line with `repeat: true`.
 
 **What a refused write says** (each is true on its path, and the request
 waits):
@@ -258,24 +262,52 @@ waits):
 | The write failed but the row, read again, says the new unit | done: the write landed although its answer was an error |
 
 **Every change is announced, once.** Before its first write an approval notes
-on the request itself the unit the store was in (`applyTried.was`). Whether
-the store changed is judged against that unit, also by a later Approve of the
-same request: a write whose outcome could not be learned is still announced
-by the Approve that follows it, and a request for the unit the store was
-already in is announced by none. Once the admins have been told, the request
-notes that too (`applyTried.told`): an Approve repeated because the request
-could not be marked approved writes the same setting again and tells nobody a
-second time.
+on the request itself the unit the store was in (`applyTried.was`) and the
+admin whose Approve it was (`applyTried.by`). Whether the store changed is
+judged against that unit, also by a later Approve of the same request: a
+write whose outcome could not be learned is still announced by the Approve
+that follows it, and a request for the unit the store was already in is
+announced by none. Once the admins have been told, the request notes that too
+(`applyTried.told`): an Approve repeated because the request could not be
+marked approved writes the same setting again and tells nobody a second time.
+
+**When another admin closes it.** An admin whose Approve could not be finished
+read an error. If a different admin's Approve then closes the request, the
+notice to the other admins (when it had not gone out yet) names both, `Asked
+by Krishna · approved by Musa, closed by Office`, and the first admin is sent
+one line of their own:
+
+```
+📐 IDUMOTA: the audit report now arrives in thans.
+You approved R-4F72 earlier and it could not be finished then; Office has now closed it.
+```
+
+No message says whose write landed: an Approve that answered with an error may
+or may not have written the row, and the bot does not guess.
 
 **A request whose write has landed is closed by Approve, never rejected.** An
 Approve can write the setting and still leave the request waiting (its answer
 lost, or the request not marked approved). Rejecting such a request would
 leave the store moved with no approved request. So ❌ Reject is refused for a
 request that an Approve has tried to write when the store is now in the unit
-it asks for (`this request has already moved the audit report of IDUMOTA to
-thans … Approve it from 🛂 Approvals to close it`), and also while the
-Settings sheet cannot be read to tell. A request no Approve has tried, or one
+it asks for (`the audit report of IDUMOTA is already in thans, the unit this
+request asks for, and an earlier Approve of this request tried to write it.
+Nothing was rejected. Approve it from 🛂 Approvals to close it; to move the
+store back, ask again from 🔍 Warehouse Audit.`), and also while the Settings
+sheet cannot be read to tell. The sentence is true whether that Approve wrote
+the row or someone typed it since. A request no Approve has tried, or one
 whose store is not in the new unit, is rejected as any other.
+
+**No dead end.** Such a request can always be closed, also when the pair is
+no longer two different admins (the admin who asked has left the admins
+since, or is the only admin left and approves their own request). When a
+valid pair's Approve has marked the request (`applyTried`, written only after
+the two-admin check) AND the store's row already says the unit it asks for,
+an Approve writes nothing and closes the request, with the audit line and the
+notices above. With the row saying anything else the Approve is refused
+(`Nothing was changed. …`) and the request can be rejected; while the row
+cannot be read neither happens, and both say to try again. So every waiting
+request can be approved or rejected, and no store moves on one admin's word.
 
 **Two spellings of one store's row** (only by hand: the bot writes one). When
 they disagree, the spelling that comes later in the sheet's key order decides.
@@ -352,16 +384,19 @@ whether it did. The next Approve brings the rows into line.
   the changed pins, the Lagos card word for word, the opened bale, the fold,
   the Store line and its nets, the one-message budget, a card that fits
   printed whole, a cut card printing every design that still fits.
-- `test/unit/services/auditUnit.test.js` (14): the rule, a cell that is not a
+- `test/unit/services/auditUnit.test.js` (15): the rule, a cell that is not a
   unit, the store's own row, `resolve` and an unreadable sheet, `resolveStrict`,
   the store tag, the request in words, `write`, `findOpen`, what an approval
   writes, logs and says (a change told once, no change, each refusal, an
-  answer lost on the way back), and when a request may be rejected.
-- `test/unit/services/adminNotice.test.js` (2).
+  answer lost on the way back, a request closed by another admin), when a
+  request may be rejected, and that none is left that can be neither approved
+  nor rejected.
+- `test/unit/services/adminNotice.test.js` (2): every admin but the excepted;
+  a line for named admins alone never reaches someone who is not an admin.
 - `test/unit/flows/auditFullSheet.test.js` (8): the thans arrival for IDUMOTA
   changed on purpose; Kano, a moved store, a junk cell, an unreadable sheet,
   and that the count and the auditor's reply are the same in both units.
-- `test/characterization/auditUnitSwitch.test.js` (23): the whole path
+- `test/characterization/auditUnitSwitch.test.js` (24): the whole path
   through the real controller and the real approval pipeline.
 
 ## 10. The independent review (05-Dec-2026)
@@ -416,3 +451,17 @@ line of defence behind the Ask's own check; a name list left hanging) got a
 test each. Third run, on the code after this re-check: 73 put in, 73 caught.
 A last run on the reject guard and the announce-once note: 9 put in, 8 caught;
 the ninth changes nothing a user or a test could see.
+
+### The last check
+
+One more reviewer went over the reject guard and the announce-once note alone,
+and a second one checked each point. Four points, all confirmed, **none
+major**: two minor, two nits.
+
+| Finding | Severity | What was done |
+|---|---|---|
+| A request whose Approve had written the setting but could not finish could be neither rejected (the guard) nor approved once the pair was no longer two admins (the admin who asked had left the admins, or was the only one left): it waited for ever | minor | Such a request is closed by an Approve that writes nothing (section 4, "No dead end"). Nothing is written without two different admins. |
+| When another admin closed such a request, the admin whose Approve had read an error was never told how it ended | minor | That admin is sent one line; the notice names both admins. |
+| A repeated Approve wrote a second audit line that also said `changed: true` | nit | One line counts; the later one carries `repeat: true`. |
+| The reject refusal said "this request has already moved" the store, which is not known when the row was typed by hand since | nit | The sentence says what is known: the store is in the unit the request asks for, and an earlier Approve tried to write it. |
+
