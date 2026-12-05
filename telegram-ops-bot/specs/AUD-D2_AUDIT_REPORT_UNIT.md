@@ -265,7 +265,8 @@ waits):
 
 **Every change is announced, once.** Before its first write an approval notes
 on the request itself the unit the store was in (`applyTried.was`) and the
-admin whose Approve it was (`applyTried.by`). Whether the store changed is
+admin whose Approve it was (`applyTried.by`); a later admin's Approve of the
+same request is noted beside it (`applyTried.also`). Whether the store changed is
 judged against that unit, also by a later Approve of the same request: a
 write whose outcome could not be learned is still announced by the Approve
 that follows it, and a request for the unit the store was already in is
@@ -273,15 +274,19 @@ announced by none. Once the admins have been told, the request notes that too
 (`applyTried.told`): an Approve repeated because the request could not be
 marked approved writes the same setting again and tells nobody a second time.
 
-**When a second admin's Approve is needed.** An admin whose Approve could not
-be finished read an error. If a different admin's Approve then goes through:
+**When more than one admin's Approve is needed.** An admin whose Approve could
+not be finished read an error. When another Approve then goes through:
 
-- the notice to the other admins (when it had not gone out yet) names both
-  admins who approved: `Asked by Krishna · approved by Musa and Office`. An
-  Approve that only closes a request already written ("No dead end" below)
-  is not an approval of the change and is not named;
-- **once the request is marked approved**, the first admin is sent one line
-  of their own:
+- the notice to the other admins (when it had not gone out yet) names every
+  admin who approved: `Asked by Krishna · approved by Musa and Office`
+  (`Musa, Office and Sani` with three). It also reaches the admins whose
+  earlier Approve failed: they are "other admins" at that moment, and it is
+  how they learn the store moved. An Approve that only closes a request
+  already written ("No dead end" below) is not an approval of the change and
+  is not named;
+- **once the request is marked approved**, EVERY admin whose earlier Approve
+  could not be finished is sent one line (not the admin who closed it: the
+  approval itself answers that one):
 
 ```
 📐 IDUMOTA: the audit report now arrives in thans.
@@ -291,10 +296,13 @@ You approved R-4F72 earlier and it could not be finished then; Office has now cl
 That line is sent by the executor after its last write (`afterClosed`, a step
 the service hands back; `inventoryService` runs it once the request is marked
 approved, and its failure fails nothing). So it is never sent while the
-request is still open, and never twice. No message says whose write landed:
-an Approve that answered with an error may or may not have written the row,
-and the bot does not guess. No notice says "closed": it goes out before the
-request is marked approved.
+request is still open, and never twice. Who is owed it: the admins the
+request's own mark names (`by`, `also`), and the admins this running bot saw
+begin an Approve (so one whose Approve failed before anything could be marked
+is told too, unless the bot restarted in between). No message says whose
+write landed: an Approve that answered with an error may or may not have
+written the row, and the bot does not guess. No notice says "closed": it goes
+out before the request is marked approved.
 
 **A request whose write has landed is closed by Approve, never rejected.** An
 Approve can write the setting and still leave the request waiting (its answer
@@ -413,19 +421,20 @@ whether it did. The next Approve brings the rows into line.
   the changed pins, the Lagos card word for word, the opened bale, the fold,
   the Store line and its nets, the one-message budget, a card that fits
   printed whole, a cut card printing every design that still fits.
-- `test/unit/services/auditUnit.test.js` (15): the rule, a cell that is not a
+- `test/unit/services/auditUnit.test.js` (16): the rule, a cell that is not a
   unit, the store's own row, `resolve` and an unreadable sheet, `resolveStrict`,
   the store tag, the request in words, `write`, `findOpen`, what an approval
   writes, logs and says (a change told once, no change, each refusal, an
   answer lost on the way back, a request closed by another admin), when a
-  request may be rejected, and that none is left that can be neither approved
-  nor rejected.
+  request may be rejected, that none is left that can be neither approved
+  nor rejected, and that every admin whose Approve could not be finished is
+  told once the request is closed.
 - `test/unit/services/adminNotice.test.js` (2): every admin but the excepted;
   a line for named admins alone never reaches someone who is not an admin.
 - `test/unit/flows/auditFullSheet.test.js` (8): the thans arrival for IDUMOTA
   changed on purpose; Kano, a moved store, a junk cell, an unreadable sheet,
   and that the count and the auditor's reply are the same in both units.
-- `test/characterization/auditUnitSwitch.test.js` (25): the whole path
+- `test/characterization/auditUnitSwitch.test.js` (26): the whole path
   through the real controller and the real approval pipeline.
 
 ## 10. The independent review (05-Dec-2026)
@@ -518,4 +527,19 @@ caught; the three that were not (the names in the notice, and two cases of
 the "named admins only" list) got a test each, and all 37 were then caught.
 On the lines of this correction: 29 put in, 27 caught; one got a test, the
 other changes nothing a user or a test could see.
+
+### The final check
+
+One reviewer went over the correction above alone, with a second one to
+refute what it found. It ran the approvals of other request types (a sale, a
+payment, a catalogue entry, a payment received) and compared their closing
+steps before and after: unchanged, message for message. One finding,
+confirmed, **minor**:
+
+| Finding | Severity | What was done |
+|---|---|---|
+| With two admins whose Approves each ended in an error, only the first of them was told how the request ended; the second was left with "tap ✅ Approve again" as his last message | minor | Every admin whose earlier Approve could not be finished is told once the request is closed. A later admin is noted on the request beside the first (`applyTried.also`), and the running bot remembers an Approve that failed before anything could be marked. The notice names every admin who approved. |
+
+Deliberate one-line faults on these lines: 30 put in, 30 caught. This last
+correction was checked by its tests and those faults, not by another reviewer.
 
