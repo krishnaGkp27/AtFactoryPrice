@@ -142,6 +142,12 @@ test('the new request type is in the policy: always approval, two admins, tap-on
   const enumSrc = require('fs').readFileSync(path.join(SRC, 'ai/intentParser.js'), 'utf8');
   assert.ok(!enumSrc.includes('set_audit_unit'), 'never reachable from a typed sentence');
   assert.equal(inboxFlow._internals.categoryOf({ actionJSON: { action: 'set_audit_unit' } }), 'warehouse');
+  // The request type itself: one open request per store at the approval gate too, whoever asks.
+  const registry = require(path.join(SRC, 'services/approvalRegistry'));
+  const entry = registry.entryFor('set_audit_unit');
+  assert.deepEqual([entry.twin.policy, entry.twin.scope, entry.twin.anyRequester], ['refuse', 'open', true]);
+  assert.equal(registry.twinKeyOf({ action: 'set_audit_unit', warehouse: ' Kano  Office ' }), 'store:kano office');
+  assert.equal(registry.describe({ action: 'set_audit_unit', warehouse: 'IDUMOTA', unit: 'thans', unit_before: 'bales' }), '📐 Audit report unit · IDUMOTA: bales → thans');
 });
 
 test('the rule with no setting: IDUMOTA arrives in bales, Kano office in thans', async () => {
@@ -601,7 +607,7 @@ test('a request for the unit the store is already in moves nothing and tells nob
   }
 });
 
-test('the row stays usable while ➕ Add designs waits; typed words on the unit card are answered for that card', async () => {
+test('the row stays usable while ➕ Add designs waits; typed words on the unit card change nothing and are told so', async () => {
   const bot = createFakeBot();
   await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA');
   await controller.handleCallbackQuery(bot, cb('wai:xd', KRISHNA));
@@ -609,9 +615,14 @@ test('the row stays usable while ➕ Add designs waits; typed words on the unit 
   assert.match(last(bot, KRISHNA).text, /^📐 IDUMOTA · audit report\nNow: THANS \(set for this store\)/);
   await controller.handleMessage(bot, { from: { id: KRISHNA }, chat: { id: KRISHNA }, text: 'change it please' });
   const reply = said(bot, KRISHNA).pop().text;
-  assert.match(reply, /This card works by its buttons: ✅ Ask, or ⬅ Back to the store\./);
-  assert.ok(!/✖ Close/.test(reply), 'no button the card does not have is named');
+  assert.match(reply, /^📐 This card works by its buttons\. Nothing typed here is added or changed\.\n⬅ Back on the card returns to the store\./);
+  // The reply names no button that some state of the card does not have (every state has ⬅ Back).
+  assert.ok(!/✖ Close|✅ Ask/.test(reply));
   assert.deepEqual(await pendingUnitRequests(), [], 'typed words ask nothing');
+  // Design numbers typed for the ➕ prompt that was left open are not added, and the same reply says so.
+  await controller.handleMessage(bot, { from: { id: KRISHNA }, chat: { id: KRISHNA }, text: '9037-E\n3001' });
+  assert.match(said(bot, KRISHNA).pop().text, /Nothing typed here is added or changed\./);
+  assert.deepEqual((sessionStore.get(KRISHNA)._extraDesigns || []), []);
   // ⬅ Back still returns to the store screen.
   await controller.handleCallbackQuery(bot, cb('wai:back', KRISHNA));
   assert.ok(last(bot, KRISHNA).kb.some((b) => b.callback_data === 'wai:au'));
@@ -638,6 +649,11 @@ test('a Settings sheet that cannot be read: the card does not show the rule as t
     // The Ask of the card drawn before the outage asks nothing.
     await controller.handleCallbackQuery(bot, cb(ask.callback_data, KRISHNA));
     assert.deepEqual(await pendingUnitRequests(), []);
+    // Nor does an Ask the other way. Read leniently, the Settings would answer the Lagos rule (bales)
+    // and "bales → thans" would be raised for a store that IS in thans.
+    await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), KRISHNA));
+    assert.deepEqual(await pendingUnitRequests(), [], 'nothing is raised on a unit the bot could not read');
+    assert.match(last(bot, KRISHNA).text, /the unit in force is not known and nothing can be asked/);
     // The store screen names no unit either.
     await controller.handleCallbackQuery(bot, cb('wai:back', KRISHNA));
     assert.equal(last(bot, KRISHNA).kb.find((b) => b.callback_data === 'wai:au').text, '📐 Audit report');
@@ -649,5 +665,76 @@ test('a Settings sheet that cannot be read: the card does not show the rule as t
   }
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
   assert.match(last(bot, KRISHNA).text, /Now: THANS \(set for this store\)/, 'back to what the sheet says');
+  sessionStore.clear(KRISHNA);
+});
+
+test('a Settings read that fails once at the Ask: nothing is asked, and the card says so', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  await openStore(bot, KRISHNA, 'Kano', 'Kano office');
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  const ask = last(bot, KRISHNA).kb.find((b) => /^wai:auask:/.test(b.callback_data || ''));
+  assert.ok(ask);
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  const realRead = sheetsClient.readRange;
+  let fails = 1;
+  sheetsClient.readRange = async (sheet, ...rest) => {
+    if (sheet === 'Settings' && fails > 0) { fails -= 1; throw new Error('Sheets blip'); }
+    return realRead(sheet, ...rest);
+  };
+  settingsRepository.invalidateCache();
+  try {
+    await controller.handleCallbackQuery(bot, cb(ask.callback_data, KRISHNA));
+  } finally {
+    sheetsClient.readRange = realRead;
+    settingsRepository.invalidateCache();
+  }
+  assert.deepEqual(await pendingUnitRequests(), [], 'nothing was asked');
+  const card = last(bot, KRISHNA);
+  assert.match(card.text, /⚠️ The settings could not be read just now\. Nothing was asked\. Tap again in a minute\./);
+  assert.ok(card.kb.some((b) => b.callback_data === ask.callback_data), 'the card is back whole, with its Ask');
+  // The next tap goes through.
+  await controller.handleCallbackQuery(bot, cb(ask.callback_data, KRISHNA));
+  assert.equal((await pendingUnitRequests()).length, 1);
+  await clearBoard();
+  sessionStore.clear(KRISHNA);
+});
+
+test('a request whose Approve wrote the setting but could not finish cannot be rejected; Approve closes it and every admin is told', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  // Kano office is in bales (its row). Krishna asks it back to thans.
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'bales']]);
+  await openStore(bot, KRISHNA, 'Kano', 'Kano office');
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'Kano office'), KRISHNA));
+  const [req] = await pendingUnitRequests();
+  assert.ok(req);
+  // Musa approves. The setting is written, but the request cannot be marked approved (the last write of an approval).
+  const realStatus = approvalQueueRepository.updateStatus;
+  approvalQueueRepository.updateStatus = async () => { throw new Error('quota'); };
+  try {
+    await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 70));
+  } finally { approvalQueueRepository.updateStatus = realStatus; }
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']], 'the store has moved');
+  assert.equal((await pendingUnitRequests()).length, 1, 'the request is still open');
+  // An admin now tries to reject it: refused, the store stays where the approval put it.
+  await controller.handleCallbackQuery(bot, cb(`reject:${req.requestId}`, OFFICE, 71));
+  if ((await approvalQueueRepository.getByRequestId(req.requestId)).status === 'pending') {
+    // a reject path that asks for a reason first: any typed line answers it
+    await controller.handleMessage(bot, { from: { id: OFFICE }, chat: { id: OFFICE }, text: 'no' });
+  }
+  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'pending', 'not rejected');
+  assert.ok(said(bot, OFFICE).some((m) => /this request has already moved the audit report of Kano office to thans/.test(m.text)),
+    said(bot, OFFICE).map((m) => m.text).join('\n---\n'));
+  // Approve closes it; nothing is written twice.
+  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 72));
+  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved');
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']]);
+  // The change was announced to the third admin by the Approve that wrote it, and not a second time by the one that closed it.
+  const notices = said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text));
+  assert.equal(notices.length, 1, 'the third admin was told the store moved, once');
+  assert.match(notices[0].text, /Kano office: bales → thans/);
   sessionStore.clear(KRISHNA);
 });

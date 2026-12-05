@@ -260,14 +260,22 @@ test('AUD-D2 (review): a card that fits one message is printed whole — nothing
   }
   // One design more than fits: the card is cut, whole designs only, and stays one message.
   let n = 46;
-  while (views.buildCard('t', { ...KANO, deltas: sealedShort(n) }).indexOf('not shown here') === -1) n += 1;
+  while (n < 80 && views.buildCard('t', { ...KANO, deltas: sealedShort(n) }).indexOf('not shown here') === -1) n += 1;
+  assert.equal(n, 46, 'the 46th design is the first that does not fit');
   const over = views.buildCard('t', { ...KANO, deltas: sealedShort(n) });
   assert.ok(over.length <= 4096);
   const more = over.match(/…and (\d+) more designs? not shown here: D\d{4}/);
   assert.ok(more);
-  assert.equal((over.match(/^D\d{4} · /gm) || []).length + Number(more[1]), n);
-  // A design whose code is too long to name is counted without a dangling list.
-  const huge = views.buildCard('t', { ...KANO, deltas: [...sealedShort(60), { design: 'X'.repeat(600), status: 'recount', bookB: 2, bookT: 0, cntB: 1, cntT: 0, sizes: [5, 5] }].reverse() });
+  const shown = (over.match(/^D\d{4} · /gm) || []).length;
+  assert.equal(shown + Number(more[1]), n);
+  // A cut card prints every design that still fits beside its "more designs" line:
+  // one more block of this shape (86 characters and a blank line) would not.
+  assert.equal(shown, 44);
+  assert.ok(over.length + 88 > 4096, `${over.length} characters: no room is left for another design`);
+  // The first design left out has a code too long to name: it is counted, with no dangling list.
+  const long = { design: 'X'.repeat(600), status: 'recount', bookB: 2, bookT: 0, cntB: 1, cntT: 0, sizes: [5, 5] };
+  const huge = views.buildCard('t', { ...KANO, deltas: [...sealedShort(40), long, ...sealedShort(12).map((d) => ({ ...d, design: `E${d.design}` }))] });
   assert.ok(huge.length <= 4096);
-  assert.ok(!/not shown here:\s+…/.test(huge), 'no empty list of names');
+  assert.match(huge, /\n\n…and 13 more designs not shown here\n\nStore: /, 'counted, and no list of names is left hanging');
+  assert.equal((huge.match(/^D\d{4} · /gm) || []).length, 40);
 });
