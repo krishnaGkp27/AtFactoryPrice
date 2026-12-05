@@ -1,8 +1,27 @@
 # AUD-D1 — The audit delta card: net in thans, three views on one chip
 
 **Status: SHIPPED 29-Oct-2026** (owner: "Go ahead with implementation by the
-time I plan next feature release"). The owner's separate change to the
-warehouse audit view is still to be specified.
+time I plan next feature release").
+
+**Amended 05-Dec-2026 by AUD-D2** (`specs/AUD-D2_AUDIT_REPORT_UNIT.md`; owner:
+"Go with all your recommendations"). That is the change to the audit view this
+spec listed as still to be specified. What it changes here:
+
+- **The arriving state** (rule 6 and "The three states" below) is no longer
+  always thans: a store in Lagos arrives in the bales view, a store in Kano in
+  the thans view, and two admins can move one store. The three views and the
+  chip's cycle are unchanged.
+- **The Store line** names bales first and adds the net of each unit:
+  `Store: 📉 1B short · 📉 6t short · 📈 1t over · net 📉 5t`.
+- **A zero part is not printed**: `counted 19t`, where the examples below show
+  `counted 0B + 19t`; in the both view `counted 19t`, not `0B + 19t (19t)`.
+- **Bale sizes are folded** where the book's sizes are listed:
+  `1 bale opened (book: 1 bale of 6t, 1 of 5t)`, where rule 5 implied
+  `(of 6, 5 on the book)`. The short sum `(6+5+5 = 16t)` stays.
+- The card is kept within one Telegram message.
+
+The examples below are the 29-Oct layout as it was locked; read them with
+these four points.
 
 ## The owner's words (28/29-Oct-2026)
 
@@ -147,5 +166,5 @@ Store: net 📉 5t · 📉 1B
   them shows the net without the opened-bale line.
 - Callback: `audv:<view>:<key>` (new short prefix; dispatch line ask-first)
   or ride `wai:`; decided at build time.
-- Ships together with the owner's pending change to the warehouse audit
-  view (not yet specified).
+- The owner's change to the warehouse audit view came on 05-Dec-2026 as
+  AUD-D2 (see the top of this file).
