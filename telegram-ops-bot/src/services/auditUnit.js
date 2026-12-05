@@ -291,21 +291,38 @@ const _told = new Set();
  *
  * Whether the store CHANGED (and so whether every admin is told) is judged
  * against the unit the store was in before this request FIRST tried to
- * write. That unit is kept on the request itself (`applyTried.was`) before
- * the first write: a write whose outcome could not be learned (an answer
- * lost, and the read-back failing too) is then still announced by the
- * Approve that follows it. And it is announced ONCE: the request also notes
- * that the admins were told (`applyTried.told`), so an Approve repeated
- * after the setting was written (the request could not be marked approved)
- * does not tell them again.
+ * write. That unit is kept on the request itself (`applyTried.was`, with
+ * the admin whose Approve it was, `by`) before the first write: a write
+ * whose outcome could not be learned (an answer lost, and the read-back
+ * failing too) is then still announced by the Approve that follows it. And
+ * it is announced ONCE: the request also notes that the admins were told
+ * (`applyTried.told`), so an Approve repeated after the setting was written
+ * (the request could not be marked approved) does not tell them again.
+ *
+ * A request that an earlier Approve has already WRITTEN can always be
+ * closed: when the pair is no longer two different admins (the asker has
+ * left the admin list since, or is the only admin left) and the store's row
+ * already says the requested unit, this Approve writes nothing and closes
+ * the request. The mark is written only after a valid pair was checked, so
+ * nothing moves on one admin's word; and with the reject guard below there
+ * is no request that can be neither approved nor rejected.
  * @returns {Promise<{ok: true, note: string, keys: string[], changed: boolean}|{ok: false, message: string}>}
  */
 async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
   const a = aj || {};
-  const problem = pairProblem({ requestedBy, approvedBy });
-  if (problem) return { ok: false, message: `Nothing was changed. ${problem}` };
   const to = parseUnit(a.unit);
   const store = cleanName(a.warehouse);
+  const mark = a.applyTried && typeof a.applyTried === 'object' ? a.applyTried : null;
+  const problem = pairProblem({ requestedBy, approvedBy });
+  if (problem) {
+    if (mark && to && store && parseUnit(mark.was) !== to) {
+      const now = await rowNow(store);
+      if (now.read && now.unit === to) {
+        return finish({ requestId, a, store, to, was: parseUnit(mark.was), mark, keys: [], requestedBy, approvedBy });
+      }
+    }
+    return { ok: false, message: `Nothing was changed. ${problem}` };
+  }
   if (!to || !store) return { ok: false, message: 'Nothing was changed: this request names no store or no unit. Reject it and ask again from 🔍 Warehouse Audit.' };
 
   // 1. What the sheet says now. Nothing has been written yet.
@@ -317,11 +334,10 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
 
   // 2. The unit the store was in before this request first tried: its own
   //    row, else its city's rule; unknown (no row, no city) counts as a change.
-  const mark = a.applyTried && typeof a.applyTried === 'object' ? a.applyTried : null;
   const was = mark ? parseUnit(mark.was) : (p.before || (a.city ? ruleFor(a.city) : null));
   if (!mark) {
     try {
-      const saved = await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: new Date().toISOString() } });
+      const saved = await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: new Date().toISOString(), by: String(approvedBy) } });
       if (!saved) throw new Error('the request is not on the sheet');
     } catch (e) {
       logger.error(`auditUnit.applyApproved ${requestId}: the request could not be marked: ${e.message}`);
@@ -347,38 +363,69 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
       return { ok: false, message: `The audit report of ${store} has not changed: the Settings sheet could not be written right now (${e.message}). ${STILL_WAITING}` };
     }
   }
+  return finish({ requestId, a, store, to, was, mark, keys: p.keys, requestedBy, approvedBy });
+}
 
+/**
+ * The store's row says the requested unit: the audit line, the notices, the
+ * note. `mark` is the request's mark as it was when this Approve began
+ * (null on a first attempt).
+ *
+ * One change is ONE audit line that counts and ONE notice to the admins,
+ * however many Approves it took: once the admins were told (`mark.told`, or
+ * this process remembers it), a later Approve of the same request writes a
+ * line marked `repeat` and tells nobody again. Nothing here says whose write
+ * landed: an earlier Approve that answered with an error may or may not have
+ * written the row, and the bot does not guess.
+ */
+async function finish({ requestId, a, store, to, was, mark, keys, requestedBy, approvedBy }) {
   const line = changeLine(a);
   const changed = was !== to;
+  const announced = !!(mark && mark.told) || _told.has(String(requestId));
+  // The admin whose Approve first got past the two-admin check; this Approve may only be closing the request.
+  const firstBy = mark && mark.by ? String(mark.by) : String(approvedBy);
   try {
     await auditRepo().append('audit_unit_changed',
-      { requestId, store, from: was || parseUnit(a.unit_before) || other(to), to, changed, requestedBy: String(requestedBy), approvedBy: String(approvedBy), keys: p.keys },
+      {
+        requestId, store, from: was || parseUnit(a.unit_before) || other(to), to, changed,
+        ...(announced ? { repeat: true } : {}),
+        requestedBy: String(requestedBy), approvedBy: String(approvedBy), keys,
+      },
       String(approvedBy));
   } catch (e) { logger.warn(`auditUnit: audit line for ${requestId} failed: ${e.message}`); }
   // A request that asks for the unit the store was already in (the row was
   // typed by hand since it was raised) moves nothing: the row is written
   // all the same, and nobody is told "changed".
-  if (!changed) return { ok: true, keys: p.keys, changed: false, note: `📐 ${store}: the audit report was already in ${to}. Nothing changed.` };
-  // Every admin learns it changed, and who the two were, once. The two who
-  // signed are told by the approval itself (the note below).
-  if (!(mark && mark.told) && !_told.has(String(requestId))) {
+  if (!changed) return { ok: true, keys, changed: false, note: `📐 ${store}: the audit report was already in ${to}. Nothing changed.` };
+  const cards = require('./approvalCards');
+  const ref = cards.shortRequestRef(requestId);
+  const label = (id) => cards.resolveUserLabel(id).catch(() => String(id));
+  // Every admin learns it changed, and who the admins were, once. Those who
+  // signed are told by the approval itself (the note below, the line after).
+  if (!announced) {
     try {
-      const cards = require('./approvalCards');
-      const [asked, approved] = await Promise.all([
-        cards.resolveUserLabel(requestedBy).catch(() => String(requestedBy)),
-        cards.resolveUserLabel(approvedBy).catch(() => String(approvedBy)),
-      ]);
+      const [asked, first, closed] = await Promise.all([label(requestedBy), label(firstBy), label(approvedBy)]);
+      const closer = firstBy !== String(approvedBy) ? `, closed by ${closed}` : '';
       await require('./adminNotice').tell(
-        `📐 Audit report unit changed · ${cards.shortRequestRef(requestId)}\n${line}\nAsked by ${asked} · approved by ${approved}\nOnly the audit report of this store changes.`,
-        { except: [requestedBy, approvedBy] });
+        `📐 Audit report unit changed · ${ref}\n${line}\nAsked by ${asked} · approved by ${first}${closer}\nOnly the audit report of this store changes.`,
+        { except: [...new Set([requestedBy, approvedBy, firstBy].map(String))] });
       _told.add(String(requestId));
       // Best-effort: the request remembers it across a restart.
       try {
-        await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: (mark && mark.at) || new Date().toISOString(), told: true } });
+        await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: (mark && mark.at) || new Date().toISOString(), by: firstBy, told: true } });
       } catch (e) { logger.warn(`auditUnit: could not note on ${requestId} that the admins were told: ${e.message}`); }
     } catch (e) { logger.warn(`auditUnit: admins' notice for ${requestId} failed: ${e.message}`); }
   }
-  return { ok: true, keys: p.keys, changed: true, note: `📐 ${store}: the audit report now arrives in ${to}.` };
+  // An admin whose Approve could not be finished saw an error then. When
+  // another admin closes the request, that admin is told how it ended.
+  if (firstBy !== String(approvedBy)) {
+    try {
+      await require('./adminNotice').tell(
+        `📐 ${store}: the audit report now arrives in ${to}.\nYou approved ${ref} earlier and it could not be finished then; ${await label(approvedBy)} has now closed it.`,
+        { only: [firstBy] });
+    } catch (e) { logger.warn(`auditUnit: line to the first approver of ${requestId} failed: ${e.message}`); }
+  }
+  return { ok: true, keys, changed: true, note: `📐 ${store}: the audit report now arrives in ${to}.` };
 }
 
 /**
@@ -387,8 +434,10 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
  * answer lost, or the request not marked approved) leaves the request
  * waiting with the store already in the new unit. Rejecting it then would
  * leave the store moved with no approved request and nobody told; ✅ Approve
- * closes it and announces it. A request no Approve ever tried to write, or
- * one whose store is not in the new unit, is rejected as any other.
+ * closes it and announces it (applyApproved closes such a request whoever
+ * the admins are by then, so this guard leaves no dead end). A request no
+ * Approve ever tried to write, or one whose store is not in the new unit,
+ * is rejected as any other.
  * @returns {Promise<{ok: true}|{ok: false, message: string}>}
  */
 async function rejectable({ aj }) {
@@ -408,7 +457,7 @@ async function rejectable({ aj }) {
   if (now.unit !== to) return { ok: true };
   return {
     ok: false,
-    message: `this request has already moved the audit report of ${store} to ${to}: an earlier Approve wrote the setting but could not finish. Nothing was rejected. Approve it from 🛂 Approvals to close it; to move the store back, ask again from 🔍 Warehouse Audit.`,
+    message: `the audit report of ${store} is already in ${to}, the unit this request asks for, and an earlier Approve of this request tried to write it. Nothing was rejected. Approve it from 🛂 Approvals to close it; to move the store back, ask again from 🔍 Warehouse Audit.`,
   };
 }
 
