@@ -2744,6 +2744,13 @@ async function rejectApprovalInner(requestId, rejectedBy) {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
+  // AUD-D2 — a store's audit report unit that an Approve of this request has
+  // already WRITTEN (the Approve could not finish, so the request stayed
+  // open) is not undone by a rejection: ✅ Approve closes and announces it.
+  if (aj.action === 'set_audit_unit') {
+    const can = await require('./auditUnit').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     try {
       await require('./designShadeAssetsService').rejectByApprovalRequestId(requestId, rejectedBy);

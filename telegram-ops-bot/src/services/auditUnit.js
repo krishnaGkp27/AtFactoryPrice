@@ -105,9 +105,9 @@ function isKeyFor(key, store) {
  * the sheet: its last row wins, as everywhere in Settings. Two SPELLINGS of
  * one store that disagree (typed by hand): the spelling that comes later in
  * the map decides, and a spelling keeps the place of its first row. An
- * approval writes every spelling in that same order (`write`), so a write
- * that stops half-way leaves the deciding row unwritten: the unit has then
- * not moved, and the next Approve brings the rows into line.
+ * approval writes every spelling (`write`); after a write that stopped
+ * half-way the row is read again to learn whether the unit in force moved,
+ * and the next Approve brings the rows into line.
  * @returns {{unit: 'bales'|'thans', key: string}|null}
  */
 function overrideIn(settings, store) {
@@ -227,102 +227,193 @@ async function findOpen(store) {
   };
 }
 
+/** A store's name as it is written into a key: outer and doubled spaces removed. */
+function cleanName(store) {
+  return String(store == null ? '' : store).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * What an approval is about to write, from a FRESH read of the Settings
+ * sheet: the store's own row(s) under whatever spelling they have, else one
+ * new `AUDIT_UNIT.<store>`; and what the store's row says now. Throws when
+ * the sheet cannot be read.
+ * @returns {Promise<{name: string, before: 'bales'|'thans'|null, keys: string[]}>}
+ */
+async function plan(store) {
+  const name = cleanName(store);
+  if (!name) throw new Error('no store was named');
+  const repo = settingsRepo();
+  repo.invalidateCache();
+  const settings = await repo.getAllStrict();
+  const own = overrideIn(settings, name);
+  const have = Object.keys(settings).filter((k) => isKeyFor(k, name));
+  return { name, before: own ? own.unit : null, keys: have.length ? have : [`${KEY_PREFIX}${name}`] };
+}
+
 /**
  * Write the store's unit: its own Settings row(s), and nothing else on the
- * sheet. A row the store already has, under any spelling, is the row that
- * is written; a store with none gets `AUDIT_UNIT.<store>`. Throws when the
- * sheet cannot be read or written (the caller refuses the approval).
+ * sheet. One cell per row, in the map's own order. With two spellings of
+ * one store the unit in force moves at ONE of those writes (the first that
+ * touches the deciding spelling or a spelling after it): a write that stops
+ * before it has moved nothing, one that stops after it has moved the store.
+ * Throws when the sheet cannot be read or written.
  * @returns {Promise<{keys: string[], unit: 'bales'|'thans', before: 'bales'|'thans'|null}>}
  *   `before`: what the store's own row said before the write (null = no row)
  */
 async function write(store, unit) {
   const u = parseUnit(unit);
-  const name = String(store == null ? '' : store).replace(/\s+/g, ' ').trim();
   if (!u) throw new Error(`"${unit}" is not a unit`);
-  if (!name) throw new Error('no store was named');
-  const repo = settingsRepo();
-  repo.invalidateCache();
-  const settings = await repo.getAllStrict();
-  const before = overrideIn(settings, name);
-  const own = Object.keys(settings).filter((k) => isKeyFor(k, name));
-  const keys = own.length ? own : [`${KEY_PREFIX}${name}`];
-  // In the map's own order: the spelling that decides is written last.
-  for (const key of keys) await repo.set(key, u);
-  return { keys, unit: u, before: before ? before.unit : null };
+  const p = await plan(store);
+  for (const key of p.keys) await settingsRepo().set(key, u);
+  return { keys: p.keys, unit: u, before: p.before };
 }
 
-/** Does the store's row say `unit` now? A fresh read; false when it cannot be read. */
-async function rowSays(store, unit) {
+/** What the store's row says now, on a fresh read; `read: false` when it cannot be read. */
+async function rowNow(store) {
   try {
     const repo = settingsRepo();
     repo.invalidateCache();
     const own = overrideIn(await repo.getAllStrict(), store);
-    return !!own && own.unit === unit;
-  } catch (_) { return false; }
+    return { read: true, unit: own ? own.unit : null };
+  } catch (_) { return { read: false, unit: null }; }
 }
+
+const STILL_WAITING = 'The request is still waiting. Approve it again from 🛂 Approvals in a minute.';
+// Requests whose change this process has announced (the request row carries
+// the same fact as `applyTried.told`, for after a restart).
+const _told = new Set();
 
 /**
  * The approved request, applied. Called by the executor
  * (inventoryService.executeApprovedAction), which marks the request approved
  * after this returns ok. Applies the REQUESTED end state, so a second
  * Approve after a half-finished one changes nothing twice.
- * @returns {Promise<{ok: true, note: string, keys: string[]}|{ok: false, message: string}>}
+ *
+ * Whether the store CHANGED (and so whether every admin is told) is judged
+ * against the unit the store was in before this request FIRST tried to
+ * write. That unit is kept on the request itself (`applyTried.was`) before
+ * the first write: a write whose outcome could not be learned (an answer
+ * lost, and the read-back failing too) is then still announced by the
+ * Approve that follows it. And it is announced ONCE: the request also notes
+ * that the admins were told (`applyTried.told`), so an Approve repeated
+ * after the setting was written (the request could not be marked approved)
+ * does not tell them again.
+ * @returns {Promise<{ok: true, note: string, keys: string[], changed: boolean}|{ok: false, message: string}>}
  */
 async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
   const a = aj || {};
   const problem = pairProblem({ requestedBy, approvedBy });
   if (problem) return { ok: false, message: `Nothing was changed. ${problem}` };
   const to = parseUnit(a.unit);
-  const store = String(a.warehouse == null ? '' : a.warehouse).replace(/\s+/g, ' ').trim();
+  const store = cleanName(a.warehouse);
   if (!to || !store) return { ok: false, message: 'Nothing was changed: this request names no store or no unit. Reject it and ask again from 🔍 Warehouse Audit.' };
-  let res;
+
+  // 1. What the sheet says now. Nothing has been written yet.
+  let p;
+  try { p = await plan(store); } catch (e) {
+    logger.error(`auditUnit.applyApproved ${requestId}: Settings read failed: ${e.message}`);
+    return { ok: false, message: `The audit report of ${store} has not changed: the Settings sheet could not be read right now (${e.message}). ${STILL_WAITING}` };
+  }
+
+  // 2. The unit the store was in before this request first tried: its own
+  //    row, else its city's rule; unknown (no row, no city) counts as a change.
+  const mark = a.applyTried && typeof a.applyTried === 'object' ? a.applyTried : null;
+  const was = mark ? parseUnit(mark.was) : (p.before || (a.city ? ruleFor(a.city) : null));
+  if (!mark) {
+    try {
+      const saved = await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: new Date().toISOString() } });
+      if (!saved) throw new Error('the request is not on the sheet');
+    } catch (e) {
+      logger.error(`auditUnit.applyApproved ${requestId}: the request could not be marked: ${e.message}`);
+      return { ok: false, message: `The audit report of ${store} has not changed: the request could not be marked right now (${e.message}). ${STILL_WAITING}` };
+    }
+  }
+
+  // 3. The write. After an error the row is read once more: a write can
+  //    land although its answer was an error.
   try {
-    res = await write(store, to);
+    for (const key of p.keys) await settingsRepo().set(key, to);
   } catch (e) {
     logger.error(`auditUnit.applyApproved ${requestId}: Settings write failed: ${e.message}`);
-    // An answer can be lost on the way back from a write that landed: read
-    // the row again before saying nothing changed. (Half of two spellings
-    // written is not "landed": the deciding row is written last.)
-    if (!(await rowSays(store, to))) {
+    const now = await rowNow(store);
+    if (!now.read) {
       return {
         ok: false,
-        message: `The audit report of ${store} has not changed: the Settings sheet could not be written right now (${e.message}). `
-          + 'The request is still waiting. Approve it again from 🛂 Approvals in a minute.',
+        message: `It is not known whether the audit report of ${store} changed: the Settings sheet could not be written or read back right now (${e.message}). `
+          + `${STILL_WAITING} Approving again changes nothing twice.`,
       };
     }
-    res = { keys: [], unit: to, before: undefined };
+    if (now.unit !== to) {
+      return { ok: false, message: `The audit report of ${store} has not changed: the Settings sheet could not be written right now (${e.message}). ${STILL_WAITING}` };
+    }
   }
+
   const line = changeLine(a);
-  // What the store was in before this approval: its own row, else its
-  // city's rule. Unknown (no row, no city on the request) counts as a change.
-  const was = res.before === undefined ? null : (res.before || (a.city ? ruleFor(a.city) : null));
   const changed = was !== to;
   try {
     await auditRepo().append('audit_unit_changed',
-      { requestId, store, from: was || parseUnit(a.unit_before) || other(to), to, changed, requestedBy: String(requestedBy), approvedBy: String(approvedBy), keys: res.keys },
+      { requestId, store, from: was || parseUnit(a.unit_before) || other(to), to, changed, requestedBy: String(requestedBy), approvedBy: String(approvedBy), keys: p.keys },
       String(approvedBy));
   } catch (e) { logger.warn(`auditUnit: audit line for ${requestId} failed: ${e.message}`); }
-  // A request that asks for the unit the store is already in (the row was
-  // typed by hand since, or an earlier request did it) moves nothing: the
-  // row is written all the same, and nobody is told "changed".
-  if (!changed) return { ok: true, keys: res.keys, changed: false, note: `📐 ${store}: the audit report was already in ${to}. Nothing changed.` };
-  // Every admin learns it changed, and who the two were. The two who signed
-  // are told by the approval itself (the note below).
-  try {
-    const cards = require('./approvalCards');
-    const [asked, approved] = await Promise.all([
-      cards.resolveUserLabel(requestedBy).catch(() => String(requestedBy)),
-      cards.resolveUserLabel(approvedBy).catch(() => String(approvedBy)),
-    ]);
-    await require('./adminNotice').tell(
-      `📐 Audit report unit changed · ${cards.shortRequestRef(requestId)}\n${line}\nAsked by ${asked} · approved by ${approved}\nOnly the audit report of this store changes.`,
-      { except: [requestedBy, approvedBy] });
-  } catch (e) { logger.warn(`auditUnit: admins' notice for ${requestId} failed: ${e.message}`); }
-  return { ok: true, keys: res.keys, changed: true, note: `📐 ${store}: the audit report now arrives in ${to}.` };
+  // A request that asks for the unit the store was already in (the row was
+  // typed by hand since it was raised) moves nothing: the row is written
+  // all the same, and nobody is told "changed".
+  if (!changed) return { ok: true, keys: p.keys, changed: false, note: `📐 ${store}: the audit report was already in ${to}. Nothing changed.` };
+  // Every admin learns it changed, and who the two were, once. The two who
+  // signed are told by the approval itself (the note below).
+  if (!(mark && mark.told) && !_told.has(String(requestId))) {
+    try {
+      const cards = require('./approvalCards');
+      const [asked, approved] = await Promise.all([
+        cards.resolveUserLabel(requestedBy).catch(() => String(requestedBy)),
+        cards.resolveUserLabel(approvedBy).catch(() => String(approvedBy)),
+      ]);
+      await require('./adminNotice').tell(
+        `📐 Audit report unit changed · ${cards.shortRequestRef(requestId)}\n${line}\nAsked by ${asked} · approved by ${approved}\nOnly the audit report of this store changes.`,
+        { except: [requestedBy, approvedBy] });
+      _told.add(String(requestId));
+      // Best-effort: the request remembers it across a restart.
+      try {
+        await queueRepo().updateActionJSON(requestId, { applyTried: { was: was || '', at: (mark && mark.at) || new Date().toISOString(), told: true } });
+      } catch (e) { logger.warn(`auditUnit: could not note on ${requestId} that the admins were told: ${e.message}`); }
+    } catch (e) { logger.warn(`auditUnit: admins' notice for ${requestId} failed: ${e.message}`); }
+  }
+  return { ok: true, keys: p.keys, changed: true, note: `📐 ${store}: the audit report now arrives in ${to}.` };
+}
+
+/**
+ * May this waiting request be REJECTED? Not once an Approve of it has moved
+ * the store: an Approve that wrote the setting but could not finish (its
+ * answer lost, or the request not marked approved) leaves the request
+ * waiting with the store already in the new unit. Rejecting it then would
+ * leave the store moved with no approved request and nobody told; ✅ Approve
+ * closes it and announces it. A request no Approve ever tried to write, or
+ * one whose store is not in the new unit, is rejected as any other.
+ * @returns {Promise<{ok: true}|{ok: false, message: string}>}
+ */
+async function rejectable({ aj }) {
+  const a = aj || {};
+  const mark = a.applyTried && typeof a.applyTried === 'object' ? a.applyTried : null;
+  const to = parseUnit(a.unit);
+  const store = cleanName(a.warehouse);
+  if (!mark || !to || !store) return { ok: true };
+  if (parseUnit(mark.was) === to) return { ok: true }; // the store was already there: nothing was moved
+  const now = await rowNow(store);
+  if (!now.read) {
+    return {
+      ok: false,
+      message: `an earlier Approve of this request tried to move the audit report of ${store} to ${to}, and the Settings sheet cannot be read right now to see whether it did. Nothing was rejected. Try again in a minute.`,
+    };
+  }
+  if (now.unit !== to) return { ok: true };
+  return {
+    ok: false,
+    message: `this request has already moved the audit report of ${store} to ${to}: an earlier Approve wrote the setting but could not finish. Nothing was rejected. Approve it from 🛂 Approvals to close it; to move the store back, ask again from 🔍 Warehouse Audit.`,
+  };
 }
 
 module.exports = {
   KEY_PREFIX, UNITS, ACTION, RISK_REASON,
   normStore, parseUnit, ruleFor, other, viewFor, storeTag, isKeyFor, overrideIn, resolve, resolveStrict,
-  approversFor, pairProblem, changeLine, approvalSummary, payloadFor, findOpen, write, applyApproved,
+  approversFor, pairProblem, changeLine, approvalSummary, payloadFor, findOpen, plan, write, applyApproved, rejectable,
 };
