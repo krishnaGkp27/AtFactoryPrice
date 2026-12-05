@@ -279,6 +279,14 @@ async function rowNow(store) {
 }
 
 const STILL_WAITING = 'The request is still waiting. Approve it again from 🛂 Approvals in a minute.';
+/**
+ * What the approving admin is told when the unit was applied but the request
+ * itself could not be marked approved (the executor's last write): a plain
+ * Approve finishes it, because applying the same request again changes
+ * nothing twice. (The executor's general wording names a "Mark as done"
+ * button that only a sale has.)
+ */
+const AFTER_APPLY_HINT = 'Wait one minute, then tap ✅ Approve again from 🛂 Approvals: it closes the request and changes nothing twice.';
 // Requests whose change this process has announced (the request row carries
 // the same fact as `applyTried.told`, for after a restart).
 const _told = new Set();
@@ -304,9 +312,15 @@ const _told = new Set();
  * left the admin list since, or is the only admin left) and the store's row
  * already says the requested unit, this Approve writes nothing and closes
  * the request. The mark is written only after a valid pair was checked, so
- * nothing moves on one admin's word; and with the reject guard below there
- * is no request that can be neither approved nor rejected.
- * @returns {Promise<{ok: true, note: string, keys: string[], changed: boolean}|{ok: false, message: string}>}
+ * nothing moves on one admin's word; and with the reject guard below this
+ * service leaves no request that it will neither apply nor let be rejected.
+ *
+ * `afterClosed` (a function, or null) is for the executor to call once the
+ * request IS marked approved: it tells the admin whose earlier Approve could
+ * not be finished how it ended. Sent from here it would go out before the
+ * request is closed, and again on every retry.
+ * @returns {Promise<{ok: true, note: string, keys: string[], changed: boolean,
+ *   afterClosed: (function(): Promise<void>)|null}|{ok: false, message: string}>}
  */
 async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
   const a = aj || {};
@@ -317,8 +331,15 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
   if (problem) {
     if (mark && to && store && parseUnit(mark.was) !== to) {
       const now = await rowNow(store);
-      if (now.read && now.unit === to) {
-        return finish({ requestId, a, store, to, was: parseUnit(mark.was), mark, keys: [], requestedBy, approvedBy });
+      if (!now.read) {
+        // Not the pair's sentence: that would read as "this can never be approved".
+        return {
+          ok: false,
+          message: `Nothing was changed: the Settings sheet could not be read right now, so it is not known whether an earlier Approve of this request already moved the audit report of ${store}. ${STILL_WAITING}`,
+        };
+      }
+      if (now.unit === to) {
+        return finish({ requestId, a, store, to, was: parseUnit(mark.was), mark, keys: [], requestedBy, approvedBy, closingOnly: true });
       }
     }
     return { ok: false, message: `Nothing was changed. ${problem}` };
@@ -367,23 +388,26 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy }) {
 }
 
 /**
- * The store's row says the requested unit: the audit line, the notices, the
+ * The store's row says the requested unit: the audit line, the notice, the
  * note. `mark` is the request's mark as it was when this Approve began
- * (null on a first attempt).
+ * (null on a first attempt). `closingOnly`: this Approve is not a valid
+ * pair's, it only closes what a valid pair's Approve wrote.
  *
  * One change is ONE audit line that counts and ONE notice to the admins,
  * however many Approves it took: once the admins were told (`mark.told`, or
  * this process remembers it), a later Approve of the same request writes a
  * line marked `repeat` and tells nobody again. Nothing here says whose write
- * landed: an earlier Approve that answered with an error may or may not have
- * written the row, and the bot does not guess.
+ * landed, and nothing says the request is closed: an earlier Approve that
+ * answered with an error may or may not have written the row, and the
+ * request is closed only when the executor has marked it approved.
  */
-async function finish({ requestId, a, store, to, was, mark, keys, requestedBy, approvedBy }) {
+async function finish({ requestId, a, store, to, was, mark, keys, requestedBy, approvedBy, closingOnly = false }) {
   const line = changeLine(a);
   const changed = was !== to;
   const announced = !!(mark && mark.told) || _told.has(String(requestId));
-  // The admin whose Approve first got past the two-admin check; this Approve may only be closing the request.
+  // The admin whose Approve first got past the two-admin check; this Approve may be a later one.
   const firstBy = mark && mark.by ? String(mark.by) : String(approvedBy);
+  const later = firstBy !== String(approvedBy);
   try {
     await auditRepo().append('audit_unit_changed',
       {
@@ -393,21 +417,38 @@ async function finish({ requestId, a, store, to, was, mark, keys, requestedBy, a
       },
       String(approvedBy));
   } catch (e) { logger.warn(`auditUnit: audit line for ${requestId} failed: ${e.message}`); }
-  // A request that asks for the unit the store was already in (the row was
-  // typed by hand since it was raised) moves nothing: the row is written
-  // all the same, and nobody is told "changed".
-  if (!changed) return { ok: true, keys, changed: false, note: `📐 ${store}: the audit report was already in ${to}. Nothing changed.` };
   const cards = require('./approvalCards');
   const ref = cards.shortRequestRef(requestId);
   const label = (id) => cards.resolveUserLabel(id).catch(() => String(id));
-  // Every admin learns it changed, and who the admins were, once. Those who
-  // signed are told by the approval itself (the note below, the line after).
+  // A request that asks for the unit the store was already in (the row was
+  // typed by hand since it was raised) moves nothing: the row is written
+  // all the same, and nobody is told "changed".
+  const note = changed
+    ? `📐 ${store}: the audit report now arrives in ${to}.`
+    : `📐 ${store}: the audit report was already in ${to}. Nothing changed.`;
+  // An admin whose Approve could not be finished read an error then. When a
+  // different admin's Approve closes the request, that admin is told how it
+  // ended: by the executor, after the request is marked approved.
+  const afterClosed = later
+    ? async () => {
+      try {
+        await require('./adminNotice').tell(
+          `${note}\nYou approved ${ref} earlier and it could not be finished then; ${await label(approvedBy)} has now closed it.`,
+          { only: [firstBy] });
+      } catch (e) { logger.warn(`auditUnit: line to the first approver of ${requestId} failed: ${e.message}`); }
+    }
+    : null;
+  if (!changed) return { ok: true, keys, changed: false, note, afterClosed };
+  // Every admin learns it changed, and which admins stood behind it, once.
+  // Those who signed are told by the approval itself (the note, the line above).
   if (!announced) {
     try {
-      const [asked, first, closed] = await Promise.all([label(requestedBy), label(firstBy), label(approvedBy)]);
-      const closer = firstBy !== String(approvedBy) ? `, closed by ${closed}` : '';
+      const [asked, first, now] = await Promise.all([label(requestedBy), label(firstBy), label(approvedBy)]);
+      // Two admins' Approves were needed (the first could not be finished): both are named.
+      // An Approve that only closes is not an approval of the change, and is not named.
+      const also = later && !closingOnly ? ` and ${now}` : '';
       await require('./adminNotice').tell(
-        `📐 Audit report unit changed · ${ref}\n${line}\nAsked by ${asked} · approved by ${first}${closer}\nOnly the audit report of this store changes.`,
+        `📐 Audit report unit changed · ${ref}\n${line}\nAsked by ${asked} · approved by ${first}${also}\nOnly the audit report of this store changes.`,
         { except: [...new Set([requestedBy, approvedBy, firstBy].map(String))] });
       _told.add(String(requestId));
       // Best-effort: the request remembers it across a restart.
@@ -416,16 +457,7 @@ async function finish({ requestId, a, store, to, was, mark, keys, requestedBy, a
       } catch (e) { logger.warn(`auditUnit: could not note on ${requestId} that the admins were told: ${e.message}`); }
     } catch (e) { logger.warn(`auditUnit: admins' notice for ${requestId} failed: ${e.message}`); }
   }
-  // An admin whose Approve could not be finished saw an error then. When
-  // another admin closes the request, that admin is told how it ended.
-  if (firstBy !== String(approvedBy)) {
-    try {
-      await require('./adminNotice').tell(
-        `📐 ${store}: the audit report now arrives in ${to}.\nYou approved ${ref} earlier and it could not be finished then; ${await label(approvedBy)} has now closed it.`,
-        { only: [firstBy] });
-    } catch (e) { logger.warn(`auditUnit: line to the first approver of ${requestId} failed: ${e.message}`); }
-  }
-  return { ok: true, keys, changed: true, note: `📐 ${store}: the audit report now arrives in ${to}.` };
+  return { ok: true, keys, changed: true, note, afterClosed };
 }
 
 /**
@@ -462,7 +494,7 @@ async function rejectable({ aj }) {
 }
 
 module.exports = {
-  KEY_PREFIX, UNITS, ACTION, RISK_REASON,
+  KEY_PREFIX, UNITS, ACTION, RISK_REASON, AFTER_APPLY_HINT,
   normStore, parseUnit, ruleFor, other, viewFor, storeTag, isKeyFor, overrideIn, resolve, resolveStrict,
   approversFor, pairProblem, changeLine, approvalSummary, payloadFor, findOpen, plan, write, applyApproved, rejectable,
 };

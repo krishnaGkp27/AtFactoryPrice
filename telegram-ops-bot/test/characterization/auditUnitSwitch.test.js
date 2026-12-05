@@ -709,14 +709,18 @@ async function writtenButStillOpen(bot, city, store, unit) {
   await controller.handleCallbackQuery(bot, cb(ASK(unit, store), KRISHNA));
   const [req] = await pendingUnitRequests();
   assert.ok(req);
-  const realStatus = approvalQueueRepository.updateStatus;
-  approvalQueueRepository.updateStatus = async () => { throw new Error('quota'); };
-  try {
-    await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 70));
-  } finally { approvalQueueRepository.updateStatus = realStatus; }
+  await whileStatusFails(new Error('quota'), () => controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 70)));
   assert.equal((await pendingUnitRequests()).length, 1, 'the request is still open');
   return req;
 }
+
+/** Run `fn` while the request cannot be marked approved (the last write of an approval). */
+async function whileStatusFails(error, fn) {
+  const realStatus = approvalQueueRepository.updateStatus;
+  approvalQueueRepository.updateStatus = async () => { throw error; };
+  try { return await fn(); } finally { approvalQueueRepository.updateStatus = realStatus; }
+}
+const HINT = 'Wait one minute, then tap ✅ Approve again from 🛂 Approvals: it closes the request and changes nothing twice.';
 
 /** An admin taps ❌ Reject (and answers a reason prompt, where the path asks for one). */
 async function tryReject(bot, requestId, uid, msgId) {
@@ -740,25 +744,44 @@ test('a request whose Approve wrote the setting but could not finish cannot be r
   const req = await writtenButStillOpen(bot, 'Kano', 'Kano office', 't');
   assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']], 'the store has moved');
   assert.equal(said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text)).length, 1, 'the third admin was told by the Approve that wrote it');
+  // Musa reads what is true and what to do: applied, the request not marked, a plain Approve finishes it.
+  // (Not the sale wording: no "booked", no "Mark as done" button exists for this request.)
+  assert.ok(said(bot, MUSA).some((m) => m.text.endsWith(`: Applied. Only the request could not be marked approved (quota). ${HINT}`)),
+    said(bot, MUSA).map((m) => m.text).join('\n---\n'));
   // An admin now tries to reject it: refused, the store stays where the approval put it.
   assert.equal(await tryReject(bot, req.requestId, OFFICE, 71), 'pending', 'not rejected');
   assert.ok(said(bot, OFFICE).some((m) => /the audit report of Kano office is already in thans, the unit this request asks for.*Approve it from 🛂 Approvals to close it/.test(m.text)),
     said(bot, OFFICE).map((m) => m.text).join('\n---\n'));
-  // The third admin approves instead: the request closes, and the store's row says what it said.
+  // The third admin approves instead, twice while the request STILL cannot be marked approved (Sheets refuses
+  // the write): he reads the same true line, and Musa is told NOTHING yet, because the request is not closed.
   const rowsBefore = unitRows();
-  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 72));
+  const closedLine = (uid) => said(bot, uid).filter((m) => /has now closed it/.test(m.text));
+  for (const msgId of [72, 73]) {
+    await whileStatusFails(Object.assign(new Error('Quota exceeded for quota metric'), { code: 'SHEETS_QUOTA' }),
+      () => controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, msgId)));
+    assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'pending', 'still open');
+    assert.equal(closedLine(MUSA).length, 0, 'nobody is told "closed" while the request is open');
+  }
+  const refusals = said(bot, OFFICE).filter((m) => m.text.endsWith(`: Applied. Only the request could not be marked approved (Google Sheets is rate-limiting writes). ${HINT}`));
+  assert.equal(refusals.length, 2, said(bot, OFFICE).map((m) => m.text).join('\n---\n'));
+  for (const uid of [KRISHNA, MUSA, OFFICE]) assert.ok(!said(bot, uid).some((m) => /Mark as done|and booked/.test(m.text)));
+  // Then the write goes through: the request closes, and the store's row says what it said.
+  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 74));
   assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved', 'closed');
   assert.deepEqual(unitRows(), rowsBefore);
   // The change was announced once (by the Approve that wrote it), not again by the one that closed it.
   const notices = said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text));
   assert.equal(notices.length, 1, 'the third admin was told the store moved, once');
   assert.match(notices[0].text, /Kano office: bales → thans\nAsked by Krishna · approved by Musa\n/);
-  // Musa, whose Approve saw an error then, learns how it ended. Nobody else gets that line.
+  // Musa, whose Approve saw an error then, learns how it ended: ONE line, sent when the request was closed.
+  // Nobody else gets that line.
   const ended = /^📐 Kano office: the audit report now arrives in thans\.\nYou approved R-[A-Z0-9]{4} earlier and it could not be finished then; Office has now closed it\.$/;
-  assert.equal(said(bot, MUSA).filter((m) => ended.test(m.text)).length, 1, said(bot, MUSA).map((m) => m.text).join('\n---\n'));
+  assert.equal(closedLine(MUSA).length, 1, said(bot, MUSA).map((m) => m.text).join('\n---\n'));
+  assert.match(closedLine(MUSA)[0].text, ended);
   for (const uid of [KRISHNA, OFFICE, ABDUL]) assert.equal(said(bot, uid).filter((m) => /You approved R-/.test(m.text)).length, 0);
-  // Two audit lines, and only the first counts as the change.
-  assert.deepEqual(unitLines(req.requestId).map((l) => [l.changed, l.repeat === true, l.approvedBy]), [[true, false, MUSA], [true, true, OFFICE]]);
+  // One audit line counts as the change; each later Approve's line says it repeats.
+  assert.deepEqual(unitLines(req.requestId).map((l) => [l.changed, l.repeat === true, l.approvedBy]),
+    [[true, false, MUSA], [true, true, OFFICE], [true, true, OFFICE], [true, true, OFFICE]]);
   sessionStore.clear(KRISHNA);
 });
 
@@ -800,5 +823,52 @@ test('no dead end: when the admin who asked has left the admins since, a request
     await auth.invalidate();
   }
   assert.equal(auth.isAdmin(KRISHNA), true);
+  sessionStore.clear(KRISHNA);
+});
+
+test('a step an executor leaves for "after the request is closed" runs once the request IS marked approved, never before, and never fails the approval', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  const realApply = auditUnit.applyApproved;
+  const seen = [];
+  // The real apply, with a closing step that records the request's status when it runs, and then fails.
+  auditUnit.applyApproved = async (args) => {
+    const res = await realApply(args);
+    if (!res.ok) return res;
+    return {
+      ...res,
+      afterClosed: async () => {
+        seen.push((await approvalQueueRepository.getByRequestId(args.requestId)).status);
+        throw new Error('boom');
+      },
+    };
+  };
+  const ask = async () => {
+    await openStore(bot, KRISHNA, 'Kano', 'Kano office');
+    await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+    const btn = last(bot, KRISHNA).kb.find((b) => /^wai:auask:/.test(b.callback_data || ''));
+    assert.ok(btn, 'the card offers an Ask');
+    await controller.handleCallbackQuery(bot, cb(btn.callback_data, KRISHNA));
+    const [req] = await pendingUnitRequests();
+    assert.ok(req);
+    return req;
+  };
+  try {
+    // The request cannot be marked approved: the step does not run (the request is not closed).
+    const req = await ask();
+    await whileStatusFails(new Error('quota'), () => controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 90)));
+    assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'pending');
+    assert.deepEqual(seen, []);
+    // It can: the step runs once, after the status was written, and its failure fails nothing.
+    await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 91));
+    assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved');
+    assert.deepEqual(seen, ['approved']);
+    const musa = said(bot, MUSA).map((m) => m.text);
+    assert.ok(musa.some((t) => /Changes applied\./.test(t) && /the audit report now arrives in/.test(t)), musa.join('\n---\n'));
+    assert.equal(musa.filter((t) => /Error processing/.test(t)).length, 1, 'only the first, real failure was reported');
+  } finally {
+    auditUnit.applyApproved = realApply;
+  }
   sessionStore.clear(KRISHNA);
 });
