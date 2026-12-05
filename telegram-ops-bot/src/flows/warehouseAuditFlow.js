@@ -691,8 +691,12 @@ async function askAuditUnit(bot, chatId, userId, code) {
   }
   const to = unitCode === 't' ? 'thans' : 'bales';
   let now;
-  // Settings unreadable: the card says so, and nothing is asked.
-  try { now = await auditUnitNow(store); } catch (_) { await renderAuditUnit(bot, chatId, userId); return; }
+  // Settings unreadable: nothing is asked, and the card says so (the card
+  // itself may read them again and come back whole: the line stays).
+  try { now = await auditUnitNow(store); } catch (_) {
+    await renderAuditUnit(bot, chatId, userId, '⚠️ The settings could not be read just now. Nothing was asked. Tap again in a minute.');
+    return;
+  }
   const city = now.city;
   if (now.unit === to) {
     await renderAuditUnit(bot, chatId, userId, `The audit report of ${store} is already in ${to}. Nothing was asked.`);
@@ -1955,10 +1959,12 @@ async function handleText(bot, msg) {
   }
 
   if (session.step === 'audit_unit') {
-    // AUD-D2 — the unit card has no ✖ Close: name the buttons it does have.
+    // AUD-D2 — the unit card works by its buttons, and every state of it
+    // has ⬅ Back. Typed words change nothing here: design numbers typed for
+    // an ➕ Add designs prompt left open are NOT added either, and say so.
     await bot.sendMessage(chatId,
-      '📐 This card works by its buttons: ✅ Ask, or ⬅ Back to the store.\n'
-      + 'A filled count sheet (first line "AUDIT …") is still read from here.');
+      '📐 This card works by its buttons. Nothing typed here is added or changed.\n'
+      + '⬅ Back on the card returns to the store. A filled count sheet (first line "AUDIT …") is still read.');
     return true;
   }
 

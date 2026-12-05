@@ -299,6 +299,10 @@ function buildCard(view, batch) {
   };
   const fixed = head.length + storeLine.length + foot.length + 8;
   let n = countWithin(blocks, Math.max(0, CARD_LIMIT - fixed - MORE_ROOM), '\n\n');
+  // The room kept free was an estimate of the "more designs" line: print
+  // every further design that still fits beside the real one. (At least one
+  // design stays out: the whole card does not fit.)
+  while (n < blocks.length - 1 && cut(n + 1).length <= CARD_LIMIT) n += 1;
   let text = cut(n);
   while (text.length > CARD_LIMIT && n > 0) { n -= 1; text = cut(n); }
   return text;

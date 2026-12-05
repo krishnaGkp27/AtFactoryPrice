@@ -121,9 +121,10 @@ Three changes to the card, in **every** view and for every store:
 And the card is kept within one Telegram message. A card over 4,096 characters
 was refused by Telegram and reached nobody; the failure was only logged. A card
 that fits is printed whole, as before. Only a card that does not fit is cut:
-every design that fits is printed whole (never cut in the middle), the rest
-are named by code on one line (`…and 12 more designs not shown here: 9060,
-9121, …`), and the Store line always counts every design.
+every design that still fits beside the "more designs" line is printed whole
+(never cut in the middle), the rest are named by code on that line (`…and 12
+more designs not shown here: 9060, 9121, …`), and the Store line always counts
+every design.
 
 ## 3. The switch
 
@@ -194,8 +195,9 @@ Only the audit report of this store changes.
 - A Settings sheet that cannot be read: the card does not show the city's
   rule as the unit in force. It says the unit is not known, offers
   `🔄 Try again` and no Ask, and the row on the store screen reads
-  `📐 Audit report` with no unit. (The delta card itself still goes out, by
-  the rule.)
+  `📐 Audit report` with no unit. An Ask tapped at such a moment asks nothing
+  and the card says so (`The settings could not be read just now. Nothing was
+  asked.`). (The delta card itself still goes out, by the rule.)
 - The Ask button carries the unit it asks for AND the store it was drawn for
   (`wai:auask:<t|b>:<tag>`). A card drawn before the store was moved cannot
   ask the wrong way (`… is already in thans. Nothing was asked.`), and a card
@@ -204,8 +206,10 @@ Only the audit report of this store changes.
 - A request that asks for the unit the store is already in (the row was typed
   by hand since it was raised) moves nothing: its approval says `the audit
   report was already in thans. Nothing changed.` and nobody is told "changed".
-- Typed words on the unit card ask nothing: the reply names the card's own
-  buttons.
+- Typed words on the unit card change nothing, and the reply says so: `This
+  card works by its buttons. Nothing typed here is added or changed.` /
+  `⬅ Back on the card returns to the store.` (Design numbers typed for an
+  ➕ Add designs prompt that was left open for this card are not added.)
 
 ## 4. As built
 
@@ -239,19 +243,45 @@ under any spelling of the prefix or the name, is the row that is written (two
 spellings: both); a store with none gets `AUDIT_UNIT.<store>`. One cell per
 row, through `settingsRepository.set`; no list is rewritten. It applies the
 requested end state, so a second Approve after a half-finished one changes
-nothing twice. A Settings sheet that cannot be read or written changes
-nothing and the request waits: `The audit report of IDUMOTA has not changed:
-the Settings sheet could not be written right now (…). The request is still
-waiting. Approve it again from 🛂 Approvals in a minute.` After a failed write
-the row is read once more: a write that landed although its answer was an
-error is taken as done. AuditLog gets `audit_unit_changed` (store, from, to,
-changed, who asked, who approved).
+nothing twice. AuditLog gets `audit_unit_changed` (store, from, to, changed,
+the rows written, who asked, who approved).
+
+**What a refused write says** (each is true on its path, and the request
+waits):
+
+| What happened | The approver reads |
+|---|---|
+| The Settings sheet could not be read (nothing was written) | `The audit report of IDUMOTA has not changed: the Settings sheet could not be read right now (…). The request is still waiting. Approve it again from 🛂 Approvals in a minute.` |
+| The request could not be marked (nothing was written) | `… has not changed: the request could not be marked right now (…). …` |
+| The write failed and the row, read again, does not say the new unit | `… has not changed: the Settings sheet could not be written right now (…). …` |
+| The write failed and the row cannot be read again | `It is not known whether the audit report of IDUMOTA changed: the Settings sheet could not be written or read back right now (…). The request is still waiting. Approve it again from 🛂 Approvals in a minute. Approving again changes nothing twice.` |
+| The write failed but the row, read again, says the new unit | done: the write landed although its answer was an error |
+
+**Every change is announced, once.** Before its first write an approval notes
+on the request itself the unit the store was in (`applyTried.was`). Whether
+the store changed is judged against that unit, also by a later Approve of the
+same request: a write whose outcome could not be learned is still announced
+by the Approve that follows it, and a request for the unit the store was
+already in is announced by none. Once the admins have been told, the request
+notes that too (`applyTried.told`): an Approve repeated because the request
+could not be marked approved writes the same setting again and tells nobody a
+second time.
+
+**A request whose write has landed is closed by Approve, never rejected.** An
+Approve can write the setting and still leave the request waiting (its answer
+lost, or the request not marked approved). Rejecting such a request would
+leave the store moved with no approved request. So ❌ Reject is refused for a
+request that an Approve has tried to write when the store is now in the unit
+it asks for (`this request has already moved the audit report of IDUMOTA to
+thans … Approve it from 🛂 Approvals to close it`), and also while the
+Settings sheet cannot be read to tell. A request no Approve has tried, or one
+whose store is not in the new unit, is rejected as any other.
 
 **Two spellings of one store's row** (only by hand: the bot writes one). When
-they disagree, the spelling that comes later in the sheet's key order decides,
-and an approval writes the deciding spelling last. So a write that stops
-half-way leaves the unit in force where it was, and the next Approve brings
-the rows into line.
+they disagree, the spelling that comes later in the sheet's key order decides.
+An approval writes every spelling; the unit in force moves at one of those
+writes, and after a write that stopped half-way the row is read again to learn
+whether it did. The next Approve brings the rows into line.
 
 ## 5. Decided by the agent (say if different)
 
@@ -321,16 +351,17 @@ the rows into line.
 - `test/unit/services/auditDeltaViews.test.js` (13): the 29-Oct layout with
   the changed pins, the Lagos card word for word, the opened bale, the fold,
   the Store line and its nets, the one-message budget, a card that fits
-  printed whole.
-- `test/unit/services/auditUnit.test.js` (12): the rule, a cell that is not a
+  printed whole, a cut card printing every design that still fits.
+- `test/unit/services/auditUnit.test.js` (14): the rule, a cell that is not a
   unit, the store's own row, `resolve` and an unreadable sheet, `resolveStrict`,
-  the store tag, the request in words, `write`, `findOpen`, and what an
-  approval writes, logs and says (a change, no change, a failed write).
+  the store tag, the request in words, `write`, `findOpen`, what an approval
+  writes, logs and says (a change told once, no change, each refusal, an
+  answer lost on the way back), and when a request may be rejected.
 - `test/unit/services/adminNotice.test.js` (2).
 - `test/unit/flows/auditFullSheet.test.js` (8): the thans arrival for IDUMOTA
   changed on purpose; Kano, a moved store, a junk cell, an unreadable sheet,
   and that the count and the auditor's reply are the same in both units.
-- `test/characterization/auditUnitSwitch.test.js` (21): the whole path
+- `test/characterization/auditUnitSwitch.test.js` (23): the whole path
   through the real controller and the real approval pipeline.
 
 ## 10. The independent review (05-Dec-2026)
@@ -359,3 +390,29 @@ caught 52, and the gap got its assertion.
 | The Settings key list of the blank-cell test did not name the new rows | nit | Added. |
 | Three sentences of this spec (My Requests, the closing card's last line, a test count) | nit | Corrected. |
 | Two stores differing only in spacing share one row and one waiting request | refuted | Deliberate (one spelling of a store's name); listed under Limits. |
+
+### The re-check of the corrections
+
+Two fresh reviewers (the card and the write; the Ask and the screens), each
+finding checked by a second one, went over the corrections above. Of the ten
+first-round findings in their areas, eight were closed and two only partly;
+they found nine further points, all confirmed, **none major**, one minor.
+
+| Finding | Severity | What was done |
+|---|---|---|
+| A write that landed with its answer lost, while the sheet could not be read back either, was reported as "has not changed"; the next Approve then found the store already moved and told nobody; and while it waited the request could be rejected, leaving the store moved | minor | The message says the outcome is not known. The request notes the unit the store was in before its first write, so the next Approve still announces the change, once. A request whose write has landed cannot be rejected: Approve closes it. |
+| On a lost answer the notice said "changed" for a store already in that unit, and the audit line named no row | nit | The unit before the write is read before the write; the audit line names the rows of the attempt. |
+| "An approval writes the deciding spelling last" was untrue with a junk spelling after it | nit | The sentence and the comment say what the code does: the row is read again after a write that stopped half-way. |
+| A Settings READ failure was reported as "could not be written" | nit | It says "could not be read". |
+| A card that had to be cut kept more room free than its "more designs" line needed, hiding 5 to 7 designs that fit | nit | Every design that still fits beside the real line is printed. |
+| The typed-words reply named a ✅ Ask button that some states of the card do not have | nit | The reply names only ⬅ Back, which every state has. |
+| A Settings read that failed once at the Ask redrew the card with no word that nothing was asked | nit | The card says so. |
+| Design numbers typed after leaving ➕ Add designs for the unit card were dropped without a word | nit | The reply says nothing typed there is added. |
+| The outage test passed even with the Ask's strict read removed | nit | The test now taps the Ask in the direction a lenient read would have raised. |
+
+Deliberate one-line faults, second run on the corrected code: 64 put in, 62
+caught; the two that were not (the request type's own twin rule, now a second
+line of defence behind the Ask's own check; a name list left hanging) got a
+test each. Third run, on the code after this re-check: 73 put in, 73 caught.
+A last run on the reject guard and the announce-once note: 9 put in, 8 caught;
+the ninth changes nothing a user or a test could see.
