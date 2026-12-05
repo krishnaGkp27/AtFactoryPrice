@@ -23,6 +23,9 @@ if (!config.telegram.token) {
 // defaults to no polling). Keeping the option around invited a future maintainer
 // to flip it to `true`, which would race the production webhook for updates.
 const bot = config.telegram.token ? new TelegramBot(config.telegram.token) : null;
+// AUD-D2 — an approved-action executor is called without the bot; this lets
+// one tell every admin (services/adminNotice). Unbound, a notice is logged.
+require('./src/services/adminNotice').bind(bot);
 
 /**
  * MNU-1 — teach the anchor tracker about every message the bot sends.
