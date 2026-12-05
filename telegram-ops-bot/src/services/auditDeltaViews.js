@@ -27,12 +27,26 @@
  * the audit riding the mismatch row's free-text `note` (`attempt 1 · sizes
  * 6+5+5`). A row without sizes shows the raw deltas (no than net).
  * Vocabulary per BUSINESS_RULES §6b: `t`, never "bundles".
+ *
+ * AUD-D2 (owner, 05-Dec-2026: "Go with all your recommendations") — which
+ * view the card ARRIVES in is the store's audit unit (services/auditUnit:
+ * a Lagos store in bales, a Kano store in thans, one store moved by two
+ * admins); the chip still cycles all three. Three changes to the card in
+ * every view:
+ *   - the Store line names bales first and adds the net of each unit
+ *     (`Store: 📉 2B short · 📈 1B over · net 📉 1B · 📈 2t over`);
+ *   - a zero part is not printed (`12B`, never `12B + 0t`);
+ *   - bale sizes are folded (`book: 85 bales of 5t, 9 of 4t, 10 of 3t`),
+ *     and the card is kept within one Telegram message: the designs that
+ *     fit are printed whole, the rest are named by code, and the Store
+ *     line always counts every design.
  */
 
 const auth = require('../middlewares/auth');
 const logger = require('../utils/logger');
 const fmtDate = require('../utils/formatDate');
 const { formatCounts } = require('./unitDisplayService');
+const { countWithin, joinWithin } = require('../utils/textBudget');
 
 const VIEWS = ['t', 'b', 'x'];
 const NEXT = { t: 'b', b: 'x', x: 't' };
@@ -44,6 +58,12 @@ const SUB = {
 };
 const KEEP_MS = 48 * 60 * 60 * 1000;
 const _batches = new Map(); // key → batch
+// AUD-D2 — one Telegram message holds 4,096 characters; a card over it was
+// refused and reached nobody (the failure was only logged).
+const CARD_LIMIT = 3900;
+const MORE_ROOM = 500;      // the line that names the designs left out
+const SUM_TERMS_MAX = 6;    // `6+5+5 = 16t` while short; folded beyond
+const FOLD_GROUPS_MAX = 6;  // distinct bale sizes named in one fold
 
 /* ── sizes on the StockTakes note cell ─────────────────────────────── */
 
@@ -139,9 +159,10 @@ function netLabel(a, view) {
 
 /** The `book … → counted …` line for one design in one view. */
 function figuresLine(a, view) {
-  // A mixed design prints BOTH parts on both sides, zero included
-  // (`0B + 19t`): that is how an opened bale shows itself.
-  const natural = (b, t) => (a.mixed ? `${b}B + ${t}t` : formatCounts({ bales: b, thans: t, empty: '0t' }));
+  // AUD-D2 — a zero part is not printed: `12B`, never `12B + 0t`; an opened
+  // bale shows as `book 12B → counted 11B + 4t`. A side with nothing reads
+  // `0B` on a design that is sealed bales on both sides, else `0t`.
+  const natural = (b, t) => formatCounts({ bales: b, thans: t, empty: a.sealedOnly ? '0B' : '0t' });
   const bk = natural(a.bookB, a.bookT);
   const ct = natural(a.cntB, a.cntT);
   if (view === 't') {
@@ -152,10 +173,31 @@ function figuresLine(a, view) {
     return `book ${bk} → counted ${ct}`;
   }
   if (view === 'x' && a.known) {
+    // The than total stands beside a side that has sealed bales; a side
+    // already written in thans alone needs no second figure.
     const extra = a.extra ? ` + ${a.extra}B` : '';
-    return `book ${bk} (${totalLabel(a.bookTotal)}) → counted ${ct} (${totalLabel(a.cntTotal)}${extra})`;
+    const bkTotal = a.bookB ? ` (${totalLabel(a.bookTotal)})` : '';
+    const ctTotal = a.cntB ? ` (${totalLabel(a.cntTotal)}${extra})` : '';
+    return `book ${bk}${bkTotal} → counted ${ct}${ctTotal}`;
   }
   return `book ${bk} → counted ${ct}`;
+}
+
+/**
+ * AUD-D2 — bale sizes folded: `85 bales of 5t, 9 of 4t, 10 of 3t`, the
+ * largest size first. A card used to print one number per bale (a hundred
+ * numbers for a hundred bales).
+ * @param {number[]} sizes
+ * @returns {string}
+ */
+function foldSizes(sizes) {
+  const count = new Map();
+  for (const s of sizes || []) count.set(s, (count.get(s) || 0) + 1);
+  const groups = [...count.entries()].sort((x, y) => y[0] - x[0]);
+  const parts = groups.slice(0, FOLD_GROUPS_MAX)
+    .map(([size, n], i) => (i === 0 ? `${n} bale${n === 1 ? '' : 's'} of ${size}t` : `${n} of ${size}t`));
+  const rest = groups.length - parts.length;
+  return parts.join(', ') + (rest > 0 ? `, and ${rest} more size${rest === 1 ? '' : 's'}` : '');
 }
 
 /** `3 bales opened (6+5+5 = 16t) · 15t found`, or '' when no bale was opened. */
@@ -171,14 +213,32 @@ function openedLine(a) {
   if (a.openedSizes.min === a.openedSizes.max) {
     if (a.opened === 1) return `${n} (${a.openedSizes.max}t)${found}`;
     const shown = a.opened === a.sizes.length ? s : s.slice(0, a.opened);
-    return `${n} (${shown.join('+')} = ${a.openedSizes.max}t)${found}`;
+    // The sum while it is short; folded when it would be a wall of numbers.
+    let sizesText = shown.join('+');
+    if (shown.length > SUM_TERMS_MAX) {
+      sizesText = shown.every((x) => x === shown[0]) ? `${shown[0]}t each` : foldSizes(shown);
+    }
+    return `${n} (${sizesText} = ${a.openedSizes.max}t)${found}`;
   }
-  return `${n} (of ${s.join(', ')} on the book)${found}`;
+  // Which bales they were cannot be told: the sizes the book holds, folded.
+  return `${n} (book: ${foldSizes(s)})${found}`;
 }
 
 /* ── the card ───────────────────────────────────────────────────────── */
 
 function tagOf(status) { return status === 'flagged' ? ' 🚩 flagged' : ' · recount asked'; }
+
+/** `📉 2B short · 📈 1B over · net 📉 1B` for one unit of the Store line. */
+function storeParts(short, over, unit) {
+  const parts = [];
+  if (short) parts.push(`📉 ${short}${unit} short`);
+  if (over) parts.push(`📈 ${over}${unit} over`);
+  if (short && over) {
+    const net = over - short;
+    parts.push(net === 0 ? `net = 0${unit}` : `net ${net < 0 ? '📉' : '📈'} ${Math.abs(net)}${unit}`);
+  }
+  return parts;
+}
 
 /**
  * Build the card for one view.
@@ -187,19 +247,20 @@ function tagOf(status) { return status === 'flagged' ? ' 🚩 flagged' : ' · re
  */
 function buildCard(view, batch) {
   const v = VIEWS.includes(view) ? view : 't';
-  let text = `📊 Audit delta — ${batch.warehouse} · counted by ${batch.auditorLabel}${batch.day ? ` · ${fmtDate(batch.day)}` : ''}\n${SUB[v]}\n`;
+  const head = `📊 Audit delta — ${batch.warehouse} · counted by ${batch.auditorLabel}${batch.day ? ` · ${fmtDate(batch.day)}` : ''}\n${SUB[v]}`;
   const deltas = batch.deltas || [];
   const tally = { short: 0, over: 0, bShort: 0, bOver: 0, rangeLo: 0, rangeHi: 0, unknown: 0 };
-  if (!deltas.length) text += '\nNo increases, no decreases.\n';
+  const blocks = [];
+  const codes = [];
   for (const d of deltas) {
     const a = analyse(d);
     const tag = tagOf(d.status);
-    text += `\n${d.design} · ${netLabel(a, v)}\n`;
     const lines = [figuresLine(a, v)];
     const op = v === 't' || !a.sealedOnly ? openedLine(a) : '';
     if (op) lines.push(op);
     lines[lines.length - 1] += tag;
-    text += lines.map((l) => `   ${l}`).join('\n') + '\n';
+    blocks.push(`${d.design} · ${netLabel(a, v)}\n${lines.map((l) => `   ${l}`).join('\n')}`);
+    codes.push(String(d.design));
     // the store line
     if (a.sealedOnly && !(v === 't' && a.known && a.extra === 0)) {
       if (a.balesNet < 0) tally.bShort += -a.balesNet; else if (a.balesNet > 0) tally.bOver += a.balesNet;
@@ -210,22 +271,33 @@ function buildCard(view, batch) {
       if (a.extra) tally.bOver += a.extra;
     } else tally.unknown += 1;
   }
+  // AUD-D2 — the Store line: bales first, then thans, each with its net
+  // when it went both ways. It counts EVERY design, printed above or not.
+  let storeLine = '';
   if (deltas.length) {
-    const parts = [];
-    if (tally.short) parts.push(`📉 ${tally.short}t short`);
-    if (tally.over) parts.push(`📈 ${tally.over}t over`);
-    const net = tally.over - tally.short;
-    if (tally.short && tally.over) parts.push(`net ${net < 0 ? '📉' : '📈'} ${Math.abs(net)}t`);
+    const parts = [...storeParts(tally.bShort, tally.bOver, 'B'), ...storeParts(tally.short, tally.over, 't')];
     if (tally.rangeLo || tally.rangeHi) parts.push(`±${rangeLabel({ min: tally.rangeLo, max: tally.rangeHi }, 't').replace(/^(?:📉|📈) /u, '')} uncertain`);
-    if (tally.bShort) parts.push(`📉 ${tally.bShort}B short`);
-    if (tally.bOver) parts.push(`📈 ${tally.bOver}B over`);
     if (tally.unknown) parts.push(`${tally.unknown} without bale sizes`);
-    if (parts.length) text += `\nStore: ${parts.join(' · ')}\n`;
+    if (parts.length) storeLine = `Store: ${parts.join(' · ')}`;
   }
-  text += `\n✅ ${batch.matched || 0} matched the book exactly`;
-  if (batch.unknown) text += ` · 🆕 ${batch.unknown} new design${batch.unknown === 1 ? '' : 's'}`;
-  if (batch.locked) text += ` · 🔒 ${batch.locked} locked`;
-  return text;
+  let foot = `✅ ${batch.matched || 0} matched the book exactly`;
+  if (batch.unknown) foot += ` · 🆕 ${batch.unknown} new design${batch.unknown === 1 ? '' : 's'}`;
+  if (batch.locked) foot += ` · 🔒 ${batch.locked} locked`;
+  // AUD-D2 — one message: every design that fits is printed whole (never
+  // cut in the middle), the rest are named by code on one line.
+  let body = blocks;
+  if (blocks.length) {
+    const fixed = head.length + storeLine.length + foot.length + 8;
+    const n = countWithin(blocks, Math.max(0, CARD_LIMIT - fixed - MORE_ROOM), '\n\n');
+    if (n < blocks.length) {
+      const rest = codes.slice(n);
+      body = [...blocks.slice(0, n),
+        `…and ${rest.length} more design${rest.length === 1 ? '' : 's'} not shown here: ${joinWithin(rest, MORE_ROOM - 60)}`];
+    }
+  } else {
+    body = ['No increases, no decreases.'];
+  }
+  return [head, ...body, storeLine, foot].filter(Boolean).join('\n\n');
 }
 
 /** The one chip, naming the view it switches to. */
@@ -335,6 +407,6 @@ async function handleViewTap(bot, query) {
 function _resetForTests() { _batches.clear(); }
 
 module.exports = {
-  buildCard, keyboard, analyse, noteWithSizes, sizesFromNote, keyFor, parseKey, lagosDay,
-  remember, recall, rebuild, handleViewTap, VIEWS, NEXT, CHIP, _resetForTests,
+  buildCard, keyboard, analyse, foldSizes, noteWithSizes, sizesFromNote, keyFor, parseKey, lagosDay,
+  remember, recall, rebuild, handleViewTap, VIEWS, NEXT, CHIP, CARD_LIMIT, _resetForTests,
 };

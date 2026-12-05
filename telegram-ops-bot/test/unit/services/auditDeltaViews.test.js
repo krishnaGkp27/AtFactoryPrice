@@ -50,7 +50,8 @@ test('ambiguous opened bale → a range, never a guess; a legacy row without siz
   const a = views.analyse({ bookB: 2, bookT: 0, cntB: 1, cntT: 5, sizes: [6, 5] });
   assert.deepEqual(a.net, { min: -1, max: 0 });
   const t = views.buildCard('t', { ...KANO, deltas: [{ design: 'X', status: 'recount', bookB: 2, bookT: 0, cntB: 1, cntT: 5, sizes: [6, 5] }] });
-  assert.match(t, /X · 📉 0–1t short\n {3}book 11t → counted 10–11t\n {3}1 bale opened \(of 6, 5 on the book\) · 5t found · recount asked/);
+  // AUD-D2 — the sizes the book holds are folded, never listed one by one.
+  assert.match(t, /X · 📉 0–1t short\n {3}book 11t → counted 10–11t\n {3}1 bale opened \(book: 1 bale of 6t, 1 of 5t\) · 5t found · recount asked/);
   const legacy = views.buildCard('t', { ...KANO, deltas: [{ design: 'Y', status: 'recount', bookB: 8, bookT: 29, cntB: 7, cntT: 30, sizes: null }] });
   assert.match(legacy, /Y · ↓1B, ↑1t · bale sizes not on record\n {3}book 8B \+ 29t → counted 7B \+ 30t\n {3}1 bale opened · 1t found · recount asked/);
   assert.match(legacy, /Store: 1 without bale sizes/);
@@ -73,13 +74,16 @@ test('thans view — the locked layout', () => {
 test('bales view — each design in the form its record has; both view adds the than totals', () => {
   const b = views.buildCard('b', { ...KANO, deltas: [...KANO.deltas, LAGOS] });
   assert.match(b, /Counted vs book · sealed bales \+ loose thans, as counted/);
-  assert.match(b, /9006 · 📉 1t short\n {3}book 3B \+ 4t → counted 0B \+ 19t\n {3}3 bales opened \(6\+5\+5 = 16t\) · 15t found · recount asked/);
+  // AUD-D2 — a zero part is not printed: `19t`, never `0B + 19t`.
+  assert.match(b, /9006 · 📉 1t short\n {3}book 3B \+ 4t → counted 19t\n {3}3 bales opened \(6\+5\+5 = 16t\) · 15t found · recount asked/);
   assert.match(b, /9032 · 📉 1t short\n {3}book 1t → counted 0t · recount asked/);
   assert.match(b, /9043-B · 📉 4t short\n {3}book 8B \+ 29t → counted 7B \+ 30t\n {3}1 bale opened \(5t\) · 1t found 🚩 flagged/);
   assert.match(b, /44200 · 📉 1B short\n {3}book 12B → counted 11B · recount asked/);
-  assert.match(b, /Store: 📉 6t short · 📈 1t over · net 📉 5t · 📉 1B short/);
+  // AUD-D2 — the Store line names bales first.
+  assert.match(b, /Store: 📉 1B short · 📉 6t short · 📈 1t over · net 📉 5t\n/);
   const x = views.buildCard('x', { ...KANO, deltas: [KANO.deltas[0], LAGOS] });
-  assert.match(x, /9006 · 📉 1t short\n {3}book 3B \+ 4t \(20t\) → counted 0B \+ 19t \(19t\)/);
+  // AUD-D2 — a side written in thans alone carries no second than figure.
+  assert.match(x, /9006 · 📉 1t short\n {3}book 3B \+ 4t \(20t\) → counted 19t\n/);
   assert.match(x, /44200 · 📉 1B short \(5t\)\n {3}book 12B \(60t\) → counted 11B \(55t\) · recount asked/);
   assert.match(views.buildCard('t', { ...KANO, deltas: [] }), /No increases, no decreases\./);
 });
@@ -138,4 +142,108 @@ test('the tap: admins only; redraws in place with the next view; rebuilt from St
   calls.length = 0;
   await views.handleViewTap(bot, q('wai:dv:t:20260101:888:Nowhere'));
   assert.ok(calls.some((c) => /no longer on record/.test(c.toast || '')));
+});
+
+/* ── AUD-D2 (owner, 05-Dec-2026) ─────────────────────────────────────── */
+
+const IDUMOTA = {
+  warehouse: 'IDUMOTA', auditorId: '888', auditorLabel: 'Abdul', day: '2026-12-04',
+  matched: 11, unknown: 0, locked: 0,
+  deltas: [
+    { design: '9060', status: 'recount', bookB: 10, bookT: 0, cntB: 9, cntT: 0, sizes: [5, 5, 5, 5, 5, 5, 5, 5, 5, 4] },
+    { design: '9121', status: 'recount', bookB: 104, bookT: 0, cntB: 103, cntT: 0, sizes: [...Array(85).fill(5), ...Array(9).fill(4), ...Array(10).fill(3)] },
+    { design: '9122', status: 'recount', bookB: 112, bookT: 0, cntB: 113, cntT: 0, sizes: Array(112).fill(5) },
+    { design: '44200', status: 'recount', bookB: 266, bookT: 4, cntB: 266, cntT: 6, sizes: Array(266).fill(5) },
+  ],
+};
+
+test('AUD-D2: the Lagos card as the owner approved it — bales view, Store line bales first with the net', () => {
+  assert.equal(views.buildCard('b', IDUMOTA), [
+    '📊 Audit delta — IDUMOTA · counted by Abdul · 04-Dec-2026',
+    'Counted vs book · sealed bales + loose thans, as counted',
+    '',
+    '9060 · 📉 1B short',
+    '   book 10B → counted 9B · recount asked',
+    '',
+    '9121 · 📉 1B short',
+    '   book 104B → counted 103B · recount asked',
+    '',
+    '9122 · 📈 1B over',
+    '   book 112B → counted 113B · recount asked',
+    '',
+    '44200 · 📈 2t over',
+    '   book 266B + 4t → counted 266B + 6t · recount asked',
+    '',
+    'Store: 📉 2B short · 📈 1B over · net 📉 1B · 📈 2t over',
+    '',
+    '✅ 11 matched the book exactly',
+  ].join('\n'));
+});
+
+test('AUD-D2: a bale opened since the last count reads 11B + 4t and 1t short; no zero part on either side', () => {
+  const opened = { design: '9045', status: 'recount', bookB: 12, bookT: 0, cntB: 11, cntT: 4, sizes: Array(12).fill(5) };
+  const b = views.buildCard('b', { ...IDUMOTA, deltas: [opened] });
+  assert.match(b, /9045 · 📉 1t short\n {3}book 12B → counted 11B \+ 4t\n {3}1 bale opened \(5t\) · 4t found · recount asked/);
+  assert.ok(!/\+ 0t|0B \+/.test(b), 'a zero part is never printed');
+  const x = views.buildCard('x', { ...IDUMOTA, deltas: [opened] });
+  assert.match(x, /book 12B \(60t\) → counted 11B \+ 4t \(59t\)/);
+  // Nothing counted at all: `0B` on a sealed design, `0t` once thans are involved.
+  const none = views.buildCard('b', { ...IDUMOTA, deltas: [{ design: 'S', status: 'recount', bookB: 10, bookT: 0, cntB: 0, cntT: 0, sizes: Array(10).fill(5) }] });
+  assert.match(none, /S · 📉 10B short\n {3}book 10B → counted 0B · recount asked/);
+  const mixedNone = views.buildCard('b', { ...IDUMOTA, deltas: [{ design: 'M', status: 'recount', bookB: 2, bookT: 3, cntB: 0, cntT: 0, sizes: [5, 5] }] });
+  assert.match(mixedNone, /book 2B \+ 3t → counted 0t\n/);
+});
+
+test('AUD-D2: bale sizes are folded in every view — no wall of numbers', () => {
+  const t = views.buildCard('t', IDUMOTA);
+  assert.match(t, /9060 · 📉 4–5t short\n {3}book 49t → counted 44–45t\n {3}1 bale missing \(book: 9 bales of 5t, 1 of 4t\) · recount asked/);
+  assert.match(t, /9121 · 📉 3–5t short\n {3}book 491t → counted 486–488t\n {3}1 bale missing \(book: 85 bales of 5t, 9 of 4t, 10 of 3t\) · recount asked/);
+  assert.match(t, /Store: 📈 1B over · 📈 2t over · ±7–10t short uncertain\n/, 'bales first in the thans view too');
+  assert.ok(!/5, 5, 5/.test(t), 'no size is listed bale by bale');
+  assert.ok(t.length < 700, `the card that was a wall of numbers is now ${t.length} characters`);
+  assert.equal(views.foldSizes([5, 5, 6, 3]), '1 bale of 6t, 2 of 5t, 1 of 3t');
+  assert.equal(views.foldSizes([9, 8, 7, 6, 5, 4, 3, 2]), '1 bale of 9t, 1 of 8t, 1 of 7t, 1 of 6t, 1 of 5t, 1 of 4t, and 2 more sizes');
+  // The sum stays while it is short (the 29-Oct layout); beyond six terms it is folded.
+  const many = (sizes, cntT) => views.buildCard('t', { ...IDUMOTA, deltas: [{ design: 'K', status: 'recount', bookB: sizes.length, bookT: 0, cntB: 0, cntT, sizes }] });
+  assert.match(many([6, 5, 5], 15), /3 bales opened \(6\+5\+5 = 16t\) · 15t found/);
+  assert.match(many(Array(10).fill(5), 46), /10 bales opened \(5t each = 50t\) · 46t found/);
+  assert.match(many([...Array(4).fill(6), ...Array(8).fill(5)], 60), /12 bales opened \(4 bales of 6t, 8 of 5t = 64t\) · 60t found/);
+  // The same fold on a design that keeps loose thans, in the bales view.
+  const mixed = views.buildCard('b', { ...IDUMOTA, deltas: [{ design: 'Q', status: 'recount', bookB: 9, bookT: 2, cntB: 8, cntT: 5, sizes: [...Array(5).fill(5), ...Array(4).fill(4)] }] });
+  assert.match(mixed, /Q · 📉 1–2t short\n {3}book 9B \+ 2t → counted 8B \+ 5t\n {3}1 bale opened \(book: 5 bales of 5t, 4 of 4t\) · 3t found · recount asked/);
+});
+
+test('AUD-D2: the Store line — each unit with its own net, and a net of nothing says so', () => {
+  const d = (design, bookB, cntB) => ({ design, status: 'recount', bookB, bookT: 0, cntB, cntT: 0, sizes: Array(bookB).fill(5) });
+  const even = views.buildCard('b', { ...IDUMOTA, deltas: [d('A', 5, 3), d('B', 5, 7)] });
+  assert.match(even, /Store: 📉 2B short · 📈 2B over · net = 0B\n/);
+  const up = views.buildCard('b', { ...IDUMOTA, deltas: [d('A', 5, 4), d('B', 5, 8)] });
+  assert.match(up, /Store: 📉 1B short · 📈 3B over · net 📈 2B\n/);
+  const one = views.buildCard('b', { ...IDUMOTA, deltas: [d('A', 5, 4)] });
+  assert.match(one, /Store: 📉 1B short\n/, 'no net when it went one way only');
+});
+
+test('AUD-D2: a card never outgrows one Telegram message — whole designs, the rest named, the Store line counts all', () => {
+  const deltas = [];
+  for (let i = 0; i < 150; i += 1) {
+    deltas.push({ design: `D${1000 + i}`, status: 'recount', bookB: 20, bookT: 3, cntB: 19, cntT: 5, sizes: [...Array(10).fill(5), ...Array(10).fill(4)] });
+  }
+  for (const view of views.VIEWS) {
+    const card = views.buildCard(view, { ...IDUMOTA, deltas });
+    assert.ok(card.length <= 4096, `${view}: ${card.length} characters`);
+    assert.ok(card.length <= views.CARD_LIMIT + 200);
+    const more = card.match(/\n\n…and (\d+) more designs not shown here: (.+)\n\nStore: /);
+    assert.ok(more, `${view}: the designs left out are named`);
+    const shown = (card.match(/^D\d{4} · /gm) || []).length;
+    assert.equal(shown + Number(more[1]), 150, `${view}: every design is either printed or counted`);
+    assert.ok(shown >= 20, `${view}: ${shown} designs printed`);
+    assert.match(more[2], /^D\d{4}, D\d{4}/);
+    // every printed design is whole: its figures line and its opened line follow it
+    const blocks = card.split('\n\n').filter((b) => /^D\d{4} · /.test(b));
+    for (const b of blocks) assert.match(b, /\n {3}book .+\n {3}1 bale opened \(book: 10 bales of 5t, 10 of 4t\) · 2t found · recount asked$/);
+    // 150 designs, each 2–3t short: the Store line is the whole store, not the printed part
+    assert.match(card, /Store: ±300–450t short uncertain\n\n✅ 11 matched/);
+  }
+  // A card that fits is printed whole, with no such line.
+  assert.ok(!/not shown here/.test(views.buildCard('t', IDUMOTA)));
 });
