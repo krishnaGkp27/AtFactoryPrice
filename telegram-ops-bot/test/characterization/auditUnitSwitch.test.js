@@ -872,3 +872,36 @@ test('a step an executor leaves for "after the request is closed" runs once the 
   }
   sessionStore.clear(KRISHNA);
 });
+
+test('two admins whose Approves each ended in an error: when one of them closes the request, the other is told how it ended', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  const before = unitRows().filter((r) => /kano/i.test(r[0]));
+  const to = before.length && before[0][1] === 'thans' ? 'b' : 't';
+  const word = to === 't' ? 'thans' : 'bales';
+  // Musa's Approve writes the setting; the request cannot be marked approved.
+  const req = await writtenButStillOpen(bot, 'Kano', 'Kano office', to);
+  // Office's Approve: the same end. He reads the true line and is told to approve again.
+  await whileStatusFails(new Error('quota'), () => controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 95)));
+  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'pending');
+  assert.ok(said(bot, OFFICE).some((m) => m.text.endsWith(`: Applied. Only the request could not be marked approved (quota). ${HINT}`)));
+  const closedLine = (uid) => said(bot, uid).filter((m) => /has now closed it/.test(m.text));
+  assert.deepEqual([closedLine(MUSA).length, closedLine(OFFICE).length], [0, 0], 'nobody is told "closed" while it is open');
+  // The request remembers both admins.
+  const mark = (await approvalQueueRepository.getByRequestId(req.requestId)).actionJSON.applyTried;
+  assert.deepEqual([mark.by, mark.also, mark.told], [MUSA, [OFFICE], true]);
+  // Musa approves again and it closes. Office, whose last message was that error, is told how it ended.
+  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 96));
+  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved');
+  assert.equal(closedLine(OFFICE).length, 1, said(bot, OFFICE).map((m) => m.text).join('\n---\n'));
+  assert.match(closedLine(OFFICE)[0].text,
+    new RegExp(`^📐 Kano office: the audit report now arrives in ${word}\\.\\nYou approved R-[A-Z0-9]{4} earlier and it could not be finished then; Musa has now closed it\\.$`));
+  // Musa closed it himself: the approval answers him, and nobody else gets the line.
+  for (const uid of [MUSA, KRISHNA, ABDUL]) assert.equal(closedLine(uid).length, 0);
+  // The change was announced once, by the first Approve.
+  assert.equal(said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text)).length, 1);
+  assert.deepEqual(unitLines(req.requestId).map((l) => [l.changed, l.repeat === true, l.approvedBy]),
+    [[true, false, MUSA], [true, true, OFFICE], [true, true, MUSA]]);
+  sessionStore.clear(KRISHNA);
+});
