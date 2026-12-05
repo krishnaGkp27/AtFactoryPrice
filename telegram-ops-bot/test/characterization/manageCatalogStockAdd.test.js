@@ -69,7 +69,8 @@ test('a NEW design + size + place is saved with its size and its quantity', asyn
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 5, 5, 0, 0]], 'before the fix this row was ["7001", "", "Store One", 0, 0, 0, 0]');
   assert.equal(lastText(bot),
     '✅ *Added Catalog Stock*\n\nDesign: *7001*\nSize: *Big*\nWarehouse: *Store One*\nAdded: *5*\nNew in-office total: *5*');
-  const row = await catalogStockRepo.find('7001', 'Big', 'Store One');
+  // CAT-L1 — a row is found by its load too; the admin's tool keeps earlier stock ('').
+  const row = await catalogStockRepo.find('7001', 'Big', 'Store One', '');
   assert.equal(row.in_office_qty, 5, 'the row can be found by its design, size and place');
 });
 
@@ -224,7 +225,7 @@ test('REVIEW 3: an error that does not say whether the row was written never rea
 
 /* ── the third review of 04-Dec-2026: two rows of ONE design + size + place ── */
 
-const DOUBLED = '⚠️ Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2 and 3). Make them one row in the sheet first. Until then the bot changes neither.';
+const DOUBLED = '⚠️ Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One, earlier stock, in 2 rows (rows 2 and 3). Make them one row in the sheet first. Until then the bot changes neither.';
 const typed = (bot, text) => controller.handleMessage(bot, { message_id: 9101, from: { id: A, first_name: 'X' }, chat: { id: A, type: 'private' }, text });
 const lastRows = (bot) => {
   const c = bot.calls.filter((x) => ['sendMessage', 'editMessageText'].includes(x.method)).pop();
@@ -238,7 +239,17 @@ test('REVIEW 3: two rows of one design + size + place (one typed with a doubled 
   reset(TWO);
   const bot = createFakeBot();
   await tap(bot, 'cms:list');
-  assert.deepEqual(lastRows(bot).slice(0, 2), [['cms:edit:7001|Big|Store  One'], ['cms:edit:7001|Big|Store One']], 'both rows are listed');
+  // CAT-L1 — a row is named by its sheet row and a fingerprint of its key (the old `cms:edit:<d>|<s>|<p>` still works below).
+  const listed = lastRows(bot).slice(0, 2).map((r) => r[0]);
+  assert.equal(listed.length, 2, 'both rows are listed');
+  assert.match(listed[0], /^cms:e:3:[0-9a-f]{8}$/);
+  assert.match(listed[1], /^cms:e:2:[0-9a-f]{8}$/);
+  // Tapped from the list, either row shows the card of neither.
+  for (const data of listed) {
+    await tap(bot, data);
+    assert.match(lastText(bot), /^⚠️ 7001 Big · 🏭 Store {1,2}One\n\nThe CatalogStock sheet holds this design, size and place in 2 rows \(rows 2 and 3\)/);
+    assert.deepEqual(lastRows(bot), [['cms:list']], 'no ± and no Set exact');
+  }
 
   // The card of either row: no numbers of one row with buttons that change the other.
   for (const place of ['Store  One', 'Store One']) {

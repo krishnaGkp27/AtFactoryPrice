@@ -77,6 +77,7 @@ const IN_DEFAULTS = {
   PHOTO_WORK_FROM_HOUR: 'number',          // PWK-1 — default 8
   PHOTO_WORK_TO_HOUR: 'number',            // PWK-1 — default 18
   PHOTO_WORK_DAYS: 'text',                 // PWK-1 — empty = the default Mon–Sat (photoWork.settings)
+  CATALOG_ENTRY_REPEAT_DAYS: 'number',     // CAT-L1 — default 30; an empty cell is 30, never 0 (never refused)
   ASKED_ADMIN_WIDEN_HOURS: 'number',       // PRC-2
   AI_TEXT_PARSER: 'number',                // default 0; `reads` is a filled cell
   PAYMENT_FINANCE_REMINDER_HOURS: 'number',

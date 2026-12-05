@@ -95,7 +95,8 @@ const CATEGORIES = [
   { key: 'people', label: '👥 People & access', actions: ['add_user', 'deactivate_user', 'promote_admin'], dual: true },
   { key: 'warehouse', label: '🏭 Warehouse & labels', actions: ['add_warehouse', 'rename_warehouse', 'set_unit_display', 'set_design_category'], dual: true },
   // CAT-E1 — a catalogue entry sits with the other catalogue requests.
-  { key: 'samples', label: '🧪 Samples & marketing', actions: ['give_sample', 'catalog_loan', 'catalog_return', 'catalog_entry', 'register_marketer', 'design_asset_upload'] },
+  // CAT-L1 — so does a catalogue supply (it fell into ❓ Other before).
+  { key: 'samples', label: '🧪 Samples & marketing', actions: ['give_sample', 'catalog_supply', 'catalog_loan', 'catalog_return', 'catalog_entry', 'register_marketer', 'design_asset_upload'] },
   // TRM-1 — arming a task's automatic reminders is a reminder-config
   // decision; without this it fell into ❓ Other, where the dual-admin
   // badge the category carries is not shown either.
@@ -873,6 +874,8 @@ function docPeek(aj) {
   if (aj.bill_file_id) return { fileId: aj.bill_file_id, label: '📄 Bill', asPhoto: aj.bill_file_type !== 'document' };
   // PRS-1 — a prospect's business card.
   if (aj.card_file_id) return { fileId: aj.card_file_id, label: '📇 Business card', asPhoto: aj.card_file_type !== 'document' };
+  // CAT-L1 — the sheet a catalogue entry was sent as: the admin opens the very file that becomes the load.
+  if (aj.sheet_file_id) return { fileId: aj.sheet_file_id, label: '📄 The file', asPhoto: false };
   return null;
 }
 

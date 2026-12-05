@@ -2540,61 +2540,16 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       });
     } catch (_) { /* swallowed in service */ }
   } else if (aj.action === 'catalog_supply' || aj.action === 'catalog_loan') {
-    const catalogStockRepo = require('../repositories/catalogStockRepository');
-    const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
-    // CAT-E1 (04-Dec-2026) — read and written inside the ONE catalogue lock,
-    // on a fresh read: a catalogue entry, a return or the admin's own tool
-    // cannot write the same row in between. A sheet that cannot be read is
-    // not "no stock": the request waits.
-    const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
-      const catalogueKey = require('../utils/catalogueKey');
-      let held;
-      try {
-        catalogStockRepo.invalidateCache();
-        held = catalogueKey.rowsOf(await catalogStockRepo.getAllStrict(), aj.design, aj.catalogSize, aj.warehouse);
-      } catch (e) {
-        return { ok: false, message: `Nothing was changed: the catalogue stock could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
-      }
-      // Review, round 3 — the sheet holds this design + size + place in more
-      // than one row: neither is chosen (the request screen may have shown
-      // the other one's number). Nothing is written; the request waits.
-      if (held.length > 1) {
-        return { ok: false, message: `Nothing was changed: ${catalogueKey.doubledText(aj.design, aj.catalogSize, aj.warehouse, held)}. ${catalogueKey.MAKE_ONE} Then tap ✅ Approve again, from 🛂 Approvals.` };
-      }
-      const stockRow = held[0] || null;
-      if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
-      const qty = parseInt(aj.quantity, 10) || 1;
-      // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository
-      // .parseRow); the camelCase reads here saw undefined, so the guard never
-      // fired and every approval rewrote the row with zeros.
-      if (stockRow.in_office_qty < qty) return { ok: false, message: `Insufficient stock: only ${stockRow.in_office_qty} available.` };
-      const isLoan = aj.action === 'catalog_loan';
-      await catalogStockRepo.updateQty(
-        stockRow.rowIndex,
-        stockRow.in_office_qty - qty,
-        isLoan ? stockRow.with_customers_qty : stockRow.with_customers_qty + qty,
-        isLoan ? stockRow.with_marketers_qty + qty : stockRow.with_marketers_qty,
-      );
-      await catalogLedgerRepo.append({
-        design: aj.design,
-        catalogSize: aj.catalogSize,
-        warehouse: aj.warehouse,
-        quantity: qty,
-        action: isLoan ? 'loan' : 'supply',
-        recipientType: isLoan ? 'marketer' : 'customer',
-        recipientName: aj.recipientName,
-        status: 'active',
-        dateOut: new Date().toISOString(),
-        requestedBy: item.user,
-        approvedBy,
-        approvalRequestId: requestId,
-        notes: aj.notes || '',
-      });
-      catalogStockRepo.invalidateCache();
-      catalogLedgerRepo.invalidateCache();
-      return null;
-    });
-    if (refusal) return refusal;
+    // CAT-L1 (05-Dec-2026) — services/catalogueHandout: inside the ONE
+    // catalogue lock, on a fresh read, the row of design + size + place +
+    // LOAD (the load the person chose; a request raised before loads is
+    // served from the only load with catalogues in the office, else it
+    // waits), and the numbers and the ledger row (with its load) as ONE
+    // write: both are saved or neither. A sheet that cannot be read is not
+    // "no stock": the request waits.
+    const res = await require('./catalogueHandout').apply({ requestId, approvedBy, requestedBy: item.user, aj });
+    if (!res.ok) return { ok: false, message: res.message };
+    if (res.note) closingNote = res.note;
   } else if (aj.action === 'catalog_return') {
     // FIX-CATRETURN (04-Dec-2026) — services/catalogueReturn: one fresh read
     // of both catalogue sheets inside the ONE catalogue lock, the whole
@@ -2608,12 +2563,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (res.note) closingNote = res.note;
   } else if (aj.action === 'catalog_entry') {
     // CAT-E1 (owner, 04-Dec-2026: "entries made for this through one admin
-    // approval, entered by one of the employees") — counts and customer
-    // lines, entered by typing or as a sheet. services/catalogueEntryApply
-    // decides on a fresh read and sends everything (the ledger rows, the
-    // stock rows, the changed numbers and the request's own mark) as ONE
-    // write: it lands whole or not at all, so a failure leaves the request
-    // waiting with nothing saved.
+    // approval, entered by one of the employees") — catalogues that came in
+    // and customer lines, entered by typing or as a sheet. CAT-L1
+    // (05-Dec-2026): the entry is ONE new load, named on the day it is
+    // approved. services/catalogueEntryApply decides on a fresh read and
+    // sends everything (the ledger rows, the load's stock rows and the
+    // request's own mark) as ONE write: it lands whole or not at all, so a
+    // failure leaves the request waiting with nothing saved. An entry made
+    // under the old rule (a count) is refused, and can be rejected.
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
@@ -2729,6 +2686,7 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   const aj = item.actionJSON || {};
   // CAT-E1 — a catalogue entry an approval has already SAVED (only the
   // request itself stayed open) cannot be rejected: ✅ Approve closes it.
+  // CAT-L1 — its mark, its ledger rows or its load's stock rows say so.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };

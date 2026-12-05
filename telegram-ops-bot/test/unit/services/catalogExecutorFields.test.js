@@ -41,15 +41,33 @@ function arm(aj, stockRow, ledgerRows = []) {
   transactionsRepository.append = async () => {};
   return calls;
 }
+/**
+ * CAT-L1 — a supply or a loan is ONE write: the stock row's numbers (D..H)
+ * and the ledger row together. What that write carried, as
+ * `{stock: [row, [total, office, customers, marketers]], ledger: cells}`.
+ */
+function handout(calls, i = 0) {
+  const ops = calls.atomic[i] || [];
+  const s = ops.find((o) => o.sheet === 'CatalogStock');
+  const l = ops.find((o) => o.sheet === 'CatalogLedger');
+  return { stock: s ? [s.row, s.values[0].slice(0, 4)] : null, ledger: l ? l.append[0] : null, parts: ops.length };
+}
 const STOCK = { rowIndex: 7, design: '9006', catalog_size: 'Big', warehouse: 'Lagos', total_qty: 12, in_office_qty: 9, with_customers_qty: 1, with_marketers_qty: 2 };
 
 test('catalog_supply debits in-office and credits with-customers by the approved quantity', async () => {
   const calls = arm({ action: 'catalog_supply', design: '9006', catalogSize: 'Big', warehouse: 'Lagos', quantity: 2, recipientName: 'ABBA' }, STOCK);
   const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(res.ok, true, res.message);
-  assert.deepEqual(calls.updateQty[0], [7, 7, 3, 2], 'office 9→7, customers 1→3, marketers unchanged');
-  assert.equal(calls.ledgerAppend[0].recipientType, 'customer');
-  assert.equal(calls.ledgerAppend[0].quantity, 2);
+  const w = handout(calls);
+  assert.equal(calls.atomic.length, 1, 'ONE write for the numbers and the ledger row (CAT-L1)');
+  assert.equal(w.parts, 2);
+  assert.deepEqual(w.stock, [7, [12, 7, 3, 2]], 'office 9→7, customers 1→3, marketers unchanged');
+  assert.equal(w.ledger[5], 'supply');
+  assert.equal(w.ledger[6], 'customer');
+  assert.equal(w.ledger[4], 2);
+  assert.equal(w.ledger[13], 'R-CAT-1', 'the request id: the witness a second tap looks for');
+  assert.equal(w.ledger[16], '', 'the load the copies were taken from: earlier stock');
+  assert.equal(calls.updateQty.length + calls.ledgerAppend.length, 0, 'nothing is written one after the other any more');
   assert.deepEqual(calls.status, ['approved']);
 });
 
@@ -57,12 +75,13 @@ test('catalog_loan credits with-marketers; a short office count is refused BEFOR
   const calls = arm({ action: 'catalog_loan', design: '9006', catalogSize: 'Big', warehouse: 'Lagos', quantity: 3, recipientName: 'Musa' }, STOCK);
   const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(res.ok, true);
-  assert.deepEqual(calls.updateQty[0], [7, 6, 1, 5]);
+  assert.deepEqual(handout(calls).stock, [7, [12, 6, 1, 5]]);
+  assert.equal(handout(calls).ledger[6], 'marketer');
   const short = arm({ action: 'catalog_loan', design: '9006', catalogSize: 'Big', warehouse: 'Lagos', quantity: 10, recipientName: 'Musa' }, STOCK);
   const refused = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(refused.ok, false);
   assert.match(refused.message, /Insufficient stock: only 9 available/);
-  assert.equal(short.updateQty.length, 0, 'nothing written');
+  assert.equal(short.atomic.length, 0, 'nothing written');
   assert.equal(short.status.length, 0, 'row stays pending');
 });
 
@@ -90,7 +109,7 @@ test('CAT-E1: a catalogue sheet that cannot be read stops a supply and a return;
   const a = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(a.ok, false);
   assert.equal(a.message, 'Nothing was changed: the catalogue stock could not be read right now (sheet unavailable). Tap ✅ Approve again in a minute, from 🛂 Approvals.');
-  assert.deepEqual([supply.updateQty.length, supply.ledgerAppend.length, supply.status.length], [0, 0, 0]);
+  assert.deepEqual([supply.atomic.length, supply.status.length], [0, 0]);
 
   // Before: a ledger that could not be read passed as "nothing to return" and the request was closed with nothing done.
   const ledger = [{ rowIndex: 4, ledger_id: 'L1', design: '9006', catalog_size: 'Big', warehouse: 'Lagos', quantity: 2, action: 'loan', recipient_type: 'marketer', recipient_name: 'Musa', status: 'active' }];
@@ -121,7 +140,7 @@ test('CAT-E1: the catalogue executors run one at a time (the one catalogue lock)
   assert.equal(res.ok, true, res.message);
   assert.deepEqual(order, ['another writer done', 'executor reads']);
   assert.ok(invalidated >= 1, 'the cached copy is dropped before the read');
-  assert.equal(calls.updateQty.length, 1);
+  assert.equal(calls.atomic.length, 1);
 });
 
 /* ── the third review of 04-Dec-2026: two rows of ONE design + size + place ── */
@@ -136,15 +155,15 @@ test('REVIEW 3: a supply or a loan from a design + size + place the sheet holds 
     const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
     assert.equal(res.ok, false, action);
     assert.equal(res.message,
-      'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos Store in 2 rows (rows 7 and 8). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
-    assert.deepEqual([calls.updateQty.length, calls.ledgerAppend.length, calls.status.length], [0, 0, 0], 'no number, no ledger row, the request stays pending');
+      'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos Store, earlier stock, in 2 rows (rows 7 and 8). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+    assert.deepEqual([calls.atomic.length, calls.status.length], [0, 0], 'no number, no ledger row, the request stays pending');
   }
   // A row of ANOTHER size or place beside it is no twin.
   const calls = arm({ action: 'catalog_supply', design: '9006', catalogSize: 'Big', warehouse: 'Lagos Store', quantity: 2, recipientName: 'ABBA' }, FIRST);
   catalogStockRepo.getAllStrict = async () => [{ ...FIRST }, { ...FIRST, rowIndex: 8, catalog_size: 'Small' }, { ...FIRST, rowIndex: 9, warehouse: 'Kano office' }];
   const ok = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(ok.ok, true, ok.message);
-  assert.deepEqual(calls.updateQty[0], [7, 7, 3, 2]);
+  assert.deepEqual(handout(calls).stock, [7, [12, 7, 3, 2]]);
 });
 
 test('REVIEW 3: a return whose place is on two rows is refused through the executor as well; the request waits', async () => {
@@ -154,6 +173,6 @@ test('REVIEW 3: a return whose place is on two rows is refused through the execu
   const res = await inventoryService.executeApprovedAction('R-CAT-1', '777', {});
   assert.equal(res.ok, false);
   assert.equal(res.message,
-    'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos in 2 rows (rows 7 and 12). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+    'Nothing was changed: the CatalogStock sheet holds 9006 Big at Lagos, earlier stock, in 2 rows (rows 7 and 12). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
   assert.deepEqual([calls.atomic.length, calls.status.length], [0, 0]);
 });

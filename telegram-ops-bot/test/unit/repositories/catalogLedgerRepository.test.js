@@ -34,7 +34,7 @@ test('a record in the sheet\'s own spelling is written exactly as before, and ke
     date_returned: '2026-11-20', requested_by: 'a', approved_by: 'b', approval_request_id: 'R-2', notes: '', created_at: '2026-11-01T08:00:00.000Z',
   });
   assert.deepEqual(row, ['L-KEEP', '7001', 'Small', 'Store One', 1, 'loan', 'marketer', 'Field One', 'returned',
-    '2026-11-01', '2026-11-20', 'a', 'b', 'R-2', '', '2026-11-01T08:00:00.000Z']);
+    '2026-11-01', '2026-11-20', 'a', 'b', 'R-2', '', '2026-11-01T08:00:00.000Z', '']);
 });
 
 test('the sheet\'s spelling wins when both are given; an empty one falls back to the other', () => {

@@ -188,23 +188,33 @@ test('REVIEW 2: a long file name is cut in the middle by whole characters, and k
   assert.ok(shown.includes('📦'));
 });
 
-test('the template: column names only on the sheet that is read; the places and the rules on the second', () => {
+test('CAT-L1 the template: the four columns only on the sheet that is read; the places and the rules of an inbound on the second', () => {
   const wb = XLSX.read(buildTemplate(['Store One', 'Office Two']), { type: 'buffer' });
   assert.deepEqual(wb.SheetNames, ['Entries', 'How to fill']);
-  assert.deepEqual(XLSX.utils.sheet_to_json(wb.Sheets.Entries, { header: 1 }), [H]);
+  assert.deepEqual(XLSX.utils.sheet_to_json(wb.Sheets.Entries, { header: 1 }), [['Place', 'Design', 'Big', 'Small']]);
   const how = XLSX.utils.sheet_to_json(wb.Sheets['How to fill'], { header: 1 }).map((r) => r.join(' | '));
   assert.ok(how.includes('Place | one of: Store One, Office Two'));
-  assert.ok(how.includes('Size | Big or Small'));
-  assert.ok(how.some((l) => /^A row with no customer is a COUNT: it replaces the number recorded with us/.test(l)));
-  // Filled in and sent back, it reads as an entry.
+  assert.ok(how.includes('Big | how many Big catalogues came in (empty or 0: none)'));
+  assert.ok(how.includes('Small | how many Small catalogues came in (empty or 0: none)'));
+  assert.ok(how.includes('The sheet ADDS to the catalogues with us. It never replaces a number.'));
+  assert.ok(how.includes('Once an admin approves it, the sheet is one load, named by the day it is approved.'));
+  assert.ok(how.includes('Customers are not written on this sheet.'));
+  assert.ok(!how.some((l) => /COUNT|count/.test(l)), 'nothing speaks of a count');
+  // Filled in and sent back, it reads as an entry of what came in.
   const ws = wb.Sheets.Entries;
-  XLSX.utils.sheet_add_aoa(ws, [[77019, 'Big', 'Store One', 3]], { origin: 'A2' });
+  XLSX.utils.sheet_add_aoa(ws, [['Store One', 77019, 3, 2]], { origin: 'A2' });
   const out = readSheetFile(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'xlsx');
-  assert.deepEqual(ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow }).rows.map((r) => [r.n, r.design, r.quantity]), [[2, '77019', '3']]);
+  const entry = ce.read(ce.rowsFromSheet(out.aoa, { firstRow: out.firstRow }), { designs: ['77019'], places: ['Store One'], customers: [], stock: [], held: [] });
+  assert.deepEqual(entry.inbound.map((c) => [c.line, c.design, c.size, c.place, c.qty]), [[2, '77019', 'Big', 'Store One', 3], [2, '77019', 'Small', 'Store One', 2]]);
+  assert.equal(ce.sendable(entry), true);
 });
 
 test('the door card: the example is written with a real design and place when there is one; no Places line when none is known', () => {
   assert.match(doorText(['Store One', 'Shop_2'], '7001'), /`7001, Big, Store One, 3`\n`7001, Big, Store One, 2, Customer name, 15-Jul-2026`[\s\S]*\nPlaces: Store One · Shop\\_2$/);
+  // CAT-L1 — catalogues that came in, the four-column sheet, and no word of a count.
+  assert.match(doorText([], ''), /^📥 \*Catalogue entry\*\n\nSend the catalogues that came in, one line each:\n/);
+  assert.match(doorText([], ''), /\nOr send a sheet \(\.xlsx or \.csv\) with the columns Place, Design, Big, Small\. 📄 gives you one\.\nWhat comes in is added as a new load\. Nothing is replaced\.$/);
+  assert.doesNotMatch(doorText(['Store One'], '7001'), /count/i);
   assert.doesNotMatch(doorText([], ''), /Places:/);
   assert.match(doorText([], ''), /`77019, Big, IDUMOTA, 3`/);
 });

@@ -9,11 +9,17 @@
  * request (sheetsClient.atomicWrite), and Google applies it whole or not at
  * all:
  *
- *   - the customer lines' rows on the CatalogLedger sheet;
- *   - the rows of a design + size + place that had none, on CatalogStock;
- *   - every other changed number on CatalogStock;
- *   - the request's own cell on ApprovalQueue, with `apply.doneAt` and a
- *     token made for this attempt.
+ *   - the customer lines' rows on the CatalogLedger sheet, each in the new
+ *     load (column Q);
+ *   - the new load's rows on CatalogStock, one per design + size + place
+ *     (column I = the load);
+ *   - the request's own cell on ApprovalQueue, with `apply.doneAt`, the load
+ *     (`apply.load = {name, day}`) and a token made for this attempt.
+ *
+ * CAT-L1 (owner, 05-Dec-2026): an entry is an INBOUND that adds, and every
+ * approved entry is ONE load named by the Lagos day of the approval and its
+ * request (utils/catalogueLoad). Nothing that is on the sheet is changed: a
+ * load's rows are new rows.
  *
  * So an entry is never half saved. There is nothing to finish and nothing
  * to undo: either none of it is in the sheets and the request waits, or all
@@ -46,6 +52,9 @@ const stockRepo = require('../repositories/catalogStockRepository');
 const ledgerRepo = require('../repositories/catalogLedgerRepository');
 const approvalQueueRepository = require('../repositories/approvalQueueRepository');
 const customersRepository = require('../repositories/customersRepository');
+const settingsRepository = require('../repositories/settingsRepository');
+const catalogueLoad = require('../utils/catalogueLoad');
+const { loadOf } = require('../utils/catalogueKey');
 
 const AGAIN = 'Tap ✅ Approve again in a minute, from 🛂 Approvals.';
 
@@ -61,15 +70,32 @@ async function freshLedger() {
   return ledgerRepo.getAllStrict();
 }
 
-/** The CatalogStock record of a design + size + place that had no row. */
+/** The CatalogStock record of one row of the new load. */
 const newStockRow = (m) => ({
   design: m.design, catalog_size: m.size, warehouse: m.place,
-  in_office_qty: m.inOffice, with_customers_qty: m.withCustomers, with_marketers_qty: 0,
+  in_office_qty: m.inOffice, with_customers_qty: m.withCustomers, with_marketers_qty: 0, load: m.load,
 });
 
 /** Did an earlier approval of this request reach the sheets? Its own ledger rows say so. */
 const wroteLedger = (ledger, requestId) => (ledger || [])
   .some((r) => String(r.approval_request_id || '').trim() === String(requestId));
+
+/**
+ * CAT-L1 — the load this request made, already on the sheets: a stock row or
+ * a ledger row whose Load ends ` · R-<this request's eight characters>`. An
+ * entry with no customer lines has no ledger row; its stock rows say so.
+ */
+const wroteLoad = (stock, ledger, requestId) => [...(stock || []), ...(ledger || [])]
+  .some((r) => catalogueLoad.sameRequest(loadOf(r), requestId));
+
+/** What an approval of an entry made under the old rule answers. */
+const OLD_RULE = 'Nothing was saved: this entry was made under the old rule (its lines replace a count). A catalogue entry now adds a new load. Tap ❌ Reject, then enter it again.';
+
+/** Settings CATALOG_ENTRY_REPEAT_DAYS. A Settings sheet that cannot be read answers the default (30): the check still runs. */
+async function repeatDays() {
+  const settings = await settingsRepository.getAll();
+  return entry.repeatDaysOf(settings.CATALOG_ENTRY_REPEAT_DAYS);
+}
 
 /**
  * Apply an approved catalogue entry.
@@ -108,23 +134,39 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
   }
 
   // The request's mark was written over by another write of the same cell
-  // after an earlier tap had saved everything: its ledger rows are the proof.
-  if (wroteLedger(ledger, requestId)) {
+  // after an earlier tap had saved everything: its ledger rows, and (CAT-L1)
+  // its load's rows, are the proof.
+  if (wroteLedger(ledger, requestId) || wroteLoad(stock, ledger, requestId)) {
     return { ok: true, note: '📥 Catalogue entry saved by an earlier approval. Nothing was written again.' };
   }
 
+  // CAT-L1 — a count (the old rule) is never applied as a load.
+  if (entry.oldRule(aj)) return refuse(OLD_RULE);
+
+  // CAT-L1 L7 — the backstop of the door's check: the same lines approved
+  // already (a second request raised before the first was approved).
+  const twin = entry.loadedBefore(aj && aj.entryHash, decided, { days: await repeatDays(), except: requestId });
+  if (twin) {
+    return refuse(`${entry.repeatText(twin, aj.source === 'sheet')} Tap ❌ Reject to close this request.`);
+  }
+
+  // The load is named at THIS tap, the one that writes it: the Lagos day of
+  // the approval and the request (L3).
+  const at = new Date();
+  const load = { name: catalogueLoad.nameFor(requestId, at), day: entry.dayFrom(at) };
+
   // The decision, on this very read. Nothing can move between here and the
   // write: every writer of these numbers waits on the lock this runs under.
-  const plan = entry.decide(aj, { stock, held: holdings.outstanding(ledger, decided), customers });
+  const plan = entry.decide(aj, { stock, held: holdings.outstanding(ledger, decided), customers, load: load.name });
   const step = entry.settle(plan, stock);
   if (step.moved.length) {
     // A guard: decided and settled on one read, this cannot happen. Never write on a contradiction.
     logger.error(`catalogueEntryApply: ${requestId} decided and settled differently on one read`);
     return refuse(`Nothing was saved: the catalogue stock could not be worked out consistently. ${AGAIN}`);
   }
-  const now = new Date().toISOString();
+  const now = at.toISOString();
   const done = {
-    counts: plan.counts, holdings: plan.holdings,
+    kind: 'load', inbound: plan.inbound, holdings: plan.holdings, load,
     by: String(approvedBy || ''), at: now, doneAt: now, token: crypto.randomBytes(8).toString('hex'),
   };
   const request = { ...aj, apply: done };
@@ -146,7 +188,6 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
       await sheets.atomicWrite([
         ledgerRepo.appendOp(owed),
         stockRepo.appendOp(step.missing.map(newStockRow)),
-        ...stockRepo.quantityOps(step.updates),
         mark,
       ]);
     } catch (e) {
@@ -188,14 +229,20 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
 async function rejectable({ requestId, aj }) {
   const saved = refuse('this entry is already saved: an approval wrote it, and only the request stayed open. Tap ✅ Approve to close it.');
   if (aj && aj.apply && aj.apply.doneAt) return saved;
+  // An entry made under the old rule was never applied as a load: it may
+  // always be rejected (that is what its card asks for).
+  if (entry.oldRule(aj) && !(Array.isArray(aj.holdings) && aj.holdings.length)) return { ok: true };
   // The mark on the request can be written over by another write of the same
-  // cell. An entry with customer lines has a second witness: its ledger rows.
-  if (!aj || !Array.isArray(aj.holdings) || !aj.holdings.length) return { ok: true };
+  // cell. Its ledger rows and (CAT-L1) its load's stock rows are the other witnesses.
+  let stock;
   let ledger;
-  try { ledger = await freshLedger(); } catch (e) {
-    return refuse(`the catalogue ledger could not be read to see whether this entry was saved (${why(e)}). Try again in a minute.`);
+  try {
+    stock = await freshStock();
+    ledger = await freshLedger();
+  } catch (e) {
+    return refuse(`the catalogue sheets could not be read to see whether this entry was saved (${why(e)}). Try again in a minute.`);
   }
-  return wroteLedger(ledger, requestId) ? saved : { ok: true };
+  return wroteLedger(ledger, requestId) || wroteLoad(stock, ledger, requestId) ? saved : { ok: true };
 }
 
 module.exports = { apply, rejectable };

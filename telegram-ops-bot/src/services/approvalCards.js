@@ -502,6 +502,56 @@ function buildAddContactCard(aj, opts = {}) {
 }
 
 /**
+ * CAT-L1 (05-Dec-2026) — a catalogue supply, loan or return as an admin
+ * reads it: the first message, 🛂 Approvals and the reminder. Size,
+ * quantity, recipient and the LOAD each copy comes from (before, the inbox
+ * copy read only the design and the place, and a return only "catalog
+ * return"). Plain text, one fact per line.
+ *
+ * A request raised before loads names no load: it says so, and the
+ * approval serves it from the only load with catalogues in the office.
+ * @param {object} aj catalog_supply / catalog_loan / catalog_return
+ * @returns {string}
+ */
+function buildCatalogueMoveCard(aj) {
+  const catalogueLoad = require('../utils/catalogueLoad');
+  const t = (v) => String(v == null ? '' : v).trim();
+  const icon = (size) => (t(size).toLowerCase() === 'big' ? '📘' : '📗');
+  const loadName = (v) => catalogueLoad.label(v, { withRef: true });
+  if (aj.action === 'catalog_return') {
+    const items = Array.isArray(aj.returnItems) ? aj.returnItems : [];
+    const lines = [
+      actionLabel(aj.action),
+      `From: ${t(aj.recipientName) || '—'}${t(aj.recipientType) ? ` (${t(aj.recipientType)})` : ''}`,
+      `Back to: ${t(aj.returnWarehouse) || '—'}`,
+      `Items (${items.length}):`,
+    ];
+    for (const it of items.slice(0, 15)) {
+      const parts = [`• ${t(it.design) || t(it.ledgerId)} ${icon(it.catalogSize)} ${t(it.catalogSize) || '—'} ×${it.quantity || '?'}`];
+      if (t(it.warehouse)) parts.push(`from ${t(it.warehouse)}`);
+      // The executor reads the load from the ledger row itself; this copy is for the eye.
+      if (typeof it.load === 'string') parts.push(t(it.load) ? `load ${loadName(it.load)}` : catalogueLoad.EARLIER);
+      lines.push(parts.join(' · '));
+    }
+    if (items.length > 15) lines.push(`…and ${items.length - 15} more`);
+    return lines.join('\n');
+  }
+  const who = aj.action === 'catalog_loan' ? 'Marketer' : 'Customer';
+  const load = typeof aj.load === 'string'
+    ? (t(aj.load) ? loadName(aj.load) : catalogueLoad.EARLIER)
+    : 'not chosen (raised before loads)';
+  return [
+    actionLabel(aj.action),
+    `Design: ${t(aj.design) || '—'}`,
+    `Size: ${icon(aj.catalogSize)} ${t(aj.catalogSize) || '—'}`,
+    `Quantity: ${parseInt(aj.quantity, 10) || 1}`,
+    `${who}: ${t(aj.recipientName) || '—'}`,
+    `Place: ${t(aj.warehouse) || '—'}`,
+    `Load: ${load}`,
+  ].join('\n');
+}
+
+/**
  * BKP-3 (owner, 19-Nov-2026) — the card a second admin signs to release a
  * backup on demand. It says exactly what leaves and where it lands: the
  * whole workbook and the database records, to the two admins who signed.
@@ -1623,6 +1673,8 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     // card the admins were sent (🛂 Approvals and the reminder rebuild it from
     // the row). The record of a decided one also lists what was left as it was.
     if (aj.action === 'catalog_entry') return require('./catalogueEntry').approvalSummary(aj, { decided: opts.decided });
+    // CAT-L1 — a catalogue supply, loan or return: size, quantity, recipient and load.
+    if (['catalog_supply', 'catalog_loan', 'catalog_return'].includes(aj.action)) return buildCatalogueMoveCard(aj);
     // PL-3c — a bulk receive. The card an admin is SENT lists the totals and
     // the designs; this copy (🛂 Approvals, the hourly reminder) showed the
     // store, the container and the supplier only, and it is the one an admin
@@ -1777,6 +1829,7 @@ module.exports = {
   buildSaleBundleCard,
   buildAddContactCard,
   buildBackupReleaseCard,
+  buildCatalogueMoveCard, // CAT-L1
   buildRemoveCustomerCard,
   buildRevertSaleCard,
   keyboardForRequest,

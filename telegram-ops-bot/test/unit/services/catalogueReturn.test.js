@@ -69,7 +69,7 @@ test('REVIEW: back to ANOTHER place that has no row: the place it was given from
   reset([['7001', 'Big', 'Store One', 3, 1, 2, 0]], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
   const res = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' });
   // REVIEW 3 — a row the return ADDED is named, so the same copies are not also counted on another row by hand.
-  assert.deepEqual(res, { ok: true, note: 'ℹ️ A new row was added to the stock sheet: 7001 Big at Office Two · 2 with us.' });
+  assert.deepEqual(res, { ok: true, note: 'ℹ️ A new row was added to the stock sheet: 7001 Big at Office Two, earlier stock · 2 with us.' });
   assert.deepEqual(stockCells(), [
     ['7001', 'Big', 'Store One', 1, 1, 0, 0],
     [7001, 'Big', 'Office Two', 2, 2, 0, 0],
@@ -104,15 +104,15 @@ test('a marketer\'s loan lowers "with marketers"; two lines on the same rows add
 test('a count is never written below zero: the stock sheet counted fewer out than came back, so it becomes 0 and the admin is told', async () => {
   reset([['7001', 'Big', 'Store One', 2, 1, 1, 0]], [out('L1', '7001', 'Big', 'Store One', 3, 'customer', 'First Buyer')]);
   const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
-  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, and 3 came back: that count is 0 now.');
+  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, earlier stock, and 3 came back: that count is 0 now.');
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]], 'all 3 are back with us; "with customers" is 0, not -2');
 
   // The place it was given from has no row at all (deleted by hand, or spelled another way).
   reset([], [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
   const none = await approve({ returnItems: [{ ledgerId: 'L1' }] });
   assert.equal(none.note,
-    '⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from, so no count was lowered there. If another row still counts them out, lower that count in the sheet. This return has counted them with us already.\n'
-    + 'ℹ️ A new row was added to the stock sheet: 7001 Big at Store One · 2 with us.');
+    '⚠️ The stock sheet has no row for 7001 Big at Store One, earlier stock, the place these catalogues were given from, so no count was lowered there. If another row still counts them out, lower that count in the sheet. This return has counted them with us already.\n'
+    + 'ℹ️ A new row was added to the stock sheet: 7001 Big at Store One, earlier stock · 2 with us.');
   assert.deepEqual(stockCells(), [[7001, 'Big', 'Store One', 2, 2, 0, 0]], 'the catalogues that came back are counted with us');
 });
 
@@ -209,7 +209,7 @@ test('REVIEW 2: two lines against one short count say the count as the sheet hel
   reset([['7001', 'Big', 'Store One', 3, 2, 1, 0]],
     [out('L1', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer'), out('L2', '7001', 'Big', 'Store One', 1, 'customer', 'First Buyer')]);
   const res = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
-  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, and 2 came back: that count is 0 now.');
+  assert.equal(res.note, '⚠️ The stock sheet counted 1 with customers for 7001 Big at Store One, earlier stock, and 2 came back: that count is 0 now.');
   assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 4, 0, 0]]);
 
   // No row at the place they were given from: said once for both lines.
@@ -217,8 +217,8 @@ test('REVIEW 2: two lines against one short count say the count as the sheet hel
   const none = await approve({ returnItems: [{ ledgerId: 'L1' }, { ledgerId: 'L2' }] });
   const said = none.note.split('\n');
   assert.equal(said.length, 2, 'once for both lines, and the one row that was added');
-  assert.match(said[0], /^⚠️ The stock sheet has no row for 7001 Big at Store One, the place these catalogues were given from/);
-  assert.match(said[1], /A new row was added to the stock sheet: 7001 Big at Store One · 2 with us\.$/);
+  assert.match(said[0], /^⚠️ The stock sheet has no row for 7001 Big at Store One, earlier stock, the place these catalogues were given from/);
+  assert.match(said[1], /A new row was added to the stock sheet: 7001 Big at Store One, earlier stock · 2 with us\.$/);
 });
 
 test('REVIEW 2: a ledger line that is neither active nor returned is named by its own status, not called "already returned"', async () => {
@@ -244,7 +244,7 @@ test('REVIEW 2: a refusal Google states reads "Nothing was changed"; any other e
 
 /* ── the third review of 04-Dec-2026 ───────────────────────────────────── */
 
-const TWICE = 'Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2 and 3). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.';
+const TWICE = 'Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One, earlier stock, in 2 rows (rows 2 and 3). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.';
 
 test('REVIEW 3: the place a catalogue was given from is on TWO rows of the stock sheet: the return chooses neither, writes nothing, names the rows and waits', async () => {
   // `Store One` and `Store  One` (a doubled space typed by hand). Before: the first of them was lowered,
@@ -263,7 +263,7 @@ test('REVIEW 3: the place a catalogue was given from is on TWO rows of the stock
   reset([['7001', 'Big', 'Office Two', 3, 1, 2, 0], ...two], [out('L1', '7001', 'Big', 'Office Two', 2, 'customer', 'First Buyer')]);
   const back = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'store one' });
   assert.equal(back.ok, false);
-  assert.equal(back.message, 'Nothing was changed: the CatalogStock sheet holds 7001 Big at store one in 2 rows (rows 3 and 4). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
+  assert.equal(back.message, 'Nothing was changed: the CatalogStock sheet holds 7001 Big at store one, earlier stock, in 2 rows (rows 3 and 4). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
   assert.equal(writes, 0);
   mended();
 
@@ -299,9 +299,66 @@ test('REVIEW 3: the plan names every doubled place it would read or write, once;
   assert.deepEqual(p.doubled.map((d) => [d.design, d.rows.map((r) => r.rowIndex)]), [['700', [2, 3]], ['701', [4, 5]], ['702', [6, 7]], ['703', [8, 9]], ['704', [10, 11]]]);
   const text = cr.doubledRefusal(p);
   assert.equal(text,
-    'Nothing was changed: the CatalogStock sheet holds 700 Big at Store One in 2 rows (rows 2 and 3); '
-    + 'the CatalogStock sheet holds 701 Big at Store One in 2 rows (rows 4 and 5); '
-    + 'the CatalogStock sheet holds 702 Big at Store One in 2 rows (rows 6 and 7), and 2 more. '
+    'Nothing was changed: the CatalogStock sheet holds 700 Big at Store One, earlier stock, in 2 rows (rows 2 and 3); '
+    + 'the CatalogStock sheet holds 701 Big at Store One, earlier stock, in 2 rows (rows 4 and 5); '
+    + 'the CatalogStock sheet holds 702 Big at Store One, earlier stock, in 2 rows (rows 6 and 7), and 2 more. '
     + 'Make each of them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.');
   assert.equal(cr.doubledRefusal(cr.plan({ returnItems: [] }, { stock, ledger })), '');
+});
+
+/* ── CAT-L1 (05-Dec-2026): a returned catalogue goes back to the load it came from ── */
+
+const DEC = '05-Dec-2026 · R-4F72A1C3';
+/** Stock rows with their load (column I): [design, size, place, total, office, customers, marketers, load]. */
+function resetLoads(stock, ledger) {
+  mended();
+  sheets._store.set('CatalogStock', [STOCK_H, ...stock.map((r) => [...r.slice(0, 7), '', r[7] || ''])]);
+  sheets._store.set('CatalogLedger', [LEDGER_H, ...ledger.map((r) => [...r])]);
+  stockRepo.invalidateCache();
+  ledgerRepo.invalidateCache();
+}
+/** A ledger line taken from a load (column Q). */
+const outOf = (load, ...a) => [...out(...a), load];
+const withLoads = () => sheets._store.get('CatalogStock').slice(1).map((r) => [String(r[2]), r[4], r[5], r[6], r[8] || '']);
+
+test('CAT-L1: back to the same place: the load\'s own row, never the earlier-stock row beside it', async () => {
+  resetLoads([['7001', 'Big', 'Store One', 4, 4, 0, 0, ''], ['7001', 'Big', 'Store One', 6, 4, 2, 0, DEC]],
+    [outOf(DEC, 'L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  assert.deepEqual(await approve({ returnItems: [{ ledgerId: 'L1' }] }), { ok: true, note: '' });
+  assert.deepEqual(withLoads(), [['Store One', 4, 0, 0, ''], ['Store One', 6, 0, 0, DEC]]);
+  assert.deepEqual(ledgerState(), [['L1', 'returned', '777']]);
+});
+
+test('CAT-L1: a line of earlier stock goes back to earlier stock, though the place also holds a load', async () => {
+  resetLoads([['7001', 'Big', 'Store One', 5, 3, 2, 0, ''], ['7001', 'Big', 'Store One', 6, 6, 0, 0, DEC]],
+    [out('L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  assert.deepEqual(await approve({ returnItems: [{ ledgerId: 'L1' }] }), { ok: true, note: '' });
+  assert.deepEqual(withLoads(), [['Store One', 5, 0, 0, ''], ['Store One', 6, 0, 0, DEC]]);
+});
+
+test('CAT-L1: back to ANOTHER place that holds that load: its row there; another load\'s row there is left alone', async () => {
+  resetLoads([
+    ['7001', 'Big', 'Store One', 2, 0, 2, 0, DEC],
+    ['7001', 'Big', 'Office Two', 3, 3, 0, 0, ''],
+    ['7001', 'Big', 'Office Two', 1, 1, 0, 0, DEC],
+  ], [outOf(DEC, 'L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  assert.deepEqual(await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' }), { ok: true, note: '' });
+  assert.deepEqual(withLoads(), [['Store One', 0, 0, 0, DEC], ['Office Two', 3, 0, 0, ''], ['Office Two', 3, 0, 0, DEC]]);
+});
+
+test('CAT-L1: back to another place with no row of that load: a row of THAT load is added there and named; the earlier-stock row there is not taken', async () => {
+  resetLoads([['7001', 'Big', 'Store One', 2, 0, 2, 0, DEC], ['7001', 'Big', 'Office Two', 3, 3, 0, 0, '']],
+    [outOf(DEC, 'L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }], returnWarehouse: 'Office Two' });
+  assert.deepEqual(res, { ok: true, note: `ℹ️ A new row was added to the stock sheet: 7001 Big at Office Two, load ${DEC} · 2 with us.` });
+  assert.deepEqual(withLoads(), [['Store One', 0, 0, 0, DEC], ['Office Two', 3, 0, 0, ''], ['Office Two', 2, 0, 0, DEC]]);
+});
+
+test('CAT-L1: the load\'s row is missing at the place it was given from: no other load\'s count is lowered on a guess, and the reply names the load', async () => {
+  resetLoads([['7001', 'Big', 'Store One', 5, 3, 2, 0, '']],
+    [outOf(DEC, 'L1', '7001', 'Big', 'Store One', 2, 'customer', 'First Buyer')]);
+  const res = await approve({ returnItems: [{ ledgerId: 'L1' }] });
+  assert.equal(res.ok, true);
+  assert.match(res.note, new RegExp(`^⚠️ The stock sheet has no row for 7001 Big at Store One, load ${DEC}, the place`));
+  assert.deepEqual(withLoads(), [['Store One', 3, 2, 0, ''], ['Store One', 2, 0, 0, DEC]], 'the earlier-stock row keeps its count out');
 });

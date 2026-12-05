@@ -1,7 +1,7 @@
 # CAT-L1 — a catalogue entry is an inbound load
 
-**Status:** being built 05-Dec-2026 on top of CAT-E1 (the entry door), CAT-H1
-(the screens) and FIX-CATRETURN, all live since 04-Dec-2026.
+**Status:** built 05-Dec-2026 on top of CAT-E1 (the entry door), CAT-H1
+(the screens) and FIX-CATRETURN, all live since 04-Dec-2026. Not deployed.
 
 ## The owner's words (05-Dec-2026)
 
@@ -162,8 +162,65 @@ touched and no existing column moves. Settings: `CATALOG_ENTRY_REPEAT_DAYS`
 
 ## 7. Not done
 
-Filled in at the end of the build.
+- **Old buttons of the admin's tool.** A 🗂 Manage Catalog Stock card drawn
+  before this change carries buttons that name design + size + place
+  (`cms:edit:` / `cms:adj:` / `cms:setqt|`). They still work, and only on
+  the earlier-stock row (the only row there was when they were drawn). New
+  cards name the sheet row and a fingerprint of its key.
+- **Which-load chips carry a short tag of the design + size + place**
+  (`csf:ld:<tag>:<name>`, earlier stock `-`), so a chip of an older card
+  cannot choose a load for another size or design. A load name typed by
+  hand that is too long for a button rides as a fingerprint of the name
+  (`csf:lf:<tag>:<fingerprint>`), checked against the sheet at the tap.
+- **The Stock Summary of 🗂 Manage Catalog Stock** names the load of each
+  row where a design + size + place holds a named load, in the sheet's own
+  order (not newest first).
+- **📊 Recent Activity** in the tracker does not name loads.
+- **A load cannot be renamed or merged** in the bot. An admin edits column
+  I / Q by hand; the next read follows the sheet.
+- **🗂 Manage Catalog Stock → ➕ Add** adds to earlier stock only (as §4).
+  Whether the owner wants ➕ Add kept now that an inbound has its own door
+  is his word (CAT-E1 D3 keeps it).
+- **Customer names in buttons** (Supply Catalog, Return Catalog, the
+  tracker) are still cut at 64 bytes by `cbSafe`, as before this change.
+- `scripts/list-unsaved-catalog-stock.js` (A2:H) and
+  `scripts/repair-catalog-ledger.js` (A2:P) were left as they are: they
+  look at rows written before loads, and neither needs the Load column.
 
 ## 8. Owner: live check
 
-Filled in at the end of the build.
+On a phone, as an admin, with a second admin ready. Use one design that has
+catalogues in the office at one place today.
+
+1. 👥 CRM → 🧑‍💼 Marketers → 📥 Catalogue Entry → 📄 Get the sheet
+   template. Check the sheet has four columns: Place, Design, Big, Small.
+2. Fill one row: your place, the design, `3` under Big, nothing under
+   Small. Send the sheet back as a file. The check card shows the line as
+   `+3 · with us now …` and says it makes a new load. Tap ✅ Submit for
+   approval.
+3. The second admin opens 🛂 Approvals → 🧪 Samples & marketing, opens the
+   entry, taps 📄 The file (the sheet comes back), then ✅ Approve. The
+   reply names the load: `Load <today> · R-XXXX`.
+4. Send the same sheet again. The card says `This sheet was already loaded
+   on <today> (R-XXXX). Nothing was added.` and offers no Submit.
+5. 📊 Catalog Tracker → the design → 🏬 With us. The place shows the total
+   and, under it, one line for today's load and one for `earlier stock`.
+6. 📦 Supply Catalog → the place → the design → 📘 Big. The bot asks
+   🗂 Which load? with two chips (`<today> · 3 in office` and `earlier
+   stock · N in office`). Tap today's load. The quantity screen says
+   `(3 available)`. Pick 1, pick a customer; the confirm card shows
+   `🗂 Load: <today>`. Tap ✅ Submit for Approval.
+7. The second admin opens it in 🛂 Approvals → 🧪 Samples & marketing. The
+   card shows Size, Quantity, Customer, Place and `Load: <today> ·
+   R-XXXX`. ✅ Approve.
+8. 🗂 Manage Catalog Stock → 📋 View / Edit Stock. The design shows two
+   lines: `… · <today> — 2 in` and `… · earlier stock — N in` (unchanged).
+9. ↩️ Return Catalog → 👤 From Customer → that customer. The item reads
+   `… · load <today>`. Select it, return it to the same place, submit; the
+   second admin approves. 📋 View / Edit Stock shows today's load back at
+   3 in; earlier stock unchanged.
+10. In 📋 View / Edit Stock tap the earlier-stock line, then ➖ Remove -1.
+    Only that line changes. Tap ◀️ Back to list and check today's load is
+    still 3.
+11. For a design with ONE load at that place, 📦 Supply Catalog goes from
+    the size straight to the quantity: no load question.

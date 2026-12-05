@@ -17,6 +17,7 @@
  *   design   the two options (a third, With marketers, only when a
  *            marketer holds a copy — otherwise the numbers would not add up)
  *   with us  one block per office / store / warehouse, with its sizes
+ *            (CAT-L1: one line per load where a place holds a named load)
  *   with …   one block per customer: since when, how many, which sizes
  *
  * Read-only. Callbacks ride the tracker's own namespace (`ctr:dv:*`), so
@@ -49,6 +50,16 @@ const MENU_ROW = [{ text: '🏠 Back to menu', callback_data: 'act:__back__' }];
 function sizeIcon(size) { return String(size).trim().toLowerCase() === 'big' ? '📘' : '📗'; }
 function sizesLine(sizes) {
   return sizes.map((s) => `${sizeIcon(s.size)} ${mdEscape(s.size)} ×${s.qty}`).join(' · ');
+}
+/** CAT-L1 — does any of these name a load (a non-empty Load cell)? */
+const namesALoad = (list) => (list || []).some((x) => String((x && x.load) || '').trim());
+/**
+ * CAT-L1 — what a person holds by size and load:
+ * `📘 Big ×2 (05-Dec-2026) · 📗 Small ×1`. A copy of earlier stock carries
+ * no load in brackets.
+ */
+function partsLine(parts, labelOf) {
+  return parts.map((p) => `${sizeIcon(p.size)} ${mdEscape(p.size)} ×${p.qty}${String(p.load || '').trim() ? ` (${mdEscape(labelOf(p.load))})` : ''}`).join(' · ');
 }
 function clampPage(page, count, per) {
   const pages = Math.max(1, Math.ceil(count / per));
@@ -156,8 +167,8 @@ async function load(design) {
   const out = ledger ? holdings.outstanding(ledger, decided) : [];
   return {
     stock, entry, name, queueUnread, ledgerUnread: !ledger,
-    customers: holdings.holders(out, name, 'customer'),
-    marketers: holdings.holders(out, name, 'marketer'),
+    customers: holdings.holders(out, name, 'customer', { loads: true }),
+    marketers: holdings.holders(out, name, 'marketer', { loads: true }),
   };
 }
 
@@ -202,13 +213,22 @@ async function showWithUs(bot, chatId, session, design) {
   const v = await load(design);
   if (v.unreadable) return unreadable(bot, chatId, session, `ctr:dv:u:${design}`);
   if (!v.entry) return gone(bot, chatId, session, design);
-  const places = holdings.withUs(v.stock, v.name);
+  const places = holdings.withUs(v.stock, v.name, { loads: true });
+  // CAT-L1 — a place that holds a named load lists one line per load
+  // (newest first, earlier stock last); a place with earlier stock alone
+  // reads as it always did.
+  const labelOf = holdings.loadLabels(places.flatMap((p) => p.loads.map((l) => l.load)));
   let text = `📚 *${mdEscape(v.name)}* — with us\n`;
   if (!places.length) {
     text += '\n_None with us: every copy is out._';
   } else {
     text += `🏬 *${v.entry.withUs}* ${v.entry.withUs === 1 ? 'catalogue' : 'catalogues'} · ${places.length} ${places.length === 1 ? 'place' : 'places'}\n`;
-    for (const p of places) text += `\n🏬 ${mdEscape(p.place)} — *${p.total}*\n${sizesLine(p.sizes)}\n`;
+    for (const p of places) {
+      const body = namesALoad(p.loads)
+        ? p.loads.map((l) => `${mdEscape(labelOf(l.load))} — ${sizesLine(l.sizes)}`).join('\n')
+        : sizesLine(p.sizes);
+      text += `\n🏬 ${mdEscape(p.place)} — *${p.total}*\n${body}\n`;
+    }
   }
   return draw(bot, chatId, session, text.trimEnd(), backRows(v.name));
 }
@@ -247,9 +267,13 @@ async function showHolders(bot, chatId, session, design, type, page) {
       text += ` (${pg.start + 1}–${Math.min(pg.start + HOLDERS_PER_PAGE, list.length)} of ${list.length})`;
     }
     text += '\n';
-    for (const h of list.slice(pg.start, pg.start + HOLDERS_PER_PAGE)) {
+    const shown = list.slice(pg.start, pg.start + HOLDERS_PER_PAGE);
+    // CAT-L1 — a holding names its load when the hand-out has one.
+    const labelOf = holdings.loadLabels(shown.flatMap((h) => (h.parts || []).map((x) => x.load)));
+    for (const h of shown) {
       const day = h.since ? fmtDate.short(h.since) : '—';
-      text += `\n${day} — ${mdEscape(h.name)} (${h.total})\n${sizesLine(h.sizes)}\n`;
+      const what = namesALoad(h.parts) ? partsLine(h.parts, labelOf) : sizesLine(h.sizes);
+      text += `\n${day} — ${mdEscape(h.name)} (${h.total})\n${what}\n`;
     }
     const nav = navRow(pg, list.length, HOLDERS_PER_PAGE, (n) => cbSafe(`ctr:dv:${isMkt ? 'm' : 'c'}:${n}:${v.name}`));
     if (nav.length) rows.push(nav);

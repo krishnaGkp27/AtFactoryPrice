@@ -177,11 +177,15 @@ const REQUIRED_SHEETS = {
       ['innerwear', 'Innerwear', 'Carton', 'ctn', 'Dozen', 'pcs', 'yes', 'active'],
     ],
   },
+  // CAT-L1 (05-Dec-2026) — one source of truth for the column list, as
+  // PaymentRequests: the repositories' own HEADERS, whose last entry is
+  // `Load` (CatalogStock I, CatalogLedger Q). The boot heal names the one
+  // trailing cell on a live sheet and touches no data row.
   CatalogStock: {
-    headers: ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt'],
+    headers: require('../repositories/catalogStockRepository').HEADERS,
   },
   CatalogLedger: {
-    headers: ['LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action', 'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned', 'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt'],
+    headers: require('../repositories/catalogLedgerRepository').HEADERS,
   },
   // PAY-1 (owner, 14-Aug-2026) — money going OUT. Two raw records:
   // WHERE the business may send money (a payee account, dual-admin

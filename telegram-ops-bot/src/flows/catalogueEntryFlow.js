@@ -11,10 +11,17 @@
  * One door, two ways in, one check card:
  *   - typed lines, one per entry: `design, size, place, quantity` and, for a
  *     catalogue a customer holds, the customer's name and the day it was given;
- *   - a sheet (.xlsx or .csv) with the same columns; 📄 sends a ready file.
+ *   - a sheet (.xlsx or .csv): the four columns Place · Design · Big · Small
+ *     (CAT-L1 L1; 📄 sends a ready file), or the six columns of the typed lines.
  * The card shows what was read, and what was not and why. ✅ Submit raises
  * ONE request (`catalog_entry`), one admin approves, and only then is
  * anything saved (services/catalogueEntryApply).
+ *
+ * CAT-L1 (owner, 05-Dec-2026): what comes in ADDS, as one new load named on
+ * the day it is approved. A sheet with a row that cannot be read is not
+ * sent at all; the same lines again are refused, naming the load they made
+ * (Settings CATALOG_ENTRY_REPEAT_DAYS). The sheet's Telegram file id rides
+ * the request, so the admin can open the very file.
  *
  * The rules of a line live in services/catalogueEntry (pure). This file is
  * the session, the messages, the file, and the request.
@@ -75,6 +82,7 @@ const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
 const approvalQueueRepository = require('../repositories/approvalQueueRepository');
 const customersRepository = require('../repositories/customersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
+const settingsRepository = require('../repositories/settingsRepository');
 
 const SESSION_TYPE = 'catalogue_entry_flow';
 const CODE = 'catalog_entry';
@@ -95,7 +103,8 @@ const MAX_MESSAGES = 200;
 /** What one message holds, less the room Markdown's own marks may take. */
 const MESSAGE_ROOM = 3900;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const TEMPLATE_HEADER = ['Design', 'Size', 'Place', 'Quantity', 'Customer', 'Given on'];
+/** CAT-L1 L1 — the sheet staff fill: one row per place and design, how many came in. */
+const TEMPLATE_HEADER = ['Place', 'Design', 'Big', 'Small'];
 
 const { menuRow } = rowsFor('cen');
 const norm = (v) => String(v == null ? '' : v).trim().toLowerCase();
@@ -214,9 +223,10 @@ async function placeNames() {
 
 /**
  * Everything a line is checked against. STRICT: a sheet that cannot be read
- * throws, and the card says so. A card must never print "recorded 0" for a
- * number it failed to read, or pass a customer line because the ledger was
- * not there to say the catalogue is already held.
+ * throws, and the card says so. A card must never print "with us now 0" for
+ * a number it failed to read, pass a customer line because the ledger was
+ * not there to say the catalogue is already held, or let lines be loaded a
+ * second time because the approvals could not be read (CAT-L1 L7).
  */
 async function loadContext() {
   const stock = await catalogStockRepo.getAllStrict();
@@ -238,7 +248,14 @@ async function loadContext() {
   return {
     designs, places: await placeNames(), customers, stock,
     held: holdings.outstanding(ledger, decided), today: dates.todayInLagos(),
+    decided, repeatDays: await repeatDays(),
   };
+}
+
+/** Settings CATALOG_ENTRY_REPEAT_DAYS (30; 0 = never). An unreadable Settings sheet answers the default: the check still runs. */
+async function repeatDays() {
+  const settings = await settingsRepository.getAll();
+  return ce.repeatDaysOf(settings.CATALOG_ENTRY_REPEAT_DAYS);
 }
 
 /* ── the sheet ────────────────────────────────────────────────────────── */
@@ -345,9 +362,10 @@ function readSheetFile(buffer, ext) {
 }
 
 /**
- * The sheet 📄 sends: the first sheet holds the column names and nothing
- * else (an example row left in would be read as an entry); the second says
- * how to fill it, with the places and the sizes as the bot knows them.
+ * The sheet 📄 sends (CAT-L1 L1): the first sheet holds the four column
+ * names and nothing else (an example row left in would be read as an
+ * entry); the second says how to fill it, with the places as the bot knows
+ * them.
  * @param {string[]} places
  * @returns {Buffer}
  */
@@ -355,28 +373,30 @@ function buildTemplate(places) {
   const XLSX = require('xlsx');
   const wb = XLSX.utils.book_new();
   const entries = XLSX.utils.aoa_to_sheet([TEMPLATE_HEADER]);
-  entries['!cols'] = [14, 8, 18, 10, 28, 14].map((wch) => ({ wch }));
+  entries['!cols'] = [18, 14, 8, 8].map((wch) => ({ wch }));
   XLSX.utils.book_append_sheet(wb, entries, 'Entries');
   const how = XLSX.utils.aoa_to_sheet([
     ['How to fill the sheet "Entries"'],
     [''],
-    ['One row per line. Keep the first row (the column names) exactly as it is.'],
-    ['Design', 'a design number from the stock sheet'],
-    ['Size', 'Big or Small'],
+    ['Write the catalogues that came in: one row per place and design.'],
+    ['Keep the first row (the column names) exactly as it is.'],
     ['Place', (places || []).length ? `one of: ${places.join(', ')}` : 'an office, store or warehouse'],
-    ['Quantity', 'a whole number'],
-    ['Customer', 'leave EMPTY for catalogues that are with us; else a customer on the customer list'],
-    ['Given on', 'only with a customer: the day it was given, like 15-Jul-2026 (may be left empty)'],
+    ['Design', 'a design number from the stock sheet'],
+    ['Big', 'how many Big catalogues came in (empty or 0: none)'],
+    ['Small', 'how many Small catalogues came in (empty or 0: none)'],
     [''],
-    ['A row with no customer is a COUNT: it replaces the number recorded with us for that design, size and place.'],
-    ['A row with a customer records that the customer holds that many.'],
+    ['The sheet ADDS to the catalogues with us. It never replaces a number.'],
+    ['Once an admin approves it, the sheet is one load, named by the day it is approved.'],
+    ['Write each place and design on one row only. A row with no Big and no Small is not read.'],
+    ['If a row cannot be read, nothing is sent: correct the sheet and send it again.'],
+    ['Customers are not written on this sheet.'],
     ['Nothing is saved until an admin approves.'],
     [''],
-    ['Examples (do not type them into this sheet):'],
-    ['77019', 'Big', (places || [])[0] || 'Place', 3, '', ''],
-    ['77019', 'Big', (places || [])[0] || 'Place', 2, 'Customer name', '15-Jul-2026'],
+    ['Example (do not type it into this sheet):'],
+    [...TEMPLATE_HEADER],
+    [(places || [])[0] || 'Place', '77019', 3, 2],
   ]);
-  how['!cols'] = [14, 60, 18, 10, 20, 14].map((wch) => ({ wch }));
+  how['!cols'] = [18, 60, 8, 8].map((wch) => ({ wch }));
   XLSX.utils.book_append_sheet(wb, how, 'How to fill');
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
@@ -408,15 +428,16 @@ function doorText(places, design) {
   const lines = [
     '📥 *Catalogue entry*',
     '',
-    'Send what you counted, one line each:',
+    'Send the catalogues that came in, one line each:',
     '`design, size, place, quantity`',
     '',
-    'With a customer? Add the name and the day it was given.',
+    'A catalogue a customer already holds? Add the name and the day it was given.',
     '',
     `\`${d}, Big, ${place}, 3\``,
     `\`${d}, Big, ${place}, 2, Customer name, 15-Jul-2026\``,
     '',
-    'Or send a sheet (.xlsx or .csv) with the same columns.',
+    'Or send a sheet (.xlsx or .csv) with the columns Place, Design, Big, Small. 📄 gives you one.',
+    'What comes in is added as a new load. Nothing is replaced.',
   ];
   if ((places || []).length) lines.push(`Places: ${joinWithin(places.map(md), 600, ' · ')}`);
   return lines.join('\n');
@@ -773,7 +794,8 @@ async function handleFile(bot, msg) {
     const s = mine(userId, sid);
     if (!s) return;
     // A sheet replaces whatever the entry held.
-    s.file = { name: fileName, aoa: sheet.aoa, firstRow: sheet.firstRow, date1904: sheet.date1904, csv: sheet.csv };
+    // The file's id rides the request: the admin can open the very sheet (CAT-L1 §2).
+    s.file = { name: fileName, fileId: String(doc.file_id || ''), aoa: sheet.aoa, firstRow: sheet.firstRow, date1904: sheet.date1904, csv: sheet.csv };
     s.chunks = [];
     s.rev += 1;
     s.full = false;
@@ -801,6 +823,7 @@ async function submit(bot, chatId, userId, sid) {
   const entry = session.entry;
   const cardId = session.flowMessageId;
   const fromFile = session.file ? session.file.name : '';
+  const fileId = session.file ? session.file.fileId : '';
   const approvalCards = require('../services/approvalCards');
   // Back to the card with a notice, when the card is still this opening's.
   const backToCard = async (notice) => {
@@ -810,14 +833,32 @@ async function submit(bot, chatId, userId, sid) {
     await refresh(bot, chatId, userId, sid, { notice });
   };
 
+  // CAT-L1 L7 — the same lines loaded already? Asked again at the tap, on a
+  // fresh read: an approval may have landed since the card was drawn. When
+  // the approvals cannot be read, nothing is sent just now (fail closed).
+  let earlier;
+  try {
+    const decided = await approvalQueueRepository.getResolved();
+    earlier = ce.loadedBefore(ce.entryHash(entry), decided, { days: await repeatDays() });
+  } catch (e) {
+    logger.warn(`catalogueEntryFlow: the approvals could not be read for ${userId}: ${e.message}`);
+    await backToCard('⚠️ The approvals could not be read just now, so it could not be checked whether these lines were already loaded. Nothing was sent. Tap ✅ Submit for approval again in a minute.');
+    return;
+  }
+  if (earlier) {
+    // The card drawn under this notice names the load (its own read finds the same approval).
+    await backToCard('⚠️ Nothing was sent.');
+    return;
+  }
+
   let raised;
   let aj;
   try {
-    aj = ce.toActionJSON(entry, { userId, source: fromFile ? 'sheet' : 'typed', fileName: fromFile, date: dates.todayInLagos() });
+    aj = ce.toActionJSON(entry, { userId, source: fromFile ? 'sheet' : 'typed', fileName: fromFile, fileId, date: dates.todayInLagos() });
     raised = await require('../services/approvalGate').raise({
       requestId: require('../utils/idGenerator').requestId(), fresh: true, bot,
       userId, actionJSON: aj, riskReason: 'Catalogue entry requires approval',
-      auditMeta: { lines: aj.counts.length + aj.holdings.length, source: aj.source },
+      auditMeta: { lines: aj.inbound.length + aj.holdings.length, source: aj.source },
     });
   } catch (e) {
     logger.error(`catalogueEntryFlow.submit failed for ${userId}: ${e.message}`);
@@ -917,7 +958,7 @@ async function sendTemplate(bot, chatId) {
   let places = [];
   try { places = await placeNames(); } catch (_) { /* the sheet stands without them */ }
   await bot.sendDocument(chatId, buildTemplate(places), {
-    caption: '📄 Catalogue entry sheet. Fill one row per line in the sheet "Entries", keep its first row, and send the file back here.',
+    caption: '📄 Catalogue entry sheet. In the sheet "Entries" write one row per place and design: how many Big and Small came in. Keep its first row, and send the file back here.',
   }, { filename: 'catalogue-entry.xlsx', contentType: XLSX_MIME });
 }
 

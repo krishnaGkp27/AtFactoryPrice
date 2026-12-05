@@ -111,20 +111,30 @@ const ENTRIES = Object.freeze({
       return [`bale ${aj.packageNo} → ${to}`, aj.design || '', aj.warehouse || ''].filter(Boolean).join(' · ');
     },
   },
-  // CAT-E1 (owner, 04-Dec-2026) — an employee's catalogue entry: counts and
-  // customer lines, entered by typing or as a sheet, one admin approves. The
-  // same lines sent again while the first request is open are refused at the
-  // door, whoever sends them: approving both could only leave the second
-  // "left as it was", line by line.
+  // CAT-E1 (owner, 04-Dec-2026) — an employee's catalogue entry, entered by
+  // typing or as a sheet, one admin approves. CAT-L1 (05-Dec-2026): what
+  // came in ADDS, as one new load. The same lines sent again while the first
+  // request is open are refused at the door, whoever sends them; the same
+  // lines APPROVED already are refused by the door itself and again at the
+  // approval (CATALOG_ENTRY_REPEAT_DAYS), naming the load they made.
   catalog_entry: {
     icon: '📥',
     label: 'Catalogue entry',
     twin: { key: (aj) => (aj && aj.entryHash ? `entry:${aj.entryHash}` : null), policy: 'refuse', scope: 'open', anyRequester: true },
+    // The one wording, the door's own (`3 lines (2 came in · 1 with customers)`).
+    oneLine: (aj) => require('./catalogueEntry').detail(aj),
+  },
+  // CAT-L1 (05-Dec-2026) — a catalogue hand-out names its size, quantity
+  // and load in one line; a return its person, items and place. The twin
+  // rule stays the default (flag): the approval checks the stock itself.
+  catalog_supply: { oneLine: (aj) => catalogueMoveLine(aj) },
+  catalog_loan: { oneLine: (aj) => catalogueMoveLine(aj) },
+  catalog_return: {
     oneLine: (aj) => {
-      const c = (Array.isArray(aj.counts) ? aj.counts : []).length;
-      const h = (Array.isArray(aj.holdings) ? aj.holdings : []).length;
-      const bits = [c ? `${c} with us` : '', h ? `${h} with customers` : ''].filter(Boolean);
-      return `${c + h} ${c + h === 1 ? 'line' : 'lines'}${bits.length ? ` (${bits.join(' · ')})` : ''}`;
+      const items = Array.isArray(aj && aj.returnItems) ? aj.returnItems : [];
+      const n = items.reduce((s, it) => s + (parseInt(it && it.quantity, 10) || 0), 0);
+      return [aj.recipientName, n ? `${n} ${n === 1 ? 'catalogue' : 'catalogues'}` : '', aj.returnWarehouse ? `back to ${aj.returnWarehouse}` : '']
+        .map((x) => String(x || '').trim()).filter(Boolean).join(' · ');
     },
   },
   register_payment_account: {
@@ -140,6 +150,17 @@ const ENTRIES = Object.freeze({
     oneLine: (aj) => [aj.owner_name, [aj.bank, aj.account_number].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
   },
 });
+
+/** CAT-L1 — `ABBA · 9006 📘 Big ×2 · Lagos · 05-Dec-2026`: a catalogue supply or loan in one line. */
+function catalogueMoveLine(aj) {
+  const a = aj || {};
+  const t = (v) => String(v == null ? '' : v).trim();
+  const icon = t(a.catalogSize).toLowerCase() === 'big' ? '📘' : '📗';
+  const catalogueLoad = require('../utils/catalogueLoad');
+  const load = typeof a.load === 'string' ? catalogueLoad.label(a.load) : '';
+  return [t(a.recipientName), `${t(a.design)} ${icon} ${t(a.catalogSize)} ×${parseInt(a.quantity, 10) || 1}`, t(a.warehouse), load]
+    .filter(Boolean).join(' · ');
+}
 
 /**
  * The entry for an action, defaults filled in. An unknown action gets the

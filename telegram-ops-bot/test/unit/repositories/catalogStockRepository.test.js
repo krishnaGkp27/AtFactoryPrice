@@ -15,12 +15,12 @@ const { toRow } = repo._internals;
 
 test('the admin tool\'s own spelling (camelCase) is written whole: size and quantities', () => {
   const row = toRow({ design: '77019', catalogSize: 'Big', warehouse: 'Store One', totalQty: 5, inOfficeQty: 5, withCustomersQty: 0, withMarketersQty: 0, updatedAt: 'T' });
-  assert.deepEqual(row, ['77019', 'Big', 'Store One', 5, 5, 0, 0, 'T']);
+  assert.deepEqual(row, ['77019', 'Big', 'Store One', 5, 5, 0, 0, 'T', ''], 'no load given: earlier stock (CAT-L1)');
 });
 
 test('the sheet\'s own spelling (snake_case) is written exactly as before', () => {
   const row = toRow({ design: '77019', catalog_size: 'Small', warehouse: 'Store One', in_office_qty: 2, with_customers_qty: 3, with_marketers_qty: 1, updated_at: 'T' });
-  assert.deepEqual(row, ['77019', 'Small', 'Store One', 6, 2, 3, 1, 'T']);
+  assert.deepEqual(row, ['77019', 'Small', 'Store One', 6, 2, 3, 1, 'T', '']);
 });
 
 test('the total is always the three numbers added up, never a number handed in', () => {

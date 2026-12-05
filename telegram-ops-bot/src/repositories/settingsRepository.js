@@ -119,6 +119,10 @@ const DEFAULTS = {
   PHOTO_WORK_FROM_HOUR: 8,
   PHOTO_WORK_TO_HOUR: 18,
   PHOTO_WORK_DAYS: 'Mon,Tue,Wed,Thu,Fri,Sat',
+  // CAT-L1 (owner, 05-Dec-2026) — days within which the same catalogue
+  // entry lines, sent again after an approved entry, are refused as already
+  // loaded. 0 = never refused for that reason.
+  CATALOG_ENTRY_REPEAT_DAYS: 30,
   // APX-2 — minutes within which two IDENTICAL requests from the same person
   // are treated as one double-tapped Submit rather than two real requests.
   // Only ever flags a card, never rejects. Widen it if submissions are slow

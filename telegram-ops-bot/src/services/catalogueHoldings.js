@@ -25,6 +25,8 @@
  *     (nothing could have been returned against a row nobody could read).
  */
 
+const catalogueLoad = require('../utils/catalogueLoad');
+
 const BIG = 'big';
 
 function norm(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
@@ -88,12 +90,47 @@ function findDesign(list, design) {
   return (list || []).find((d) => norm(d.design) === want) || null;
 }
 
+/** CAT-L1 — the load a row or a hand-out belongs to, as the cell holds it: '' = earlier stock. */
+function loadText(v) { return catalogueLoad.text(v); }
+/** One load, however its cell is spelt (letter case, spaces). */
+function loadKey(v) { return loadText(v).toLowerCase(); }
+
+/**
+ * CAT-L1 — how a screen names a list of loads: `05-Dec-2026`, and
+ * `05-Dec-2026 · R-4F72` where two loads of the list share a date;
+ * `earlier stock` for an empty cell.
+ * @param {Array<string>} names the loads on one screen
+ * @returns {(name: string) => string}
+ */
+function loadLabels(names) {
+  const seen = new Map();
+  for (const n of names || []) {
+    const k = loadKey(n);
+    if (k && !seen.has(k)) seen.set(k, n);
+  }
+  const plainCount = new Map();
+  for (const n of seen.values()) {
+    const plain = catalogueLoad.label(n);
+    plainCount.set(plain, (plainCount.get(plain) || 0) + 1);
+  }
+  return (name) => {
+    const plain = catalogueLoad.label(name);
+    if (!loadKey(name)) return plain;
+    return (plainCount.get(plain) || 0) > 1 ? catalogueLoad.label(name, { withRef: true }) : plain;
+  };
+}
+
 /**
  * Where a design's copies sit with us: one entry per office / store /
  * warehouse that holds at least one, with its sizes. Most copies first.
+ *
+ * CAT-L1 — with `{ loads: true }` each place also lists its loads
+ * (`loads: [{load, total, sizes}]`, newest first, earlier stock last). The
+ * place's own figures are the sums across its loads either way.
+ * @param {{loads?: boolean}} [opts]
  * @returns {Array<{place: string, total: number, sizes: Array<{size: string, qty: number}>}>}
  */
-function withUs(stockRows, design) {
+function withUs(stockRows, design, opts = {}) {
   const want = norm(design);
   const map = new Map();
   for (const r of stockRows || []) {
@@ -101,14 +138,27 @@ function withUs(stockRows, design) {
     const q = qty(r.in_office_qty);
     if (q <= 0) continue;
     const key = norm(r.warehouse);
-    if (!map.has(key)) map.set(key, { place: text(r.warehouse) || '(no place named)', total: 0, sizes: new Map() });
+    if (!map.has(key)) map.set(key, { place: text(r.warehouse) || '(no place named)', total: 0, sizes: new Map(), loads: new Map() });
     const p = map.get(key);
     p.total += q;
     const size = text(r.catalog_size) || '(no size)';
     p.sizes.set(size, (p.sizes.get(size) || 0) + q);
+    const lk = loadKey(r.load);
+    if (!p.loads.has(lk)) p.loads.set(lk, { load: loadText(r.load), total: 0, sizes: new Map() });
+    const l = p.loads.get(lk);
+    l.total += q;
+    l.sizes.set(size, (l.sizes.get(size) || 0) + q);
   }
   return [...map.values()]
-    .map((p) => ({ place: p.place, total: p.total, sizes: sizesOf(p.sizes) }))
+    .map((p) => {
+      const out = { place: p.place, total: p.total, sizes: sizesOf(p.sizes) };
+      if (opts.loads) {
+        out.loads = [...p.loads.values()]
+          .map((l) => ({ load: l.load, total: l.total, sizes: sizesOf(l.sizes) }))
+          .sort((a, b) => catalogueLoad.compare(a.load, b.load));
+      }
+      return out;
+    })
     .sort((a, b) => b.total - a.total || a.place.localeCompare(b.place));
 }
 
@@ -137,6 +187,8 @@ function outstanding(ledgerRows, decidedRequests) {
       design: text(r.design), size: text(r.catalog_size) || '(no size)', place: text(r.warehouse),
       qty: q, recipientType: norm(r.recipient_type) === 'marketer' ? 'marketer' : 'customer',
       recipientName: name, since: text(r.date_out) || text(r.created_at), source: 'ledger',
+      // CAT-L1 — the load it was taken from (column Q); '' = earlier stock.
+      load: loadText(r.load),
     });
   }
   for (const row of decidedRequests || []) {
@@ -152,6 +204,8 @@ function outstanding(ledgerRows, decidedRequests) {
       design: text(aj.design), size: text(aj.catalogSize) || '(no size)', place: text(aj.warehouse),
       qty: q, recipientType: action === 'catalog_loan' ? 'marketer' : 'customer',
       recipientName: name, since: text(row.resolvedAt) || text(row.createdAt), source: 'request',
+      // CAT-L1 — the load the request chose; a request raised before loads names none.
+      load: typeof aj.load === 'string' ? loadText(aj.load) : '',
     });
   }
   return out;
@@ -163,23 +217,35 @@ function outstanding(ledgerRows, decidedRequests) {
  * @param {Array<object>} records from {@link outstanding}
  * @param {string} design
  * @param {'customer'|'marketer'} recipientType
+ * @param {{loads?: boolean}} [opts] CAT-L1: `parts` by size and load as well
  * @returns {Array<{name: string, total: number, since: string, sizes: Array<{size: string, qty: number}>}>}
  */
-function holders(records, design, recipientType) {
+function holders(records, design, recipientType, opts = {}) {
   const want = norm(design);
   const type = recipientType === 'marketer' ? 'marketer' : 'customer';
   const map = new Map();
   for (const r of records || []) {
     if (norm(r.design) !== want || r.recipientType !== type) continue;
     const key = norm(r.recipientName);
-    if (!map.has(key)) map.set(key, { name: r.recipientName, total: 0, since: '', sizes: new Map() });
+    if (!map.has(key)) map.set(key, { name: r.recipientName, total: 0, since: '', sizes: new Map(), parts: new Map() });
     const h = map.get(key);
     h.total += r.qty;
     h.sizes.set(r.size, (h.sizes.get(r.size) || 0) + r.qty);
+    const pk = `${r.size}|${loadKey(r.load)}`;
+    if (!h.parts.has(pk)) h.parts.set(pk, { size: r.size, load: loadText(r.load), qty: 0 });
+    h.parts.get(pk).qty += r.qty;
     if (r.since && (!h.since || r.since < h.since)) h.since = r.since;
   }
   return [...map.values()]
-    .map((h) => ({ name: h.name, total: h.total, since: h.since, sizes: sizesOf(h.sizes) }))
+    .map((h) => {
+      const out = { name: h.name, total: h.total, since: h.since, sizes: sizesOf(h.sizes) };
+      // CAT-L1 — with `{ loads: true }`: what the person holds by size AND load.
+      if (opts.loads) {
+        out.parts = [...h.parts.values()].filter((p) => p.qty !== 0)
+          .sort((a, b) => bySize(a, b) || catalogueLoad.compare(a.load, b.load));
+      }
+      return out;
+    })
     .sort((a, b) => {
       if (a.since && b.since && a.since !== b.since) return a.since < b.since ? -1 : 1;
       if (!a.since !== !b.since) return a.since ? -1 : 1; // an unknown day goes last
@@ -192,4 +258,4 @@ function heldTotal(list) {
   return (list || []).reduce((s, h) => s + h.total, 0);
 }
 
-module.exports = { designs, totals, findDesign, withUs, outstanding, holders, heldTotal, isLeftover };
+module.exports = { designs, totals, findDesign, withUs, outstanding, holders, heldTotal, isLeftover, loadLabels };

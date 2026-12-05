@@ -26,7 +26,7 @@ yet (live check: §9).
 
 | # | Decision |
 |---|---|
-| D1 | **A line with no customer is a COUNT.** It replaces the number recorded as with us for that design, size and place. The card shows the old number beside it. |
+| D1 | ~~**A line with no customer is a COUNT.** It replaces the number recorded as with us for that design, size and place. The card shows the old number beside it.~~ **Replaced by CAT-L1 on 05-Dec-2026:** a line with no customer is an INBOUND that adds, and every approved entry is one load (`specs/CAT-L1_CATALOGUE_LOADS.md`). |
 | D2 | **Who may enter:** the employees of the departments that list the new tile (`catalog_entry`), and every admin. An admin's own entry is approved by one OTHER admin. |
 | D3 | **🗂 Manage Catalog Stock stays** as it is, for an admin's quick corrections with no approval. |
 | D4 | **A customer who is not on the customer list is not read.** The employee adds the customer first, through ➕ Add Contact (BUSINESS_RULES §9). |
@@ -421,7 +421,10 @@ for every other row.
 - **One admin.** `catalog_entry` is not a two-admin action. The person who
   entered it cannot approve it while another admin exists (the rule of every
   request).
-- **A count never adds.** Sending the same count twice changes nothing.
+- ~~**A count never adds.** Sending the same count twice changes nothing.~~
+  **Replaced by CAT-L1 on 05-Dec-2026:** an inbound adds, as a new load;
+  the same lines sent again are refused, naming the load they made
+  (`specs/CAT-L1_CATALOGUE_LOADS.md` §1).
 - **A customer line never doubles.** A holding on record is not added again,
   at the door or at the approval.
 - **`Mixed`, `DEFAULT` and other screen words are not designs or places**:

@@ -3,6 +3,10 @@
  *
  * Every supply, loan, or return creates a row here. Returns update the existing
  * row's Status and DateReturned rather than creating new rows.
+ *
+ * CAT-L1 (owner, 05-Dec-2026) — column Q `Load` names the load the
+ * handed-out catalogue was taken from (utils/catalogueLoad); empty = earlier
+ * stock. A return goes back to that load.
  */
 
 const sheets = require('./sheetsClient');
@@ -14,6 +18,8 @@ const HEADERS = [
   'LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action',
   'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned',
   'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt',
+  // CAT-L1 — the one new LAST column (Q): the load; empty = earlier stock.
+  'Load',
 ];
 const COL_COUNT = HEADERS.length;
 
@@ -39,6 +45,8 @@ function parseRow(r, rowIndex) {
     approval_request_id: str(r[13]),
     notes: str(r[14]),
     created_at: str(r[15]),
+    // CAT-L1 — a row written before column Q existed reads '' (earlier stock).
+    load: str(r[16]),
   };
 }
 
@@ -74,6 +82,8 @@ function toRow(o) {
     pick(o, 'approval_request_id', 'approvalRequestId') ?? '',
     o.notes ?? '',
     pick(o, 'created_at', 'createdAt') ?? new Date().toISOString(),
+    // CAT-L1 — the load; '' = earlier stock.
+    o.load == null ? '' : String(o.load),
   ];
 }
 
@@ -100,11 +110,29 @@ async function ensureHeader() {
     }
   } catch (_) { /* sheet listing failure: try header write anyway */ }
 
-  const rows = await sheets.readRange(SHEET, `A1:${columnLetter(COL_COUNT)}1`).catch(() => []);
-  if (!rows.length || rows[0].length < COL_COUNT) {
+  // A header row that could not be read is tried again by the next caller.
+  if (await widenHeader()) _headerReady = true;
+}
+
+/**
+ * CAT-L1 — the header row is WIDENED, never rewritten: only the cells past
+ * the last named one are written (the paymentRequestsRepository pattern), so
+ * a live sheet gains `Load` in Q1 and A1:P1 are left as they are. A header
+ * row that could not be read is left alone.
+ * @returns {Promise<boolean>} false when it could not be read
+ */
+async function widenHeader() {
+  let rows;
+  try { rows = await sheets.readRange(SHEET, `A1:${columnLetter(COL_COUNT)}1`); } catch (_) { return false; }
+  const head = (rows && rows[0]) || [];
+  let have = 0;
+  head.forEach((c, i) => { if (str(c)) have = i + 1; });
+  if (!have) {
     await sheets.updateRange(SHEET, `A1:${columnLetter(COL_COUNT)}1`, [HEADERS]);
+  } else if (have < COL_COUNT) {
+    await sheets.updateRange(SHEET, `${columnLetter(have + 1)}1:${columnLetter(COL_COUNT)}1`, [HEADERS.slice(have)]);
   }
-  _headerReady = true;
+  return true;
 }
 
 

@@ -262,7 +262,9 @@ test('FIX-CATLEDGER: an approved supply writes a ledger row the bot can read, an
 
   const raw = (await sheets.readRange('CatalogLedger', 'A2:P'))[0];
   assert.match(raw[0], /^CLG-\d{8}-[0-9A-F]{8}$/, 'the row has an id');
-  assert.deepEqual([raw[1], raw[2], raw[3], Number(raw[4]), raw[5], raw[6], raw[7], raw[8]],
+  // CAT-L1 — the ledger row is now part of ONE write with the numbers, its cells stored exactly
+  // (a design that is a plain whole number as that number, as the sheet holds it).
+  assert.deepEqual([String(raw[1]), raw[2], raw[3], Number(raw[4]), raw[5], raw[6], raw[7], raw[8]],
     ['7300', 'Big', 'Store One', 2, 'supply', 'customer', 'New Buyer', 'active']);
   assert.ok(raw[9], 'the day it went out');
   assert.deepEqual([raw[11], raw[12], raw[13]], ['4242', A, 'R-NEW'], 'who asked, who approved, which request');

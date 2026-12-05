@@ -1573,9 +1573,10 @@ itself."*
 
 Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 
-## 23 · A catalogue entry is a count or a named holding, behind one admin
+## 23 · A catalogue entry is an inbound load, behind one admin
 
-**Locked 04-Dec-2026 (owner, CAT-E1).**
+**Locked 04-Dec-2026 (owner, CAT-E1). Amended 05-Dec-2026 (owner, CAT-L1):
+an entry is an inbound load; it no longer replaces a count.**
 
 > "There will be entries made for this through one admin approval, entered
 > by one of the employees in the company as a sheet or in the typing."
@@ -1583,47 +1584,85 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 On the layout and its five choices: *"Go with your recommendations and
 deploy"*.
 
-- **A line with no customer is a COUNT.** It replaces the number recorded
-  as with us for that design, size and place. It never adds. The card
-  shows the recorded number beside it.
+> (05-Dec-2026) "since it acts as an inbound of catalogues, definitely it
+> will add to it rather than replacing it with the first one. Make sure
+> that you can differentiate between the new catalogue and the old
+> catalogue [which] have same design number, attached to the time it is
+> loaded or recorded, so there will not be any conflict." · "the load means
+> the sheet which gives the quantity of the design … the approval date is
+> the load's date." · "Yes, go ahead with Build A and for others you can go
+> ahead with the rest of your recommendation."
+
+- **A line with no customer is an INBOUND. It adds.** It says how many
+  catalogues of a design and size came in at a place. It never replaces a
+  number. The sheet staff fill has four columns: `Place · Design · Big ·
+  Small`; the six-column layout is still read. *(Replaces, 05-Dec-2026:
+  "A line with no customer is a COUNT … It never adds.")*
+- **Every approved entry is ONE load**, named by the Lagos day it is
+  approved and its request: `05-Dec-2026 · R-4F72A1C3`. Screens show the
+  date, and add `R-4F72` where two loads on one screen share a date.
+- **Stock is kept per load.** CatalogStock column I and CatalogLedger
+  column Q hold the load; an empty cell is `earlier stock`, a load of its
+  own. A load never changes an earlier row: it is new rows.
+- **Totals are the sum of every load.** The loads of a design are listed
+  only where a named load exists (📚 By design → With us, 🗂 Manage Catalog
+  Stock). With only earlier stock every screen reads as before.
 - **A line with a customer records what that customer already holds.** The
-  customer is on the customer list (§9) or the line is not read. It does
-  not lower the number with us: the count says what is on the shelf.
+  customer is on the customer list (§9) or the line is not read. It
+  belongs to the load the entry makes, and it does not lower the number
+  with us.
+- **The bot never chooses the load.** 📦 Supply Catalog and 📋 Loan to
+  Marketer ask "Which load?" when two or more loads of that design and
+  size have catalogues in the office at that place; one load, no question.
+  The quantity is limited by the chosen load's own number. The request,
+  the admins' card and the ledger row name the load. A request raised
+  before loads is served from the only load with catalogues in the office;
+  with two or more it waits, to be rejected and raised again.
 - **One admin approves, and nothing is saved before that.** The person who
   entered it cannot approve it while another admin exists. The door is for
   the departments that list the tile, and for admins.
 - **An admin approves what he can read.** An entry whose lines do not fit
-  one approval card is not sent; it is sent in parts.
+  one approval card is not sent; it is sent in parts. The sheet itself
+  stays with the request (`📄 The file` on the 🛂 card).
 - **Nothing is guessed.** A line that breaks a rule is not read, and the
-  card says which line and why. A sheet that cannot be read shows nothing,
-  never "recorded 0".
-- **An older count never overwrites a newer fact.** A count whose recorded
-  number changed between the entry and the approval is left alone and
-  named: count again.
+  card says which line and why. A SHEET with a body row that is not read
+  is not sent at all: it is corrected and sent again. A number that could
+  not be read is never shown as 0.
+- **The same lines are loaded once.** While an identical request waits it
+  is refused; identical to an entry approved within
+  `CATALOG_ENTRY_REPEAT_DAYS` (30; `0` = never) it is refused, naming the
+  load it made. The approval checks again. An entry made under the old
+  count rule is not applied: it is rejected and entered again. *(Replaces,
+  05-Dec-2026: "An older count never overwrites a newer fact.")*
 - **An entry is saved whole, or not at all.** Everything an approval
-  changes (the customers on the ledger, the stock numbers, the request's
+  writes (the new load's rows, the customers on the ledger, the request's
   own mark) is ONE write. A write that fails saves nothing and the request
-  waits; it can be approved again or rejected. An entry that IS saved, with
-  only the request still open, cannot be rejected: ✅ Approve closes it.
-- **A catalogue that comes back is counted where it is.** A return lowers
-  the count out at the place the catalogue was GIVEN FROM and raises "with
-  us" at the place it CAME BACK TO, in one write; no count is ever written
+  waits; it can be approved again or rejected. An entry that IS saved,
+  with only the request still open, cannot be rejected: ✅ Approve closes
+  it. A hand-out (supply or loan) is likewise one write: the numbers and
+  the ledger row together.
+- **A catalogue that comes back is counted where it is, in the load it
+  came from.** A return lowers the count out at the place the catalogue was
+  GIVEN FROM and raises "with us" at the place it CAME BACK TO, in the
+  load named on its ledger row (a row of that load is added at that place
+  when it has none, and named), in one write; no count is ever written
   below zero.
 - **One lock for the catalogue stock numbers.** Every writer of the
   CatalogStock sheet (this approval, a supply, a loan, a return, the
   admin's own tool) runs inside `services/catalogueLock`, on a fresh read.
   A new writer of that sheet does the same.
-- **One reading of "the same design, size and place".** Every catalogue
-  writer finds its row with `utils/catalogueKey`: letter case, spaces at
-  the ends or doubled inside, and characters that cannot be seen never make
-  two rows of one. A row one writer can reach, all of them can.
-- **Two rows of one design, size and place are written by nobody.** Where
-  the stock sheet holds the same design, size and place on more than one
-  row (typed by hand, twice), no catalogue writer chooses between them: the
-  entry door does not read a line for it, an approval leaves such a line
-  alone, a supply, a loan and a return wait, and the admin's own tool
-  changes neither row. Each names the rows; an admin makes them one row in
-  the sheet.
+- **One reading of "the same design, size, place and load".** Every
+  catalogue writer finds its row with `utils/catalogueKey`: letter case,
+  spaces at the ends or doubled inside, and characters that cannot be seen
+  never make two rows of one. A row one writer can reach, all of them can.
+- **Two rows of one design, size, place and load are written by nobody.**
+  Rows of one design, size and place that belong to different loads are
+  the normal state. Where the stock sheet holds the same design, size,
+  place AND load on more than one row (typed by hand, twice; two empty
+  Load cells are one load), no catalogue writer chooses between them: an
+  approval leaves such a line alone, a supply, a loan and a return wait,
+  and the admin's own tool changes neither row. Each names the rows; an
+  admin makes them one row in the sheet.
 - **A sheet that could not be read is not an empty sheet.** No catalogue
   writer takes "could not be read" for "no stock", "no such row" or
   "nothing to return": it stops, writes nothing, and says so.
@@ -1633,10 +1672,14 @@ deploy"*.
   that would make a card that can be sent too long are not added; a long
   text that Telegram cut in the middle of a line is not read as two lines.
 - **🗂 Manage Catalog Stock stays** the admin's direct tool for quick
-  corrections, with no approval.
+  corrections, with no approval. It lists one line per row with its load;
+  ± and Set exact change the row that was tapped, checked on a fresh read
+  (`The sheet changed. Open the list again.` when the sheet no longer
+  agrees). ➕ Add adds to the earlier-stock row; it never makes a load: a
+  load is an approved entry.
 
 Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
-`specs/FIX-CATRETURN_CATALOGUE_RETURN.md`.
+`specs/FIX-CATRETURN_CATALOGUE_RETURN.md`, `specs/CAT-L1_CATALOGUE_LOADS.md`.
 
 ## Incident log (why these rules exist)
 
@@ -1703,5 +1746,6 @@ Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 | 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
 | 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer. A second round on those corrections found the return matching its stock row by letter case alone while the entry door matched by the fuller reading (a catalogue entered against a hand-typed row `Store  One` came back as a second row), and a tap at the door that could send lines the tapped card did not show: one reading of a row for every catalogue writer, and one thing at a time at the door | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`; `src/utils/catalogueKey.js`) |
 | 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
+| 05-Dec-2026 | A catalogue entry replaced the number with us (a count), so a sheet of catalogues that had just come in would have overwritten what was already on the shelf, and old and new catalogues of one design could not be told apart. Owner: *"You just give me the minimal data which I need to collect from my staff, Abdul."* · *"since it acts as an inbound of catalogues, definitely it will add to it rather than replacing it with the first one. Make sure that you can differentiate between the new catalogue and the old catalogue [which] have same design number, attached to the time it is loaded or recorded, so there will not be any conflict."* · *"the load means the sheet which gives the quantity of the design … the approval date is the load's date."* · *"Yes, go ahead with Build A and for others you can go ahead with the rest of your recommendation."* Every approved entry is one load (Load column I / Q, empty = earlier stock); a hand-out asks Which load?; a return goes back to its load; the admin's tool changes the row that was tapped | §23 (CAT-L1, `specs/CAT-L1_CATALOGUE_LOADS.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

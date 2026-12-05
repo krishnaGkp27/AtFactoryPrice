@@ -4,9 +4,14 @@
  * CAT-E1 — what an approved catalogue entry writes, against in-memory sheets
  * with the write made to fail in every way it can.
  *
+ * CAT-L1 (05-Dec-2026): an entry is an INBOUND that adds, and every approved
+ * entry is ONE new load (`05-Dec-2026 · R-XXXXXXXX`, CatalogStock column I,
+ * CatalogLedger column Q). Nothing on the sheet is changed: a load's rows
+ * are new rows, and earlier stock is never touched.
+ *
  * The promise under test: an entry is saved WHOLE or NOT AT ALL. Everything
- * an approval changes (the customer lines on the ledger, new stock rows, the
- * changed numbers, the request's own mark) is one request to Google. So
+ * an approval changes (the customer lines on the ledger, the load's stock
+ * rows, the request's own mark) is one request to Google. So
  * after a failure nothing is in the sheets, the next ✅ Approve decides
  * afresh on the sheets as they are then, and a write that answered with an
  * error but DID land is recognised by the mark on the request.
@@ -26,8 +31,9 @@ const assert = require('node:assert/strict');
 const { createFakeSheets } = require('../../helpers/fakeSheets');
 const { installFakeSheets, SRC } = require('../../helpers/controllerHarness');
 
-const STOCK_H = ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt'];
-const LEDGER_H = ['LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action', 'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned', 'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt'];
+// CAT-L1 — the live headers end in `Load` (CatalogStock I, CatalogLedger Q).
+const STOCK_H = ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt', 'Load'];
+const LEDGER_H = ['LedgerId', 'Design', 'CatalogSize', 'Warehouse', 'Quantity', 'Action', 'RecipientType', 'RecipientName', 'Status', 'DateOut', 'DateReturned', 'RequestedBy', 'ApprovedBy', 'ApprovalRequestId', 'Notes', 'CreatedAt', 'Load'];
 const QUEUE_H = ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'];
 const CUST_H = ['customer_id', 'name', 'phone', 'address', 'category', 'credit_limit', 'outstanding_balance', 'payment_terms', 'notes', 'status', 'created_at', 'updated_at', 'aliases', 'stores', 'first_sale_at'];
 
@@ -42,6 +48,7 @@ const customersRepository = require(path.join(SRC, 'repositories/customersReposi
 const ce = require(path.join(SRC, 'services/catalogueEntry'));
 const applyService = require(path.join(SRC, 'services/catalogueEntryApply'));
 const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+const catalogueLoad = require(path.join(SRC, 'utils/catalogueLoad'));
 
 const R = 'REQ-1';
 const CUSTOMERS = [
@@ -62,7 +69,7 @@ const CTX = () => ({
   ],
   held: [], today: '2026-12-04',
 });
-/** A count that sets (1 → 3), one already so (9), a new row (7003 Small), a customer line on an old row and one on a new row. */
+/** Three lines that came in (one where earlier stock is, one beside it, one new) and two customer lines. */
 const LINES = [
   '7001, Big, Store One, 3',
   '7002, Big, Office Two, 9',
@@ -74,12 +81,12 @@ const LINES = [
 let originals = null;
 function mended() { if (originals) { Object.assign(sheetsClient, originals); originals = null; } }
 
-function reset({ stock = STOCK, ledger = [], lines = LINES } = {}) {
+function reset({ stock = STOCK, ledger = [], lines = LINES, aj: given = null, queue = [] } = {}) {
   mended();
-  const aj = ce.toActionJSON(ce.read(ce.rowsFromText(lines), CTX()), { userId: '4242', source: 'typed', date: '2026-12-04' });
+  const aj = given || ce.toActionJSON(ce.read(ce.rowsFromText(lines), CTX()), { userId: '4242', source: 'typed', date: '2026-12-04' });
   sheets._store.set('CatalogStock', [STOCK_H, ...stock.map((r) => [...r])]);
   sheets._store.set('CatalogLedger', [LEDGER_H, ...ledger.map((r) => [...r])]);
-  sheets._store.set('ApprovalQueue', [QUEUE_H, [R, '4242', JSON.stringify(aj), 'x', 'pending', '2026-12-04T09:00:00.000Z', '', '']]);
+  sheets._store.set('ApprovalQueue', [QUEUE_H, [R, '4242', JSON.stringify(aj), 'x', 'pending', '2026-12-04T09:00:00.000Z', '', ''], ...queue.map((r) => [...r])]);
   sheets._store.set('Customers', [CUST_H, ...CUSTOMERS.map((r) => [...r])]);
   stockRepo.invalidateCache();
   ledgerRepo.invalidateCache();
@@ -88,10 +95,14 @@ function reset({ stock = STOCK, ledger = [], lines = LINES } = {}) {
 /** The request as the executor reads it at each tap. */
 const requestNow = () => JSON.parse(sheets._store.get('ApprovalQueue')[1][2]);
 const tapApprove = () => applyService.apply({ requestId: R, approvedBy: '777', requestedBy: '4242', aj: requestNow() });
-const stockCells = () => sheets._store.get('CatalogStock').slice(1).map((r) => r.slice(0, 7));
-const ledgerCells = () => sheets._store.get('CatalogLedger').slice(1).map((r) => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[14]]);
+/** Design … with marketers, and the Load (column I; '' = earlier stock). */
+const stockCells = () => sheets._store.get('CatalogStock').slice(1).map((r) => [...r.slice(0, 7), r[8] || '']);
+const ledgerCells = () => sheets._store.get('CatalogLedger').slice(1).map((r) => [r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[11], r[12], r[13], r[14], r[16] || '']);
+const BEFORE = () => STOCK.map((r) => [...r.slice(0, 7), '']);
+/** The name an approval made today gives the load of request `id`. */
+const loadOf = (id = R) => catalogueLoad.nameFor(id, new Date());
 const untouched = () => {
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)), 'no number was written');
+  assert.deepEqual(stockCells(), BEFORE(), 'no number was written');
   assert.equal(ledgerCells().length, 0, 'no ledger row was written');
   assert.equal(requestNow().apply, undefined, 'the request carries no mark');
 };
@@ -134,48 +145,51 @@ function countWrites() {
   return n;
 }
 
-const DONE_STOCK = [
-  ['7001', 'Big', 'Store One', 8, 3, 4, 1],
-  ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
-  [7003, 'Small', 'Store One', 4, 4, 0, 0],
-  [7003, 'Big', 'Office Two', 1, 0, 1, 0],
+/** The earlier rows are untouched; the load's rows are added (a plain-integer design is stored as a number). */
+const DONE_STOCK = () => [
+  ...BEFORE(),
+  [7001, 'Big', 'Store One', 5, 3, 2, 0, loadOf()],
+  [7002, 'Big', 'Office Two', 9, 9, 0, 0, loadOf()],
+  [7003, 'Small', 'Store One', 4, 4, 0, 0, loadOf()],
+  [7003, 'Big', 'Office Two', 1, 0, 1, 0, loadOf()],
 ];
-const DONE_LEDGER = [
-  [7001, 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T12:00:00.000Z', '4242', '777', R, 'catalogue entry'],
-  [7003, 'Big', 'Office Two', 1, 'supply', 'customer', 'Second Buyer', 'active', '', '4242', '777', R, 'catalogue entry'],
+const DONE_LEDGER = () => [
+  [7001, 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T12:00:00.000Z', '4242', '777', R, 'catalogue entry', loadOf()],
+  [7003, 'Big', 'Office Two', 1, 'supply', 'customer', 'Second Buyer', 'active', '', '4242', '777', R, 'catalogue entry', loadOf()],
 ];
-const NOTE = '📥 Catalogue entry saved.\n2 counts set · 1 already as counted · 2 customer lines added';
+const NOTE = () => `📥 Catalogue entry saved.\nLoad ${catalogueLoad.label(loadOf(), { withRef: true })}\n3 lines came in · 2 customer lines added`;
 
-test('one tap, ONE write: counts set, new rows added with their numbers, the customers on the ledger, the request marked', async () => {
+test('one tap, ONE write: the load\'s rows added, the customers on the ledger in that load, the request marked with the load', async () => {
   reset();
   const n = countWrites();
   const res = await tapApprove();
-  assert.deepEqual(res, { ok: true, note: NOTE });
+  assert.deepEqual(res, { ok: true, note: NOTE() });
   assert.deepEqual(n, { atomicWrite: 1, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 }, 'everything went to the sheets as one request');
-  assert.deepEqual(stockCells(), DONE_STOCK, 'the marketer\'s copy on the first row is untouched; the total is the three numbers added up');
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+  assert.deepEqual(stockCells(), DONE_STOCK(), 'earlier stock is untouched; the total is the three numbers added up');
+  assert.deepEqual(ledgerCells(), DONE_LEDGER());
   const ids = sheets._store.get('CatalogLedger').slice(1).map((r) => r[0]);
   assert.ok(ids.every((id) => /^CLG-\d{8}-[0-9A-F]{8}$/.test(id)) && new Set(ids).size === 2, 'each ledger row has an id of its own');
   const mark = requestNow().apply;
   assert.equal(mark.by, '777');
   assert.ok(mark.doneAt && /^[0-9a-f]{16}$/.test(mark.token));
-  assert.deepEqual(mark.counts.map((c) => c.verdict), ['set', 'same', 'set']);
+  assert.deepEqual(mark.load, { name: loadOf(), day: ce.dayFrom(new Date(mark.doneAt)) });
+  assert.deepEqual(mark.inbound.map((c) => c.verdict), ['add', 'add', 'add']);
   assert.deepEqual(mark.holdings.map((h) => h.verdict), ['add', 'add']);
-  assert.equal(requestNow().counts.length, 3, 'the rest of the request is kept as it was');
+  assert.equal(requestNow().inbound.length, 3, 'the rest of the request is kept as it was');
+  assert.match(ce.approvalSummary(requestNow(), { decided: true }), new RegExp(`\nLoad ${catalogueLoad.label(loadOf(), { withRef: true })}\n`), 'the decided record names the load');
 });
 
-test('the one write is exactly four parts: ledger rows, new stock rows, the changed numbers, the request\'s mark', async () => {
+test('the one write is exactly three parts: ledger rows, the load\'s stock rows, the request\'s mark', async () => {
   reset();
   let sent = null;
   wrap('atomicWrite', async (real, ops) => { sent = ops.filter(Boolean); return real(ops); });
   await tapApprove();
   assert.deepEqual(sent.map((op) => [op.sheet, op.append ? `append ${op.append.length}` : `row ${op.row} col ${op.col}`]), [
     ['CatalogLedger', 'append 2'],
-    ['CatalogStock', 'append 2'],
-    ['CatalogStock', 'row 2 col 4'],
+    ['CatalogStock', 'append 4'],
     ['ApprovalQueue', 'row 2 col 3'],
   ]);
-  assert.deepEqual(sent[2].values[0].slice(0, 4), [8, 3, 4, 1], 'total, with us, with customers, with marketers');
+  assert.equal(sent[1].append[0][8], loadOf(), 'column I carries the load');
 });
 
 test('a second tap after everything is saved writes nothing and says the same again', async () => {
@@ -184,9 +198,9 @@ test('a second tap after everything is saved writes nothing and says the same ag
   const n = countWrites();
   const again = await tapApprove();
   assert.equal(again.ok, true);
-  assert.match(again.note, CLOSED(NOTE), 'the reply says the entry was saved by an earlier approval');
+  assert.match(again.note, CLOSED(NOTE()), 'the reply says the entry was saved by an earlier approval');
   assert.deepEqual(n, { atomicWrite: 0, appendRows: 0, updateRange: 0, batchUpdateRanges: 0 });
-  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.deepEqual(stockCells(), DONE_STOCK());
   assert.equal(ledgerCells().length, 2);
 });
 
@@ -218,21 +232,21 @@ test('the write fails: NOTHING is in the sheets, on any of the three; the next t
   assert.deepEqual(first, { ok: false, message: UNCLEAR });
   untouched();
 
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE() });
+  assert.deepEqual(stockCells(), DONE_STOCK());
+  assert.deepEqual(ledgerCells(), DONE_LEDGER());
 });
 
 test('the write answers with an error but landed: the request\'s own mark says so, and nothing is written again', async () => {
   reset();
   writeFails({ landed: true });
   const n = countWrites();
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE() });
+  assert.deepEqual(stockCells(), DONE_STOCK());
+  assert.deepEqual(ledgerCells(), DONE_LEDGER());
   assert.equal(n.atomicWrite, 1, 'sent once');
   // …and a later tap finds it done.
-  assert.match((await tapApprove()).note, CLOSED(NOTE));
+  assert.match((await tapApprove()).note, CLOSED(NOTE()));
   assert.equal(ledgerCells().length, 2);
 });
 
@@ -262,9 +276,9 @@ test('the write errors and the request cannot be read back: the admin is told to
   assert.match(first.message, /^The entry was sent to the sheets, the answer was not clear, and the request could not be read back to see \(The service is currently unavailable\.\)\. Tap ✅ Approve again in a minute, from 🛂 Approvals\. Nothing is written twice\.$/);
   mended();
   const n = countWrites();
-  assert.match((await tapApprove()).note, CLOSED(NOTE));
+  assert.match((await tapApprove()).note, CLOSED(NOTE()));
   assert.equal(n.atomicWrite, 0, 'it was saved: the mark is there');
-  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.deepEqual(stockCells(), DONE_STOCK());
   assert.equal(ledgerCells().length, 2);
 
   // It had not landed.
@@ -274,9 +288,9 @@ test('the write errors and the request cannot be read back: the admin is told to
   assert.equal((await tapApprove()).ok, false);
   mended();
   untouched();
-  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE });
-  assert.deepEqual(stockCells(), DONE_STOCK);
-  assert.deepEqual(ledgerCells(), DONE_LEDGER);
+  assert.deepEqual(await tapApprove(), { ok: true, note: NOTE() });
+  assert.deepEqual(stockCells(), DONE_STOCK());
+  assert.deepEqual(ledgerCells(), DONE_LEDGER());
 });
 
 test('REVIEW: another catalogue request moves the same row between a failed tap and the next: no copy is lost, none is counted twice', async () => {
@@ -286,35 +300,54 @@ test('REVIEW: another catalogue request moves the same row between a failed tap 
   assert.equal((await tapApprove()).ok, false);
   // Before the second tap a supply of 1 to Second Buyer is approved on the same row (with customers 0 → 1).
   await withCatalogueLock(async () => {
-    const row = await stockRepo.find('7001', 'Big', 'Store One');
+    const row = await stockRepo.find('7001', 'Big', 'Store One', '');
     await stockRepo.updateQty(row.rowIndex, row.in_office_qty - 1, row.with_customers_qty + 1, row.with_marketers_qty);
     await ledgerRepo.append({ design: '7001', catalogSize: 'Big', warehouse: 'Store One', quantity: 1, action: 'supply', recipientType: 'customer', recipientName: 'Second Buyer', status: 'active', dateOut: '2026-12-04T10:00:00.000Z', approvalRequestId: 'REQ-SUPPLY' });
   });
   // The three-step build read "with customers = 1 = my new number" as its own
   // write having landed, wrote nothing, and reported "1 customer line added".
-  assert.deepEqual(await tapApprove(), { ok: true, note: '📥 Catalogue entry saved.\n1 customer line added' });
-  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 6, 4, 2, 0]], 'with customers is 2: the supply\'s copy and this entry\'s');
+  assert.deepEqual(await tapApprove(), { ok: true, note: `📥 Catalogue entry saved.\nLoad ${catalogueLoad.label(loadOf(), { withRef: true })}\n1 customer line added` });
+  assert.deepEqual(stockCells(), [
+    ['7001', 'Big', 'Store One', 5, 4, 1, 0, ''],        // the supply's copy, on earlier stock
+    [7001, 'Big', 'Store One', 1, 0, 1, 0, loadOf()],     // this entry's, on its own load
+  ]);
   assert.deepEqual(ledgerCells().map((r) => r[6]).sort(), ['First Buyer', 'Second Buyer'], 'one ledger row each');
 });
 
-test('a recorded number that changed since the entry was made is left alone and named', async () => {
-  // Between the entry (recorded 1) and the approval, a supply took one copy: recorded 0.
-  reset({ stock: [['7001', 'Big', 'Store One', 4, 0, 3, 1, ''], STOCK[1]], lines: '7001, Big, Store One, 3\n7002, Big, Office Two, 5' });
+test('CAT-L1: an entry made under the old rule (a count) is not applied; it may be rejected', async () => {
+  const old = {
+    action: 'catalog_entry', source: 'typed', entryHash: 'h-old',
+    counts: [{ line: 1, design: '7001', size: 'Big', place: 'Store One', qty: 3, was: 1 }], holdings: [], requestedBy: '4242', date: '2026-12-04',
+  };
+  reset({ aj: old });
+  const n = countWrites();
+  assert.deepEqual(await tapApprove(), { ok: false, message: 'Nothing was saved: this entry was made under the old rule (its lines replace a count). A catalogue entry now adds a new load. Tap ❌ Reject, then enter it again.' });
+  assert.equal(n.atomicWrite, 0);
+  mended();
+  untouched();
+  assert.deepEqual(await applyService.rejectable({ requestId: R, aj: requestNow() }), { ok: true });
+});
+
+test('CAT-L1: the same lines approved already are refused at the approval too (the backstop), naming the load they made', async () => {
+  reset({ lines: '7002, Big, Office Two, 5' });
+  const mine = requestNow();
+  const earlier = { ...mine, apply: { doneAt: new Date().toISOString(), load: { name: loadOf('7A31B2C4-0000'), day: '2026-12-05' } } };
+  reset({ lines: '7002, Big, Office Two, 5', queue: [['7A31B2C4-0000', '4343', JSON.stringify(earlier), 'x', 'approved', '2026-12-05T09:00:00.000Z', new Date().toISOString(), '777']] });
+  const n = countWrites();
   const res = await tapApprove();
-  assert.equal(res.ok, true);
-  assert.equal(res.note,
-    '📥 Catalogue entry saved.\n1 count set\n\n⚠️ Left as they were (1):\n'
-    + '1. 7001 Big at Store One: the recorded number changed from 1 to 0 since this was entered. Count again.');
-  assert.deepEqual(stockCells(), [['7001', 'Big', 'Store One', 4, 0, 3, 1], ['7002', 'Big', 'Office Two', 5, 5, 0, 0]]);
+  assert.deepEqual(res, { ok: false, message: 'These lines were already loaded on 05-Dec-2026 (R-7A31). Nothing was added. Tap ❌ Reject to close this request.' });
+  assert.equal(n.atomicWrite, 0);
+  mended();
+  untouched();
 });
 
 test('a customer who holds that catalogue on record by the time of approval is not added again; the request is still closed', async () => {
   const held = [['CLG-OLD', '7001', 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T10:00:00.000Z', '', '4242', '777', 'R-OLD', '', '2026-07-15T10:00:00.000Z']];
   reset({ ledger: held, lines: '7001, Big, Store One, 2, First Buyer, 15-Jul-2026' });
   const res = await tapApprove();
-  assert.equal(res.note, '📥 Catalogue entry closed.\nNothing needed changing.\n\n⚠️ Left as they were (1):\n1. First Buyer already holds 7001 Big on record.');
+  assert.equal(res.note, '📥 Catalogue entry closed.\nNothing was added.\n\n⚠️ Left as they were (1):\n1. First Buyer already holds 7001 Big on record.');
   assert.equal(ledgerCells().length, 1, 'no second ledger row');
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.deepEqual(stockCells(), BEFORE());
   assert.ok(requestNow().apply.doneAt, 'the request is marked: what was left is on its record');
 });
 
@@ -345,14 +378,32 @@ test('the request\'s mark written over by another write of the same cell: the le
   const n = countWrites();
   assert.deepEqual(await tapApprove(), { ok: true, note: '📥 Catalogue entry saved by an earlier approval. Nothing was written again.' });
   assert.equal(n.atomicWrite, 0);
-  assert.deepEqual(stockCells(), DONE_STOCK);
+  assert.deepEqual(stockCells(), DONE_STOCK());
   assert.equal(ledgerCells().length, 2);
 
-  // With the ledger unreadable, an entry that has customer lines is not assumed unsaved.
-  readFails('CatalogLedger');
-  const res = await applyService.rejectable({ requestId: R, aj: requestNow() });
-  assert.equal(res.ok, false);
-  assert.match(res.message, /^the catalogue ledger could not be read to see whether this entry was saved/);
+  // With a catalogue sheet unreadable, an entry is not assumed unsaved.
+  for (const name of ['CatalogLedger', 'CatalogStock']) {
+    readFails(name);
+    const res = await applyService.rejectable({ requestId: R, aj: requestNow() });
+    assert.equal(res.ok, false, name);
+    assert.match(res.message, /^the catalogue sheets could not be read to see whether this entry was saved/, name);
+    mended();
+  }
+});
+
+test('CAT-L1: an entry with no customer lines whose mark was written over: its load\'s stock rows say it was saved (no second load)', async () => {
+  reset({ lines: '7002, Big, Office Two, 5\n7003, Small, Store One, 2' });
+  await tapApprove();
+  const row = sheets._store.get('ApprovalQueue')[1];
+  const without = JSON.parse(row[2]);
+  delete without.apply;
+  row[2] = JSON.stringify(without);
+  assert.equal(ledgerCells().length, 0, 'no ledger row to witness it');
+  assert.equal((await applyService.rejectable({ requestId: R, aj: requestNow() })).ok, false, 'not rejectable: its load is on the stock sheet');
+  const n = countWrites();
+  assert.deepEqual(await tapApprove(), { ok: true, note: '📥 Catalogue entry saved by an earlier approval. Nothing was written again.' });
+  assert.equal(n.atomicWrite, 0);
+  assert.equal(stockCells().filter((r) => r[7] === loadOf()).length, 2, 'one load, written once');
 });
 
 test('a request whose cell cannot be read as JSON is never written over', async () => {
@@ -363,7 +414,7 @@ test('a request whose cell cannot be read as JSON is never written over', async 
   assert.equal(res.ok, false);
   assert.match(res.message, /^Nothing was saved: the request could not be read right now/);
   assert.equal(sheets._store.get('ApprovalQueue')[1][2], '{"action":"catalog_entry", broken');
-  assert.deepEqual(stockCells(), STOCK.map((r) => r.slice(0, 7)));
+  assert.deepEqual(stockCells(), BEFORE());
   // A request that is gone from the sheet: nothing is written either.
   sheets._store.set('ApprovalQueue', [QUEUE_H]);
   assert.deepEqual(await applyService.apply({ requestId: R, approvedBy: '777', requestedBy: '4242', aj }),
@@ -371,7 +422,7 @@ test('a request whose cell cannot be read as JSON is never written over', async 
   assert.equal(await queueRepo.actionJSONOp('NOPE', { x: 1 }), null);
 });
 
-test('two approvals of two entries for the same row run one after the other: the second sees the first one\'s numbers', async () => {
+test('CAT-L1: two entries approved on one day for the same design make TWO loads that do not touch each other', async () => {
   reset({ lines: '7001, Big, Store One, 3' });
   const other = ce.toActionJSON(ce.read(ce.rowsFromText('7001, Big, Store One, 5'), CTX()), { userId: '4343', source: 'typed', date: '2026-12-04' });
   sheets._store.get('ApprovalQueue').push(['REQ-2', '4343', JSON.stringify(other), 'x', 'pending', '2026-12-04T09:01:00.000Z', '', '']);
@@ -379,12 +430,14 @@ test('two approvals of two entries for the same row run one after the other: the
     tapApprove(),
     applyService.apply({ requestId: 'REQ-2', approvedBy: '777', requestedBy: '4343', aj: other }),
   ]);
-  assert.equal(a.note, '📥 Catalogue entry saved.\n1 count set');
-  assert.equal(b.note,
-    '📥 Catalogue entry closed.\nNothing needed changing.\n\n⚠️ Left as they were (1):\n'
-    + '1. 7001 Big at Store One: the recorded number changed from 1 to 3 since this was entered. Count again.',
-  'the second entry was counted against 1; by its turn the record says 3, so it is not written over');
-  assert.deepEqual(stockCells()[0], ['7001', 'Big', 'Store One', 6, 3, 2, 1]);
+  assert.equal(a.note, `📥 Catalogue entry saved.\nLoad ${catalogueLoad.label(loadOf(R), { withRef: true })}\n1 line came in`);
+  assert.equal(b.note, `📥 Catalogue entry saved.\nLoad ${catalogueLoad.label(loadOf('REQ-2'), { withRef: true })}\n1 line came in`);
+  assert.notEqual(loadOf(R), loadOf('REQ-2'));
+  assert.deepEqual(stockCells(), [
+    ...BEFORE(),
+    [7001, 'Big', 'Store One', 3, 3, 0, 0, loadOf(R)],
+    [7001, 'Big', 'Store One', 5, 5, 0, 0, loadOf('REQ-2')],
+  ], 'each load is a row of its own; the earlier stock is not touched');
 });
 
 test('REVIEW: another write of the request\'s own cell (a 🔔 reminder\'s mark) waits for the approval\'s write: neither writes over the other', async () => {
@@ -419,22 +472,14 @@ test('REVIEW: another write of the request\'s own cell (a 🔔 reminder\'s mark)
 
 /* ── the third review of 04-Dec-2026 ───────────────────────────────────── */
 
-test('REVIEW 3: by the approval the stock sheet holds a line\'s place on TWO rows: nothing is written for that line (no number, no ledger row), the rest of the entry is saved', async () => {
+test('CAT-L1: earlier stock held on TWO rows no longer stops a line: the load is a row of its own, and neither earlier row is touched', async () => {
   // A second row for 7001 Big at Store One was typed in by hand after the entry was made.
   reset({ stock: [...STOCK, ['7001', 'Big', 'STORE  ONE', 5, 5, 0, 0, '']] });
   const res = await tapApprove();
   assert.equal(res.ok, true, res.message);
-  assert.deepEqual(stockCells(), [
-    ['7001', 'Big', 'Store One', 4, 1, 2, 1],      // neither of the two rows is touched:
-    ['7002', 'Big', 'Office Two', 9, 9, 0, 0],
-    ['7001', 'Big', 'STORE  ONE', 5, 5, 0, 0],     // not the count (1 → 3), not First Buyer's 2
-    [7003, 'Small', 'Store One', 4, 4, 0, 0],
-    [7003, 'Big', 'Office Two', 1, 0, 1, 0],
-  ]);
-  assert.deepEqual(ledgerCells().map((r) => [r[0], r[6]]), [[7003, 'Second Buyer']], 'First Buyer is on no ledger row: nobody is named for a copy no number counts');
-  assert.deepEqual(requestNow().apply.counts.map((c) => c.verdict), ['doubled', 'same', 'set']);
-  assert.deepEqual(requestNow().apply.holdings.map((h) => h.verdict), ['doubled', 'add']);
-  assert.match(res.note, /⚠️ Left as they were \(2\):\n1\. 7001 Big at Store One: the catalogue stock sheet holds more than one row for it\. An admin must make them one row; then count again\.\n4\. First Buyer, 7001 Big from Store One: the catalogue stock sheet holds more than one row for that design, size and place\. An admin must make them one row; then enter it again\.$/);
+  assert.deepEqual(stockCells().slice(0, 3), [...BEFORE(), ['7001', 'Big', 'STORE  ONE', 5, 5, 0, 0, '']]);
+  assert.deepEqual(stockCells().slice(3), DONE_STOCK().slice(2));
+  assert.deepEqual(ledgerCells(), DONE_LEDGER());
 });
 
 test('REVIEW 3: "saved by an earlier approval on <day>" names the day in LAGOS', async () => {

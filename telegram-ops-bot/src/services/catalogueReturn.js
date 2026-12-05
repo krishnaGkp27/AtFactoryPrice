@@ -40,10 +40,18 @@
  *     reply, so nobody corrects another row for the same copies;
  *   - a ledger row already marked returned is passed over, so a second ✅
  *     Approve after an unclear answer writes nothing twice.
+ *
+ * CAT-L1 (owner, 05-Dec-2026: "make sure that you can differentiate between
+ * the new catalogue and the old catalogue") — a returned catalogue goes back
+ * to the LOAD it came from: the ledger row's column Q (empty = earlier
+ * stock). The count out is lowered on that load's row at the place it was
+ * given from; "with us" is raised on that load's row at the place it came
+ * back to, a row of that load being added there when there is none (and
+ * named in the reply). No other load's row is ever taken on a guess.
  */
 
 const { withCatalogueLock } = require('./catalogueLock');
-const { text, norm, keyOf, rowsOf, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
+const { text, norm, keyOf, loadOf, rowsOf, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
 const sheets = require('../repositories/sheetsClient');
 const stockRepo = require('../repositories/catalogStockRepository');
 const ledgerRepo = require('../repositories/catalogLedgerRepository');
@@ -55,6 +63,8 @@ const why = (e) => String((e && e.message) || e || 'no reason given').replace(/\
 const refuse = (message) => ({ ok: false, message });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const WORDS = { withCustomers: 'with customers', withMarketers: 'with marketers' };
+/** `7001 Big at Store One, earlier stock` · `7001 Big at Store One, load 05-Dec-2026 · R-4F72A1C3`. */
+const where = (design, size, place, load) => `${design} ${size} at ${place}, ${load ? `load ${load}` : 'earlier stock'}`;
 
 /**
  * The return, worked out from one read of the two sheets. Pure.
@@ -70,9 +80,9 @@ const WORDS = { withCustomers: 'with customers', withMarketers: 'with marketers'
  *   gone: number,             items no longer on the ledger (passed over)
  *   other: Array<string>,     the status of items that are neither active nor returned (passed over)
  *   short: Array<object>,     counts the stock sheet held lower than what came back, one per row and count
- *   doubled: Array<{design: string, size: string, place: string, rows: Array<object>}>,
- *                             a design + size + place this return would read or write that the
- *                             sheet holds in more than one row: the return then writes NOTHING
+ *   doubled: Array<{design: string, size: string, place: string, load: string, rows: Array<object>}>,
+ *                             a design + size + place + load this return would read or write that
+ *                             the sheet holds in more than one row: the return then writes NOTHING
  *   copies: number            catalogues this return brings back
  * }}
  */
@@ -80,17 +90,18 @@ function plan(aj, now) {
   const byId = new Map(((now && now.ledger) || []).map((r) => [text(r.ledger_id), r]));
   const stock = (now && now.stock) || [];
   const rows = new Map();
-  const rowFor = (design, size, place) => {
-    const key = keyOf(design, size, place);
+  // CAT-L1 — a row is design + size + place + LOAD; '' = earlier stock.
+  const rowFor = (design, size, place, load) => {
+    const key = keyOf(design, size, place, load);
     if (!rows.has(key)) {
-      const held = rowsOf(stock, design, size, place);
+      const held = rowsOf(stock, design, size, place, load);
       const found = held[0] || null;
       const was = {
         withCustomers: found ? num(found.with_customers_qty) : 0,
         withMarketers: found ? num(found.with_marketers_qty) : 0,
       };
       rows.set(key, {
-        found, twins: held.length > 1 ? held : null, design: text(design), size: text(size), place: text(place),
+        found, twins: held.length > 1 ? held : null, design: text(design), size: text(size), place: text(place), load: text(load),
         inOffice: found ? num(found.in_office_qty) : 0,
         withCustomers: was.withCustomers, withMarketers: was.withMarketers,
         was, came: { withCustomers: 0, withMarketers: 0 }, touched: false,
@@ -112,8 +123,10 @@ function plan(aj, now) {
     if (status !== 'active') { out.other.push(text(lr.status)); continue; }
     const qty = num(lr.quantity);
     const field = norm(lr.recipient_type) === 'marketer' ? 'withMarketers' : 'withCustomers';
-    const from = rowFor(lr.design, lr.catalog_size, lr.warehouse);
-    const back = rowFor(lr.design, lr.catalog_size, text(aj.returnWarehouse) || lr.warehouse);
+    // CAT-L1 — back to the load it came from, at both places.
+    const load = loadOf(lr);
+    const from = rowFor(lr.design, lr.catalog_size, lr.warehouse, load);
+    const back = rowFor(lr.design, lr.catalog_size, text(aj.returnWarehouse) || lr.warehouse, load);
     from.came[field] += qty;
     const take = Math.min(qty, from[field]);
     if (take > 0) { from[field] -= take; from.touched = true; }
@@ -123,13 +136,13 @@ function plan(aj, now) {
   }
   for (const r of rows.values()) {
     // The place a copy was given from, or came back to, is on two rows: no row is chosen.
-    if (r.twins) out.doubled.push({ design: r.design, size: r.size, place: r.place, rows: r.twins });
+    if (r.twins) out.doubled.push({ design: r.design, size: r.size, place: r.place, load: r.load, rows: r.twins });
   }
   for (const r of rows.values()) {
     // One line per row and count, with the number as the sheet held it and all that came back against it.
     for (const field of ['withCustomers', 'withMarketers']) {
       if (r.came[field] > r.was[field]) {
-        out.short.push({ design: r.design, size: r.size, place: r.place, what: WORDS[field], counted: r.was[field], came: r.came[field], noRow: !r.found });
+        out.short.push({ design: r.design, size: r.size, place: r.place, load: r.load, what: WORDS[field], counted: r.was[field], came: r.came[field], noRow: !r.found });
       }
     }
     if (!r.touched) continue;
@@ -139,6 +152,7 @@ function plan(aj, now) {
       out.missing.push({
         design: r.design, catalog_size: r.size, warehouse: r.place,
         in_office_qty: r.inOffice, with_customers_qty: 0, with_marketers_qty: 0,
+        load: r.load,
       });
     }
   }
@@ -164,14 +178,14 @@ function note(p) {
   }
   for (const s of p.short.slice(0, 6)) {
     lines.push(s.noRow
-      ? `⚠️ The stock sheet has no row for ${s.design} ${s.size} at ${s.place}, the place ${s.came === 1 ? 'this catalogue was' : 'these catalogues were'} given from, so no count was lowered there. If another row still counts ${itThem(s.came)} out, lower that count in the sheet. This return has counted ${itThem(s.came)} with us already.`
-      : `⚠️ The stock sheet counted ${s.counted} ${s.what} for ${s.design} ${s.size} at ${s.place}, and ${s.came} came back: that count is 0 now.`);
+      ? `⚠️ The stock sheet has no row for ${where(s.design, s.size, s.place, s.load)}, the place ${s.came === 1 ? 'this catalogue was' : 'these catalogues were'} given from, so no count was lowered there. If another row still counts ${itThem(s.came)} out, lower that count in the sheet. This return has counted ${itThem(s.came)} with us already.`
+      : `⚠️ The stock sheet counted ${s.counted} ${s.what} for ${where(s.design, s.size, s.place, s.load)}, and ${s.came} came back: that count is 0 now.`);
   }
   if (p.short.length > 6) lines.push(`…and ${p.short.length - 6} more counts that did not match.`);
   // A row this return ADDED (the place the copies came back to had none):
   // said, so the same copies are not also counted on another row by hand.
   for (const m of p.missing.slice(0, 6)) {
-    lines.push(`ℹ️ A new row was added to the stock sheet: ${m.design} ${m.catalog_size} at ${m.warehouse} · ${m.in_office_qty} with us.`);
+    lines.push(`ℹ️ A new row was added to the stock sheet: ${where(m.design, m.catalog_size, m.warehouse, m.load)} · ${m.in_office_qty} with us.`);
   }
   if (p.missing.length > 6) lines.push(`…and ${p.missing.length - 6} more new rows.`);
   return lines.join('\n');
@@ -186,7 +200,7 @@ function note(p) {
 function doubledRefusal(p) {
   const d = (p && p.doubled) || [];
   if (!d.length) return '';
-  const first = d.slice(0, 3).map((x) => doubledText(x.design, x.size, x.place, x.rows));
+  const first = d.slice(0, 3).map((x) => doubledText(x.design, x.size, x.place, x.rows, x.load));
   const more = d.length > 3 ? `, and ${d.length - 3} more` : '';
   const them = d.length === 1 ? MAKE_ONE : 'Make each of them one row in the sheet first.';
   return `Nothing was changed: ${first.join('; ')}${more}. ${them} Then tap ✅ Approve again, from 🛂 Approvals.`;

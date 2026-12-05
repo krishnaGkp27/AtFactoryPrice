@@ -138,3 +138,56 @@ test('holders: a holder with no known day goes last', () => {
   ], 'D', 'customer');
   assert.deepEqual(list.map((h) => h.name), ['Has Day', 'No Day']);
 });
+
+/* ── CAT-L1 (05-Dec-2026): loads ───────────────────────────────────── */
+
+const L1 = '05-Dec-2026 · R-4F72A1C3';
+const L2 = '05-Dec-2026 · R-9B10C2D4';
+const L3 = '01-Nov-2026 · R-11112222';
+
+test('withUs: the place figures are the sums across loads; with { loads: true } each place lists its loads, newest first, earlier stock last', () => {
+  const rows = [
+    { ...stock('7001', 'Big', 'Store One', 2), load: '' },
+    { ...stock('7001', 'Big', 'Store One', 3), load: L3 },
+    { ...stock('7001', 'Small', 'Store One', 1), load: L1 },
+    { ...stock('7001', 'Big', 'Store One', 4), load: ` ${L1.toUpperCase()} ` }, // one load, however it is spelt
+  ];
+  assert.deepEqual(holdings.withUs(rows, '7001'), [
+    { place: 'Store One', total: 10, sizes: [{ size: 'Big', qty: 9 }, { size: 'Small', qty: 1 }] },
+  ], 'without the option the shape is as before');
+  const [p] = holdings.withUs(rows, '7001', { loads: true });
+  assert.equal(p.total, 10);
+  assert.deepEqual(p.loads.map((l) => [l.load, l.total, l.sizes.map((s) => `${s.size}:${s.qty}`).join(',')]), [
+    [L1, 5, 'Big:4,Small:1'],
+    [L3, 3, 'Big:3'],
+    ['', 2, 'Big:2'],
+  ]);
+});
+
+test('outstanding and holders: a hand-out names its load (ledger column Q, or the request\'s own); earlier stock is \'\'', () => {
+  const out = holdings.outstanding(
+    [ledger({ ledger_id: 'A', recipient_name: 'First Buyer', load: L1 }),
+      ledger({ ledger_id: 'B', recipient_name: 'First Buyer', catalog_size: 'Small' })],
+    [request('R-1', { recipientName: 'First Buyer', load: L3 }),
+      request('R-2', { recipientName: 'Second Buyer' })], // raised before loads
+  );
+  assert.deepEqual(out.map((r) => `${r.recipientName}:${r.size}:${r.load}`), [
+    `First Buyer:Big:${L1}`, 'First Buyer:Small:', `First Buyer:Big:${L3}`, 'Second Buyer:Big:',
+  ]);
+  const [h] = holdings.holders(out, '77019', 'customer', { loads: true });
+  assert.deepEqual(h.parts, [
+    { size: 'Big', load: L1, qty: 1 }, { size: 'Big', load: L3, qty: 1 }, { size: 'Small', load: '', qty: 1 },
+  ]);
+  assert.equal(holdings.holders(out, '77019', 'customer')[0].parts, undefined, 'without the option the shape is as before');
+});
+
+test('loadLabels: the date, with R-XXXX only where two loads on one screen share it; earlier stock by name', () => {
+  const two = holdings.loadLabels([L1, L2, L3, '']);
+  assert.equal(two(L1), '05-Dec-2026 · R-4F72');
+  assert.equal(two(L2), '05-Dec-2026 · R-9B10');
+  assert.equal(two(L3), '01-Nov-2026');
+  assert.equal(two(''), 'earlier stock');
+  const one = holdings.loadLabels([L1, L1.toLowerCase(), '']);
+  assert.equal(one(L1), '05-Dec-2026', 'one load spelt two ways is one load');
+  assert.equal(holdings.loadLabels([])('Typed by hand'), 'Typed by hand');
+});
