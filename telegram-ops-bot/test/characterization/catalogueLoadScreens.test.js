@@ -506,3 +506,91 @@ test('a design or a place chosen from an older card unsettles the load decided f
   assert.equal(s.load, undefined);
   assert.equal(s.quantity, undefined);
 });
+
+test('Submit sends only from the confirm card with everything decided: an older Submit or recipient chip raises nothing and no request lacks a quantity or a recipient', async () => {
+  reset();
+  // A confirm card for 44200 Small is left on screen ...
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  await tap('csf:qt:2');
+  await tap('csf:cu:EXAMPLE CUSTOMER');
+  assert.equal(sessionStore.get('777').step, 'confirm');
+  // ... the door is opened again and walked to the quantity screen ...
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  assert.equal(sessionStore.get('777').step, 'quantity');
+  // ... and the first card's Submit is tapped: no quantity and no recipient were chosen here.
+  const sub = await tap('csf:submit');
+  assert.equal(queueRows().length, 0, 'nothing was raised');
+  assert.ok(texts(sub).some((x) => /That card is an older one\. Nothing was sent\./.test(x)), texts(sub).join(' / '));
+  assert.match(lastText(sub), /Select quantity/, 'the quantity step, which is owed, is drawn');
+
+  // An older recipient chip before a quantity: the quantity step, no recipient taken.
+  const rc = await tap('csf:cu:EXAMPLE CUSTOMER');
+  assert.equal(sessionStore.get('777').recipientName, undefined);
+  assert.match(lastText(rc), /Select quantity/);
+
+  // An older quantity chip asking for more than this load holds.
+  const big = await tap('csf:qt:50');
+  assert.equal(sessionStore.get('777').quantity, undefined);
+  assert.match(lastText(big), /Select quantity/);
+
+  // The ordinary path still sends, once, with every field.
+  await tap('csf:qt:2');
+  await tap('csf:cu:EXAMPLE CUSTOMER');
+  await tap('csf:submit');
+  assert.equal(queueRows().length, 1);
+  const aj = JSON.parse(lastRequest()[2]);
+  assert.deepEqual([aj.design, aj.catalogSize, aj.warehouse, aj.quantity, aj.recipientName, aj.load], ['44200', 'Small', 'Store One', 2, 'EXAMPLE CUSTOMER', '']);
+});
+
+test('a size chip and Submit handled at the same time: nothing is sent while the loads of that size are being read', async () => {
+  reset();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  await tap('csf:qt:1');
+  await tap('csf:cu:EXAMPLE CUSTOMER');
+  assert.equal(sessionStore.get('777').step, 'confirm');
+  // The server handles two taps of one person at the same time. Hold the read
+  // of the loads, tap a size chip, and tap Submit while that read is in flight.
+  const orig = stockRepo.findAtPlaceFresh;
+  let release; const gate = new Promise((r) => { release = r; });
+  stockRepo.findAtPlaceFresh = async (...a) => { await gate; return orig(...a); };
+  const tick = () => new Promise((r) => setImmediate(r));
+  let sub;
+  try {
+    const sizeTap = tap('csf:sz:Small');
+    await tick(); await tick();
+    const s = sessionStore.get('777');
+    assert.equal(s.step, 'size', 'while the loads are read the stored session is at the size step');
+    assert.equal(s.load, undefined, 'and holds no load');
+    assert.equal(s.quantity, undefined, 'no quantity');
+    assert.equal(s.recipientName, undefined, 'no recipient');
+    const subTap = tap('csf:submit');
+    await tick(); await tick();
+    assert.equal(queueRows().length, 0, 'nothing was raised while the read was in flight');
+    release();
+    sub = await subTap;
+    await sizeTap;
+  } finally { stockRepo.findAtPlaceFresh = orig; release(); }
+  assert.ok(texts(sub).some((x) => /Nothing was sent/.test(x)), texts(sub).join(' / '));
+  assert.equal(queueRows().length, 0, 'and nothing after it');
+});
+
+test('Register New Marketer says what is true: the loan is not resumed by the bot', async () => {
+  reset();
+  await tap('act:loan_catalog');
+  await tap('clf:wh:Store One');
+  await tap('clf:dg:44200');
+  await tap('clf:sz:Small');
+  await tap('clf:qt:1');
+  const card = await tap('clf:newmkt');
+  assert.match(lastText(card), /Once the marketer is approved, open 📋 Loan to Marketer again\./);
+  assert.doesNotMatch(lastText(card), /will resume/);
+});

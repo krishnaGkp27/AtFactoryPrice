@@ -227,7 +227,8 @@ async function submitMarketer(bot, chatId, userId, session) {
   await safeDelete(bot, chatId, session.flowMessageId);
 
   let resp = `✅ *Marketer Registration Submitted*\n\nName: *${session.marketerName}*\nRequest ID: \`${requestId}\`\n\nWaiting for admin approval.`;
-  if (session.parentFlow) resp += '\n\nYour loan flow has been paused. You will be notified once the marketer is approved.';
+  // The loan is not resumed by the bot (nothing ever read the paused flow), so the card says what to do.
+  if (session.parentFlow) resp += '\n\nThe loan was not sent. Once the marketer is approved, open 📋 Loan to Marketer again.';
   await bot.sendMessage(chatId, resp, { parse_mode: 'Markdown' });
   sessionStore.clear(userId);
 }
@@ -509,6 +510,13 @@ async function renderCatNotice(bot, chatId, userId, session, fc, line, back) {
  * there is no stock.
  */
 async function afterSizeChosen(bot, chatId, userId, session, fc, note) {
+  // Without a place, a design and a size there is nothing to settle a load
+  // for: the step that is owed is drawn (an older Back or size chip).
+  if (!session.warehouse || !session.design || !session.catalogSize) {
+    delete session.load; delete session.loadAsked; delete session.loadLabel;
+    await settleLoadFirst(bot, chatId, userId, session, fc);
+    return;
+  }
   delete session.load; delete session.loadAsked; delete session.loadLabel;
   delete session.quantity; delete session.recipientName; delete session.availableQty;
   let atPlace;
@@ -551,6 +559,36 @@ function forgetBelow(session, level) {
  * chooses nothing. The step that is owed is drawn instead.
  */
 const loadUndecided = (session) => session.load === undefined || session.step === 'load';
+
+/** A whole number of 1 or more. */
+const validQty = (q) => Number.isInteger(q) && q > 0;
+
+/**
+ * Everything a hand-out needs, each decided on a card the person saw: the
+ * place, the design, the size, the load, a quantity and a recipient.
+ */
+const handoutReady = (session) => !!(session.warehouse && session.design && session.catalogSize)
+  && !loadUndecided(session) && validQty(session.quantity) && !!String(session.recipientName || '').trim();
+
+/** Draws the first step that is still owed; the confirm card when none is. */
+async function drawOwedStep(bot, chatId, userId, session, fc) {
+  if (!session.warehouse || !session.design || !session.catalogSize || loadUndecided(session)) {
+    await settleLoadFirst(bot, chatId, userId, session, fc);
+    return;
+  }
+  if (!validQty(session.quantity)) {
+    delete session.quantity; delete session.recipientName;
+    session.step = 'quantity'; saveSession(userId, session);
+    await renderQtyPicker(bot, chatId, userId, session, fc);
+    return;
+  }
+  if (!String(session.recipientName || '').trim()) {
+    session.step = 'recipient'; saveSession(userId, session);
+    await renderRecipientPicker(bot, chatId, userId, session, fc);
+    return;
+  }
+  await renderCatConfirm(bot, chatId, userId, session, fc);
+}
 
 async function settleLoadFirst(bot, chatId, userId, session, fc) {
   if (!session.warehouse) { session.step = 'warehouse'; saveSession(userId, session); await renderWarehousePicker(bot, chatId, userId, session, fc); return; }
@@ -694,10 +732,14 @@ async function renderCatConfirm(bot, chatId, userId, session, fc) {
 }
 
 async function submitCatFlow(bot, chatId, userId, session, fc) {
-  if (loadUndecided(session)) {
-    // CAT-L1 L5 — the backstop: never a hand-out from a load the person was not shown.
-    await bot.sendMessage(chatId, '⚠️ That card is an older one. Nothing was sent.\nChoose the load again.');
-    await settleLoadFirst(bot, chatId, userId, session, fc);
+  if (session.step !== 'confirm' || !handoutReady(session)) {
+    // CAT-L1 L5 — the backstop: a hand-out is sent only from the confirm card,
+    // with the place, design, size, load, quantity and recipient all decided.
+    // Never from a load the person was not shown, never with no quantity or
+    // no recipient (an older card's Submit used to raise such a request, and
+    // its approval moved one catalogue to nobody).
+    await bot.sendMessage(chatId, `⚠️ That card is an older one. Nothing was sent.${loadUndecided(session) ? '\nChoose the load again.' : ''}`);
+    await drawOwedStep(bot, chatId, userId, session, fc);
     return;
   }
   const requestId = crypto.randomUUID();
@@ -780,8 +822,13 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
   }
 
   if (data.startsWith(`${prefix}:sz:`)) {
+    // The load, the quantity and the recipient of the earlier size are dropped
+    // BEFORE the first save: while the loads are being read, the stored
+    // session must never hold this size with the other size's load (two taps
+    // are handled at the same time, and an older Submit would have sent it).
+    forgetBelow(session, 'design');
     session.catalogSize = data.replace(`${prefix}:sz:`, '');
-    session.step = 'quantity'; saveSession(userId, session);
+    session.step = 'size'; saveSession(userId, session);
     await afterSizeChosen(bot, chatId, userId, session, fc);
     return true;
   }
@@ -803,7 +850,14 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
       trackMsg(session, msg); saveSession(userId, session);
       return true;
     }
-    session.quantity = parseInt(val, 10);
+    const picked = parseInt(val, 10);
+    // An older card's chip may ask for more than this load holds, or for nothing readable.
+    if (!validQty(picked) || (session.availableQty && picked > session.availableQty)) {
+      delete session.quantity; session.step = 'quantity'; saveSession(userId, session);
+      await renderQtyPicker(bot, chatId, userId, session, fc);
+      return true;
+    }
+    session.quantity = picked;
     session.step = 'recipient'; saveSession(userId, session);
     await renderRecipientPicker(bot, chatId, userId, session, fc);
     return true;
@@ -811,6 +865,8 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
 
   if (data.startsWith(`${prefix}:${fc.recipientCbKey}:`)) {
     if (loadUndecided(session)) { await settleLoadFirst(bot, chatId, userId, session, fc); return true; }
+    // A recipient chip of an older card before a quantity was chosen here.
+    if (!validQty(session.quantity)) { await drawOwedStep(bot, chatId, userId, session, fc); return true; }
     session.recipientName = data.replace(`${prefix}:${fc.recipientCbKey}:`, '');
     saveSession(userId, session);
     await renderCatConfirm(bot, chatId, userId, session, fc);
@@ -830,7 +886,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
     await safeDelete(bot, chatId, session.flowMessageId);
     sessionStore.clear(userId);
     const ns = { type: 'marketer_reg_flow', step: 'name', flowMessageId: null, parentFlow };
-    const text = '📝 *Register New Marketer*\n\n_Your loan flow is paused and will resume after approval._\n\nEnter the marketer\'s full name:';
+    const text = '📝 *Register New Marketer*\n\n_The loan is set aside. Once the marketer is approved, open 📋 Loan to Marketer again._\n\nEnter the marketer\'s full name:';
     const kb = { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'mkr:cancel' }]] };
     const msg = await bot.sendMessage(chatId, text, { parse_mode: 'Markdown', reply_markup: kb });
     trackMsg(ns, msg); saveSession(userId, ns);

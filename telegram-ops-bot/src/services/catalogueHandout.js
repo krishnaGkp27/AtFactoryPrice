@@ -63,7 +63,16 @@ function plan(aj, stock) {
   const design = aj.design;
   const size = aj.catalogSize;
   const place = aj.warehouse;
-  const qty = parseInt(aj.quantity, 10) || 1;
+  // A request with no quantity or no recipient is never served: before, a
+  // missing quantity counted as 1 and the catalogue went to an unnamed holder
+  // that Return Catalog could never bring back.
+  const qty = Number(aj.quantity);
+  if (!Number.isInteger(qty) || qty < 1) {
+    return refuse('Nothing was changed: this request names no quantity. Reject it and raise it again.');
+  }
+  if (!text(aj.recipientName)) {
+    return refuse(`Nothing was changed: this request names no ${aj.action === 'catalog_loan' ? 'marketer' : 'customer'}. Reject it and raise it again.`);
+  }
   let load;
   let chosen = false;
   if (namesLoad(aj)) {

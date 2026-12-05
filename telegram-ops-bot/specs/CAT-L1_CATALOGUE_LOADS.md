@@ -197,6 +197,18 @@ touched and no existing column moves. Settings: `CATALOG_ENTRY_REPEAT_DAYS`
   one** (the size, the load, the quantity, the recipient), also when the chip
   is one of an older card. A load settled for one design never rides on to
   another: the size is asked again, then `Which load?` where it is owed.
+- **Submit sends only from the confirm card, with everything decided**: the
+  place, the design, the size, the load, a quantity of 1 or more and a
+  recipient. An older card's ✅ Submit or recipient chip draws the step that
+  is owed and raises nothing. A size chip drops the earlier size's load,
+  quantity and recipient before the loads are read, so two taps handled at
+  the same time cannot send one size with another size's load. The approval
+  refuses a request that names no quantity or no recipient (`… Reject it and
+  raise it again.`): before, a missing quantity counted as 1 and the
+  catalogue went to an unnamed holder.
+- **➕ Register New Marketer** inside 📋 Loan to Marketer never resumed the
+  loan, although its card said it would. The card now says to open 📋 Loan
+  to Marketer again once the marketer is approved. Resuming it is not built.
 - **The template has no drop-down for the place.** The place is typed (its
   full name, or a beginning of three letters or more that fits one place);
   the sheet "How to fill" lists the places, and a place the bot does not
@@ -232,8 +244,10 @@ catalogues in the office at one place today.
 3. The second admin opens 🛂 Approvals → 🧪 Samples & marketing, opens the
    entry, taps 📄 The file (the sheet comes back), then ✅ Approve. The
    reply names the load: `Load <today> · R-XXXX`.
-4. Send the same sheet again. The card says `This sheet was already loaded
-   on <today> (R-XXXX). Nothing was added.` and offers no Submit.
+4. Open 👥 CRM → 🧑‍💼 Marketers → 📥 Catalogue Entry again and send the same
+   sheet. The card says `This sheet was already loaded on <today> (R-XXXX).
+   Nothing was added.` and offers no Submit. (A sheet sent with the door
+   closed is not read as a catalogue entry.)
 5. 📊 Catalog Tracker → the design → 🏬 With us. The place shows the total
    and, under it, one line for today's load and one for `earlier stock`.
 6. 📦 Supply Catalog → the place → the design → 📘 Big. The bot asks

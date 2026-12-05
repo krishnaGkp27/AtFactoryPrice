@@ -183,9 +183,27 @@ test('the plan is pure and never chooses between two loads', () => {
     { rowIndex: 2, design: '7001', catalog_size: 'Big', warehouse: 'Store One', load: '', in_office_qty: 3 },
     { rowIndex: 3, design: '7001', catalog_size: 'Big', warehouse: 'Store One', load: DEC, in_office_qty: 3 },
   ];
-  const aj = { design: '7001', catalogSize: 'Big', warehouse: 'Store One', quantity: 1 };
+  const aj = { action: 'catalog_supply', design: '7001', catalogSize: 'Big', warehouse: 'Store One', quantity: 1, recipientName: 'First Buyer' };
   assert.equal(handout.plan(aj, stock).ok, false);
   assert.equal(handout.plan({ ...aj, load: DEC }, stock).row.rowIndex, 3);
   assert.equal(handout.plan({ ...aj, load: '' }, stock).row.rowIndex, 2);
   assert.equal(handout.plan({ ...aj, load: null }, stock).ok, false, 'a null load is no load: the request names none');
+});
+
+test('a request with no quantity or no recipient is never served (a missing quantity used to count as 1, for nobody)', () => {
+  const stock = [{ rowIndex: 2, design: '7001', catalog_size: 'Big', warehouse: 'Store One', load: '', in_office_qty: 3 }];
+  const base = { action: 'catalog_supply', design: '7001', catalogSize: 'Big', warehouse: 'Store One', load: '', quantity: 1, recipientName: 'First Buyer' };
+  assert.equal(handout.plan(base, stock).ok, true);
+  for (const quantity of [undefined, null, '', 0, -1, 1.5, 'two']) {
+    const out = handout.plan({ ...base, quantity }, stock);
+    assert.equal(out.ok, false, `quantity ${JSON.stringify(quantity)}`);
+    assert.match(out.message, /names no quantity\. Reject it and raise it again\./);
+  }
+  assert.equal(handout.plan({ ...base, quantity: '2' }, stock).qty, 2, 'a whole number written as text is that number');
+  for (const recipientName of [undefined, '', '   ']) {
+    const out = handout.plan({ ...base, recipientName }, stock);
+    assert.equal(out.ok, false);
+    assert.match(out.message, /names no customer\. Reject it and raise it again\./);
+  }
+  assert.match(handout.plan({ ...base, action: 'catalog_loan', recipientName: '' }, stock).message, /names no marketer\./);
 });
