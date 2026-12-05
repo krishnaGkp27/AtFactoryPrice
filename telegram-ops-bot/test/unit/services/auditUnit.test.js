@@ -345,7 +345,9 @@ test('applyApproved: an answer lost on the way back — landed is a change; alre
   assert.deepEqual([byOther.res.ok, byOther.told.length, byOther.toOne.length], [true, 1, 1]);
   assert.match(byOther.told[0].text, /\nAsked by <777> · approved by <888> and <999>\nOnly the audit report of this store changes\.$/);
   assert.ok(!/closed/.test(byOther.told[0].text));
-  assert.deepEqual([...byOther.told[0].except].sort(), ['777', '888', '999']);
+  // The admin whose Approve came first is one of "the other admins" now: he learns the store moved at once
+  // (his own Approve told him it was not known), and how the request ended when it is closed.
+  assert.deepEqual([...byOther.told[0].except].sort(), ['777', '999']);
   assert.deepEqual(byOther.toOne[0].only, ['888']);
   assert.match(byOther.toOne[0].text, /\nYou approved R-REQ\d+ earlier and it could not be finished then; <999> has now closed it\.$/);
   assert.ok(!/wrote/.test(byOther.toOne[0].text + byOther.told[0].text));
@@ -358,7 +360,7 @@ test('applyApproved: an answer lost on the way back — landed is a change; alre
   const second = await approveWith({ rows: failed.sheet, aj: failed.request, approvedBy: '999' });
   assert.deepEqual([second.res.ok, second.res.changed, second.sheet], [true, true, { 'AUDIT_UNIT.IDUMOTA': 'thans' }]);
   assert.deepEqual([second.told.length, second.toOne.length, second.logged.length, second.logged[0].details.repeat], [1, 1, 1, undefined]);
-  assert.deepEqual([second.request.applyTried.was, second.request.applyTried.by, second.request.applyTried.told], ['bales', '888', true]);
+  assert.deepEqual([second.request.applyTried.was, second.request.applyTried.by, second.request.applyTried.also, second.request.applyTried.told], ['bales', '888', ['999'], true]);
 });
 
 test('rejectable: a request whose earlier Approve already moved the store is closed by Approve, not rejected', async () => {
@@ -404,7 +406,7 @@ test('no dead end: a request an earlier Approve has written is closed even when 
   assert.equal(gone.told.length, 1);
   // The notice names the admin whose Approve it was. An Approve that only closes is not an approval of the change.
   assert.match(gone.told[0].text, /\nAsked by <777> · approved by <888>\nOnly the audit report of this store changes\.$/);
-  assert.deepEqual(gone.told[0].except.sort(), ['777', '888', '999']);
+  assert.deepEqual([...gone.told[0].except].sort(), ['777', '999']);
   assert.deepEqual(gone.toOne.map((t) => t.only), [['888']], 'the admin whose Approve could not be finished is told how it ended');
   // Nobody had been told, so this is the line that counts for the change; the request now remembers the admins were told.
   assert.deepEqual([gone.logged[0].details.changed, gone.logged[0].details.repeat, gone.logged[0].details.keys], [true, undefined, []]);
@@ -442,4 +444,58 @@ test('no dead end: a request an earlier Approve has written is closed even when 
   // With no mark the pair's sentence stands even while the sheet cannot be read (nothing was ever tried).
   const neverBlind = await approveWith({ rows: {}, aj: TO_THANS, admins: ['777'], approvedBy: '777', failFirstRead: true });
   assert.match(neverBlind.res.message, /^Nothing was changed\. .*two different admins/);
+});
+
+test('every admin whose Approve could not be finished is told once the request is closed: not only the first of them', async () => {
+  const ADMINS = ['777', '888', '999', '111'];
+  // Musa's Approve writes the row and tells the admins; the request cannot be marked approved.
+  const a = await approveWith({ rows: {}, aj: TO_THANS, admins: ADMINS, close: false });
+  assert.deepEqual([a.res.ok, a.told.length, a.toOne.length, a.res.afterClosed], [true, 1, 0, null]);
+  // Office's Approve: the same end (applied, not marked approved). He is noted on the request beside Musa.
+  const b = await approveWith({ rows: a.sheet, aj: a.request, requestId: a.id, admins: ADMINS, approvedBy: '999', close: false });
+  assert.deepEqual([b.res.ok, b.told.length, b.toOne.length, b.sets.length], [true, 0, 0, 1]);
+  assert.deepEqual([b.request.applyTried.was, b.request.applyTried.by, b.request.applyTried.also, b.request.applyTried.told], ['bales', '888', ['999'], true]);
+  // Musa closes it: Office is told how it ended. Musa is not sent the line (the approval itself answers him).
+  const c = await approveWith({ rows: b.sheet, aj: b.request, requestId: a.id, admins: ADMINS, approvedBy: '888' });
+  assert.deepEqual(c.toOne.map((t) => t.only), [['999']]);
+  assert.match(c.toOne[0].text, /^📐 IDUMOTA: the audit report now arrives in thans\.\nYou approved R-.+ earlier and it could not be finished then; <888> has now closed it\.$/);
+  assert.deepEqual([c.told.length, c.logged[0].details.repeat, c.request.applyTried.also], [0, true, ['999']]);
+  // After a restart the request's own note still names him (a fresh id is a process that remembers nothing).
+  const afterRestart = await approveWith({ rows: b.sheet, aj: b.request, admins: ADMINS, approvedBy: '888' });
+  assert.deepEqual(afterRestart.toOne.map((t) => t.only), [['999']]);
+  // A third admin closes it: both earlier admins are told, in one line each.
+  const byThird = await approveWith({ rows: b.sheet, aj: b.request, admins: ADMINS, approvedBy: '111' });
+  assert.deepEqual(byThird.toOne.map((t) => [...t.only].sort()), [['888', '999']]);
+  assert.match(byThird.toOne[0].text, /; <111> has now closed it\.$/);
+  assert.deepEqual(byThird.request.applyTried.also, ['999', '111'], 'noted beside the others, in order');
+
+  // The note of the later admin could not be saved: this process still remembers him.
+  const a2 = await approveWith({ rows: {}, aj: TO_THANS, admins: ADMINS, close: false });
+  const b2 = await approveWith({ rows: a2.sheet, aj: a2.request, requestId: a2.id, admins: ADMINS, approvedBy: '999', close: false, failNote: true });
+  assert.deepEqual([b2.res.ok, b2.request.applyTried.also], [true, undefined]);
+  const c2 = await approveWith({ rows: b2.sheet, aj: b2.request, requestId: a2.id, admins: ADMINS, approvedBy: '888' });
+  assert.deepEqual(c2.toOne.map((t) => t.only), [['999']]);
+
+  // Three admins, and nobody had been told yet: 888's write fails, 999's write fails, 111's goes through.
+  // The notice names all three who approved, and goes to the two earlier ones as well (they are "other admins" now).
+  const x = await approveWith({ rows: {}, failOn: { key: 'AUDIT_UNIT.IDUMOTA' }, aj: TO_THANS, admins: ADMINS });
+  const y = await approveWith({ rows: x.sheet, failOn: { key: 'AUDIT_UNIT.IDUMOTA' }, aj: x.request, requestId: x.id, admins: ADMINS, approvedBy: '999' });
+  assert.deepEqual([x.res.ok, y.res.ok, y.told.length, y.toOne.length, y.request.applyTried.also], [false, false, 0, 0, ['999']]);
+  const z = await approveWith({ rows: y.sheet, aj: y.request, requestId: x.id, admins: ADMINS, approvedBy: '111' });
+  assert.deepEqual([z.res.ok, z.res.changed, z.told.length], [true, true, 1]);
+  assert.match(z.told[0].text, /\nAsked by <777> · approved by <888>, <999> and <111>\nOnly the audit report of this store changes\.$/);
+  assert.deepEqual([...z.told[0].except].sort(), ['111', '777']);
+  assert.deepEqual(z.toOne.map((t) => [...t.only].sort()), [['888', '999']]);
+  assert.deepEqual([z.request.applyTried.by, z.request.applyTried.also, z.request.applyTried.told], ['888', ['999', '111'], true]);
+
+  // An Approve that failed before anything could be marked (the sheet could not be read) is remembered by
+  // this process: when another admin's Approve then goes through and closes, that admin is told too.
+  const early = await approveWith({ rows: {}, aj: TO_THANS, admins: ADMINS, approvedBy: '999', failFirstRead: true });
+  assert.deepEqual([early.res.ok, early.request.applyTried], [false, undefined]);
+  const late = await approveWith({ rows: {}, aj: TO_THANS, requestId: early.id, admins: ADMINS, approvedBy: '888' });
+  assert.deepEqual([late.res.ok, late.toOne.map((t) => t.only)], [true, [['999']]]);
+  // The same admin trying again and succeeding is told by the approval itself: no line.
+  const early2 = await approveWith({ rows: {}, aj: TO_THANS, admins: ADMINS, approvedBy: '999', failFirstRead: true });
+  const own = await approveWith({ rows: {}, aj: TO_THANS, requestId: early2.id, admins: ADMINS, approvedBy: '999' });
+  assert.deepEqual([own.res.ok, own.toOne.length, own.res.afterClosed], [true, 0, null]);
 });
