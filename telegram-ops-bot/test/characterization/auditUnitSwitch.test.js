@@ -78,6 +78,8 @@ const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQue
 const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
 const auditUnit = require(path.join(SRC, 'services/auditUnit'));
 const adminNotice = require(path.join(SRC, 'services/adminNotice'));
+const auth = require(path.join(SRC, 'middlewares/auth'));
+const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
 const approvalCards = require(path.join(SRC, 'services/approvalCards'));
 const inboxFlow = require(path.join(SRC, 'flows/approvalsInboxFlow'));
 const risk = require(path.join(SRC, 'risk/evaluate'));
@@ -700,41 +702,103 @@ test('a Settings read that fails once at the Ask: nothing is asked, and the card
   sessionStore.clear(KRISHNA);
 });
 
-test('a request whose Approve wrote the setting but could not finish cannot be rejected; Approve closes it and every admin is told', async () => {
-  await clearBoard();
-  const bot = createFakeBot();
-  adminNotice.bind(bot);
-  // Kano office is in bales (its row). Krishna asks it back to thans.
-  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'bales']]);
-  await openStore(bot, KRISHNA, 'Kano', 'Kano office');
+/** Krishna asks to move `store` to `unit`; Musa's Approve writes the setting, but the request cannot be marked approved. */
+async function writtenButStillOpen(bot, city, store, unit) {
+  await openStore(bot, KRISHNA, city, store);
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
-  await controller.handleCallbackQuery(bot, cb(ASK('t', 'Kano office'), KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK(unit, store), KRISHNA));
   const [req] = await pendingUnitRequests();
   assert.ok(req);
-  // Musa approves. The setting is written, but the request cannot be marked approved (the last write of an approval).
   const realStatus = approvalQueueRepository.updateStatus;
   approvalQueueRepository.updateStatus = async () => { throw new Error('quota'); };
   try {
     await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 70));
   } finally { approvalQueueRepository.updateStatus = realStatus; }
-  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']], 'the store has moved');
   assert.equal((await pendingUnitRequests()).length, 1, 'the request is still open');
-  // An admin now tries to reject it: refused, the store stays where the approval put it.
-  await controller.handleCallbackQuery(bot, cb(`reject:${req.requestId}`, OFFICE, 71));
-  if ((await approvalQueueRepository.getByRequestId(req.requestId)).status === 'pending') {
-    // a reject path that asks for a reason first: any typed line answers it
-    await controller.handleMessage(bot, { from: { id: OFFICE }, chat: { id: OFFICE }, text: 'no' });
+  return req;
+}
+
+/** An admin taps ❌ Reject (and answers a reason prompt, where the path asks for one). */
+async function tryReject(bot, requestId, uid, msgId) {
+  await controller.handleCallbackQuery(bot, cb(`reject:${requestId}`, uid, msgId));
+  if ((await approvalQueueRepository.getByRequestId(requestId)).status === 'pending') {
+    await controller.handleMessage(bot, { from: { id: uid }, chat: { id: uid }, text: 'no' });
   }
-  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'pending', 'not rejected');
-  assert.ok(said(bot, OFFICE).some((m) => /this request has already moved the audit report of Kano office to thans/.test(m.text)),
+  return (await approvalQueueRepository.getByRequestId(requestId)).status;
+}
+
+const unitLines = (requestId) => (sheets._store.get('AuditLog') || [])
+  .filter((r) => r[1] === 'audit_unit_changed' && String(r[2]).includes(requestId)).map((r) => JSON.parse(r[2]));
+
+test('a request whose Approve wrote the setting but could not finish cannot be rejected; another admin closes it, and the admin who wrote it is told', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  // Kano office is in bales (its row). Krishna asks it back to thans.
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'bales']]);
+  // Musa approves. The setting is written, but the request cannot be marked approved (the last write of an approval).
+  const req = await writtenButStillOpen(bot, 'Kano', 'Kano office', 't');
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']], 'the store has moved');
+  assert.equal(said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text)).length, 1, 'the third admin was told by the Approve that wrote it');
+  // An admin now tries to reject it: refused, the store stays where the approval put it.
+  assert.equal(await tryReject(bot, req.requestId, OFFICE, 71), 'pending', 'not rejected');
+  assert.ok(said(bot, OFFICE).some((m) => /the audit report of Kano office is already in thans, the unit this request asks for.*Approve it from 🛂 Approvals to close it/.test(m.text)),
     said(bot, OFFICE).map((m) => m.text).join('\n---\n'));
-  // Approve closes it; nothing is written twice.
-  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 72));
-  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved');
-  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']]);
-  // The change was announced to the third admin by the Approve that wrote it, and not a second time by the one that closed it.
+  // The third admin approves instead: the request closes, and the store's row says what it said.
+  const rowsBefore = unitRows();
+  await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 72));
+  assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved', 'closed');
+  assert.deepEqual(unitRows(), rowsBefore);
+  // The change was announced once (by the Approve that wrote it), not again by the one that closed it.
   const notices = said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text));
   assert.equal(notices.length, 1, 'the third admin was told the store moved, once');
-  assert.match(notices[0].text, /Kano office: bales → thans/);
+  assert.match(notices[0].text, /Kano office: bales → thans\nAsked by Krishna · approved by Musa\n/);
+  // Musa, whose Approve saw an error then, learns how it ended. Nobody else gets that line.
+  const ended = /^📐 Kano office: the audit report now arrives in thans\.\nYou approved R-[A-Z0-9]{4} earlier and it could not be finished then; Office has now closed it\.$/;
+  assert.equal(said(bot, MUSA).filter((m) => ended.test(m.text)).length, 1, said(bot, MUSA).map((m) => m.text).join('\n---\n'));
+  for (const uid of [KRISHNA, OFFICE, ABDUL]) assert.equal(said(bot, uid).filter((m) => /You approved R-/.test(m.text)).length, 0);
+  // Two audit lines, and only the first counts as the change.
+  assert.deepEqual(unitLines(req.requestId).map((l) => [l.changed, l.repeat === true, l.approvedBy]), [[true, false, MUSA], [true, true, OFFICE]]);
+  sessionStore.clear(KRISHNA);
+});
+
+test('no dead end: when the admin who asked has left the admins since, a request already written can still be closed, and closing writes nothing', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  // Kano office is in thans (its row). Krishna asks it to bales; Musa's Approve writes it but cannot finish.
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'thans']]);
+  const req = await writtenButStillOpen(bot, 'Kano', 'Kano office', 'b');
+  assert.deepEqual(unitRows().filter((r) => /kano/i.test(r[0])), [['audit_unit.kano office', 'bales']], 'the store has moved');
+  // Krishna leaves the admins: Railway ADMIN_IDS and the Users sheet.
+  const savedAdmins = config.access.adminIds;
+  const krishnaRow = sheets._store.get('Users').find((r) => String(r[0]) === KRISHNA);
+  config.access.adminIds = savedAdmins.filter((id) => String(id) !== KRISHNA);
+  krishnaRow[2] = 'employee';
+  usersRepository.invalidateCache();
+  await auth.invalidate();
+  try {
+    assert.equal(auth.isAdmin(KRISHNA), false, 'the asker is no longer an admin');
+    // It still cannot be rejected (the store is in the unit it asks for)…
+    assert.equal(await tryReject(bot, req.requestId, OFFICE, 81), 'pending', 'not rejected');
+    // …and it CAN be approved, although the pair is no longer two admins: the earlier Approve was a valid one.
+    const before = settingsSheet();
+    await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 82));
+    if ((await approvalQueueRepository.getByRequestId(req.requestId)).status === 'pending') {
+      // The asker no longer counts as an admin, so the queue asks for two signatures: the other admin gives the second.
+      await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 83));
+    }
+    assert.equal((await approvalQueueRepository.getByRequestId(req.requestId)).status, 'approved', 'closed');
+    assert.equal(settingsSheet(), before, 'closing wrote nothing to Settings');
+    assert.equal(said(bot, OFFICE).filter((m) => /Audit report unit changed/.test(m.text)).length, 1, 'announced once, by the Approve that wrote it');
+    const lines = unitLines(req.requestId);
+    assert.deepEqual(lines.map((l) => [l.changed, l.repeat === true, l.keys.length]), [[true, false, 1], [true, true, 0]]);
+  } finally {
+    config.access.adminIds = savedAdmins;
+    krishnaRow[2] = 'admin';
+    usersRepository.invalidateCache();
+    await auth.invalidate();
+  }
+  assert.equal(auth.isAdmin(KRISHNA), true);
   sessionStore.clear(KRISHNA);
 });

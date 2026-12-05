@@ -32,13 +32,15 @@ function adminIds() {
 }
 
 /**
- * Send `text` (plain) to every admin except the ids in `except`.
- * Best-effort, never throws.
+ * Send `text` (plain) to every admin except the ids in `except`; with
+ * `only`, to those of the admins alone (an id that is not an admin is
+ * never messaged). Best-effort, never throws.
  * @returns {Promise<{bound: boolean, sent: number, failed: number}>}
  */
-async function tell(text, { except = [] } = {}) {
+async function tell(text, { except = [], only = null } = {}) {
   const skip = new Set((except || []).map(String));
-  const ids = adminIds().filter((id) => !skip.has(id));
+  const keep = Array.isArray(only) ? new Set(only.map(String)) : null;
+  const ids = adminIds().filter((id) => !skip.has(id) && (!keep || keep.has(id)));
   if (!_bot) {
     logger.info(`adminNotice (no bot bound, ${ids.length} admin(s) not messaged): ${String(text).split('\n')[0]}`);
     return { bound: false, sent: 0, failed: 0 };
