@@ -874,18 +874,24 @@ async function handleBatchText(bot, msg) {
   if (parsed.entries.length) {
     let who = String(userId);
     try { who = await require('../services/approvalCards').resolveUserLabel(userId, bot); } catch (_) { /* id fallback */ }
-    // AUD-D1 — the card arrives in the THANS view with the one cycling chip;
-    // the batch is remembered for the chip and rebuilt from StockTakes after
-    // a restart. buildDeltaReport (the pre-D1 card) is kept for its pins.
+    // AUD-D1 — the card with the one cycling chip; the batch is remembered
+    // for the chip and rebuilt from StockTakes after a restart.
+    // buildDeltaReport (the pre-D1 card) is kept for its pins.
+    // AUD-D2 (owner, 05-Dec-2026) — the card ARRIVES in the store's audit
+    // unit: a Lagos store in bales, a Kano store in thans, one store moved
+    // by two admins (services/auditUnit). Only the arriving view: the count
+    // and the match / recount decision above never depend on it.
     const views = require('../services/auditDeltaViews');
+    const auditUnit = require('../services/auditUnit');
     const batch = {
       warehouse: parsed.warehouse, auditorId: userId, auditorLabel: who, day: views.lagosDay(), deltas,
       matched: matched.length, unknown: unknown.length, locked: locked.length,
     };
     const key = views.remember(batch);
-    const report = views.buildCard('t', batch);
+    const view = auditUnit.viewFor((await auditUnit.resolve(parsed.warehouse, { city: location })).unit);
+    const report = views.buildCard(view, batch);
     for (const adminId of config.access.adminIds) {
-      try { await bot.sendMessage(adminId, report, { reply_markup: views.keyboard('t', key) }); } catch (e) {
+      try { await bot.sendMessage(adminId, report, { reply_markup: views.keyboard(view, key) }); } catch (e) {
         logger.warn(`audit delta report to ${adminId} failed: ${e.message}`);
       }
     }
