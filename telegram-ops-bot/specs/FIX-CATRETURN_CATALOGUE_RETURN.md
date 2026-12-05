@@ -40,7 +40,7 @@ for every ledger row and every number: saved whole, or not at all.
 | | Rule |
 |---|---|
 | The count out | lowered at the place the catalogue was GIVEN FROM (the ledger row's own place): "with customers", or "with marketers" for a marketer's loan |
-| "With us" | raised at the place it CAME BACK TO; a row is added there when the place has none for that design and size |
+| "With us" | raised at the place it CAME BACK TO; ~~a row is added there when the place has none for that design and size~~ **Replaced by CAT-L1 on 05-Dec-2026:** the row is the load's row at the place it came back to (`catalogueReturn.plan`); one is added when that place has none for that load |
 | Finding the row | by the one reading of "the same design, size and place" every catalogue writer uses (`utils/catalogueKey`): letter case, doubled spaces and characters that cannot be seen do not hide a row. (Found by the second review round: the entry door matched this way and the return by letter case alone, so a catalogue entered against a hand-typed row `Store  One` came back as a SECOND row.) |
 | Never below zero | when the stock sheet counts fewer out than came back, that count becomes 0 and the reply says so, once per row, with the count as the sheet held it: `The stock sheet counted 1 with customers for 7001 Big at Store One, and 3 came back: that count is 0 now.` |
 | Two rows of one design, size and place | where the stock sheet holds a place this return would read or write on more than one row (`Store One` and `Store  One`), no row is chosen: `Nothing was changed: the CatalogStock sheet holds 7001 Big at Store One in 2 rows (rows 2 and 3). Make them one row in the sheet first. Then tap ✅ Approve again, from 🛂 Approvals.` The request waits. (Found by the third review round: the first of the rows was lowered, whichever of them really counted the copies out.) |
@@ -61,10 +61,11 @@ when it came back, and who approved the return.
 ## Not changed
 
 - The ↩️ Return Catalog screens, the request, who approves.
-- 📦 Supply Catalog and 📋 Loan to Marketer still write the stock numbers
+- ~~📦 Supply Catalog and 📋 Loan to Marketer still write the stock numbers
   and then the ledger row as two writes (a failure between them was not
   reported by the review; moving them to one write is a small follow-up,
-  the owner's word).
+  the owner's word).~~ **Replaced by CAT-L1 on 05-Dec-2026:** a hand-out is
+  now one write (`catalogueHandout.apply`).
 - No sheet, column, Settings key or action code.
 
 ## Code and tests
@@ -95,5 +96,7 @@ taken back to another place, through the real controller).
 
 Returns approved BEFORE this fix to another place than the catalogue was
 given from left the counts wrong (see "What was wrong"). They are not
-repaired by this change: correct those rows with 📥 Catalogue Entry (a
-count) or 🗂 Manage Catalog Stock.
+repaired by this change: ~~correct those rows with 📥 Catalogue Entry (a
+count) or 🗂 Manage Catalog Stock.~~ **Replaced by CAT-L1 on 05-Dec-2026:**
+correct those rows with 🗂 Manage Catalog Stock only. A Catalogue Entry now
+adds a new load; it corrects nothing.

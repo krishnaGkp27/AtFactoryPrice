@@ -851,3 +851,45 @@ test('CAT-L1 the same lines again: refused against an entry approved within the 
   assert.equal(ce.sendable(again), false);
   assert.match(ce.checkCard(again), /\n\n⚠️ These lines were already loaded on \d{2}-[A-Z][a-z]{2}-\d{4} \(R-4F72\)\. Nothing was added\.$/);
 });
+
+test('CAT-L1 F1: an approved entry that added nothing does not count as loaded; one with no record of its approval still does', () => {
+  const entry = readText('77019, Big, IDUMOTA, 2, Amina Stores');
+  const hash = ce.entryHash(entry);
+  const now = Date.parse('2026-12-06T10:00:00Z');
+  const row = (apply) => [{ requestId: '5A11B2C3-0000', status: 'approved', resolvedAt: '2026-12-05T09:00:00Z',
+    actionJSON: { action: 'catalog_entry', kind: 'load', entryHash: hash, ...(apply ? { apply } : {}) } }];
+  const base = { doneAt: '2026-12-05T09:00:00Z', load: { name: 'x', day: '2026-12-05' } };
+  assert.equal(ce.loadedBefore(hash, row({ ...base, inbound: [], holdings: [{ line: 1, verdict: 'no_customer' }] }), { days: 30, now }), null,
+    'every line was left as it was: nothing was loaded');
+  assert.equal(ce.loadedBefore(hash, row({ ...base, inbound: [], holdings: [{ line: 1, verdict: 'add' }] }), { days: 30, now }).ref, 'R-5A11');
+  assert.equal(ce.loadedBefore(hash, row({ ...base, inbound: [{ line: 2, verdict: 'add' }], holdings: [{ line: 1, verdict: 'on_record' }] }), { days: 30, now }).ref, 'R-5A11',
+    'a partial add still refuses the whole entry');
+  assert.equal(ce.loadedBefore(hash, row(null), { days: 30, now }).ref, 'R-5A11', 'no apply on record: taken as loaded (fail safe)');
+});
+
+test('CAT-L1 F2: an entry approved under the old rule (a CAT-E1 count) is matched on its old fingerprint', () => {
+  const entry = readText('77019, Big, IDUMOTA, 6\n90252, Small, Kano office, 2, Bello Fabrics');
+  // Exactly the CAT-E1 formula: counts as c|…, holdings as h|…, sorted, no `load`.
+  const crypto = require('crypto');
+  const oldFormula = crypto.createHash('sha256').update([
+    'c|77019|big|idumota|6',
+    'h|90252|small|kano office|2|bello fabrics|',
+  ].sort().join('\n')).digest('hex');
+  assert.equal(ce.legacyHash(entry), oldFormula);
+  assert.notEqual(ce.entryHash(entry), oldFormula);
+  const now = Date.parse('2026-12-06T10:00:00Z');
+  const oldRow = (status = 'approved', extra = {}) => ({ requestId: '9D0E1F23-0000', status, resolvedAt: '2026-12-04T15:00:00Z',
+    actionJSON: { action: 'catalog_entry', entryHash: oldFormula, counts: [{ line: 1, design: '77019', size: 'Big', place: 'IDUMOTA', qty: 6, was: 0 }],
+      apply: { doneAt: '2026-12-04T15:00:00Z', counts: [], holdings: [] }, ...extra } });
+  const opts = { days: 30, now, legacy: ce.legacyHash(entry) };
+  assert.deepEqual(ce.loadedBefore(ce.entryHash(entry), [oldRow()], opts), { requestId: '9D0E1F23-0000', day: '2026-12-04', ref: 'R-9D0E' });
+  assert.equal(ce.loadedBefore(ce.entryHash(entry), [oldRow()], { days: 30, now }), null, 'without the old fingerprint it is not seen');
+  assert.equal(ce.loadedBefore(ce.entryHash(entry), [oldRow('rejected')], opts), null);
+  assert.equal(ce.loadedBefore(ce.entryHash(entry), [oldRow('approved', { kind: 'load' })], opts), null, 'a load is matched on the new fingerprint only');
+
+  // Through read(): the door refuses it and names the day and reference.
+  const again = ce.read(ce.rowsFromText('77019, Big, IDUMOTA, 6\n90252, Small, Kano office, 2, Bello Fabrics'),
+    ctx({ decided: [{ ...oldRow(), resolvedAt: new Date().toISOString(), actionJSON: { ...oldRow().actionJSON, apply: { doneAt: new Date().toISOString() } } }], repeatDays: 30 }));
+  assert.equal(again.repeat && again.repeat.ref, 'R-9D0E');
+  assert.equal(ce.sendable(again), false);
+});

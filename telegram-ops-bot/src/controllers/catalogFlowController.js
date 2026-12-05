@@ -487,7 +487,8 @@ function loadChipData(prefix, session, load) {
   const tag = placeTag(session);
   const name = catalogueLoad.text(load);
   const data = `${prefix}:ld:${tag}:${name || '-'}`;
-  if (Buffer.byteLength(data, 'utf8') <= 64) return data;
+  // A load named '-' by hand rides as its fingerprint: '-' on a chip is earlier stock.
+  if (name !== '-' && Buffer.byteLength(data, 'utf8') <= 64) return data;
   return `${prefix}:lf:${tag}:${fingerprint(keyNorm(name), 8)}`;
 }
 
@@ -509,7 +510,7 @@ async function renderCatNotice(bot, chatId, userId, session, fc, line, back) {
  */
 async function afterSizeChosen(bot, chatId, userId, session, fc, note) {
   delete session.load; delete session.loadAsked; delete session.loadLabel;
-  delete session.quantity; delete session.recipientName;
+  delete session.quantity; delete session.recipientName; delete session.availableQty;
   let atPlace;
   try {
     atPlace = await catalogStockRepo.findAtPlaceFresh(session.design, session.catalogSize, session.warehouse);
@@ -527,6 +528,36 @@ async function afterSizeChosen(bot, chatId, userId, session, fc, note) {
   session.load = loads.length === 1 ? loads[0].load : '';
   session.step = 'quantity';
   await renderQtyPicker(bot, chatId, userId, session, fc);
+}
+
+/**
+ * CAT-L1 L5 — a place or a design chosen (also from an older card) unsettles
+ * everything decided under the earlier one: the size, the load, the quantity
+ * and the recipient. A load settled for another design or place must never
+ * ride on to this one — with it an older Submit or quantity chip raised a
+ * hand-out from earlier stock of a design that has named loads, and "Which
+ * load?" was never shown.
+ */
+function forgetBelow(session, level) {
+  if (level === 'place') delete session.design;
+  delete session.catalogSize;
+  delete session.load; delete session.loadAsked; delete session.loadLabel;
+  delete session.quantity; delete session.recipientName; delete session.availableQty;
+}
+
+/**
+ * CAT-L1 L5 — no load decided yet (the load step is on screen, or a size was
+ * never settled): a quantity, a recipient or a Submit from an older card
+ * chooses nothing. The step that is owed is drawn instead.
+ */
+const loadUndecided = (session) => session.load === undefined || session.step === 'load';
+
+async function settleLoadFirst(bot, chatId, userId, session, fc) {
+  if (!session.warehouse) { session.step = 'warehouse'; saveSession(userId, session); await renderWarehousePicker(bot, chatId, userId, session, fc); return; }
+  if (!session.design) { session.step = 'design'; saveSession(userId, session); await renderDesignPicker(bot, chatId, userId, session, fc); return; }
+  if (!session.catalogSize) { session.step = 'size'; saveSession(userId, session); await renderSizePicker(bot, chatId, userId, session, fc); return; }
+  await afterSizeChosen(bot, chatId, userId, session, fc);
+  saveSession(userId, session);
 }
 
 async function renderLoadPicker(bot, chatId, userId, session, fc, loads, note) {
@@ -651,7 +682,7 @@ async function renderCatConfirm(bot, chatId, userId, session, fc) {
     `🏭 Warehouse: *${session.warehouse}*\n` +
     `📋 Design: *${session.design}*\n` +
     `${sizeIcon} Size: *${session.catalogSize}*\n` +
-    (sessionLoadLabel(session) ? `🗂 Load: *${mdEscape(sessionLoadLabel(session))}*\n` : '') +
+    (sessionLoadLabel(session) ? `🗂 Load: ${mdEscape(sessionLoadLabel(session))}\n` : '') +
     `🔢 Quantity: *${session.quantity}*\n` +
     `${fc.recipientIcon} ${fc.recipientLabel}: *${session.recipientName}*`;
   const kb = { inline_keyboard: [
@@ -663,6 +694,12 @@ async function renderCatConfirm(bot, chatId, userId, session, fc) {
 }
 
 async function submitCatFlow(bot, chatId, userId, session, fc) {
+  if (loadUndecided(session)) {
+    // CAT-L1 L5 — the backstop: never a hand-out from a load the person was not shown.
+    await bot.sendMessage(chatId, '⚠️ That card is an older one. Nothing was sent.\nChoose the load again.');
+    await settleLoadFirst(bot, chatId, userId, session, fc);
+    return;
+  }
   const requestId = crypto.randomUUID();
   const displayName = await getDisplayName(userId);
   const actionJSON = {
@@ -717,6 +754,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
 
   if (data.startsWith(`${prefix}:wh:`)) {
     session.warehouse = data.replace(`${prefix}:wh:`, '');
+    forgetBelow(session, 'place');
     session.step = 'design'; session.designPage = 0;
     saveSession(userId, session);
     await renderDesignPicker(bot, chatId, userId, session, fc);
@@ -724,6 +762,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
   }
   if (data.startsWith(`${prefix}:dg:`)) {
     session.design = data.replace(`${prefix}:dg:`, '');
+    forgetBelow(session, 'design');
     session.step = 'size'; saveSession(userId, session);
     await renderSizePicker(bot, chatId, userId, session, fc);
     return true;
@@ -754,6 +793,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
   }
 
   if (data.startsWith(`${prefix}:qt:`)) {
+    if (loadUndecided(session)) { await settleLoadFirst(bot, chatId, userId, session, fc); return true; }
     const val = data.replace(`${prefix}:qt:`, '');
     if (val === '__custom__') {
       session.step = 'qty_custom';
@@ -770,6 +810,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
   }
 
   if (data.startsWith(`${prefix}:${fc.recipientCbKey}:`)) {
+    if (loadUndecided(session)) { await settleLoadFirst(bot, chatId, userId, session, fc); return true; }
     session.recipientName = data.replace(`${prefix}:${fc.recipientCbKey}:`, '');
     saveSession(userId, session);
     await renderCatConfirm(bot, chatId, userId, session, fc);
@@ -827,6 +868,10 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
       await afterSizeChosen(bot, chatId, userId, session, fc);
       return true;
     }
+    if ((target === 'qty' || target === 'customer') && loadUndecided(session)) {
+      await settleLoadFirst(bot, chatId, userId, session, fc);
+      return true;
+    }
     if (target === 'qty') {
       delete session.quantity; delete session.recipientName;
       session.step = 'quantity'; saveSession(userId, session);
@@ -854,11 +899,13 @@ async function handleCatFlowText(bot, chatId, userId, text) {
   if (!trimmed) return true;
 
   if (session.step === 'design_freetext') {
-    session.design = trimmed; session.step = 'size'; saveSession(userId, session);
+    session.design = trimmed; forgetBelow(session, 'design');
+    session.step = 'size'; saveSession(userId, session);
     await renderSizePicker(bot, chatId, userId, session, fc);
     return true;
   }
   if (session.step === 'qty_custom') {
+    if (loadUndecided(session)) { await settleLoadFirst(bot, chatId, userId, session, fc); return true; }
     const qty = parseInt(trimmed, 10);
     if (isNaN(qty) || qty <= 0) { await bot.sendMessage(chatId, '⚠️ Please enter a valid positive number.'); return true; }
     if (session.availableQty && qty > session.availableQty) { await bot.sendMessage(chatId, `⚠️ Maximum available is ${session.availableQty}.`); return true; }

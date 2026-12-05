@@ -461,7 +461,7 @@ function wideQty(cell) {
 function read(laid, ctx) {
   const out = readSeams(laid, ctx);
   if (hasLines(out) && ctx && Array.isArray(ctx.decided)) {
-    const repeat = loadedBefore(entryHash(out), ctx.decided, { days: ctx.repeatDays });
+    const repeat = loadedBefore(entryHash(out), ctx.decided, { days: ctx.repeatDays, legacy: legacyHash(out) });
     if (repeat) out.repeat = repeat;
   }
   return out;
@@ -907,6 +907,30 @@ function entryHash(entry) {
   return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
 }
 
+/**
+ * The fingerprint the same lines had under the old rule (CAT-E1, a count):
+ * exactly that formula — every line that came in as `c|…`, the holdings as
+ * `h|…`, no `load`. An entry approved as a count within the window is still
+ * "the same lines again" ({@link loadedBefore} `opts.legacy`).
+ */
+function legacyHash(entry) {
+  const lines = [
+    ...inboundOf(entry).map((c) => `c|${keyOf(c.design, c.size, c.place)}|${c.qty}`),
+    ...oldCountsOf(entry).map((c) => `c|${keyOf(c.design, c.size, c.place)}|${c.qty}`),
+    ...holdingsOf(entry).map((h) => `h|${keyOf(h.design, h.size, h.place)}|${h.qty}|${norm(h.customer)}|${h.since || ''}`),
+  ].sort();
+  return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
+/** An approved entry of loads whose approval added nothing (every line left as it was): it loaded nothing. */
+function addedNothing(aj) {
+  const a = aj && aj.apply;
+  // No record of what the approval did = taken as loaded (fail safe).
+  if (!a || aj.kind !== 'load' || (!Array.isArray(a.inbound) && !Array.isArray(a.holdings))) return false;
+  const added = (list) => (Array.isArray(list) ? list : []).some((x) => x && x.verdict === 'add');
+  return !added(a.inbound) && !added(a.holdings);
+}
+
 /** Settings CATALOG_ENTRY_REPEAT_DAYS as a number of days: 0 = never; a cell that is not a number is the 30-day default. */
 function repeatDaysOf(value) {
   if (value == null || String(value).trim() === '') return 30;
@@ -924,7 +948,11 @@ function repeatDaysOf(value) {
  *
  * @param {string} hash   {@link entryHash}
  * @param {Array<object>} decided approvalQueueRepository.getResolved() rows
- * @param {{days?: number, now?: number, except?: string}} [opts] `except`: a request id to pass over (the one being approved)
+ * An approved entry whose approval added nothing at all is passed over (it
+ * loaded nothing; entering it again is the way to load it).
+ *
+ * @param {{days?: number, now?: number, except?: string, legacy?: string}} [opts] `except`: a request id to pass over (the one being approved);
+ *   `legacy`: {@link legacyHash} of the same entry, matched against requests approved under the old rule
  * @returns {{requestId: string, day: string, ref: string}|null}
  */
 function loadedBefore(hash, decided, opts = {}) {
@@ -935,7 +963,10 @@ function loadedBefore(hash, decided, opts = {}) {
   for (const r of decided || []) {
     if (!r || norm(r.status) !== 'approved') continue;
     const aj = r.actionJSON;
-    if (!aj || aj.action !== 'catalog_entry' || aj.entryHash !== hash) continue;
+    if (!aj || aj.action !== 'catalog_entry') continue;
+    // The same lines, or (an entry approved under the old rule, a count) the same lines as that rule read them.
+    const same = aj.entryHash === hash || (!!opts.legacy && aj.kind !== 'load' && aj.entryHash === opts.legacy);
+    if (!same || addedNothing(aj)) continue;
     if (opts.except && String(r.requestId) === String(opts.except)) continue;
     const at = (aj.apply && aj.apply.doneAt) || r.resolvedAt || '';
     const t = Date.parse(at);
@@ -1152,7 +1183,7 @@ function report(aj) {
 module.exports = {
   MAX_LINES, CARD_ROOM, CHECK_CARD_MAX, RECORD_ROOM,
   rowsFromText, rowsFromMessages, rowsFromSheet, read, hasLines, sendable, fits, partSize, rowsNotRead,
-  checkCard, approvalSummary, detail, oneLine, entryHash, toActionJSON,
+  checkCard, approvalSummary, detail, oneLine, entryHash, legacyHash, toActionJSON,
   oldRule, loadedBefore, repeatText, repeatDaysOf,
   decide, settle, ledgerRowsOwed, report, leftLines,
   dayFrom, md, longDay,

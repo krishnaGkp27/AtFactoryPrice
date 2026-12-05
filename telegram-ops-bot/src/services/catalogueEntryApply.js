@@ -145,7 +145,7 @@ async function applyLocked({ requestId, approvedBy, requestedBy, aj }) {
 
   // CAT-L1 L7 — the backstop of the door's check: the same lines approved
   // already (a second request raised before the first was approved).
-  const twin = entry.loadedBefore(aj && aj.entryHash, decided, { days: await repeatDays(), except: requestId });
+  const twin = entry.loadedBefore(aj && aj.entryHash, decided, { days: await repeatDays(), except: requestId, legacy: entry.legacyHash(aj) });
   if (twin) {
     return refuse(`${entry.repeatText(twin, aj.source === 'sheet')} Tap ❌ Reject to close this request.`);
   }

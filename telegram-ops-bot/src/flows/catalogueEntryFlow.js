@@ -65,6 +65,7 @@
 const crypto = require('crypto');
 const sessionStore = require('../utils/sessionStore');
 const mutex = require('../utils/asyncMutex');
+const config = require('../config');
 const logger = require('../utils/logger');
 const dates = require('../utils/dates');
 const { beginSubmit, endSubmit, rowsFor } = require('../utils/flowKit');
@@ -839,7 +840,7 @@ async function submit(bot, chatId, userId, sid) {
   let earlier;
   try {
     const decided = await approvalQueueRepository.getResolved();
-    earlier = ce.loadedBefore(ce.entryHash(entry), decided, { days: await repeatDays() });
+    earlier = ce.loadedBefore(ce.entryHash(entry), decided, { days: await repeatDays(), legacy: ce.legacyHash(entry) });
   } catch (e) {
     logger.warn(`catalogueEntryFlow: the approvals could not be read for ${userId}: ${e.message}`);
     await backToCard('⚠️ The approvals could not be read just now, so it could not be checked whether these lines were already loaded. Nothing was sent. Tap ✅ Submit for approval again in a minute.');
@@ -889,6 +890,7 @@ async function submit(bot, chatId, userId, sid) {
     } catch (e) {
       logger.error(`catalogueEntryFlow: ${requestId} is queued, the admins were not messaged: ${e.message}`);
     }
+    if (fromFile && fileId) await sendSheetToAdmins(bot, userId, requestId, fromFile, fileId);
     lines.push(
       '📥 *Catalogue entry* · sent for approval',
       `${approvalCards.shortRequestRef(requestId)} · ${ce.detail(aj)}`,
@@ -927,6 +929,24 @@ async function submit(bot, chatId, userId, sid) {
     }
   }
   rememberClosedOn(userId, cardId, `Already sent for approval (${approvalCards.shortRequestRef(requestId)}).`, { strip: !onCard });
+}
+
+/**
+ * CAT-L1 — an entry sent as a SHEET: the very file follows the request to
+ * every admin (Railway ADMIN_IDS) but the sender. Best effort: a send that
+ * fails is logged and never fails the Submit (the inbox chip still opens it).
+ */
+async function sendSheetToAdmins(bot, userId, requestId, fileName, fileId) {
+  const approvalCards = require('../services/approvalCards');
+  const caption = `📄 ${approvalCards.shortRequestRef(requestId)} · ${Array.from(String(fileName)).slice(0, 80).join('')}`;
+  const ids = [...new Set(((config.access && config.access.adminIds) || []).map(String))].filter((id) => id !== String(userId));
+  for (const id of ids) {
+    try {
+      await bot.sendDocument(id, fileId, { caption });
+    } catch (e) {
+      logger.warn(`catalogueEntryFlow: the sheet of ${requestId} did not reach admin ${id}: ${e && e.message}`);
+    }
+  }
 }
 
 /* ── the other taps ───────────────────────────────────────────────────── */

@@ -66,6 +66,16 @@ replaces the recorded number") and its rule "A count never adds".
     already loaded on …`). When the approvals sheet cannot be read the entry
     cannot be sent just then (fail closed). The approval checks the same
     thing again as the backstop.
+  - an approved entry whose approval added NOTHING (every line left as it
+    was: a customer no longer on the list, a holding already on record) does
+    not count: it loaded nothing, so the same lines may be entered again. An
+    approved entry with no record of what its approval did still counts
+    (fail safe). After a partial add the whole entry is still refused; the
+    lines that were left are entered on their own (another fingerprint).
+  - an entry approved under the OLD rule (a CAT-E1 count, on main since
+    04-Dec-2026) within the window counts too: the same lines are matched on
+    the fingerprint that rule gave them (`legacyHash`), at the door and at
+    the approval, and the refusal names that entry's day and reference.
 
 ## 2. The cards
 
@@ -80,7 +90,11 @@ facts each card must carry:
   says a new load; after approval the reply and the decided record carry the
   load's name (`Load 05-Dec-2026 · R-4F72`).
 - **The sheet itself** stays with the request: its Telegram file id is kept
-  on the request and the 🛂 card offers `📄 The file`.
+  on the request and the 🛂 card offers `📄 The file`. When the request is
+  raised (not a merged double tap) the door also sends the same file to
+  every admin in Railway `ADMIN_IDS` but the sender, captioned
+  `📄 R-4F72 · <file name>`. Best effort: a send that fails is logged and
+  never fails the Submit.
 - The door's opening text speaks of catalogues that came in, not of a count.
 
 ## 3. What an approval writes
@@ -170,8 +184,25 @@ touched and no existing column moves. Settings: `CATALOG_ENTRY_REPEAT_DAYS`
 - **Which-load chips carry a short tag of the design + size + place**
   (`csf:ld:<tag>:<name>`, earlier stock `-`), so a chip of an older card
   cannot choose a load for another size or design. A load name typed by
-  hand that is too long for a button rides as a fingerprint of the name
-  (`csf:lf:<tag>:<fingerprint>`), checked against the sheet at the tap.
+  hand that is too long for a button, or typed as `-`, rides as a
+  fingerprint of the name (`csf:lf:<tag>:<fingerprint>`), checked against
+  the sheet at the tap.
+- **No load decided = nothing chosen.** While `Which load?` is on screen
+  (or no load is settled yet), a quantity chip, ✏️ Custom, a typed quantity,
+  ◀️ Back to the quantity or a recipient chip of an older card draws the
+  load step again (or settles the one load). ✅ Submit then refuses and
+  raises nothing: `⚠️ That card is an older one. Nothing was sent.` A
+  hand-out is never raised from a load the person was not shown.
+- **A place or a design chosen unsettles what was decided under the earlier
+  one** (the size, the load, the quantity, the recipient), also when the chip
+  is one of an older card. A load settled for one design never rides on to
+  another: the size is asked again, then `Which load?` where it is owed.
+- **The template has no drop-down for the place.** The place is typed (its
+  full name, or a beginning of three letters or more that fits one place);
+  the sheet "How to fill" lists the places, and a place the bot does not
+  know stops the sheet with its row named.
+- **The confirm card's Load line** carries no bold, so any load name draws
+  (as the breadcrumb).
 - **The Stock Summary of 🗂 Manage Catalog Stock** names the load of each
   row where a design + size + place holds a named load, in the sheet's own
   order (not newest first).

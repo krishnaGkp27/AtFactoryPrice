@@ -1505,3 +1505,28 @@ test('CAT-L1 a waiting entry made under the old rule (a count): its card says so
   await controller.handleMessage(bot, { message_id: (mid += 1), text: 'old rule', from: { id: Number(A2) }, chat: { id: Number(A2), type: 'private' } });
   assert.equal(queueRows()[0].status, 'rejected');
 });
+
+test('CAT-L1 F7: a sheet follows its request: every admin but the sender gets the very file, captioned with the reference and the file name; a failed send never fails the Submit', async () => {
+  reset();
+  const { bot, row } = await wideSubmitted();
+  const ref = approvalCards.shortRequestRef(row.requestId);
+  const docs = bot.callsTo('sendDocument').map((c) => [String(c.args.chatId), c.args.doc, c.args.opts && c.args.opts.caption]);
+  assert.deepEqual(docs, [[A1, 'DOC', `📄 ${ref} · came in.xlsx`], [A2, 'DOC', `📄 ${ref} · came in.xlsx`]]);
+
+  // An admin's own sheet goes to the other admin only; a send Telegram refuses changes nothing for the person.
+  reset();
+  const b = createFakeBot();
+  const real = b.sendDocument.bind(b);
+  b.sendDocument = async (chatId, ...rest) => { if (String(chatId) === A2) throw new Error('ETELEGRAM: 403 Forbidden: bot was blocked by the user'); return real(chatId, ...rest); };
+  await tap(b, A1, 'act:catalog_entry');
+  await sendFile(b, A1, workbook(WIDE), 'came in.xlsx');
+  await tap(b, A1, 'cen:submit');
+  assert.equal(queueRows().length, 1, 'the request is raised');
+  assert.equal(b.callsTo('sendDocument').length, 0, 'not to the sender; the one to the other admin was refused');
+  assert.match(lastCard(b, A1).text, /sent for approval/);
+
+  // Typed lines carry no file: nothing is sent.
+  reset();
+  const t = await submitted();
+  assert.equal(t.bot.callsTo('sendDocument').length, 0);
+});

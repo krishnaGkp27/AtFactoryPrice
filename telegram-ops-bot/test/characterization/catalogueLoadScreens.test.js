@@ -147,7 +147,7 @@ test('two loads of one design + size at one place: Which load? → the chosen lo
   assert.match(lastText(qty), /✓ Load: 05-Dec-2026\n\n🔢 Select quantity \(9 available\):/, 'the limit is that load\'s number');
   const picker = await tap('csf:qt:5');
   const confirm = await tap(chip(picker, 'EXAMPLE CUSTOMER'));
-  assert.match(lastText(confirm), /📘 Size: \*Big\*\n🗂 Load: \*05-Dec-2026\*\n🔢 Quantity: \*5\*/);
+  assert.match(lastText(confirm), /📘 Size: \*Big\*\n🗂 Load: 05-Dec-2026\n🔢 Quantity: \*5\*/);
   const sent = await tap('csf:submit');
   const req = lastRequest();
   const aj = JSON.parse(req[2]);
@@ -358,4 +358,151 @@ test('Stock Overview adds the loads of a size up (it kept the last row\'s number
   reset();
   const v = await tap('ctr:stk_wh:Store One');
   assert.match(lastText(v), /📋 \*9006\*\n {2}📘Big: 13 office \/ 0 cust \/ 0 mkt/);
+});
+
+/* ── CAT-L1 review: older cards, hand-typed load names ─────────────── */
+
+test('F3: while Which load? is on screen, an older card\'s quantity, Custom, Back-to-quantity or recipient chip chooses nothing; Submit raises nothing', async () => {
+  reset();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:9006');
+  await tap('csf:sz:Big');
+  assert.equal(sessionStore.get('777').step, 'load');
+  for (const data of ['csf:qt:2', 'csf:qt:__custom__', 'csf:back:qty', 'csf:back:customer', 'csf:cu:EXAMPLE CUSTOMER']) {
+    const bot = await tap(data);
+    assert.match(lastText(bot), /🗂 Which load\?/, `${data} draws the load step again`);
+    const s = sessionStore.get('777');
+    assert.equal(s.step, 'load', data);
+    assert.equal(s.load, undefined, `${data}: no load was chosen`);
+    assert.equal(s.quantity, undefined, `${data}: no quantity was taken`);
+    assert.equal(s.recipientName, undefined, `${data}: no recipient was taken`);
+  }
+  // A typed quantity arriving with no load decided.
+  const s = sessionStore.get('777');
+  s.step = 'qty_custom'; sessionStore.set('777', s);
+  const t = await typed('3');
+  assert.match(lastText(t), /🗂 Which load\?/);
+  assert.equal(sessionStore.get('777').quantity, undefined);
+
+  // The backstop: an older card's Submit, the session filled by hand as an older card would have left it.
+  const s2 = sessionStore.get('777');
+  Object.assign(s2, { quantity: 2, recipientName: 'EXAMPLE CUSTOMER' }); sessionStore.set('777', s2);
+  const sub = await tap('csf:submit');
+  assert.equal(queueRows().length, 0, 'nothing was raised');
+  assert.ok(texts(sub).some((x) => /That card is an older one\. Nothing was sent\./.test(x)), texts(sub).join(' / '));
+  assert.match(lastText(sub), /🗂 Which load\?/);
+
+  // Loan to Marketer: the same.
+  reset();
+  await tap('act:loan_catalog');
+  await tap('clf:wh:Store One');
+  await tap('clf:dg:9006');
+  await tap('clf:sz:Big');
+  const loan = await tap('clf:qt:1');
+  assert.match(lastText(loan), /🗂 Which load\?/);
+  assert.equal(sessionStore.get('777').quantity, undefined);
+});
+
+test('F3: with one load an older quantity chip before the size settles that load first; nothing is chosen for the person', async () => {
+  reset();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  await tap('csf:back:size'); // the size is asked again: no load is decided
+  const bot = await tap('csf:qt:2');
+  assert.match(lastText(bot), /📏 Select size:$/);
+  assert.equal(sessionStore.get('777').quantity, undefined);
+});
+
+test('F4: a Load cell typed by hand as "-" has its own chip, never earlier stock\'s', async () => {
+  reset();
+  fake._store.get('CatalogStock').push(['9006', 'Big', 'Store One', 6, 6, 0, 0, T0, '-']);
+  flush();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:9006');
+  const loads = await tap('csf:sz:Big');
+  const dash = buttons(loads).find((b) => /^🗂 - · 6 in office$/.test(b.text));
+  const earlier = chip(loads, 'earlier stock');
+  assert.ok(dash, buttons(loads).map((b) => b.text).join(' | '));
+  assert.notEqual(dash.callback_data, earlier, 'two loads, two chips');
+  const qty = await tap(dash.callback_data);
+  assert.match(lastText(qty), /\(6 available\)/);
+  assert.equal(sessionStore.get('777').load, '-');
+});
+
+test('F5: the confirm card draws any load name: no bold around the escaped name', async () => {
+  reset();
+  fake._store.get('CatalogStock').push(['9006', 'Big', 'Store One', 3, 3, 0, 0, T0, 'Dec_batch *2*']);
+  flush();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:9006');
+  const loads = await tap('csf:sz:Big');
+  await tap(chip(loads, 'Dec_batch'));
+  const picker = await tap('csf:qt:1');
+  const confirm = await tap(chip(picker, 'EXAMPLE CUSTOMER'));
+  assert.match(lastText(confirm), /\n🗂 Load: Dec\\_batch \\\*2\\\*\n🔢 Quantity: \*1\*/);
+});
+
+test('a design or a place chosen from an older card unsettles the load decided for the earlier one: no hand-out is raised until Which load? is answered', async () => {
+  reset();
+  // 44200 Small has earlier stock only: no question, the load is settled as earlier stock.
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  await tap('csf:qt:2');
+  await tap('csf:cu:EXAMPLE CUSTOMER');
+  assert.equal(sessionStore.get('777').load, '');
+
+  // An older card's design chip: 9006 Big holds earlier stock AND a named load.
+  const size = await tap('csf:dg:9006');
+  let s = sessionStore.get('777');
+  assert.equal(s.design, '9006');
+  for (const k of ['catalogSize', 'load', 'quantity', 'recipientName', 'availableQty']) assert.equal(s[k], undefined, `${k} of the earlier design is forgotten`);
+  assert.doesNotMatch(lastText(size), /Quantity|EXAMPLE CUSTOMER/, 'the card no longer carries the earlier quantity or customer');
+
+  // Older Submit, quantity and recipient chips now raise and choose nothing.
+  const sub = await tap('csf:submit');
+  assert.equal(queueRows().length, 0, 'nothing was raised');
+  assert.ok(texts(sub).some((x) => /That card is an older one\. Nothing was sent\./.test(x)), texts(sub).join(' / '));
+  for (const data of ['csf:qt:2', 'csf:cu:EXAMPLE CUSTOMER', 'csf:back:customer']) {
+    await tap(data);
+    s = sessionStore.get('777');
+    assert.equal(s.quantity, undefined, `${data}: no quantity`);
+    assert.equal(s.recipientName, undefined, `${data}: no recipient`);
+    assert.equal(s.load, undefined, `${data}: no load`);
+  }
+  assert.equal(queueRows().length, 0);
+
+  // The size, then the question that was owed.
+  const ask = await tap('csf:sz:Big');
+  assert.match(lastText(ask), /🗂 Which load\?/);
+  assert.equal(sessionStore.get('777').step, 'load');
+
+  // An older card's place chip forgets the design too.
+  await tap('csf:wh:Store One');
+  s = sessionStore.get('777');
+  for (const k of ['design', 'catalogSize', 'load', 'quantity', 'recipientName']) assert.equal(s[k], undefined, `${k} is forgotten with the place`);
+  const sub2 = await tap('csf:submit');
+  assert.equal(queueRows().length, 0, 'still nothing raised');
+  assert.ok(texts(sub2).some((x) => /Nothing was sent/.test(x)));
+
+  // A typed design does the same as a design chip.
+  reset();
+  await tap('act:supply_catalog');
+  await tap('csf:wh:Store One');
+  await tap('csf:dg:44200');
+  await tap('csf:sz:Small');
+  await tap('csf:qt:2');
+  const st = sessionStore.get('777');
+  st.step = 'design_freetext'; sessionStore.set('777', st);
+  await typed('9006');
+  s = sessionStore.get('777');
+  assert.equal(s.design, '9006');
+  assert.equal(s.load, undefined);
+  assert.equal(s.quantity, undefined);
 });

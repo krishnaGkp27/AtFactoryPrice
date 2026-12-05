@@ -1,5 +1,7 @@
 # CAT-E1 — catalogue entry: an employee enters, one admin approves
 
+**Status: since 05-Dec-2026 CAT-L1 replaces the count rule** (`specs/CAT-L1_CATALOGUE_LOADS.md`). Wherever this document says a line with no customer is a count that replaces the recorded number, CAT-L1 is what holds: such a line adds, and every approved entry is one load.
+
 Owner, 04-Dec-2026, approving the catalogue screens (CAT-H1): "There will be
 entries made for this through one admin approval, entered by one of the
 employees in the company as a sheet or in the typing."

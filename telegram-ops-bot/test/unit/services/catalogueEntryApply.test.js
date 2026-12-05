@@ -341,6 +341,35 @@ test('CAT-L1: the same lines approved already are refused at the approval too (t
   untouched();
 });
 
+test('CAT-L1 F2: lines approved under the old rule (a CAT-E1 count) in the window are refused at the approval too', async () => {
+  reset({ lines: '7002, Big, Office Two, 5' });
+  const mine = requestNow();
+  // The CAT-E1 request of the day before: the same line as a count, its old fingerprint.
+  const oldAj = {
+    action: 'catalog_entry', source: 'typed', entryHash: ce.legacyHash(mine),
+    counts: [{ line: 1, design: '7002', size: 'Big', place: 'Office Two', qty: 5, was: 9 }], holdings: [],
+    apply: { doneAt: new Date().toISOString(), counts: [{ line: 1, verdict: 'set' }], holdings: [] },
+  };
+  reset({ lines: '7002, Big, Office Two, 5', queue: [['6C2D3E4F-0000', '4343', JSON.stringify(oldAj), 'x', 'approved', '2026-12-04T09:00:00.000Z', new Date().toISOString(), '777']] });
+  const n = countWrites();
+  const res = await tapApprove();
+  assert.equal(res.ok, false);
+  assert.match(res.message, /^These lines were already loaded on .+ \(R-6C2D\)\. Nothing was added\. Tap ❌ Reject to close this request\.$/);
+  assert.equal(n.atomicWrite, 0);
+  mended();
+  untouched();
+});
+
+test('CAT-L1 F1: an approved entry that added nothing does not block the same lines at the approval', async () => {
+  reset({ lines: '7002, Big, Office Two, 5' });
+  const mine = requestNow();
+  const earlier = { ...mine, apply: { doneAt: new Date().toISOString(), load: { name: loadOf('7A31B2C4-0000'), day: '2026-12-05' }, inbound: [], holdings: [] } };
+  reset({ lines: '7002, Big, Office Two, 5', queue: [['7A31B2C4-0000', '4343', JSON.stringify(earlier), 'x', 'approved', '2026-12-05T09:00:00.000Z', new Date().toISOString(), '777']] });
+  const res = await tapApprove();
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(stockCells().slice(-1), [[7002, 'Big', 'Office Two', 5, 5, 0, 0, loadOf()]]);
+});
+
 test('a customer who holds that catalogue on record by the time of approval is not added again; the request is still closed', async () => {
   const held = [['CLG-OLD', '7001', 'Big', 'Store One', 2, 'supply', 'customer', 'First Buyer', 'active', '2026-07-15T10:00:00.000Z', '', '4242', '777', 'R-OLD', '', '2026-07-15T10:00:00.000Z']];
   reset({ ledger: held, lines: '7001, Big, Store One, 2, First Buyer, 15-Jul-2026' });
