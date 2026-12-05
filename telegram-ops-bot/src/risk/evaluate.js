@@ -63,6 +63,8 @@ const WRITE_ACTIONS = [
   'set_reminder_config',
   // BKP-3 — releasing a backup on demand (see ALWAYS list below).
   'release_backup',
+  // AUD-D2 — the unit a store's audit report arrives in (see ALWAYS list below).
+  'set_audit_unit',
 ];
 
 // Actions that ALWAYS go through the approval queue, regardless of whether
@@ -183,6 +185,15 @@ const ALWAYS_APPROVAL_ACTIONS = [
   // admin raises and a DIFFERENT admin approves; nothing on a sheet changes.
   // Tap-flow only (the 💾 Backup tile) — never in the intentParser enum.
   'release_backup',
+  // AUD-D2 (owner, 05-Dec-2026: "Make a thumb rule which will only get
+  // toggled for any store by two admin approvals"; on the layout shown to
+  // him, which named this new request type: "Go with all your
+  // recommendations") — moving ONE store's audit report between bales and
+  // thans (Settings AUDIT_UNIT.<store>). One admin asks, a DIFFERENT admin
+  // approves; it changes the view the admins' audit delta card arrives in
+  // and nothing else. Tap-flow only (🔍 Warehouse Audit → the store) —
+  // never in the intentParser enum.
+  'set_audit_unit',
 ];
 
 /**
@@ -244,6 +255,12 @@ const DUAL_ADMIN_ACTIONS = [
   // pair that is not two different ADMIN_IDS admins (the sole-admin
   // self-approval the queue otherwise allows does not apply to a backup).
   'release_backup',
+  // AUD-D2 — two admins behind a store's audit report unit. Only an admin
+  // can raise one, so the requester is the first admin and one OTHER admin
+  // approves; the executor (services/auditUnit.applyApproved) refuses a
+  // pair that is not two different admins, so the sole-admin self-approval
+  // the queue otherwise allows does not move a store either.
+  'set_audit_unit',
 ];
 
 /**
@@ -355,6 +372,7 @@ function formatAction(action) {
     update_contact_info: 'contact detail update',
     set_reminder_config: 'reminder on/off/cadence change',
     release_backup: 'backup release', // BKP-3
+    set_audit_unit: 'audit report unit change', // AUD-D2
   };
   return map[action] || action.replace(/_/g, ' ');
 }

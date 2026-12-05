@@ -127,6 +127,22 @@ const ENTRIES = Object.freeze({
       return `${c + h} ${c + h === 1 ? 'line' : 'lines'}${bits.length ? ` (${bits.join(' · ')})` : ''}`;
     },
   },
+  // AUD-D2 (owner, 05-Dec-2026) — the unit a store's audit report arrives
+  // in (bales or thans), moved by two admins: one asks, a different admin
+  // approves. One open request per store, whoever asks: a second ask while
+  // the first waits is refused at the door.
+  set_audit_unit: {
+    icon: '📐',
+    label: 'Audit report unit',
+    twin: {
+      key: (aj) => {
+        const store = String((aj && aj.warehouse) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return store ? `store:${store}` : null;
+      },
+      policy: 'refuse', scope: 'open', anyRequester: true,
+    },
+    oneLine: (aj) => `${aj.warehouse || '?'}: ${aj.unit_before || '?'} → ${aj.unit || '?'}`,
+  },
   register_payment_account: {
     icon: '🏦',
     label: 'Payee account',

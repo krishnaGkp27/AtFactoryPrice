@@ -82,3 +82,57 @@ test('resolve never throws: a Settings sheet that cannot be read is the rule', a
   assert.equal((await auditUnit.resolve('Kano office', { city: 'Kano' })).unit, 'thans');
   down = false;
 });
+
+/* ── the switch ──────────────────────────────────────────────────────── */
+
+test('the request in words: one line, and the two-line card every admin copy uses', () => {
+  const aj = auditUnit.payloadFor({ store: ' IDUMOTA ', from: 'bales', to: 'thans', city: 'Lagos', requesterName: 'Krishna' });
+  assert.deepEqual(aj, { action: 'set_audit_unit', warehouse: 'IDUMOTA', unit: 'thans', unit_before: 'bales', city: 'Lagos', requester_name: 'Krishna' });
+  assert.equal(auditUnit.changeLine(aj), 'IDUMOTA: bales → thans');
+  assert.equal(auditUnit.approvalSummary(aj), '📐 Audit report unit\nIDUMOTA: bales → thans');
+  // A row with no "before" still reads both ways; a row with nothing readable names nothing false.
+  assert.equal(auditUnit.changeLine({ warehouse: 'Kano office', unit: 'bales' }), 'Kano office: thans → bales');
+  assert.equal(auditUnit.changeLine({}), '?: ? → ?');
+  assert.equal(auditUnit.ACTION, 'set_audit_unit');
+});
+
+test('write: the store\'s own row under whatever spelling it has, else a new AUDIT_UNIT.<store>; a unit only', async () => {
+  const written = [];
+  const real = { getAllStrict: settingsRepository.getAllStrict, set: settingsRepository.set, invalidateCache: settingsRepository.invalidateCache };
+  let invalidated = 0;
+  settingsRepository.invalidateCache = () => { invalidated += 1; };
+  settingsRepository.set = async (k, v) => { written.push([k, v]); };
+  try {
+    settingsRepository.getAllStrict = async () => ({ RISK_THRESHOLD: 300 });
+    assert.deepEqual(await auditUnit.write('Kano  office ', 'Thans'), { keys: ['AUDIT_UNIT.Kano office'], unit: 'thans' });
+    settingsRepository.getAllStrict = async () => ({ 'audit_unit.idumota': 'thans', 'AUDIT_UNIT.IDUMOTA': 'bales', 'AUDIT_UNIT.Lagos': 'thans' });
+    assert.deepEqual(await auditUnit.write('IDUMOTA', 'bales'), { keys: ['audit_unit.idumota', 'AUDIT_UNIT.IDUMOTA'], unit: 'bales' });
+    assert.deepEqual(written, [['AUDIT_UNIT.Kano office', 'thans'], ['audit_unit.idumota', 'bales'], ['AUDIT_UNIT.IDUMOTA', 'bales']]);
+    assert.equal(invalidated, 2, 'the rows are looked for on a fresh read');
+    await assert.rejects(() => auditUnit.write('IDUMOTA', 'both'), /not a unit/);
+    await assert.rejects(() => auditUnit.write('  ', 'bales'), /no store/);
+    // A sheet that cannot be read: nothing is written.
+    settingsRepository.getAllStrict = async () => { throw new Error('Sheets down'); };
+    await assert.rejects(() => auditUnit.write('IDUMOTA', 'thans'), /Sheets down/);
+    assert.equal(written.length, 3);
+  } finally {
+    Object.assign(settingsRepository, real);
+  }
+});
+
+test('findOpen: the waiting request of THIS store, the oldest first; an unreadable queue throws', async () => {
+  const queue = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+  const real = queue.getAllPending;
+  try {
+    queue.getAllPending = async () => [
+      { requestId: 'B', user: '888', createdAt: '2026-12-05T10:00:00Z', actionJSON: { action: 'set_audit_unit', warehouse: 'idumota', unit: 'thans' } },
+      { requestId: 'A', user: '777', createdAt: '2026-12-05T09:00:00Z', actionJSON: { action: 'set_audit_unit', warehouse: 'IDUMOTA ', unit: 'thans' } },
+      { requestId: 'C', user: '777', createdAt: '2026-12-05T08:00:00Z', actionJSON: { action: 'set_audit_unit', warehouse: 'Lagos', unit: 'thans' } },
+      { requestId: 'D', user: '777', createdAt: '2026-12-05T07:00:00Z', actionJSON: { action: 'set_unit_display', warehouse: 'IDUMOTA', mode: 'thans' } },
+    ];
+    assert.deepEqual(await auditUnit.findOpen('IDUMOTA'), { requestId: 'A', user: '777', unit: 'thans', createdAt: '2026-12-05T09:00:00Z' });
+    assert.equal(await auditUnit.findOpen('Kano office'), null);
+    queue.getAllPending = async () => { throw new Error('Sheets down'); };
+    await assert.rejects(() => auditUnit.findOpen('IDUMOTA'), /Sheets down/);
+  } finally { queue.getAllPending = real; }
+});

@@ -2617,6 +2617,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
+  } else if (aj.action === 'set_audit_unit') {
+    // AUD-D2 (owner, 05-Dec-2026: "a thumb rule which will only get toggled
+    // for any store by two admin approvals") — the unit one store's audit
+    // report arrives in. services/auditUnit refuses unless two DIFFERENT
+    // admins stand behind it (the queue's own guard lets a sole admin
+    // approve their own request), writes the store's own Settings row and
+    // nothing else, and tells every admin. A sheet that cannot be written
+    // changes nothing and the request waits.
+    const res = await require('./auditUnit').applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
