@@ -27,7 +27,8 @@
  *   wai:recon                 show session reconciliation summary
  *   wai:noop                  no-op (header rows)
  *   wai:au                    AUD-D2 — the store's audit report unit (admins)
- *   wai:auask:<t|b>           AUD-D2 — ask to move the store to thans / bales
+ *   wai:auask:<t|b>:<tag>     AUD-D2 — ask to move the store to thans / bales
+ *                             (tag = auditUnit.storeTag: the store the card was drawn for)
  */
 
 const sessionStore        = require('../utils/sessionStore');
@@ -587,12 +588,24 @@ async function renderChecklist(bot, chatId, userId) {
  * AUD-D2 (owner, 05-Dec-2026) — the admins' row on the store screen:
  * `📐 Audit report: in bales`. The unit the store's audit delta card arrives
  * in: the city rule (Lagos bales, Kano thans) or the store's own Settings
- * row (services/auditUnit). Never throws: resolve falls back to the rule.
+ * row (services/auditUnit). Never throws: when the Settings sheet cannot be
+ * read the row names no unit (`📐 Audit report`) and still opens the card.
  */
 async function auditUnitRow(session) {
-  const auditUnit = require('../services/auditUnit');
-  const now = await auditUnit.resolve(session.warehouse, { city: await locationOf(session.warehouse) });
-  return [{ text: `📐 Audit report: in ${now.unit}`, callback_data: 'wai:au' }];
+  let label = '📐 Audit report';
+  try { label = `📐 Audit report: in ${(await auditUnitNow(session.warehouse)).unit}`; } catch (_) { /* unit not known right now */ }
+  return [{ text: label, callback_data: 'wai:au' }];
+}
+
+/**
+ * The unit in force for a store, for the admins' row and card. THROWS when
+ * the Settings sheet cannot be read: a screen an admin acts on never shows
+ * the city's rule as the unit in force when it does not know (the delta
+ * card itself keeps the lenient read and always goes out).
+ */
+async function auditUnitNow(store) {
+  await settingsRepository.getAllStrict(); // the read every answer below rests on
+  return require('../services/auditUnit').resolveStrict(store, { city: await locationOf(store) });
 }
 
 /**
@@ -607,8 +620,15 @@ async function renderAuditUnit(bot, chatId, userId, notice = '') {
   const auditUnit = require('../services/auditUnit');
   const cards = require('../services/approvalCards');
   const store = session.warehouse;
-  const city = await locationOf(store);
-  const now = await auditUnit.resolve(store, { city });
+  let now;
+  try { now = await auditUnitNow(store); } catch (e) {
+    logger.warn(`warehouseAuditFlow.renderAuditUnit: Settings unavailable — ${e.message}`);
+    await render(bot, chatId, userId,
+      `📐 ${store} · audit report\n⚠️ The settings could not be read right now, so the unit in force is not known and nothing can be asked. Try again in a minute.`,
+      [[{ text: '🔄 Try again', callback_data: 'wai:au' }], backRow('⬅ Back')]);
+    return;
+  }
+  const city = now.city;
   const to = auditUnit.other(now.unit);
   const ruleWords = city ? `the ${city} rule` : 'the rule';
   const lines = [
@@ -641,7 +661,7 @@ async function renderAuditUnit(bot, chatId, userId, notice = '') {
     lines.push(`Change to: ${to.toUpperCase()}${now.source === 'store' && to === now.rule ? ` (${ruleWords})` : ''}`);
     lines.push('Only the audit report changes.');
     lines.push('Two admins: you ask, another admin approves.');
-    rows.push([{ text: `✅ Ask to change to ${to}`, callback_data: `wai:auask:${to === 'thans' ? 't' : 'b'}` }]);
+    rows.push([{ text: `✅ Ask to change to ${to}`, callback_data: `wai:auask:${to === 'thans' ? 't' : 'b'}:${auditUnit.storeTag(store)}` }]);
   }
   if (notice) lines.push('', notice);
   rows.push(backRow('⬅ Back'));
@@ -651,8 +671,10 @@ async function renderAuditUnit(bot, chatId, userId, notice = '') {
 /**
  * ✅ Ask to change to <unit>: raise the `set_audit_unit` request through the
  * approval gate and send its card to every OTHER admin. Writes no setting.
- * The tap names the unit it asks for, so a card drawn before the store was
- * moved can never ask for the wrong direction.
+ * The tap names the unit AND the store it was drawn for: a card drawn
+ * before the store was moved cannot ask for the wrong direction, and a card
+ * left on screen from an earlier visit cannot ask for the store the admin
+ * is looking at now.
  */
 async function askAuditUnit(bot, chatId, userId, code) {
   const session = sessionStore.get(userId);
@@ -661,9 +683,17 @@ async function askAuditUnit(bot, chatId, userId, code) {
   const auditUnit = require('../services/auditUnit');
   const cards = require('../services/approvalCards');
   const store = session.warehouse;
-  const to = code === 't' ? 'thans' : 'bales';
-  const city = await locationOf(store);
-  const now = await auditUnit.resolve(store, { city });
+  const [unitCode, tag] = String(code || '').split(':');
+  if (unitCode !== 't' && unitCode !== 'b') return;
+  if (tag !== auditUnit.storeTag(store)) {
+    await renderAuditUnit(bot, chatId, userId, `That button was for another store. Nothing was asked. This card is for ${store}.`);
+    return;
+  }
+  const to = unitCode === 't' ? 'thans' : 'bales';
+  let now;
+  // Settings unreadable: the card says so, and nothing is asked.
+  try { now = await auditUnitNow(store); } catch (_) { await renderAuditUnit(bot, chatId, userId); return; }
+  const city = now.city;
   if (now.unit === to) {
     await renderAuditUnit(bot, chatId, userId, `The audit report of ${store} is already in ${to}. Nothing was asked.`);
     return;
@@ -673,17 +703,23 @@ async function askAuditUnit(bot, chatId, userId, code) {
   try { requesterName = await cards.resolveUserLabel(userId, bot); } catch (_) { /* id */ }
   let raised;
   try {
-    // APG-1 — raised through the gate: one open request per store (the
-    // registry refuses a second while the first waits, whoever asks), and a
-    // double tap is one request. Two admins asking for one store at the
-    // same instant are taken one at a time, so the second finds the first.
+    // APG-1 — raised through the gate (a double tap is one request). ONE
+    // open request per store, whoever asks: two admins asking at the same
+    // instant are taken one at a time, and the waiting list is read here,
+    // under that lock, before anything is raised. The gate's own twin check
+    // is not enough for this rule: it lets a request through when the list
+    // cannot be read, and its valve (APPROVAL_TWIN_GUARD) can be off. A
+    // list that cannot be read raises nothing (findOpen throws).
     raised = await require('../utils/asyncMutex').runExclusive(`audit-unit-ask:${auditUnit.normStore(store)}`,
-      () => require('../services/approvalGate').raise({
-        userId, bot,
-        actionJSON: auditUnit.payloadFor({ store, from: now.unit, to, city, requesterName }),
-        riskReason: auditUnit.RISK_REASON,
-        auditMeta: { store, unit: to },
-      }));
+      async () => {
+        if (await auditUnit.findOpen(store)) return { ok: false, refused: 'twin' };
+        return require('../services/approvalGate').raise({
+          userId, bot,
+          actionJSON: auditUnit.payloadFor({ store, from: now.unit, to, city, requesterName }),
+          riskReason: auditUnit.RISK_REASON,
+          auditMeta: { store, unit: to },
+        });
+      });
   } catch (e) {
     logger.error(`warehouseAuditFlow.askAuditUnit: raise failed: ${e.message}`);
     await renderAuditUnit(bot, chatId, userId, '⚠️ The request could not be raised. Nothing was asked. Try again in a minute.');
@@ -1729,7 +1765,9 @@ async function handleCallback(bot, query) {
   // DIFFERENT admin approves. From the checklist, or redrawn in place.
   if (data === 'wai:au') {
     if (!auth.isAdmin(userId)) return true;
-    if (session.step !== 'checklist' && session.step !== 'audit_unit') return true;
+    // From the store screen (also while its ➕ Add designs prompt waits: the
+    // row is still on screen then), or redrawn in place.
+    if (!['checklist', 'audit_unit', 'await_extra_designs'].includes(session.step)) return true;
     if (!session.warehouse) return true;
     session.step = 'audit_unit';
     sessionStore.set(userId, session);
@@ -1913,6 +1951,14 @@ async function handleText(bot, msg) {
       `➕ Added ${added.length} design(s)${dupes ? ` (${dupes} already on the sheet)` : ''}. `
       + `The count sheet now carries ${session._extraDesigns.length} extra design(s) for old stock.`);
     await sendOfflineTemplate(bot, chatId, userId);
+    return true;
+  }
+
+  if (session.step === 'audit_unit') {
+    // AUD-D2 — the unit card has no ✖ Close: name the buttons it does have.
+    await bot.sendMessage(chatId,
+      '📐 This card works by its buttons: ✅ Ask, or ⬅ Back to the store.\n'
+      + 'A filled count sheet (first line "AUDIT …") is still read from here.');
     return true;
   }
 

@@ -130,6 +130,7 @@ const NO_DEFAULT = {
   BRANCH_LIST: 'text',
   'BRANCH_WAREHOUSES.': 'text',
   'AUDIT_MODE.': 'text',
+  'AUDIT_UNIT.': 'blank',                  // blank = the store's city rule (AUD-D2)
   'LOCATION.': 'text',
   REMINDER_HOURS_ADMIN: 'text',            // empty = unset → the legacy APPROVAL_REMINDER_HOURS
   'REMINDER_HOURS.': 'text',               // empty = 0 (that department is silent)

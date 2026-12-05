@@ -59,9 +59,10 @@ const SUB = {
 const KEEP_MS = 48 * 60 * 60 * 1000;
 const _batches = new Map(); // key → batch
 // AUD-D2 — one Telegram message holds 4,096 characters; a card over it was
-// refused and reached nobody (the failure was only logged).
-const CARD_LIMIT = 3900;
-const MORE_ROOM = 500;      // the line that names the designs left out
+// refused and reached nobody (the failure was only logged). A JS string's
+// length never undercounts what Telegram counts.
+const CARD_LIMIT = 4096;
+const MORE_ROOM = 500;      // kept free for the line that names the designs left out
 const SUM_TERMS_MAX = 6;    // `6+5+5 = 16t` while short; folded beyond
 const FOLD_GROUPS_MAX = 6;  // distinct bale sizes named in one fold
 
@@ -283,21 +284,24 @@ function buildCard(view, batch) {
   let foot = `✅ ${batch.matched || 0} matched the book exactly`;
   if (batch.unknown) foot += ` · 🆕 ${batch.unknown} new design${batch.unknown === 1 ? '' : 's'}`;
   if (batch.locked) foot += ` · 🔒 ${batch.locked} locked`;
-  // AUD-D2 — one message: every design that fits is printed whole (never
-  // cut in the middle), the rest are named by code on one line.
-  let body = blocks;
-  if (blocks.length) {
-    const fixed = head.length + storeLine.length + foot.length + 8;
-    const n = countWithin(blocks, Math.max(0, CARD_LIMIT - fixed - MORE_ROOM), '\n\n');
-    if (n < blocks.length) {
-      const rest = codes.slice(n);
-      body = [...blocks.slice(0, n),
-        `…and ${rest.length} more design${rest.length === 1 ? '' : 's'} not shown here: ${joinWithin(rest, MORE_ROOM - 60)}`];
-    }
-  } else {
-    body = ['No increases, no decreases.'];
-  }
-  return [head, ...body, storeLine, foot].filter(Boolean).join('\n\n');
+  const card = (body) => [head, ...body, storeLine, foot].filter(Boolean).join('\n\n');
+  if (!blocks.length) return card(['No increases, no decreases.']);
+  // AUD-D2 — one message. A card that fits is printed whole, exactly as
+  // before. Only a card that does not fit is cut: every design that fits
+  // is printed whole (never cut in the middle), the rest are named by code
+  // on one line, for which room is then kept free.
+  const whole = card(blocks);
+  if (whole.length <= CARD_LIMIT) return whole;
+  const cut = (n) => {
+    const rest = codes.slice(n);
+    const names = countWithin(rest, MORE_ROOM - 60, ', ') ? `: ${joinWithin(rest, MORE_ROOM - 60)}` : '';
+    return card([...blocks.slice(0, n), `…and ${rest.length} more design${rest.length === 1 ? '' : 's'} not shown here${names}`]);
+  };
+  const fixed = head.length + storeLine.length + foot.length + 8;
+  let n = countWithin(blocks, Math.max(0, CARD_LIMIT - fixed - MORE_ROOM), '\n\n');
+  let text = cut(n);
+  while (text.length > CARD_LIMIT && n > 0) { n -= 1; text = cut(n); }
+  return text;
 }
 
 /** The one chip, naming the view it switches to. */
