@@ -22,6 +22,8 @@ const { trackAux, disposeAux } = require('../utils/flowKit');
 const { buildShadeNameMap, buildShadeLabel, layoutShadeRows, buildSelectAllLines, formatShadeRef } = require('../utils/shadeButtons');
 const { cmpNumericAware, aggregateStockModel } = require('../utils/inventoryPickers');
 const cartFormat = require('../utils/cartFormat');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — `Mixed` for a no-shade stand-in key
+const listPager = require('../utils/listPager'); // PGN-1 — ◀ Back / Next ▶ on a long picker
 const settingsRepo = require('../repositories/settingsRepository');
 const usersRepository = require('../repositories/usersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
@@ -2376,22 +2378,25 @@ async function showBankRemoveConfirm(bot, chatId, bankName, messageId = null) {
  * Design pick → Shade pick (or All) → nudge presets → confirm → queue approval.
  * Session: { type: 'update_price_flow', design, shade, currentPrice, newPrice, flowMessageId }
  */
-async function startUpdatePriceFlow(bot, chatId, userId, messageId = null) {
+async function startUpdatePriceFlow(bot, chatId, userId, messageId = null, page = 0) {
   const designs = await inventoryRepository.getDistinctDesigns();
   const uniqDesigns = [...new Set(designs.map((d) => String(d.design || '').trim()).filter(Boolean))].sort();
   if (!uniqDesigns.length) {
     await editOrSend(bot, chatId, messageId, 'No designs in inventory.', {});
     return;
   }
-  sessionStore.set(userId, { type: 'update_price_flow', step: 'design', flowMessageId: messageId || null });
+  // PGN-1 — 45 a page (15 rows of 3, the old cap), never silently cut.
+  const pg = listPager.paginate(uniqDesigns, page, 45);
+  sessionStore.set(userId, { type: 'update_price_flow', step: 'design', flowMessageId: messageId || null, page: pg.page });
   const rows = [];
-  for (let i = 0; i < uniqDesigns.length; i += 3) {
-    rows.push(uniqDesigns.slice(i, i + 3).map((d) => ({ text: d, callback_data: `upd:${d.slice(0, 50)}` })));
+  for (let i = 0; i < pg.items.length; i += 3) {
+    rows.push(pg.items.slice(i, i + 3).map((d) => ({ text: d, callback_data: `upd:${d.slice(0, 50)}` })));
   }
-  if (rows.length > 15) rows.splice(15);
+  const nav = listPager.navRow(pg, (n) => `uppg:${n}`);
+  if (nav.length) rows.push(nav);
   rows.push([{ text: '❌ Cancel', callback_data: 'upcanc:0' }]);
   await editOrSend(bot, chatId, messageId,
-    '💲 *Update Price*\n\nSelect the design:',
+    `💲 *Update Price*\n\nSelect the design:${listPager.pageSuffix(pg, '\n\n')}`,
     { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }
 
@@ -3648,6 +3653,12 @@ async function handleFileMessage(bot, msg) {
     if (handled) return;
   }
 
+  // CAT-E1 — the sheet of a catalogue entry (a photo is answered, not read).
+  if (session && session.type === 'catalogue_entry_flow') {
+    const handled = await require('../flows/catalogueEntryFlow').handleFile(bot, msg);
+    if (handled) return;
+  }
+
   if (session && session.type === 'marketer_reg_flow' && (session.step === 'person_photo' || session.step === 'catalog_photo')) {
     const handled = await catalogFlows.handleCatalogFlowPhotoStep(bot, chatId, userId, msg);
     if (handled) return;
@@ -3988,6 +3999,11 @@ async function handleMessage(bot, msg) {
     // EDB-1 — the bale number, a typed yards figure, or a header value.
     if (brSession && brSession.type === 'edit_bale_flow') {
       const handled = await require('../flows/editBaleFlow').handleText(bot, msg);
+      if (handled) return;
+    }
+    // CAT-E1 — the typed lines of a catalogue entry (inside its open door only).
+    if (brSession && brSession.type === 'catalogue_entry_flow') {
+      const handled = await require('../flows/catalogueEntryFlow').handleText(bot, msg);
       if (handled) return;
     }
     // DSP-1 — the snap flow no longer takes typed input: the dispatcher
@@ -7776,6 +7792,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['dap:', 'dam:'], handle: (bot, cq) => handleDesignAssetCallback(bot, cq) },
   // PWK-1 — 📷 Photo Work (designs without a photo, assigned and reminded).
   { prefixes: ['pwk:'], handle: (bot, cq) => require('../flows/photoWorkFlow').handleCallback(bot, cq) },
+  // CAT-E1 — 📥 Catalogue Entry.
+  { prefixes: ['cen:'], handle: (bot, cq) => require('../flows/catalogueEntryFlow').handleCallback(bot, cq) },
   { prefixes: ['dav:'], handle: (bot, cq) => handleDesignAssetViewCallback(bot, cq) },
   { prefixes: ['dab:', 'das:', 'dat:'], handle: (bot, cq) => handleCatalogBrowseSearchCallback(bot, cq) },
   { prefixes: ['csf:', 'clf:', 'crf:', 'mkr:', 'ctr:'], handle: (bot, cq) => catalogFlows.handleCatalogFlowCallback(bot, cq) },
@@ -8867,7 +8885,7 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       delete session.newPrice;
       session.step = 'design';
       sessionStore.set(uid, session);
-      await startUpdatePriceFlow(bot, chatId, uid, session.flowMessageId);
+      await startUpdatePriceFlow(bot, chatId, uid, session.flowMessageId, session.page);
     } else if (target === 'shade') {
       delete session.shade;
       delete session.currentPrice;
@@ -8881,6 +8899,15 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       sessionStore.set(uid, session);
       await showUpdatePriceNudgePicker(bot, chatId, uid);
     }
+
+  } else if (data.startsWith('uppg:')) {
+    // PGN-1 — a page of the Update Price design list, redrawn in place.
+    const uid = String(callbackQuery.from.id);
+    const session = sessionStore.get(uid);
+    if (!session || session.type !== 'update_price_flow') { await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired.' }); return; }
+    await bot.answerCallbackQuery(callbackQuery.id);
+    await startUpdatePriceFlow(bot, callbackQuery.message.chat.id, uid,
+      session.flowMessageId || callbackQuery.message.message_id, parseInt(data.slice(5), 10) || 0);
 
   } else if (data.startsWith('upd:')) {
     const design = data.slice(4);
@@ -10876,6 +10903,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       case 'catalog_tracker':
         await catalogFlows.startCatalogTracker(bot, chatId, uid, messageId);
         break;
+      // CAT-E1 — 📥 Catalogue Entry (typed lines or a sheet → one admin approves).
+      case 'catalog_entry':
+        await require('../flows/catalogueEntryFlow').start(bot, chatId, uid, messageId);
+        break;
       case 'manage_catalog_stock':
         await catalogFlows.startManageCatalogStock(bot, chatId, uid, messageId);
         break;
@@ -11498,7 +11529,7 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         delete session.recordDesign;
         delete session.recordShade;
       }
-      await bot.answerCallbackQuery(callbackQuery.id, { text: `Removed ${removed.design} ${removed.shade}.` });
+      await bot.answerCallbackQuery(callbackQuery.id, { text: `Removed ${removed.design} ${shadeWords.keyWord(removed.shade)}.` });
     } else {
       await bot.answerCallbackQuery(callbackQuery.id);
     }
@@ -12090,7 +12121,10 @@ async function showDesignAssetDesignPicker(bot, chatId, userId) {
     activeDesigns = new Set(active.map((a) => String(a.design).toUpperCase()));
   } catch (_) {}
 
-  const visible = designs.slice(0, 24);
+  // PGN-1 — 24 a page (the old cap), never silently cut.
+  const pg = listPager.paginate(designs, session.designPage, 24);
+  session.designPage = pg.page;
+  const visible = pg.items;
   const rows = [];
   for (let i = 0; i < visible.length; i += 3) {
     const row = [];
@@ -12101,18 +12135,21 @@ async function showDesignAssetDesignPicker(bot, chatId, userId) {
     }
     rows.push(row);
   }
+  const nav = listPager.navRow(pg, (n) => `dap:dpg:${n}`);
+  if (nav.length) rows.push(nav);
   rows.push([{ text: '✏️ Type a design number', callback_data: 'dap:dtype' }]);
   rows.push([{ text: '❌ Cancel', callback_data: 'dap:cancel' }]);
 
-  const text = '📷 *Upload Product Photo*\n\nStep 1 / 4 — Pick a design number.\n_(✓ = photo already exists; submitting again will replace it after admin approval)_';
-  const sent = await bot.sendMessage(chatId, text, {
+  const text = '📷 *Upload Product Photo*\n\nStep 1 / 4 — Pick a design number.\n_(✓ = photo already exists; submitting again will replace it after admin approval)_'
+    + listPager.pageSuffix(pg, '\n\n');
+  // PGN-1 — drawn on the flow's own message, so a page tap edits it in
+  // place; the first draw has no id yet and sends, as before.
+  const sent = await editOrSend(bot, chatId, session.flowMessageId, text, {
     parse_mode: 'Markdown',
     reply_markup: { inline_keyboard: rows },
   });
-  if (sent && sent.message_id) {
-    session.flowMessageId = sent.message_id;
-    sessionStore.set(userId, session);
-  }
+  if (sent && sent.message_id) session.flowMessageId = sent.message_id;
+  sessionStore.set(userId, session);
 }
 
 /**
@@ -12800,6 +12837,19 @@ async function handleDesignAssetCallback(bot, callbackQuery) {
     await editOrSend(bot, chatId, session.flowMessageId,
       `📷 *Upload Product Photo*\n\nStep 1 / 4 — Type the design number (e.g. \`9006\`).`,
       { parse_mode: 'Markdown' });
+    return true;
+  }
+  if (data.startsWith('dap:dpg:')) {
+    // PGN-1 — a page of the design picker, redrawn in place.
+    const session = sessionStore.get(uid);
+    if (!session || session.type !== 'design_asset_flow') {
+      await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired.' });
+      return true;
+    }
+    session.designPage = parseInt(data.slice('dap:dpg:'.length), 10) || 0;
+    sessionStore.set(uid, session);
+    await bot.answerCallbackQuery(callbackQuery.id);
+    await showDesignAssetDesignPicker(bot, chatId, uid);
     return true;
   }
   if (data.startsWith('dap:dpick:')) {

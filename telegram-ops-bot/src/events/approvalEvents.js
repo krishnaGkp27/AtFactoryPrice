@@ -2682,8 +2682,11 @@ async function handleApprovalCallback(bot, callbackQuery, action, opts) {
         // env admin (specs/CAT-C1_CONTAINER_PHOTOS.md, owner decision #2).
         const photoChk = result.bundleReport && result.bundleReport.photoChecklist;
         if (photoChk && Array.isArray(photoChk.missingDesigns) && photoChk.missingDesigns.length) {
-          const shown = photoChk.missingDesigns.slice(0, 20).join(', ')
-            + (photoChk.missingDesigns.length > 20 ? ` …+${photoChk.missingDesigns.length - 20} more` : '');
+          // PGN-1 — every design that fits. The notice is Markdown: a design code with
+          // _ or * in it would make Telegram refuse the whole notice, so codes are escaped
+          // (not "]": legacy Markdown prints that backslash).
+          const shown = require('../utils/textBudget').joinWithin(
+            photoChk.missingDesigns.map((d) => String(d).replace(/([_*`[])/g, '\\$1')), 3000);
           const chkTxt = `📸 New container *${photoChk.batch}* landed — ${photoChk.missingDesigns.length} design(s) need a FRESH catalogue photo:\n${shown}\n\n_Upload via 🖼 Upload Design Photo → design → pick ${photoChk.batch}. Shades can differ per shipment, so old photos are not shown for this container._`;
           for (const admId of config.access.adminIds) {
             try { await bot.sendMessage(admId, chkTxt, { parse_mode: 'Markdown' }); }

@@ -33,27 +33,27 @@ function parseRow(r, rowIndex) {
   };
 }
 
-/** First defined value among the given spellings (snake_case or camelCase). */
-function pick(o, ...keys) {
-  for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k];
-  return undefined;
+/**
+ * FIX-CATSTOCK (04-Dec-2026) — 🗂 Manage Catalog Stock hands a NEW row over in
+ * camelCase (`catalogSize`, `inOfficeQty` …) while this function read
+ * snake_case only. So "➕ Add Catalog Stock" for a design + size + place that
+ * had no row yet wrote a row with NO size and ZERO quantity, and told the
+ * admin "Added: 5". The next add could not find that row (it has no size)
+ * and wrote another. Both spellings are read now.
+ */
+function pick(o, snake, camel) {
+  const v = o[snake];
+  return (v === undefined || v === null || v === '') ? o[camel] : v;
 }
 
-/**
- * CAT-F2 (05-Dec-2026) — accepts BOTH spellings of every field. The only
- * caller (the admin's ➕ Add Catalog Stock, `submitCmsAdd`) passes camelCase;
- * the snake_case-only reads wrote a NEW row with a blank size and zero
- * quantities, which `find()` could then never match. TotalQty is always the
- * sum of the three quantities, never taken from the caller.
- */
 function toRow(o) {
   const inOffice = num(pick(o, 'in_office_qty', 'inOfficeQty'));
   const withCust = num(pick(o, 'with_customers_qty', 'withCustomersQty'));
   const withMkt = num(pick(o, 'with_marketers_qty', 'withMarketersQty'));
   return [
-    str(o.design),
-    str(pick(o, 'catalog_size', 'catalogSize')),
-    str(o.warehouse),
+    o.design ?? '',
+    pick(o, 'catalog_size', 'catalogSize') ?? '',
+    o.warehouse ?? '',
     inOffice + withCust + withMkt,
     inOffice,
     withCust,
@@ -63,6 +63,7 @@ function toRow(o) {
 }
 
 const { columnLetter } = require('./sheetsClient');
+const { isRow, rowsOf } = require('../utils/catalogueKey');
 
 let _headerReady = false;
 
@@ -89,23 +90,67 @@ async function ensureHeader() {
 
 const _cache = ttlCache(10000, async () => {
   await ensureHeader();
-  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch(() => []);
-  return rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.design);
+  let failed = null;
+  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch((e) => { failed = e || new Error('read failed'); return []; });
+  return { rows: rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.design), failed };
 });
 function invalidateCache() { _cache.invalidate(); }
 
-async function getAll() { return _cache.get(); }
+/** The stock rows. A read that fails comes back as an EMPTY list (as it always did). */
+async function getAll() { return (await _cache.get()).rows; }
 
+/**
+ * The stock rows, or a throw when the sheet could not be read. For a screen
+ * that would otherwise say "no catalogue stock is recorded" about a sheet it
+ * simply failed to read (CAT-H1).
+ * @returns {Promise<Array<object>>}
+ */
+async function getAllStrict() {
+  const c = await _cache.get();
+  if (c.failed) { _cache.invalidate(); throw c.failed; }
+  return c.rows;
+}
+
+/**
+ * The row of a design + size + place: the first one, by the one reading of
+ * "the same design, size and place" every catalogue writer uses
+ * (utils/catalogueKey: letter case, doubled spaces and characters that
+ * cannot be seen do not make two rows of one).
+ *
+ * FOR A SCREEN ONLY. A writer never takes "the first one": it asks for
+ * every row of the key ({@link findAllFresh}) and writes nothing when the
+ * sheet holds more than one.
+ */
 async function find(design, catalogSize, warehouse) {
   const all = await getAll();
-  const d = (design || '').toLowerCase();
-  const s = (catalogSize || '').toLowerCase();
-  const w = (warehouse || '').toLowerCase();
-  return all.find(
-    (r) => r.design.toLowerCase() === d
-      && r.catalog_size.toLowerCase() === s
-      && r.warehouse.toLowerCase() === w,
-  ) || null;
+  return all.find((r) => isRow(r, design, catalogSize, warehouse)) || null;
+}
+
+/**
+ * Is there a row of this design + size + place? Read AFRESH; the first one,
+ * or null when the sheet holds none. THROWS when the sheet could not be
+ * read: "could not be read" is never "there is no such row". For asking
+ * whether a row is there (did a write land?), never for choosing the row to
+ * write: see {@link findAllFresh}.
+ * @returns {Promise<object|null>}
+ */
+async function findFresh(design, catalogSize, warehouse) {
+  invalidateCache();
+  const all = await getAllStrict();
+  return all.find((r) => isRow(r, design, catalogSize, warehouse)) || null;
+}
+
+/**
+ * EVERY row of a design + size + place, read AFRESH: what a writer asks
+ * for. None = there is no row (a new one may be added); one = the row; more
+ * than one = the sheet holds the same design, size and place twice, and the
+ * writer changes neither (utils/catalogueKey.doubledText names them).
+ * THROWS when the sheet could not be read.
+ * @returns {Promise<Array<object>>}
+ */
+async function findAllFresh(design, catalogSize, warehouse) {
+  invalidateCache();
+  return rowsOf(await getAllStrict(), design, catalogSize, warehouse);
 }
 
 async function findByDesign(design) {
@@ -138,6 +183,52 @@ async function updateQty(rowIndex, inOfficeQty, withCustomersQty, withMarketersQ
   invalidateCache();
 }
 
+/**
+ * CAT-E1 — NEW rows as one part of an all-or-nothing write
+ * (sheetsClient.atomicWrite). The caller sends it together with its other
+ * parts and drops this cache afterwards.
+ * @param {Array<object>} records the shape `append` takes
+ * @returns {{sheet: string, append: Array<Array>}|null} null when there is nothing to add
+ */
+function appendOp(records) {
+  const rows = (records || []).map(toRow).map((row) => exactCells(row, 0));
+  return rows.length ? { sheet: SHEET, append: rows } : null;
+}
+
+/**
+ * CAT-E1 — the numbers of existing rows as parts of an all-or-nothing write
+ * (sheetsClient.atomicWrite): D..H of each row, the total being the three
+ * numbers added up.
+ * @param {Array<{rowIndex: number, inOffice: number, withCustomers: number, withMarketers: number}>} updates
+ * @returns {Array<{sheet: string, row: number, col: number, values: Array<Array>}>}
+ */
+function quantityOps(updates) {
+  const now = new Date().toISOString();
+  return (updates || [])
+    .filter((u) => u && Number.isInteger(u.rowIndex) && u.rowIndex >= 2)
+    .map((u) => {
+      const inOffice = num(u.inOffice);
+      const withCust = num(u.withCustomers);
+      const withMkt = num(u.withMarketers);
+      return { sheet: SHEET, row: u.rowIndex, col: 4, values: [[inOffice + withCust + withMkt, inOffice, withCust, withMkt, now]] };
+    });
+}
+
+/**
+ * A row whose cells are stored exactly as given: every text cell is the
+ * text it is, so the row can be found again by its design, size and place.
+ * A design that is a plain whole number (77019) is handed over as that
+ * number, which is what the sheet holds for every row typed in the usual
+ * way; any other code (0746, 10/11, 90253-A) stays the text it is.
+ * @param {Array} row @param {number} designAt index of the design cell
+ */
+function exactCells(row, designAt) {
+  const out = row.slice();
+  const d = String(out[designAt] == null ? '' : out[designAt]).trim();
+  out[designAt] = /^[1-9]\d{0,14}$/.test(d) ? Number(d) : d;
+  return out;
+}
+
 async function getDesignsWithStock(warehouse) {
   const all = await getAll();
   const w = (warehouse || '').toLowerCase();
@@ -157,11 +248,17 @@ async function getDesignsWithStock(warehouse) {
 module.exports = {
   SHEET,
   HEADERS,
+  _internals: { toRow, exactCells },
   getAll,
+  getAllStrict,
   find,
+  findFresh,
+  findAllFresh,
   findByDesign,
   findByWarehouse,
   append,
+  appendOp,
+  quantityOps,
   updateQty,
   getDesignsWithStock,
   ensureHeader,

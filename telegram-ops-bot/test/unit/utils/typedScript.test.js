@@ -96,3 +96,24 @@ test('the chips card marks EVERY admin-only line, and no open line', () => {
   assert.equal(lines.length, 12, 'the card stays compact — the customer line is the one addition');
   assert.ok(Math.max(...lines.map((l) => l.length)) <= 50, 'no line wider than the widest one before');
 });
+
+/* ── MIX-1 (review, 04-Dec): the screens' word for a no-shade bale is not a shade ── */
+
+test('Stock <design> mixed: the word never reaches the lookup as a shade; the design is answered', () => {
+  assert.deepEqual(localIntent('Stock 90253-A Mixed'), { action: 'check', design: '90253-A', confidence: 1, clarification: null, local: true });
+  assert.deepEqual(localIntent('Stock 90253-A mixed at Lagos'), { action: 'check', warehouse: 'Lagos', design: '90253-A', confidence: 1, clarification: null, local: true });
+  // A real shade is passed on exactly as before.
+  assert.equal(localIntent('Stock 9006 black').shade, 'black');
+  assert.equal(localIntent('Stock 9006 mixed grey').shade, 'mixed grey', 'only the word alone is the no-shade word');
+});
+
+test('Price <design> mixed <rate>: refused with the line that works, never queued to change no row', () => {
+  const h = localIntent('Price 9006 mixed 1500');
+  assert.equal(h.action, '__hint__');
+  assert.equal(h.verb, 'price');
+  assert.match(h.note, /^"Mixed" is the screens' word for bales with no shade\. It is not a shade name, so this line would change nothing\.\nFor the whole design type: {2}Price 9006 1500$/);
+  // A real shade and a design-level price are untouched.
+  assert.deepEqual(localIntent('Price 9006 black 1500'), { action: 'update_price', design: '9006', shade: 'black', price: 1500, confidence: 1, clarification: null, local: true });
+  assert.deepEqual(localIntent('Price 9006 1500'), { action: 'update_price', design: '9006', shade: null, price: 1500, confidence: 1, clarification: null, local: true });
+});
+

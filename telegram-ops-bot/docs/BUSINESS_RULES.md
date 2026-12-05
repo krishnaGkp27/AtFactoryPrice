@@ -214,6 +214,14 @@ position. A hand edit is welcome; it must speak the bot's grammar:
 - **Never reformat column V** (`arrival_batch`) or write a container label
   in a new shape (audit F3): a text label beside date-typed cells splits
   one container into two.
+  **Amended 03-Dec-2026** (owner, with his ruling of 14-Aug-2026 put in
+  front of him: *"Keep Dec26B"*): a second container that lands in the
+  same month takes the month's label and a letter, `Dec26B` beside
+  `Dec26`. It is plain text by design: Google cannot read it as a date,
+  and no reader of a label depends on its shape. This replaces "labels
+  graduate to an exact date" (audit F3, 14-Aug-2026). The first
+  container of a month keeps the plain shape, and a label already in
+  the sheet is still never rewritten or reformatted.
 - **Price** (J) is a number or blank — never text, never a symbol.
 - The sentinel now reads the sheet nightly for exactly these slips
   (C9 unreadable sale date, C10 duplicate uid, C11 two spellings of one
@@ -221,6 +229,47 @@ position. A hand edit is welcome; it must speak the bot's grammar:
 - Enforced: `services/inventoryAudit.js`, `services/consistencySentinel.js`
   (C9–C11), `scripts/audit-inventory-sheet.js`. Spec:
   `specs/ISC-1_INVENTORY_SHEET_CLEANUP.md`.
+
+## 1f · A bale of mixed colours keeps no shade, and reads "Mixed"
+
+**Locked 04-Dec-2026 (owner, on the container of invoice SA/2026/594: "the
+packaging of some of the bales has all or some colours/shade mixed together
+in a bale … I don't need to update the colour/shade or find out the bale
+with the colour or shade. But I need to upload the image of that catalogue,
+which exists inside that design … The same goes for the operation in
+transfer by tap when there is no explicit shade mentioned"; on the
+improvements proposed the same day: "Go with the recommendation of
+others").**
+
+- A bale that holds several colours keeps an **empty shade cell** in the
+  Inventory sheet. No colour is recorded per than and none is looked up.
+  The design's catalogue picture carries the colours.
+- Such a bale works on every door a bale with a shade works on: transfer
+  (tile, cart, typed line), supply request, sale, return. A door never
+  refuses a bale, or fails to find it, because its shade cell is empty.
+- On a screen a no-shade bale, or a group of them, reads **Mixed**. The
+  word is display only: it is never written to a sheet, a request, a
+  session key or a callback, and never handed to a lookup. Nobody types
+  `Mixed` into the sheet either: the shade cell of such a bale stays
+  empty (a cell that says `Mixed` would be a shade of that name, a
+  different thing that looks the same on a screen).
+- **Two meanings of an empty shade.** On a stock row, or a group or line
+  built from stock rows, empty = no shade = Mixed. On a request line a
+  person wrote without naming a shade (a linked customer's design-level
+  request, an order, a sample), empty = none was named, and is not Mixed.
+- A shade cell that says `DEFAULT` or `(NO-SHADE)` (any letter case) is
+  read as empty: those are the stand-ins older code used for "no shade".
+- A person may type the word back. It still never reaches a lookup as a
+  shade: `Stock 90253-A mixed` answers with the design's stock, and
+  `Price 9006 mixed 1500` is not queued (it would change no row); the
+  person is given the line that works.
+- A design that has only no-shade stock has one option at the shade step,
+  so the step is passed (§2: one option is navigation, not selection).
+- A real shade reads exactly as before. No customer paper changes.
+- Enforced: `src/utils/shadeWords.js` (`isNoShade`, `sameShade`,
+  `shadeWord`, `shadeLabel`, `keyWord`), used by `transferService`,
+  `transferFlow`, `bundleSaleFlow`, `typedRouter` and every screen that
+  prints a shade group. Spec: `specs/MIX-1_NO_SHADE_BALES.md`.
 
 ## 2 · The bot NEVER selects physical stock
 
@@ -1524,6 +1573,71 @@ itself."*
 
 Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 
+## 23 · A catalogue entry is a count or a named holding, behind one admin
+
+**Locked 04-Dec-2026 (owner, CAT-E1).**
+
+> "There will be entries made for this through one admin approval, entered
+> by one of the employees in the company as a sheet or in the typing."
+
+On the layout and its five choices: *"Go with your recommendations and
+deploy"*.
+
+- **A line with no customer is a COUNT.** It replaces the number recorded
+  as with us for that design, size and place. It never adds. The card
+  shows the recorded number beside it.
+- **A line with a customer records what that customer already holds.** The
+  customer is on the customer list (§9) or the line is not read. It does
+  not lower the number with us: the count says what is on the shelf.
+- **One admin approves, and nothing is saved before that.** The person who
+  entered it cannot approve it while another admin exists. The door is for
+  the departments that list the tile, and for admins.
+- **An admin approves what he can read.** An entry whose lines do not fit
+  one approval card is not sent; it is sent in parts.
+- **Nothing is guessed.** A line that breaks a rule is not read, and the
+  card says which line and why. A sheet that cannot be read shows nothing,
+  never "recorded 0".
+- **An older count never overwrites a newer fact.** A count whose recorded
+  number changed between the entry and the approval is left alone and
+  named: count again.
+- **An entry is saved whole, or not at all.** Everything an approval
+  changes (the customers on the ledger, the stock numbers, the request's
+  own mark) is ONE write. A write that fails saves nothing and the request
+  waits; it can be approved again or rejected. An entry that IS saved, with
+  only the request still open, cannot be rejected: ✅ Approve closes it.
+- **A catalogue that comes back is counted where it is.** A return lowers
+  the count out at the place the catalogue was GIVEN FROM and raises "with
+  us" at the place it CAME BACK TO, in one write; no count is ever written
+  below zero.
+- **One lock for the catalogue stock numbers.** Every writer of the
+  CatalogStock sheet (this approval, a supply, a loan, a return, the
+  admin's own tool) runs inside `services/catalogueLock`, on a fresh read.
+  A new writer of that sheet does the same.
+- **One reading of "the same design, size and place".** Every catalogue
+  writer finds its row with `utils/catalogueKey`: letter case, spaces at
+  the ends or doubled inside, and characters that cannot be seen never make
+  two rows of one. A row one writer can reach, all of them can.
+- **Two rows of one design, size and place are written by nobody.** Where
+  the stock sheet holds the same design, size and place on more than one
+  row (typed by hand, twice), no catalogue writer chooses between them: the
+  entry door does not read a line for it, an approval leaves such a line
+  alone, a supply, a loan and a return wait, and the admin's own tool
+  changes neither row. Each names the rows; an admin makes them one row in
+  the sheet.
+- **A sheet that could not be read is not an empty sheet.** No catalogue
+  writer takes "could not be read" for "no stock", "no such row" or
+  "nothing to return": it stops, writes nothing, and says so.
+- **✅ Submit sends what the card shows.** At the entry door a message, a
+  file and a tap of one person are handled one at a time, and the entry
+  that is sent is the one the card at the bottom was drawn from. Lines
+  that would make a card that can be sent too long are not added; a long
+  text that Telegram cut in the middle of a line is not read as two lines.
+- **🗂 Manage Catalog Stock stays** the admin's direct tool for quick
+  corrections, with no approval.
+
+Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
+`specs/FIX-CATRETURN_CATALOGUE_RETURN.md`.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1579,6 +1693,15 @@ Spec: `specs/BKP-4_SWITCH_AND_CLEANUP.md`.
 | 02-Dec-2026 | The December container (595 bales, 200 of them design 44200) would have been refused: the Strict Add Stock door stopped a whole file for a DESIGN that was already in the chosen warehouse, a rule older than container labels. Asked whether to stop a file only for a bale number still live there, the owner ruled on the key itself: *"I want only the bale number as primary key to address the bale and it's items inside. There shouldn't be any new bale number in the sheet with duplicates."* A number already on any row of the sheet stops the file (upload and approval); a design never does. Found on the way: the approval dropped colliding bales without a word, and a "Re-upload" button moved a strict upload into the lenient door | §1 amendment (PL-3: `stockImportService`, `addStockFlow`, `inventoryService` `uniqueBaleNumbers`; `specs/PL-1_PACKING_LIST_UPLOAD.md`) |
 | 23-Nov-2026 | The main menu's 🛒 Sales & Marketing opened a screen of three groups (Orders · Marketers · Designs, 20 tiles) and the Supply Request sat two taps further in (📝 Orders → 🏭 Supply Request). Owner: *"I want to change the navigation if the user taps on sales and marketing, goes to the second image … distribute among other tiles in any other second most relevant place"*; on the chart: *"Go with all your recommendations"* | §15 amendment (NAV-3) |
 | 03-Dec-2026 | ✏️ Edit Bale could correct a bale's design, shade, indent and yards but not its NUMBER, and §1 said the number is never modified — a bale recorded under a wrong number could only be put right by hand in the sheet. Owner: *"Can you make a rule where an admin can change the bale number, making sure that the … final bale number which they are going to change shall not exist in the existing sheet?"*; on a proposal that held back bales with sold thans: *"The final conviction of editing the bale would be under one condition and rule: that is, the final bale number should not be present in the existing sheet. Everything else goes fine. Shorten the steps."* One rule (the new number is on no row of the sheet, the PL-3 test), sold bales included, every row of the bale in one write, the label photo and the second admin kept, the path cut to: type `6061 to 6016`, send the photo, Send. Two temporary holds kept on the agent's judgement (a bale on the road; a waiting request that names the bale), each worded as what to finish first. The history is not rewritten: one `renumber` row links old to new and every reader follows it | §1 + §1d amendments, §6d `renumber` (EDB-2: `baleEditService`, `editBaleFlow`, `baleRenumber`; `specs/EDB-2_BALE_NUMBER_CORRECTION.md`) |
+| 03-Dec-2026 | A second container (invoice SA/2026/594, 730 bales, 27 designs) came with a packing list unlike December's: each bale holds several colours, one than per colour, the lengths are headed MTR and the invoice bills them as metres. The owner ruled before the file was prepared: *"It is actually in yards rather than in metres. Keep the numerical values same changing the unit in yards"*; the colours: *"Leave the shade blank"*; of the 58 bales the supplier marks WHITE SOLID, *"Only 90266-H is white"* (shade `WHITE`); the eleven lengths typed as a sum stay as the cells show; the container label is `Dec26B`. That label was first recommended without his ruling of 14-Aug (a second container in one month gets an exact date) in view; shown that ruling, he kept it: *"Keep Dec26B"*. The colour of each than is not recorded (the upload door takes one shade per bale). A rehearsal of the upload found older weak spots this container meets (tap transfer of a blank shade, lists cut short, typed rates at approval); the owner: *"I will go for fix later"* | §1e amended (the label of a second container in one month); `specs/PL-1_PACKING_LIST_UPLOAD.md` (the container of invoice SA/2026/594) |
 | 04-Dec-2026 | Many designs with stock had no catalogue photo, and the only mention of it was one message on the day a container landed. Owner: *"I want to build a feature where a reminder needs to be sent with the design number that doesn't have the image associated, for the admin. The admin will allocate this work to the member of Telegram employed under it, like Abdul or Yarima, and they will get a reminder as set (daily, 6 hours or any other) by the admin."* On the proposal: *"go"*. A design has no image when it has no approved catalogue photo at all (any container), and only designs with stock on the shelf count; the admins get one card a day at 09:00 and only when something is missing; an admin gives designs to an employee with an interval (once · 6 h · 12 h · daily · 2 days); the employee gets one live card with a chip per design that opens the existing upload door on it; reminders go out 08:00–18:00 Lagos, Monday to Saturday; a design leaves the list the moment its photo is approved, and the work closes itself. The photo's own approval is unchanged (rule 3: the picture counts only once an admin has approved it; today one admin, never the uploader). The assignments are operational state and live in Postgres (rule 10) | PWK-1 (`services/photoWork.js`, `photoWorkReminder.js`, `flows/photoWorkFlow.js`; `specs/PWK-1_PHOTO_WORK.md`) |
+| 04-Dec-2026 | Asked whether each than of the SA/2026/594 container should get its colour later, the owner ruled on bales of mixed colours: *"the packaging of some of the bales has all or some colours/shade mixed together in a bale … there can be 5 different colour/shade in each. In that case, I don't need to update the colour/shade or find out the bale with the colour or shade. But I need to upload the image of that catalogue, which exists inside that design."* The shade of such a bale stays as the packing list gives it (empty); no colour is recorded per than and none is looked up; the catalogue picture of the design carries the colours. *"The same goes for the operation in transfer by tap when there is no explicit shade mentioned"*: read by the agent as "a transfer must work for a bale with no shade" and put back to him with the list of improvements, before anything is built | `specs/PL-1_PACKING_LIST_UPLOAD.md` (the container of invoice SA/2026/594) |
+| 04-Dec-2026 | 695 of the 730 bales of that container have an empty shade cell, and the doors spelled the empty cell five ways (`DEFAULT`, `(NO-SHADE)`, `-`, `—`, the cell itself). Proved offline: the Transfer Stock tile opened such a design and then said "no longer available"; a transfer raised from the supply cart was written, everyone was told, and the dispatcher's picker showed 0 in stock; Sell Bundles' Remove all removed nothing; two price lookups lost the group's price. Owner on the improvements proposed: *"Go with the recommendation of others"*. One helper now holds the comparison and the word | §1f (MIX-1: `src/utils/shadeWords.js`; `specs/MIX-1_NO_SHADE_BALES.md`) |
+| 04-Dec-2026 | The same rehearsal found pickers that stop at a fixed number and say nothing (Transfer Stock 30 designs, Sell Bale 24 designs and 12 bales, Sell Bundles 12 designs and 20 bales, Update Price 45, the photo picker 24), and two messages that named the first 12 or 20 designs of a container. With 27 designs in one container a design past the cut could not be reached by tapping. One paging grammar, the one accepted on Customer Details (CRM-R1): `◀ Back` / `Next ▶` under the chips, `page 2 of 3` as the last line, a page the size of the old cut so a list that fitted is unchanged; the two messages name every design that fits the message | PGN-1 (`src/utils/listPager.js`, `src/utils/textBudget.js`; `specs/PGN-1_NO_LIST_IS_CUT.md`) |
+| 04-Dec-2026 | A container of 730 bales sat between Submit and the second admin's Approve on 03-Dec while four deploys replaced the bot's disk, the one place its rows waited. The rows now wait in the database as well, and the Approve reads whichever copy matches the request's fingerprint | STG-1 (`src/services/stagedRows.js`; `specs/STG-1_STAGED_CONTAINER_SURVIVES_RESTART.md`) |
+| 04-Dec-2026 | Sample catalogues could be entered only one at a time: an admin's direct tool with no approval, or one supply / loan / return request per catalogue. An employee had no way to say "this is what we hold" or "this customer already holds one". Owner: *"There will be entries made for this through one admin approval, entered by one of the employees in the company as a sheet or in the typing."* A line with no customer is a count that replaces the recorded number; a customer line names a customer on the list; one admin approves a card that shows every line | §23 (CAT-E1, `specs/CAT-E1_CATALOGUE_ENTRY.md`) |
+| 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
+| 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer. A second round on those corrections found the return matching its stock row by letter case alone while the entry door matched by the fuller reading (a catalogue entered against a hand-typed row `Store  One` came back as a second row), and a tap at the door that could send lines the tapped card did not show: one reading of a row for every catalogue writer, and one thing at a time at the door | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`; `src/utils/catalogueKey.js`) |
+| 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

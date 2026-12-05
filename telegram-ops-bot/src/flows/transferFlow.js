@@ -29,6 +29,7 @@
  * Callback namespace `trf:*` (wizard callbacks need the session; the
  * acc/dec/rcv/rej action callbacks are session-FREE, keyed by requestId):
  *   trf:wh:<i> · trf:dg:<i> · trf:sh:<i> · trf:qty:<n> · trf:dest:<i>
+ *   trf:dgpg:<n>                 PGN-1 a page of the design list
  *   trf:dp:<i> · trf:rc:<i>      dispatcher / receiver pickers
  *   trf:send · trf:back · trf:cancel · trf:list
  *   trf:pl:go                    typed-preload review → continue (TRF-8b)
@@ -62,6 +63,11 @@ const logger = require('../utils/logger');
 const dateCalendar = require('../utils/dateCalendar');
 const fmtDate = require('../utils/formatDate');
 const { isNotModified } = require('../utils/telegramUI');
+// MIX-1 — a bale with no shade reads "Mixed"; its lookups treat the empty
+// cell and the stand-ins as one shade.
+const { isNoShade, sameShade, shadeWord, shadeLabel } = require('../utils/shadeWords');
+// PGN-1 — a list of chips is paged, never cut.
+const listPager = require('../utils/listPager');
 // APX-4b — human-readable transfer refs (TR-20260724-003 → "24Jul·03");
 // display-only, callbacks and sheet rows keep the full id.
 const { shortTransferRef } = require('../services/approvalCards');
@@ -75,6 +81,9 @@ const LIST_MAX = 15;
 
 const SESSION_TYPE = 'transfer_flow';
 const QTY_CHIPS = [1, 2, 5, 10];
+// PGN-1 — design chips on one page of the tile (the old cap, so a store that
+// fitted is drawn exactly as before).
+const DESIGNS_PER_PAGE = 30;
 
 const render = makeRenderer({ requireSession: true });
 
@@ -128,22 +137,30 @@ async function showDesigns(bot, chatId, userId) {
     agg.get(r.design).add(r.packageNo);
   }
   const designs = [...agg.entries()].map(([design, pkgs]) => ({ design, bales: pkgs.size }))
-    .sort((a, b) => b.bales - a.bales).slice(0, 30);
+    .sort((a, b) => b.bales - a.bales);
   if (!designs.length) {
     // Back matters here — the user should be able to pick a different source.
     await render(bot, chatId, userId, `⚠️ No available stock in *${session.from}*.`, [navRow()]);
     return;
   }
+  // PGN-1 — the session keeps the WHOLE list; one page is drawn, and a chip
+  // carries its absolute index so a tap means the same on any page.
+  const pg = listPager.paginate(designs, session._dgPage, DESIGNS_PER_PAGE);
+  session._dgPage = pg.page;
   session._designs = designs.map((d) => d.design); session.step = 'design'; sessionStore.set(userId, session);
   // DCAT-1: chips carry the category label ("80045 · Senator (12 bls)").
   let catMap = new Map();
   try { catMap = await designCategoriesRepository.getMap(); } catch { /* bare chips */ }
-  const rows = chunk(designs.map((d, i) => {
+  const rows = chunk(pg.items.map((d, i) => {
     const cat = catMap.get(designCategoriesRepository.normalizeDesign(d.design)) || '';
-    return { text: `${d.design}${cat ? ` · ${cat}` : ''} (${d.bales} bls)`, callback_data: `trf:dg:${i}` };
+    return { text: `${d.design}${cat ? ` · ${cat}` : ''} (${d.bales} bls)`, callback_data: `trf:dg:${pg.start + i}` };
   }), 2);
-  rows.push(navRow());
-  await render(bot, chatId, userId, `🚚 *Transfer from ${session.from}*\n\nPick a design:`, rows);
+  const nav = listPager.navRow(pg, (n) => `trf:dgpg:${n}`);
+  if (nav.length) rows.push(nav);
+  // Two "Back"s on a paged list: the step-back one names where it goes.
+  rows.push(pg.pages > 1 ? navRow('⬅ Back to warehouses') : navRow());
+  await render(bot, chatId, userId,
+    `🚚 *Transfer from ${session.from}*\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 async function showShades(bot, chatId, userId) {
@@ -152,14 +169,26 @@ async function showShades(bot, chatId, userId) {
   const agg = new Map();
   for (const r of inv) {
     if (r.warehouse !== session.from || r.design !== session.design) continue;
-    const sh = r.shade || 'DEFAULT';
+    // MIX-1 — a bale with no shade groups under the cell itself (''), never a
+    // stand-in, so the lookups and the stored line see what the sheet holds.
+    const sh = isNoShade(r.shade) ? '' : r.shade;
     if (!agg.has(sh)) agg.set(sh, new Set());
     agg.get(sh).add(r.packageNo);
   }
   const shades = [...agg.entries()].map(([shade, pkgs]) => ({ shade, bales: pkgs.size }))
     .sort((a, b) => b.bales - a.bales);
-  session._shades = shades.map((s) => s.shade); session.step = 'shade'; sessionStore.set(userId, session);
-  const rows = chunk(shades.map((s, i) => ({ text: `${s.shade} (${s.bales} bls)`, callback_data: `trf:sh:${i}` })), 2);
+  session._shades = shades.map((s) => s.shade);
+  if (shades.length === 1 && shades[0].shade === '') {
+    // MIX-1 — one option, and it is "no shade": nothing to choose, so the
+    // step is passed (BUSINESS_RULES §2: navigation, not selection). ⬅ Back
+    // from the quantity screen then returns to the designs.
+    session.shade = ''; session._shadeSkipped = true; sessionStore.set(userId, session);
+    await showQty(bot, chatId, userId);
+    return;
+  }
+  session._shadeSkipped = false;
+  session.step = 'shade'; sessionStore.set(userId, session);
+  const rows = chunk(shades.map((s, i) => ({ text: `${shadeWord(s.shade)} (${s.bales} bls)`, callback_data: `trf:sh:${i}` })), 2);
   rows.push(navRow());
   await render(bot, chatId, userId, `🚚 *${session.design}* — pick a shade:`, rows);
 }
@@ -173,7 +202,7 @@ async function showQty(bot, chatId, userId) {
     // Stock raced to zero between the shade tap and this screen — an
     // "All 0" chip would look tappable but the handler ignores it.
     await render(bot, chatId, userId,
-      `⚠️ *${session.design} · ${session.shade}* is no longer available in ${session.from}.\n\n_Pick another shade or design._`,
+      `⚠️ *${session.design} · ${shadeWord(session.shade)}* is no longer available in ${session.from}.\n\n_Pick another shade or design._`,
       [navRow()]);
     return;
   }
@@ -182,7 +211,7 @@ async function showQty(bot, chatId, userId) {
   const rows = chunk(chips, 4);
   rows.push(navRow());
   await render(bot, chatId, userId,
-    `🚚 *${session.design} · ${session.shade}*\n${avail} bale(s) available in ${session.from}.\n\nHow many bales to transfer?`, rows);
+    `🚚 *${session.design} · ${shadeWord(session.shade)}*\n${avail} bale(s) available in ${session.from}.\n\nHow many bales to transfer?`, rows);
 }
 
 async function showDest(bot, chatId, userId) {
@@ -214,7 +243,7 @@ async function showDest(bot, chatId, userId) {
   if (session.cartOrigin) {
     await render(bot, chatId, userId, `🚚 *${session.from}* → to which warehouse?`, rows);
   } else {
-    const summary = (session.lines || []).map((l) => `${l.qty}× ${l.design}/${l.shade}`).join(' + ');
+    const summary = (session.lines || []).map((l) => `${l.qty}× ${l.design}/${shadeWord(l.shade)}`).join(' + ');
     await render(bot, chatId, userId, `🚚 *${summary}*\nFrom *${session.from}*\n\nTo which warehouse?`, rows);
   }
 }
@@ -259,7 +288,7 @@ async function showConfirm(bot, chatId, userId) {
   sessionStore.set(userId, session);
   const items = (session.lines || []).map((l) => {
     const nums = Array.isArray(l.bales) && l.bales.length ? ` (${l.bales.join(', ')})` : '';
-    return `  🧵 ${l.design} · Shade ${l.shade} · ×${l.qty} bls${nums}`;
+    return `  🧵 ${l.design} · ${shadeLabel(l.shade)} · ×${l.qty} bls${nums}`;
   }).join('\n');
   const total = (session.lines || []).reduce((s, l) => s + l.qty, 0);
   await render(bot, chatId, userId,
@@ -383,7 +412,7 @@ function linesBlock(lines) {
       // TRF-14 — typed orders pin bale numbers; print them like the
       // dispatched rows do so every card shows WHICH bales were asked for.
       const nums = Array.isArray(l.bales) && l.bales.length ? ` (${l.bales.join(', ')})` : '';
-      out.push(` • Shade ${l.shade} ×${l.qty}${nums}`);
+      out.push(` • ${shadeLabel(l.shade)} ×${l.qty}${nums}`);
     }
   }
   return out.join('\n');
@@ -424,8 +453,8 @@ function dispatchedBlock(aj) {
       // the flat bottom list is gone (the 📦 chip still shows it on tap).
       const nums = Array.isArray(d.bales) && d.bales.length ? ` (${d.bales.map(mark).join(', ')})` : '';
       out.push(d.sent < d.requested
-        ? ` • Shade ${d.shade} — ${d.sent}/${d.requested} ⚠️ short${nums}`
-        : ` • Shade ${d.shade} ×${d.sent}${nums}`);
+        ? ` • ${shadeLabel(d.shade)} — ${d.sent}/${d.requested} ⚠️ short${nums}`
+        : ` • ${shadeLabel(d.shade)} ×${d.sent}${nums}`);
     }
   }
   return out.join('\n');
@@ -475,7 +504,7 @@ async function ensureLineBales(aj) {
       if (Array.isArray(d.bales)) continue;
       d.bales = pool.filter((p) => {
         const m = meta.get(String(p).toLowerCase());
-        return m && norm(m.design) === norm(d.design) && norm(m.shade) === norm(d.shade);
+        return m && norm(m.design) === norm(d.design) && sameShade(m.shade, d.shade);
       });
     }
   } catch (_) { /* cards fall back to bare rows */ }
@@ -675,7 +704,7 @@ async function buildBaleBreakdown(requestId, row, opts = {}) {
     text += `\n🧵 *${design}*${cat ? ` · ${cat}` : ''}\n`;
     for (const [shade, e] of shades) {
       const nums = saleDocReconcile.dotted(e.bales, verified);
-      text += ` • Shade ${shade || '—'} ×${e.bales.length}B (${nums})\n`;
+      text += ` • ${shadeLabel(shade)} ×${e.bales.length}B (${nums})\n`;
     }
   }
   if (unresolved.length) {
@@ -1618,7 +1647,7 @@ async function showBalePicker(bot, chatId, userId) {
     : '';
   await render(bot, chatId, userId,
     `🚚 *${session.requestId}* — line ${session.idx + 1} of ${session.pl.length}\n`
-    + `${line.design} · Shade ${line.shade} — pick ${line.qty} bale(s)   _(${line.cands.length} in stock)_\n`
+    + `${line.design} · ${shadeLabel(line.shade)} — pick ${line.qty} bale(s)   _(${line.cands.length} in stock)_\n`
     + `Selected: *${line.sel.length}/${line.qty}*${orderedNote}${moreNote}`,
     rows);
 }
@@ -1632,7 +1661,7 @@ async function showBaleSearchPrompt(bot, chatId, userId) {
   session._matches = [];
   sessionStore.set(userId, session);
   await render(bot, chatId, userId,
-    `🔎 *Search bale number* — ${line.design} · Shade ${line.shade}\n`
+    `🔎 *Search bale number* — ${line.design} · ${shadeLabel(line.shade)}\n`
     + `Selected: *${line.sel.length}/${line.qty}*\n\n`
     + 'Type part of the bale number (e.g. `58`) — matches appear as checkboxes.',
     [[{ text: '◀ Back to bales', callback_data: 'trf:bl:bks' }]]);
@@ -1655,7 +1684,7 @@ async function showBaleSearchResults(bot, chatId, userId) {
     const other = session.pl.findIndex((p, k) => k !== session.idx
       && p.cands.some((c) => String(c).toLowerCase().includes(q)));
     note = other >= 0
-      ? `\n_Not in this line — that bale is under ${session.pl[other].design}/${session.pl[other].shade} (line ${other + 1})._`
+      ? `\n_Not in this line — that bale is under ${session.pl[other].design}/${shadeWord(session.pl[other].shade)} (line ${other + 1})._`
       : await baleStateNote(q, session.from);
   }
   rows.push([
@@ -1663,7 +1692,7 @@ async function showBaleSearchResults(bot, chatId, userId) {
     { text: '◀ Back to bales', callback_data: 'trf:bl:bks' },
   ]);
   await render(bot, chatId, userId,
-    `🔎 *"${session._q}"* — ${matches.length} match(es) · ${line.design}/${line.shade}\n`
+    `🔎 *"${session._q}"* — ${matches.length} match(es) · ${line.design}/${shadeWord(line.shade)}\n`
     + `Selected: *${line.sel.length}/${line.qty}*${note}\n\nTap to tick / untick:`,
     rows);
 }
@@ -1753,8 +1782,8 @@ async function showDispatchConfirm(bot, chatId, userId) {
   sessionStore.set(userId, session);
   const picked = session.pl.flatMap((p) => p.sel);
   const perLine = session.pl.map((p) => (p.sel.length < p.qty
-    ? ` • ${p.design}/${p.shade}: ${p.sel.length}/${p.qty} ⚠️ short`
-    : ` • ${p.design}/${p.shade}: ${p.sel.join(', ')}`)).join('\n');
+    ? ` • ${p.design}/${shadeWord(p.shade)}: ${p.sel.length}/${p.qty} ⚠️ short`
+    : ` • ${p.design}/${shadeWord(p.shade)}: ${p.sel.join(', ')}`)).join('\n');
   // TRF-14 — the order named its bales: any deviation between requested and
   // selected is spelled out here, loudly, before the Dispatch button.
   const warns = [];
@@ -1764,7 +1793,7 @@ async function showDispatchConfirm(bot, chatId, userId) {
     const notPicked = p.wanted.filter((w) => !selSet.has(w));
     if (!notPicked.length) continue;
     const standIns = p.sel.map(String).filter((s) => !p.wanted.includes(s));
-    warns.push(`⚠️ ${p.design}/${p.shade}: order asked for *${notPicked.join(', ')}*`
+    warns.push(`⚠️ ${p.design}/${shadeWord(p.shade)}: order asked for *${notPicked.join(', ')}*`
       + (standIns.length ? ` — you are dispatching *${standIns.join(', ')}* instead` : ' — not selected'));
   }
   const warnBlock = warns.length
@@ -2105,7 +2134,7 @@ async function showReceivePicker(bot, chatId, userId) {
   // outstanding number belongs to, so the receiver can check the labels.
   const byLine = new Map();
   for (const it of items) {
-    const k = it.design ? `${it.design} · Shade ${it.shade}` : 'Other';
+    const k = it.design ? `${it.design} · ${shadeLabel(it.shade)}` : 'Other';
     if (!byLine.has(k)) byLine.set(k, []);
     byLine.get(k).push(it.pkg);
   }
@@ -2465,7 +2494,7 @@ async function sendReceiptReviewCards(bot, requestId, reporterId) {
 /** Design · shade of a bale from the dispatched lines, '' when unknown. */
 function lineOfBale(aj, bale) {
   for (const d of (Array.isArray(aj.dispatched) ? aj.dispatched : [])) {
-    if ((d.bales || []).map(String).includes(String(bale))) return `${d.design} · Shade ${d.shade}`;
+    if ((d.bales || []).map(String).includes(String(bale))) return `${d.design} · ${shadeLabel(d.shade)}`;
   }
   return '';
 }
@@ -3155,6 +3184,9 @@ async function startFromText(bot, chatId, userId, rawText) {
 async function stepBack(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   const order = { design: showSource, shade: showDesigns, qty: showShades, dest: showQty, dispatcher: showDest, receiver: showDest, confirm: showDest };
+  // MIX-1 — the shade step was passed for a design with no shade: going back
+  // to it would only jump forward again, so the quantity step returns to the designs.
+  if (session.step === 'qty' && session._shadeSkipped) order.qty = showDesigns;
   // Re-picking destination re-resolves people; clear them.
   if (['dispatcher', 'receiver', 'confirm'].includes(session.step)) { session.dispatcher = null; session.receiver = null; }
   // TRF-20 — the identity belongs to the card as drawn: leaving the confirm
@@ -3356,7 +3388,15 @@ async function handleCallback(bot, query) {
   const pick = (list, i) => (Array.isArray(list) ? list[i] : undefined);
   if (data.startsWith('trf:wh:')) {
     const w = pick(session._whs, parseInt(data.slice(7), 10));
-    if (w) { session.from = w; sessionStore.set(userId, session); await showDesigns(bot, chatId, userId); }
+    if (w) { session.from = w; session._dgPage = 0; sessionStore.set(userId, session); await showDesigns(bot, chatId, userId); }
+    return true;
+  }
+  if (data.startsWith('trf:dgpg:')) {
+    // PGN-1 — a page of the design list, redrawn in place.
+    if (session.step !== 'design') return true;
+    session._dgPage = parseInt(data.slice(9), 10) || 0;
+    sessionStore.set(userId, session);
+    await showDesigns(bot, chatId, userId);
     return true;
   }
   if (data.startsWith('trf:dg:')) {

@@ -17,6 +17,17 @@
 
 const inventoryRepository = require('../repositories/inventoryRepository');
 const fmtDate = require('../utils/formatDate');
+const shadeWords = require('../utils/shadeWords');
+
+/**
+ * MIX-1 — the reports key an empty shade cell as '-'; that key prints
+ * "Mixed" (never "Shade -"). A real shade prints `Shade <value>` as before.
+ * @param {string} key
+ * @returns {string}
+ */
+function shadeLabelOfKey(key) {
+  return shadeWords.shadeLabel(key === '-' ? '' : key);
+}
 
 /**
  * Sold inventory rows (status `sold` with a buyer). Shared data source
@@ -130,7 +141,7 @@ function createSupplyDetailsReport(deps) {
       const topBuyer = [...dg.buyers.entries()].sort((a, b) => b[1] - a[1])[0];
       text += `📦 *${design}*${topBuyer ? `  · top buyer: ${topBuyer[0]}` : ''}\n`;
       for (const [shade, sh] of shadesSorted) {
-        text += `   Shade ${shade}: ${sh.pkgs.size} Bales · ${sh.thans} thans · ${fmtQty(sh.yards)} yds${valStrRow(sh.value, isAdmin, showRowMoney)}\n`;
+        text += `   ${shadeLabelOfKey(shade)}: ${sh.pkgs.size} Bales · ${sh.thans} thans · ${fmtQty(sh.yards)} yds${valStrRow(sh.value, isAdmin, showRowMoney)}\n`;
       }
       text += `   *Subtotal: ${dg.totalPkgs.size} Bales · ${dg.totalThans} thans · ${fmtQty(dg.totalYards)} yds${valStrShort(dg.totalValue, isAdmin)}*\n\n`;
       for (const p of dg.totalPkgs) grandPkgs.add(p);
@@ -205,7 +216,7 @@ function createSupplyDetailsReport(deps) {
 
       const headerCtx = [];
       if (onlyCustomer) headerCtx.push(`Customer: ${onlyCustomer}`);
-      if (onlyShade) headerCtx.push(`Shade: ${onlyShade}`);
+      if (onlyShade) headerCtx.push(onlyShade === '-' ? shadeWords.MIXED : `Shade: ${onlyShade}`);
       text += `📦 *${design}*${headerCtx.length ? `  (${headerCtx.join(' · ')})` : ''}\n`;
 
       // Group by date and render each date as a sub-header. Within a
@@ -222,7 +233,7 @@ function createSupplyDetailsReport(deps) {
         for (const row of dateRows) {
           const parts = [];
           if (!onlyCustomer) parts.push(row.customer);
-          if (!onlyShade) parts.push(`Shade ${row.shade}`);
+          if (!onlyShade) parts.push(shadeLabelOfKey(row.shade));
           const lead = parts.length ? `${parts.join(' · ')}: ` : '';
           text += `   ${lead}${row.pkgs.size} Bales · ${row.thans} thans · ${fmtQty(row.yards)} yds${valStrRow(row.value, isAdmin, showRowMoney)}\n`;
           for (const p of row.pkgs) dt.pkgs.add(p);

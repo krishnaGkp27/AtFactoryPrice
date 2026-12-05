@@ -94,7 +94,8 @@ const CATEGORIES = [
   { key: 'returns', label: '↩️ Returns & reversals', actions: ['return_than', 'return_package', 'return_thans', 'return_bundle', 'revert_sale_bundle'], dual: true },
   { key: 'people', label: '👥 People & access', actions: ['add_user', 'deactivate_user', 'promote_admin'], dual: true },
   { key: 'warehouse', label: '🏭 Warehouse & labels', actions: ['add_warehouse', 'rename_warehouse', 'set_unit_display', 'set_design_category'], dual: true },
-  { key: 'samples', label: '🧪 Samples & marketing', actions: ['give_sample', 'catalog_loan', 'catalog_return', 'register_marketer', 'design_asset_upload'] },
+  // CAT-E1 — a catalogue entry sits with the other catalogue requests.
+  { key: 'samples', label: '🧪 Samples & marketing', actions: ['give_sample', 'catalog_loan', 'catalog_return', 'catalog_entry', 'register_marketer', 'design_asset_upload'] },
   // TRM-1 — arming a task's automatic reminders is a reminder-config
   // decision; without this it fell into ❓ Other, where the dual-admin
   // badge the category carries is not shown either.
@@ -929,10 +930,13 @@ async function renderItem(bot, chatId, userId, idx) {
   // APF-1 — the list is a snapshot; the row may have resolved since (the
   // other admin, an older card, a race). Re-read LIVE before offering
   // Approve/Reject: a resolved request renders as a record, not a decision.
+  let decidedStatus = '';
   try {
     const live = await approvalQueueRepository.getByRequestId(item.requestId);
     if (live && String(live.status || '').toLowerCase() !== 'pending') {
       const st = String(live.status).toLowerCase();
+      // DEC-1 — a transfer's 'approved' means the receiver confirmed arrival: it is worded as received.
+      decidedStatus = st === 'approved' && TRANSFER_ACTIONS.includes(String((live.actionJSON || {}).action || '')) ? 'received' : st;
       const when = live.resolvedAt ? ` · ${fmtDate(live.resolvedAt)}` : '';  // TIME-1
       let card = '';
       // FIX-INBOX — `decided`: a record lists what the request carried. Built
@@ -956,7 +960,9 @@ async function renderItem(bot, chatId, userId, idx) {
       let revertLine = '';
       const revertRows = [];
       if (saleRevert.eligible(live, userId)) {
-        const rs = await saleRevert.stateOf(live.requestId);
+        // A revert state that cannot be read costs the revert line and button, never the record itself.
+        let rs = { state: 'unknown' };
+        try { rs = await saleRevert.stateOf(live.requestId); } catch (e) { logger.warn(`approvalsInbox: revert state of ${live.requestId} unavailable: ${e.message}`); }
         if (rs.state === 'reverted') revertLine = `\n↩️ _This sale was reverted${rs.when ? ` · ${fmtDate(rs.when)}` : ''}._`;
         else if (rs.state === 'pending') revertLine = `\n↩️ _A revert is waiting for approval · ${approvalCards.shortRequestRef(rs.requestId)}._`;
         else if (rs.state === 'none') revertRows.push([{ text: '↩️ Revert this sale', callback_data: `abx:rev:${idx}` }]);
@@ -972,6 +978,19 @@ async function renderItem(bot, chatId, userId, idx) {
     }
   } catch (e) {
     logger.warn(`approvalsInbox: live status re-check failed for ${item.requestId}: ${e.message}`);
+    if (decidedStatus) {
+      // The row IS decided and only its record could not be drawn (a card
+      // Telegram refused): never the snapshot card with ✅ Approve / ❌ Reject
+      // on a request that is closed.
+      try {
+        await render(bot, chatId, userId,
+          `${decidedStatus === 'approved' || decidedStatus === 'received' ? '✅' : '❌'} _Already ${decidedStatus} — no action needed._\n_Its full record could not be shown here._`,
+          [backRow('⬅ Back to list'), closeRow()]);
+      } catch (e2) {
+        logger.warn(`approvalsInbox: the short record of ${item.requestId} could not be shown either: ${e2.message}`);
+      }
+      return;
+    }
     // Fall through to the snapshot card — the executor still refuses.
   }
 

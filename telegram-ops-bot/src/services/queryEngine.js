@@ -22,6 +22,7 @@ function legendLine() {
   return l ? `\n_${l}_` : '';
 }
 const pricingService = require('./pricingService');
+const { shadeWord, isNoShade } = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 const openai = config.openai.apiKey ? new OpenAI({ apiKey: config.openai.apiKey }) : null;
 
@@ -37,12 +38,17 @@ async function stockSummary(userId = null) {
   designs.forEach((d) => {
     let sellingTail = '';
     if (canSelling) {
-      const sp = pricingService.resolveSalePrice(allRows, d.design, d.shade);
+      // MIX-1 — an empty shade means ANY shade to resolveSalePrice, so the
+      // no-shade group would be given the other shades' price: hand it only
+      // the rows of this group (as Stock Value does).
+      const sp = isNoShade(d.shade)
+        ? pricingService.resolveSalePrice(allRows.filter((r) => isNoShade(r.shade)), d.design)
+        : pricingService.resolveSalePrice(allRows, d.design, d.shade);
       sellingTail = sp.price
         ? ` · Selling: ${money.saleRate(sp.price)}${sp.mixed ? ' ·varies' : ''}`
         : ' · Selling: not set';
     }
-    text += `${d.design} ${d.shade}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds${sellingTail}\n`;
+    text += `${d.design} ${shadeWord(d.shade)}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds${sellingTail}\n`;
     totalPkgs += d.availPkgs; totalThans += d.available; totalYards += d.availableYards;
   });
   text += `\n*Total: ${totalPkgs} packages (${totalThans} thans), ${fmtQty(totalYards)} yards*`;
@@ -138,7 +144,7 @@ async function fastMovingReport() {
   const fast = await analytics.fastMoving();
   let text = `🔥 *Fast Moving Designs*\n\n`;
   fast.forEach((d, i) => {
-    text += `${i + 1}. ${d.design} ${d.shade}: ${d.soldPkgs} pkgs sold (${d.sold} thans), ${fmtQty(d.soldYards)} yds\n`;
+    text += `${i + 1}. ${d.design} ${shadeWord(d.shade)}: ${d.soldPkgs} pkgs sold (${d.sold} thans), ${fmtQty(d.soldYards)} yds\n`;
   });
   if (!fast.length) text += 'No sales data yet.';
   return text;
@@ -148,7 +154,7 @@ async function deadStockReport() {
   const dead = await analytics.deadStock();
   let text = `⚠️ *Dead Stock (no sales)*\n\n`;
   dead.forEach((d) => {
-    text += `${d.design} ${d.shade}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds — ${money.sale(d.value)}\n`;
+    text += `${d.design} ${shadeWord(d.shade)}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds — ${money.sale(d.value)}\n`;
   });
   if (!dead.length) text += 'All designs have sales — no dead stock.';
   return text + legendLine();
@@ -184,7 +190,7 @@ async function lowStockAlert(threshold) {
   low.sort((a, b) => a.availableYards - b.availableYards);
   let text = `⚠️ *Low Stock (below ${limit} yards)*\n\n`;
   low.forEach((d) => {
-    text += `${d.design} ${d.shade}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds remaining\n`;
+    text += `${d.design} ${shadeWord(d.shade)}: ${d.availPkgs} pkgs (${d.available} thans), ${fmtQty(d.availableYards)} yds remaining\n`;
   });
   if (!low.length) text += `All designs have ${limit}+ yards available.`;
   return text;

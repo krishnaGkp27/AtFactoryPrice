@@ -15,6 +15,7 @@
 
 const money = require('../utils/money');  // CUR-1 — selling price prints bare (side B)
 const pricing = require('./pricingService');
+const shadeWords = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 /** @param {string} w */
 function normWh(w) {
@@ -67,9 +68,16 @@ function buildCatalog(items, warehouses, opts = {}) {
     text += `📦 *${design}*\n`;
     const shadesSorted = [...dg.shades.entries()].sort((a, b) => b[1].yards - a[1].yards);
     for (const [shade] of shadesSorted) {
-      let line = `   Shade ${shade}: ✅ in stock`;
+      // MIX-1 — the key '-' is this view's own token for an empty shade
+      // cell: it prints "Mixed", and its price is looked up over the rows
+      // of that group only (an empty shade means ANY shade in the lookup,
+      // and '-' matched no row).
+      const noShade = shade === '-';
+      let line = noShade ? `   ${shadeWords.MIXED}: ✅ in stock` : `   Shade ${shade}: ✅ in stock`;
       if (showPrice) {
-        const sp = pricing.resolveSalePrice(items, design, shade);
+        const sp = noShade
+          ? pricing.resolveSalePrice((items || []).filter((r) => r && (r.shade || '-') === '-'), design)
+          : pricing.resolveSalePrice(items, design, shade);
         if (sp.price > 0) line += ` · ${money.saleRate(sp.price)}${sp.mixed ? ' (varies)' : ''}`;
       }
       text += `${line}\n`;

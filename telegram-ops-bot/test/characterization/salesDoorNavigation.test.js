@@ -176,8 +176,9 @@ test('admin: Inventory, Designs, CRM, Marketers, Tasks & Planning and Orders as 
   assert.deepEqual(await hubRows('777', 'marketers'), [
     '🧑‍💼 Register Marketer <act:register_marketer> | 📦 Supply Catalog <act:supply_catalog>',
     '📋 Loan to Marketer <act:loan_catalog> | ↩️ Return Catalog <act:return_catalog>',
-    '📊 Catalog Tracker <act:catalog_tracker> | 🗂️ Manage Catalog Stock <act:manage_catalog_stock>',
-    '🧑‍💼 Allocate to Marketer <act:allocate_marketer>',
+    // CAT-E1 (04-Dec-2026) — 📥 Catalogue Entry sits beside the tracker.
+    '📊 Catalog Tracker <act:catalog_tracker> | 📥 Catalogue Entry <act:catalog_entry>',
+    '🗂️ Manage Catalog Stock <act:manage_catalog_stock> | 🧑‍💼 Allocate to Marketer <act:allocate_marketer>',
     '⬅ CRM <act:__hub__:crm> | 🏠 Menu <act:__back__>',
   ]);
   assert.deepEqual(await hubRows('777', 'planning'), [

@@ -489,24 +489,18 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
   // fail CLOSED if the staged file vanished (bot redeploy between submit
   // and approval) — the operator simply re-uploads the packing list.
   let thans = Array.isArray(aj.bales) ? aj.bales : [];
-  if (!thans.length && aj.balesStagedPath) {
-    const fs = require('fs');
-    const crypto = require('crypto');
-    let payload;
-    try {
-      payload = fs.readFileSync(aj.balesStagedPath, 'utf8');
-    } catch (_) {
-      return { ok: false, message: 'Staged container file is gone (bot restarted since submission). Please re-upload the packing list and submit again.' };
+  if (!thans.length && (aj.balesStagedPath || aj.stagedSha256)) {
+    // STG-1 (04-Dec-2026) — the file first, exactly as before; when a deploy
+    // has wiped it, the copy kept in Postgres at Submit. Either is used only
+    // when it hashes to the fingerprint on the request, so the answers
+    // below are still fail-closed: nothing unverified is ever written.
+    const stagedRows = require('./stagedRows');
+    const staged = await stagedRows.read(aj);
+    if (!staged.ok) return { ok: false, message: stagedRows.failureMessage(staged) };
+    if (staged.from === 'database') {
+      logger.info(`bulk_receive_goods: ${requestId} read its ${staged.rows.length} staged rows from the database (the file was gone)`);
     }
-    const sha = crypto.createHash('sha256').update(payload).digest('hex');
-    if (aj.stagedSha256 && sha !== aj.stagedSha256) {
-      return { ok: false, message: 'Staged container file failed integrity check. Please re-upload the packing list and submit again.' };
-    }
-    try {
-      thans = JSON.parse(payload);
-    } catch (_) {
-      return { ok: false, message: 'Staged container file is corrupted. Please re-upload the packing list and submit again.' };
-    }
+    thans = staged.rows;
   }
   if (!thans.length) return { ok: false, message: 'No thans in payload.' };
   let bulkCollisionLines = [];
@@ -688,10 +682,8 @@ async function runBulkReceive({ aj, item, requestId, approvedBy }) {
           + ' Do not approve again and do not send the file again: this needs a look at the sheet.',
     };
   }
-  // PL-1 — staged rows are in the sheet now; drop the temp file.
-  if (aj.balesStagedPath) {
-    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* best-effort */ }
-  }
+  // PL-1 / STG-1 — staged rows are in the sheet now; drop both copies.
+  await require('./stagedRows').drop(aj);
 
 
   await transactionsRepository.append({
@@ -784,9 +776,7 @@ async function finishBulkReceiveBooks({ aj, item, grn, under, fileHash, writeBoo
       saleRefId: grn.grn_id,
     });
   }
-  if (aj.balesStagedPath) {
-    try { require('fs').unlinkSync(aj.balesStagedPath); } catch (_) { /* already gone */ }
-  }
+  await require('./stagedRows').drop(aj); // STG-1 — the file and the database copy
   let photoChecklist = null;
   if (aj.arrivalBatch) {
     try {
@@ -2552,115 +2542,81 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   } else if (aj.action === 'catalog_supply' || aj.action === 'catalog_loan') {
     const catalogStockRepo = require('../repositories/catalogStockRepository');
     const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
-    const stockRow = await catalogStockRepo.find(aj.design, aj.catalogSize, aj.warehouse);
-    if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
-    const qty = parseInt(aj.quantity, 10) || 1;
-    // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository
-    // .parseRow); the camelCase reads here saw undefined, so the guard never
-    // fired and every approval rewrote the row with zeros.
-    if (stockRow.in_office_qty < qty) return { ok: false, message: `Insufficient stock: only ${stockRow.in_office_qty} available.` };
-    const isLoan = aj.action === 'catalog_loan';
-    await catalogStockRepo.updateQty(
-      stockRow.rowIndex,
-      stockRow.in_office_qty - qty,
-      isLoan ? stockRow.with_customers_qty : stockRow.with_customers_qty + qty,
-      isLoan ? stockRow.with_marketers_qty + qty : stockRow.with_marketers_qty,
-    );
-    await catalogLedgerRepo.append({
-      design: aj.design,
-      catalogSize: aj.catalogSize,
-      warehouse: aj.warehouse,
-      quantity: qty,
-      action: isLoan ? 'loan' : 'supply',
-      recipientType: isLoan ? 'marketer' : 'customer',
-      recipientName: aj.recipientName,
-      status: 'active',
-      dateOut: new Date().toISOString(),
-      requestedBy: item.user,
-      approvedBy,
-      approvalRequestId: requestId,
-      notes: aj.notes || '',
-    });
-    catalogStockRepo.invalidateCache();
-    catalogLedgerRepo.invalidateCache();
-  } else if (aj.action === 'catalog_return') {
-    const catalogStockRepo = require('../repositories/catalogStockRepository');
-    const catalogLedgerRepo = require('../repositories/catalogLedgerRepository');
-    const returnItems = aj.returnItems || [];
-    // CAT-F2 (05-Dec-2026) — the copies are counted OUT at the place they
-    // left (the ledger row's warehouse) and come back IN at the return place.
-    // Before, the out-count was taken off the RETURN place's row (wrong when
-    // it differs) and a return place with no row for that design + size
-    // marked the hand-out returned and moved nothing. Now an item whose
-    // stock row is missing at either end is left active and named, and an
-    // item that was already returned is named instead of skipped in silence.
-    const left = [];
-    const gone = [];
-    let returned = 0;
-    for (const ri of returnItems) {
-      const ledgerRow = (await catalogLedgerRepo.getAll()).find(
-        (r) => r.ledger_id === ri.ledgerId && r.status === 'active'
+    // CAT-E1 (04-Dec-2026) — read and written inside the ONE catalogue lock,
+    // on a fresh read: a catalogue entry, a return or the admin's own tool
+    // cannot write the same row in between. A sheet that cannot be read is
+    // not "no stock": the request waits.
+    const refusal = await require('./catalogueLock').withCatalogueLock(async () => {
+      const catalogueKey = require('../utils/catalogueKey');
+      let held;
+      try {
+        catalogStockRepo.invalidateCache();
+        held = catalogueKey.rowsOf(await catalogStockRepo.getAllStrict(), aj.design, aj.catalogSize, aj.warehouse);
+      } catch (e) {
+        return { ok: false, message: `Nothing was changed: the catalogue stock could not be read right now (${e.message}). Tap ✅ Approve again in a minute, from 🛂 Approvals.` };
+      }
+      // Review, round 3 — the sheet holds this design + size + place in more
+      // than one row: neither is chosen (the request screen may have shown
+      // the other one's number). Nothing is written; the request waits.
+      if (held.length > 1) {
+        return { ok: false, message: `Nothing was changed: ${catalogueKey.doubledText(aj.design, aj.catalogSize, aj.warehouse, held)}. ${catalogueKey.MAKE_ONE} Then tap ✅ Approve again, from 🛂 Approvals.` };
+      }
+      const stockRow = held[0] || null;
+      if (!stockRow) return { ok: false, message: `No catalog stock found for ${aj.design} ${aj.catalogSize} at ${aj.warehouse}.` };
+      const qty = parseInt(aj.quantity, 10) || 1;
+      // CAT-F1 (03-Oct-2026) — the stock row is snake_case (catalogStockRepository
+      // .parseRow); the camelCase reads here saw undefined, so the guard never
+      // fired and every approval rewrote the row with zeros.
+      if (stockRow.in_office_qty < qty) return { ok: false, message: `Insufficient stock: only ${stockRow.in_office_qty} available.` };
+      const isLoan = aj.action === 'catalog_loan';
+      await catalogStockRepo.updateQty(
+        stockRow.rowIndex,
+        stockRow.in_office_qty - qty,
+        isLoan ? stockRow.with_customers_qty : stockRow.with_customers_qty + qty,
+        isLoan ? stockRow.with_marketers_qty + qty : stockRow.with_marketers_qty,
       );
-      if (!ledgerRow) {
-        gone.push([ri.design || ri.ledgerId, ri.catalogSize, ri.quantity ? `×${ri.quantity}` : ''].filter(Boolean).join(' '));
-        continue;
-      }
-      const returnWarehouse = aj.returnWarehouse || ledgerRow.warehouse;
-      const what = `${ledgerRow.design} ${ledgerRow.catalog_size} ×${ledgerRow.quantity} (${ledgerRow.recipient_name})`;
-      const outRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, ledgerRow.warehouse);
-      const inRow = await catalogStockRepo.find(ledgerRow.design, ledgerRow.catalog_size, returnWarehouse);
-      // Each entry carries two endings: what to do while the request still
-      // waits (nothing returned), and what to do once it has closed (some
-      // items returned — this one needs a new return request).
-      if (!outRow) {
-        left.push({
-          why: `${what}: no catalog stock row at ${ledgerRow.warehouse}, where it went out from.`,
-          waiting: 'Add it back in Manage Catalog Stock, then approve again.',
-          closed: 'Add it back in Manage Catalog Stock, then raise a new return for it.',
-        });
-        continue;
-      }
-      if (!inRow) {
-        left.push({
-          why: `${what}: no catalog stock row for ${ledgerRow.design} ${ledgerRow.catalog_size} at ${returnWarehouse}.`,
-          waiting: `Add it in Manage Catalog Stock and approve again, or reject this request and raise the return to ${ledgerRow.warehouse}.`,
-          closed: `Add it in Manage Catalog Stock, or raise a new return to ${ledgerRow.warehouse}.`,
-        });
-        continue;
-      }
-      await catalogLedgerRepo.markReturned(ledgerRow.rowIndex, approvedBy, new Date().toISOString());
-      const isMarketer = ledgerRow.recipient_type === 'marketer';
-      const q = ledgerRow.quantity;
-      if (outRow.rowIndex === inRow.rowIndex) {
-        await catalogStockRepo.updateQty(
-          outRow.rowIndex,
-          outRow.in_office_qty + q,
-          isMarketer ? outRow.with_customers_qty : outRow.with_customers_qty - q,
-          isMarketer ? outRow.with_marketers_qty - q : outRow.with_marketers_qty,
-        );
-      } else {
-        await catalogStockRepo.updateQty(
-          outRow.rowIndex,
-          outRow.in_office_qty,
-          isMarketer ? outRow.with_customers_qty : outRow.with_customers_qty - q,
-          isMarketer ? outRow.with_marketers_qty - q : outRow.with_marketers_qty,
-        );
-        await catalogStockRepo.updateQty(inRow.rowIndex, inRow.in_office_qty + q, inRow.with_customers_qty, inRow.with_marketers_qty);
-      }
-      returned += 1;
-    }
-    catalogStockRepo.invalidateCache();
-    catalogLedgerRepo.invalidateCache();
-    const bullets = (list) => list.map((l) => `• ${l}`).join('\n');
-    if (left.length && !returned) {
-      // The request stays waiting: the admin can add the row and approve
-      // again, or reject it.
-      return { ok: false, message: `Nothing was returned and nothing was changed. The request is still waiting.\n${bullets(left.map((l) => `${l.why} ${l.waiting}`))}` };
-    }
-    const notes = [];
-    if (left.length) notes.push(`⚠️ Not returned (still out):\n${bullets(left.map((l) => `${l.why} ${l.closed}`))}`);
-    if (gone.length) notes.push(`ℹ️ ${returned ? 'Not counted again' : 'Nothing was returned'} — already returned earlier:\n${bullets(gone)}`);
-    if (notes.length) closingNote = notes.join('\n');
+      await catalogLedgerRepo.append({
+        design: aj.design,
+        catalogSize: aj.catalogSize,
+        warehouse: aj.warehouse,
+        quantity: qty,
+        action: isLoan ? 'loan' : 'supply',
+        recipientType: isLoan ? 'marketer' : 'customer',
+        recipientName: aj.recipientName,
+        status: 'active',
+        dateOut: new Date().toISOString(),
+        requestedBy: item.user,
+        approvedBy,
+        approvalRequestId: requestId,
+        notes: aj.notes || '',
+      });
+      catalogStockRepo.invalidateCache();
+      catalogLedgerRepo.invalidateCache();
+      return null;
+    });
+    if (refusal) return refusal;
+  } else if (aj.action === 'catalog_return') {
+    // FIX-CATRETURN (04-Dec-2026) — services/catalogueReturn: one fresh read
+    // of both catalogue sheets inside the ONE catalogue lock, the whole
+    // return worked out from it, and ONE write for every ledger row and
+    // every number (saved whole or not at all). The count out is lowered at
+    // the place the catalogue was given from; "with us" is raised at the
+    // place it came back to. A sheet that cannot be read is never "nothing
+    // to return": the request waits.
+    const res = await require('./catalogueReturn').apply({ requestId, approvedBy, aj });
+    if (!res.ok) return { ok: false, message: res.message };
+    if (res.note) closingNote = res.note;
+  } else if (aj.action === 'catalog_entry') {
+    // CAT-E1 (owner, 04-Dec-2026: "entries made for this through one admin
+    // approval, entered by one of the employees") — counts and customer
+    // lines, entered by typing or as a sheet. services/catalogueEntryApply
+    // decides on a fresh read and sends everything (the ledger rows, the
+    // stock rows, the changed numbers and the request's own mark) as ONE
+    // write: it lands whole or not at all, so a failure leaves the request
+    // waiting with nothing saved.
+    const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2771,6 +2727,12 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   // Type-specific cleanup before marking rejected.
   const aj = item.actionJSON || {};
+  // CAT-E1 — a catalogue entry an approval has already SAVED (only the
+  // request itself stayed open) cannot be rejected: ✅ Approve closes it.
+  if (aj.action === 'catalog_entry') {
+    const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     try {
       await require('./designShadeAssetsService').rejectByApprovalRequestId(requestId, rejectedBy);

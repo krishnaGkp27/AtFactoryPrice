@@ -7893,11 +7893,29 @@ function runS48() {
     pass('S48.3 bulkReceiveFlow: big-container staging (sha256 reference in actionJSON)');
   } else fail('S48.3', 'submit staging branch missing');
 
+  // STG-1 (04-Dec-2026) — the staged rows wait in two places (the file and
+  // Postgres) behind ONE service; the door and the executor reach them only
+  // through it, and the service still verifies the hash and fails closed.
   const invSrc48 = fs.readFileSync(path.join(__dirname, '../src/services/inventoryService.js'), 'utf8');
-  if (invSrc48.includes('aj.balesStagedPath') && invSrc48.includes('failed integrity check') &&
-      invSrc48.includes('unlinkSync(aj.balesStagedPath)')) {
-    pass('S48.4 executor: staged read + hash verify + fail-closed + cleanup');
+  const stgSrc48 = fs.readFileSync(path.join(__dirname, '../src/services/stagedRows.js'), 'utf8');
+  if (invSrc48.includes('aj.balesStagedPath') && invSrc48.includes('stagedRows.read(aj)') &&
+      invSrc48.includes('stagedRows.failureMessage(staged)') &&
+      (invSrc48.match(/require\('\.\/stagedRows'\)\.drop\(aj\)/g) || []).length === 2 &&
+      !invSrc48.includes('readFileSync(aj.balesStagedPath') &&
+      stgSrc48.includes('failed integrity check') && stgSrc48.includes("reason: 'integrity'") &&
+      stgSrc48.includes('fingerprint(payload) !== want') && stgSrc48.includes('repo.load(want)') &&
+      stgSrc48.includes('unlinkSync(aj.balesStagedPath)') && stgSrc48.includes('repo.remove(aj.stagedSha256)')) {
+    pass('S48.4 executor: staged read (file, then database) + hash verify + fail-closed + cleanup, through stagedRows');
   } else fail('S48.4', 'executor staged branch missing');
+  if (brSrc48.includes("require('../services/stagedRows').stage(mappedBales)") &&
+      !brSrc48.includes('writeFileSync(stagedPath')) {
+    pass('S48.4b bulkReceiveFlow stages through stagedRows (file + database), never on its own');
+  } else fail('S48.4b', 'the door stages the rows itself');
+  const migSrc48 = fs.readFileSync(path.join(__dirname, '../src/db/migrations.js'), 'utf8');
+  const bkpSrc48 = fs.readFileSync(path.join(__dirname, '../src/services/offsiteBackup.js'), 'utf8');
+  if (migSrc48.includes("id: '008_staged_uploads'") && bkpSrc48.includes('staged_uploads:')) {
+    pass('S48.4c staged_uploads: created by migration 008, left out of the offsite backup');
+  } else fail('S48.4c', 'staged_uploads migration or backup exclusion missing');
 
   const cliSrc48 = fs.readFileSync(path.join(__dirname, 'convert-packing-list.js'), 'utf8');
   if (cliSrc48.includes("require('../src/services/packingListImportService')")) {

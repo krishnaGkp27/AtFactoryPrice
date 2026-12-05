@@ -435,7 +435,7 @@ test('one granted place: screen 1 is skipped, the title is that place, no Change
   assert.equal(sessionStore.get('4242').placeKey, 'KANO OFFICE');
   // The day card and Back.
   await tap(bot, '4242', 'sfs:d:0');
-  assert.equal(lastText(bot), '🧾 *kano office* · 30 Jul 2026\n_1t sold · 25 yds_\n\n👤 *Musa*\n 🧵 *9037*\n  • Shade — ×1t (9001)');
+  assert.equal(lastText(bot), '🧾 *kano office* · 30 Jul 2026\n_1t sold · 25 yds_\n\n👤 *Musa*\n 🧵 *9037*\n  • Mixed ×1t (9001)');
   await tap(bot, '4242', 'sfs:back');
   assert.deepEqual(kbTexts(bot), ['30 Jul 2026 — 1t (25 yds)|sfs:d:0', '❌ Close|sfs:close']);
   await tap(bot, '4242', 'sfs:back');

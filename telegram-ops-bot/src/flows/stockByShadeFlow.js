@@ -352,7 +352,9 @@ async function renderShades(bot, chatId, userId) {
       ? unitDisplayService.formatReceivedRemaining({ receivedBales: s.received, remainingThans: s.remT, receivedThans: s.recT })
       : `${s.avail}B · ${s.sold} sold`];
     if (s.transit) parts.push(`${s.transit}🚚`);
-    return [{ text: buildShadeLabel(s.shade, nameMap, parts.join(' · ')), callback_data: `sds:s:${i}` }];
+    // MIX-1 — the key '—' (this flow's token for an empty shade cell)
+    // stays in the session; only the chip reads "Mixed".
+    return [{ text: buildShadeLabel(s.shade === '—' ? '' : s.shade, nameMap, parts.join(' · ')), callback_data: `sds:s:${i}` }];
   });
   rows.push(backRow('⬅ Designs'));
   rows.push(menuRow());
@@ -396,7 +398,10 @@ async function renderCard(bot, chatId, userId) {
     const designAssetsRepo = require('../repositories/designAssetsRepository');
     nameMap = buildShadeNameMap(await designAssetsRepo.findActive(session.design));
   } catch (_) { /* numbers-only */ }
-  const shadeHead = buildShadeLabel(session.shade, nameMap);
+  // MIX-1 — a no-shade group (key '—') heads the card "*Mixed*" alone;
+  // a real shade keeps "Shade *X*".
+  const noShade = session.shade === '—';
+  const shadeHead = buildShadeLabel(noShade ? '' : session.shade, nameMap);
 
   // §6b — a printed number re-used across containers never merges; when the
   // card spans containers, every number carries its container.
@@ -414,7 +419,7 @@ async function renderCard(bot, chatId, userId) {
     return m;
   };
 
-  let body = `📦 *${session.design} — ${session.warehouse}*\nShade *${shadeHead}*\n`;
+  let body = `📦 *${session.design} — ${session.warehouse}*\n${noShade ? '' : 'Shade '}*${shadeHead}*\n`;
 
   /* ✅ Available */
   const availBales = groupBy(avail, baleKey);

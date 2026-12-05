@@ -199,6 +199,25 @@ const MIGRATIONS = [
         ON photo_work (assignee_id) WHERE status = 'active';
     `,
   },
+  {
+    // STG-1 (04-Dec-2026) — the rows of a whole-container upload while its
+    // request waits for the second admin. They are too many for the
+    // ApprovalQueue cell, and the file they waited in sits on the bot's own
+    // disk, which every deploy replaces. Keyed by the payload's SHA-256,
+    // the fingerprint the request already carries. A working copy: deleted
+    // when the container lands, swept after 30 days, never backed up.
+    // Numbered 008: 006 stays reserved for WA-1 and 007 is Photo Work.
+    id: '008_staged_uploads',
+    sql: `
+      CREATE TABLE IF NOT EXISTS staged_uploads (
+        sha256      TEXT PRIMARY KEY,
+        row_count   INTEGER NOT NULL DEFAULT 0,
+        payload     TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS staged_uploads_created_idx ON staged_uploads (created_at);
+    `,
+  },
 ];
 
 /**

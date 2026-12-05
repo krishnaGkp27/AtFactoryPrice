@@ -327,3 +327,139 @@ second admin, the stock sheet; a number in the sheet as a stop in every
 status and warehouse; a design as a note; the rule again at the approval;
 two requests for one container; the old-label warning; the strict re-upload;
 the unread layout; the lost file; the plain-text last resort).
+
+## The container of invoice SA/2026/594 (03-Dec-2026)
+
+Owner, one day after the December list, with a second supplier workbook:
+"I want to upload one more packing list having offloaded recently. Modify
+the file in the same way as above." No code changed: the supplier's sheet
+was rewritten once, outside the bot, into the layout of
+`docs/PACKING_LIST_TEMPLATE.xlsx`, as for the December list.
+
+### A third layout
+
+`S. | BALE | IND | CS | DGN NO | Q | No of COL | No of Than | THAN 1..6 |
+Net MTR | Net WEIGHT | Gross WEIGHT`, header on two rows, the bale number
+under `BALE`. What this list holds, and the December list did not:
+
+- **A bale holds several colours.** The six THAN columns are colour
+  columns: one than of each colour, and an empty column is a colour the
+  bale does not hold (ten bales of 90252). `No of COL` is a count of the
+  filled columns (a formula), not a colour number. There is no shade to
+  read per bale.
+- **The lengths are headed MTR** and the invoice bills the same total as
+  metres. December's list was in yards.
+- **Design codes carry a letter** (`90253-A` to `-J`, `90266-A` to `-S`,
+  `9030-A`, `9030-B`, `90249-T` to `-V`) beside one plain code (`90252`).
+- The sample bale's indent is `SHIPMENT`, not `ZSHIPMENT`.
+- The quality column (`Q`) is hidden in the supplier's workbook.
+
+### The owner's rulings
+
+| Question | Ruling, in his words |
+|---|---|
+| Metres or yards? | "It is actually in yards rather than in metres. Keep the numerical values same changing the unit in yards" |
+| How to write the colours (the door takes one shade per bale)? | "Leave the shade blank" |
+| The supplier marks 58 bales WHITE SOLID: 90266-H (35 bales, counted as one colour), 90253-I (21) and bales 392 and 393 of 90252 (counted as six colours). Which are white? | "Only 90266-H is white" |
+| Eleven lengths are typed as a sum of two pieces. One length, or each piece its own than? | "Lengths as the cells show" (as for December) |
+| Which container label, when December's list went in as `Dec26`? | `Dec26B`. Recommended at first without his ruling of 14-Aug-2026 in view (a second container in one month gets an exact date); shown that ruling, he chose "Keep Dec26B". BUSINESS_RULES §1e is amended. |
+
+So: every length is written as the supplier's number and is yards; the
+shade is blank on 695 bales and `WHITE` on the 35 bales of 90266-H; a
+second container of one month takes the month's label and a letter. The
+container card notes that `Dec26B` is not shaped like `Jul26`; that is a
+note, Submit stays offered, and no reader of a container label depends on
+its shape (every reader compares the whole label, upper-cased).
+
+### What the list holds
+
+- 731 rows: **730 bales for sale** and the sample bale 2676, which the
+  file marks `ZSHIPMENT` so the card says `Excluded (not for sale): 2676`.
+  The invoice counts 731 packages: its 90249-V line holds the sample.
+- **4,363 thans, 129,121 yards, 27 designs**, bale numbers 261 to 470 and
+  2001 to 2675. None is in the December list.
+- **11 lengths in 11 bales are typed as a sum of two pieces** (`=30+30`,
+  `=29+24`, `=27+23`): bales 385 to 391, 2301, 2503, 2504 and 2505. In all
+  eleven the supplier's own than count includes both pieces. The file
+  carries each as ONE length (50 to 60 yards), the owner's choice; the
+  card says `Than-count corrections: 13 bale(s)`. The other form (each
+  piece its own than, 4,374 thans) was built, checked and not sent, so
+  that only one file for this container exists.
+- Bales 392 and 393: the supplier counts 5 thans and lists six lengths.
+  The lengths are trusted, as the reader always does; the warehouse counts
+  these two.
+- Where a bale has an empty colour column (2503, 2504, 2505, 385 to 391)
+  the reader numbers the thans over the filled cells, so than 3 is not
+  colour column 3 there.
+
+### How it was checked
+
+The file against the supplier's sheet bale by bale, three ways: the
+converter's own checks, a second reader written by an independent checker,
+and a read of the raw XML with no spreadsheet library. Every formula of
+the supplier's sheet recalculated to its stored value. The invoice against
+the packing list, line by line. The upload through the real controller,
+offline, with the whole December container already in the sheet: the
+cards, the label, the second admin's Approve, every row written; a number
+already in the sheet, in any store, stops the file; nothing is written
+twice by a double Approve or by two requests. Not checked, because it
+cannot be from here: the live sheet and Google's own behaviour.
+
+### Older weak spots this container meets (owner: "I will go for fix later")
+
+Found by that rehearsal. None is in the upload; each has a way round.
+
+| What | Where | Until it is fixed |
+|---|---|---|
+| The 🚚 Transfer Stock tile, and a transfer raised from the supply-request cart, cannot pick a bale whose shade is blank (695 of the 730 bales): the screen calls the blank shade `DEFAULT` and the stock lookup compares that word with the empty cell | `transferFlow.js` (`r.shade \|\| 'DEFAULT'`), `transferService.availableBales`, the cart line in the controller | The typed line: `Transfer 2001, 2002 to kano` |
+| Lists cut short without a word: Transfer Stock 30 designs, Sell Bale 24 designs and 12 bales of a design, Sell Bundles 12 designs, Update Price 45 designs; the photo upload list 24 codes, the photo notice 20 names, the second admin's card 12 designs | `transferFlow.js`, `sellBaleFlow.js`, `bundleSaleFlow.js`; Update Price and the photo list are in the controller, the notice in `approvalEvents.js` | The typed lines by bale number and the Supply Request reach every bale; `Price 90253-A 1500`; ✏️ Type a design number in the photo door |
+| Sale approval, Step 2: a typed pair whose code is not exactly the design's (`90253-a:1500`, or `90253:1500`) is accepted; the design is charged the first rate typed and the invoice prints it at 0 | `approvalEvents.js` (the typed reply), `inventoryService` (the first-rate fallback), `invoiceService` | Type each code as the card prints it, or one rate for all, and compare the Outstanding line |
+| A design code ending in `-A`, typed alone, is read as a bale number (`Bale 90253 not found.`); the code without its letter finds no stock | the bale-card reader | `Stock 90253-A` |
+| A blank shade reads differently from screen to screen: `DEFAULT`, `(NO-SHADE)`, a dash, nothing | several | Nothing to do; all mean "no shade recorded" |
+
+### Ruled 04-Dec-2026: a bale of mixed colours keeps no shade
+
+Asked whether each than should get its colour once the catalogue pictures
+are in, the owner answered: "the packaging of some of the bales has all or
+some colours/shade mixed together in a bale … there can be 5 different
+colour/shade in each. In that case, I don't need to update the colour/shade
+or find out the bale with the colour or shade. But I need to upload the
+image of that catalogue, which exists inside that design."
+
+- The shade of such a bale stays empty, as the packing list gives it. No
+  colour is recorded per than, and nothing is to be built that fills one.
+- The catalogue picture of the design is what carries the colours. (The
+  Supply Request already shows it: a design with one shade or none skips
+  the shade step and its quantity card carries the picture.)
+- "The same goes for the operation in transfer by tap when there is no
+  explicit shade mentioned": read as "a transfer must work for a bale
+  with no shade". Today the tile does not (first row of the table above).
+  That reading was put back to him with the list below.
+
+### Proposed to the owner, 04-Dec-2026; three of five built the same day
+
+He asked for the list "before implementing". His answer, 04-Dec: "As we go
+ahead, we are going to minimise the typed request unless the telemetry
+shows that it was used at a much higher time … Only for your
+recommendation in typed rates at approval design code, typed alone, or
+anything else like that. Go with the recommendation of others."
+
+| # | Item | State |
+|---|---|---|
+| 1 | A bale with no shade works everywhere; screens say `Mixed` | **built, MIX-1** (`specs/MIX-1_NO_SHADE_BALES.md`, BUSINESS_RULES §1f) |
+| 2 | No list is cut: Back and Next on Transfer Stock, Sell Bale, Sell Bundles, Update Price and the photo picker; the second admin's card and the photo notice name every design | **built, PGN-1** (`specs/PGN-1_NO_LIST_IS_CUT.md`) |
+| 3 | Typed rates at approval: letter case ignored, a code that is not on the request refused, no design booked at another design's rate | **not built.** Typed; re-proposed to him as taps (one chip per design at Step 2). Waits for his choice |
+| 4 | A design code typed alone (`90253-A`) answers with its stock | **not built.** Typed; waits for his choice |
+| 5 | A container waiting for approval survives a restart | **built, STG-1** (`specs/STG-1_STAGED_CONTAINER_SURVIVES_RESTART.md`, one new database table) |
+
+Protected files touched, both named in the proposal he approved: the
+controller (Update Price and the photo picker paged, the cart line's word)
+and `approvalEvents.js` (the photo notice, one statement). The typed rates
+in `approvalEvents.js` are item 3 and were not touched.
+
+Deployed 04-Dec-2026, on his word ("Go with your recommendations and deploy").
+
+### Still open, the owner's word needed
+
+- Teaching the reader this layout, or December's.
+- The other three stock doors and the rule of 02-Dec (PL-3).

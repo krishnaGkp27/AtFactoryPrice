@@ -28,6 +28,7 @@
  */
 
 const { formatCounts } = require('../services/unitDisplayService');
+const { keyWord } = require('./shadeWords');
 
 const BULLET = '  • ';
 
@@ -51,7 +52,10 @@ function formatCartBlock(rows, opts = {}) {
   for (const { meta, group } of byDesign.values()) {
     const cat = showCategory && meta.name ? ` · ${meta.name}` : '';
     lines.push(`${meta.icon ? `${meta.icon} ` : ''}${meta.design}${cat}`);
-    for (const r of group) lines.push(`${BULLET}${r.shadeRef} · ${qty(r.quantity)}`);
+    // MIX-1 — every supply card is drawn here, also the ones rebuilt from a
+    // STORED request, whose cart keeps the key its door wrote: the stand-in
+    // key (DEFAULT) reads "Mixed". Anything else prints as it was given.
+    for (const r of group) lines.push(`${BULLET}${keyWord(r.shadeRef)} · ${qty(r.quantity)}`);
   }
   return lines;
 }

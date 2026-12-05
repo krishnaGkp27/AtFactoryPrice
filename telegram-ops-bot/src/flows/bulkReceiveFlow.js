@@ -503,16 +503,19 @@ async function submit(bot, chatId, userId) {
   // clear "re-upload" message — nothing partial is ever written.
   const STAGE_THRESHOLD = 400;
   let balesField = { bales: mappedBales };
+  // STG-1 — true when the bot has a database and it did NOT take the rows:
+  // the upload then waits on the bot's own disk only, as it did before.
+  let stagedOnDiskOnly = false;
   if (mappedBales.length > STAGE_THRESHOLD) {
-    const fs = require('fs');
-    const path = require('path');
-    const crypto = require('crypto');
-    const payload = JSON.stringify(mappedBales);
-    const sha = crypto.createHash('sha256').update(payload).digest('hex');
-    const dir = path.join(__dirname, '../../data/uploads');
-    fs.mkdirSync(dir, { recursive: true });
-    const stagedPath = path.join(dir, `pl-${sha.slice(0, 16)}.json`);
-    fs.writeFileSync(stagedPath, payload);
+    // STG-1 (04-Dec-2026) — the rows wait in TWO places now: the same file
+    // as before, and Postgres (staged_uploads). Every deploy replaces the
+    // bot's disk, so the file alone lost a container whenever a restart
+    // fell between Submit and Approve (03-Dec-2026). Same bytes, same
+    // fingerprint, same file name as before.
+    const staged = await require('../services/stagedRows').stage(mappedBales);
+    const stagedPath = staged.path;
+    const sha = staged.sha256;
+    stagedOnDiskOnly = staged.dbOn && !staged.inDb;
     // PL-3c — what the staged rows hold per design, for the approver's card.
     const byDesign = new Map();
     for (const b of mappedBales) {
@@ -526,6 +529,9 @@ async function submit(bot, chatId, userId) {
     const stagedByDesign = [...byDesign.values()]
       .map((d) => ({ design: d.design, bales: d.pkgs.size, thans: d.thans, yards: Math.round(d.yards * 100) / 100 }));
     balesField = { bales: [], balesStagedPath: stagedPath, stagedSha256: sha, stagedCount: mappedBales.length, stagedByDesign };
+    // The database took the rows: the request says so, and only then is a
+    // database that cannot be asked at Approve a reason to wait (stagedRows.read).
+    if (staged.inDb) balesField.stagedInDb = true;
   }
 
   const aj = {
@@ -593,7 +599,10 @@ async function submit(bot, chatId, userId) {
     cards: new Set([session.flowMessageId, session.summaryMessageId].filter(Boolean).map(Number)),
   });
   await render(bot, chatId, userId,
-    `⏳ Submitted for ${approverLabel} approval.\nRequest: \`${requestId}\`\nHash: \`${aj.fileHash}\``,
+    `⏳ Submitted for ${approverLabel} approval.\nRequest: \`${requestId}\`\nHash: \`${aj.fileHash}\``
+      + (stagedOnDiskOnly
+        ? '\n⚠️ The database did not take the waiting rows: they are on the bot\'s disk only. Approve before any restart.'
+        : ''),
     session._strict
       ? [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]]
       : [[{ text: '📤 Upload another', callback_data: 'br:more' }], [{ text: '🏠 Menu', callback_data: 'act:__back__' }]]);

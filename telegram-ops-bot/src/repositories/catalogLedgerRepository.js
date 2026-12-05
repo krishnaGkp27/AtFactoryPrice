@@ -8,7 +8,6 @@
 const sheets = require('./sheetsClient');
 const { ttlCache } = require('../utils/ttlCache');
 const { str, num } = require('../utils/text');
-const idGenerator = require('../utils/idGenerator');
 
 const SHEET = 'CatalogLedger';
 const HEADERS = [
@@ -43,38 +42,45 @@ function parseRow(r, rowIndex) {
   };
 }
 
-/** First defined value among the given spellings (snake_case or camelCase). */
-function pick(o, ...keys) {
-  for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k];
-  return undefined;
+/**
+ * FIX-CATLEDGER (04-Dec-2026) — the approval executor hands this record in
+ * camelCase (`catalogSize`, `recipientName`, `dateOut` …) and with no id,
+ * while this function read snake_case only. So every approved catalogue
+ * supply or loan wrote a row with NO ledger id, NO size, NO recipient and
+ * NO date: the counts on CatalogStock moved, but `getAll` drops a row
+ * without an id, and the bot could never say who held a catalogue nor take
+ * one back. Both spellings are read now, and a row with no id gets one.
+ */
+function pick(o, snake, camel) {
+  const v = o[snake];
+  return (v === undefined || v === null || v === '') ? o[camel] : v;
 }
 
-/**
- * CAT-F2 (05-Dec-2026) — accepts BOTH spellings of every field. The only
- * caller (the catalog_supply / catalog_loan executor) passes camelCase and
- * no id; the snake_case-only reads wrote a row with a blank LedgerId, size,
- * recipient, dates and approvers, which `getAll()` then dropped — the
- * hand-out was invisible to the tracker and could never be returned.
- */
 function toRow(o) {
   return [
-    str(pick(o, 'ledger_id', 'ledgerId')),
-    str(o.design),
-    str(pick(o, 'catalog_size', 'catalogSize')),
-    str(o.warehouse),
+    pick(o, 'ledger_id', 'ledgerId') || mintId(),
+    o.design ?? '',
+    pick(o, 'catalog_size', 'catalogSize') ?? '',
+    o.warehouse ?? '',
     o.quantity ?? 0,
     o.action ?? '',
-    str(pick(o, 'recipient_type', 'recipientType')),
-    str(pick(o, 'recipient_name', 'recipientName')),
+    pick(o, 'recipient_type', 'recipientType') ?? '',
+    pick(o, 'recipient_name', 'recipientName') ?? '',
     o.status ?? 'active',
     pick(o, 'date_out', 'dateOut') ?? '',
     pick(o, 'date_returned', 'dateReturned') ?? '',
-    str(pick(o, 'requested_by', 'requestedBy')),
-    str(pick(o, 'approved_by', 'approvedBy')),
-    str(pick(o, 'approval_request_id', 'approvalRequestId')),
+    pick(o, 'requested_by', 'requestedBy') ?? '',
+    pick(o, 'approved_by', 'approvedBy') ?? '',
+    pick(o, 'approval_request_id', 'approvalRequestId') ?? '',
     o.notes ?? '',
     pick(o, 'created_at', 'createdAt') ?? new Date().toISOString(),
   ];
+}
+
+/** `CLG-20261204-1A2B3C4D` — random, so it cannot repeat across restarts (CUS-ID3). */
+function mintId() {
+  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  return `CLG-${day}-${require('crypto').randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 const { columnLetter } = require('./sheetsClient');
@@ -104,25 +110,46 @@ async function ensureHeader() {
 
 const _cache = ttlCache(10000, async () => {
   await ensureHeader();
-  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch(() => []);
-  return rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.ledger_id);
+  let failed = null;
+  const rows = await sheets.readRange(SHEET, `A2:${columnLetter(COL_COUNT)}`).catch((e) => { failed = e || new Error('read failed'); return []; });
+  return { rows: rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.ledger_id), failed };
 });
 function invalidateCache() { _cache.invalidate(); }
 
-async function getAll() { return _cache.get(); }
+/** The readable ledger rows. A read that fails comes back as an EMPTY list (as it always did). */
+async function getAll() { return (await _cache.get()).rows; }
 
 /**
- * Appends one ledger row. With no id given one is minted
- * (`CLG-YYYYMMDD-XXXXXXXX`, the house idGenerator shape: never all digits,
- * random suffix so two appends in one millisecond differ). Returns the id
- * written.
+ * The readable ledger rows, or a throw when the sheet could not be read.
+ * For a caller that draws a conclusion from a row being ABSENT (CAT-H1: "no
+ * ledger row answers for this request, so the catalogue is still out"): to
+ * such a caller an unread ledger must not look like an empty one.
+ * @returns {Promise<Array<object>>}
  */
+async function getAllStrict() {
+  const c = await _cache.get();
+  if (c.failed) { _cache.invalidate(); throw c.failed; }
+  return c.rows;
+}
+
 async function append(record) {
   await ensureHeader();
-  const ledgerId = str(pick(record, 'ledger_id', 'ledgerId')) || idGenerator.generate('CLG');
-  await sheets.appendRows(SHEET, [toRow({ ...record, ledger_id: ledgerId, ledgerId })]);
+  await sheets.appendRows(SHEET, [toRow(record)]);
   invalidateCache();
-  return ledgerId;
+}
+
+/**
+ * CAT-E1 — NEW rows (each given an id when it has none) as one part of an
+ * all-or-nothing write (sheetsClient.atomicWrite). Cells are stored exactly
+ * as given: a customer's name, a design code and a day are the text they
+ * are. The caller drops this cache after the write.
+ * @param {Array<object>} records the shape `append` takes
+ * @returns {{sheet: string, append: Array<Array>}|null} null when there is nothing to add
+ */
+function appendOp(records) {
+  const exact = require('./catalogStockRepository')._internals.exactCells;
+  const rows = (records || []).map(toRow).map((row) => exact(row, 1));
+  return rows.length ? { sheet: SHEET, append: rows } : null;
 }
 
 async function findByRecipient(recipientName, recipientType) {
@@ -163,6 +190,28 @@ async function markReturned(rowIndex, approvedBy, dateReturned) {
   invalidateCache();
 }
 
+/**
+ * FIX-CATRETURN — rows marked returned, as parts of an all-or-nothing write
+ * (sheetsClient.atomicWrite): the same three cells {@link markReturned}
+ * writes (the status, when it came back, who approved the return). The
+ * caller drops this cache after the write.
+ * @param {number[]} rowIndexes sheet rows (2 = the first data row)
+ * @param {string} approvedBy
+ * @param {string} [dateReturned] ISO instant; now when left out
+ * @returns {Array<{sheet: string, row: number, col: number, values: Array<Array>}>}
+ */
+function returnedOps(rowIndexes, approvedBy, dateReturned) {
+  const when = dateReturned || new Date().toISOString();
+  const ops = [];
+  for (const rowIndex of rowIndexes || []) {
+    if (!Number.isInteger(rowIndex) || rowIndex < 2) continue;
+    ops.push({ sheet: SHEET, row: rowIndex, col: 9, values: [['returned']] });
+    ops.push({ sheet: SHEET, row: rowIndex, col: 11, values: [[when]] });
+    ops.push({ sheet: SHEET, row: rowIndex, col: 13, values: [[String(approvedBy ?? '')]] });
+  }
+  return ops;
+}
+
 async function getRecent(limit) {
   const all = await getAll();
   const sorted = [...all].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
@@ -172,13 +221,17 @@ async function getRecent(limit) {
 module.exports = {
   SHEET,
   HEADERS,
+  _internals: { toRow, mintId },
   getAll,
+  getAllStrict,
   append,
+  appendOp,
   findByRecipient,
   findActive,
   findByApprovalRequestId,
   findActiveByIds,
   markReturned,
+  returnedOps,
   getRecent,
   ensureHeader,
   invalidateCache,

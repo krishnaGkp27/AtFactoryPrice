@@ -8,6 +8,7 @@ const { fmtQty } = require('../utils/format');
 // CUR-1 — side B: values print bare via money.sale; one legend line at most,
 // and none while saleLegend() is ''.
 const money = require('../utils/money');
+const { shadeWord } = require('../utils/shadeWords'); // MIX-1 — a no-shade group reads "Mixed"
 
 function legendLine() {
   const l = money.saleLegend();
@@ -107,7 +108,7 @@ async function getAnalysisSummary(design, shade) {
   text += `*By Design (top 5):*\n`;
   designs.sort((a, b) => b.availableYards - a.availableYards);
   designs.slice(0, 5).forEach((d) => {
-    text += `  ${d.design} ${d.shade}: ${d.availPkgs} pkgs (${fmtQty(d.available)} thans), ${fmtQty(d.availableYards)} yds avail | ${d.soldPkgs} pkgs sold\n`;
+    text += `  ${d.design} ${shadeWord(d.shade)}: ${d.availPkgs} pkgs (${fmtQty(d.available)} thans), ${fmtQty(d.availableYards)} yds avail | ${d.soldPkgs} pkgs sold\n`;
   });
 
   if (warehouses.length > 1) {

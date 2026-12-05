@@ -111,6 +111,22 @@ const ENTRIES = Object.freeze({
       return [`bale ${aj.packageNo} → ${to}`, aj.design || '', aj.warehouse || ''].filter(Boolean).join(' · ');
     },
   },
+  // CAT-E1 (owner, 04-Dec-2026) — an employee's catalogue entry: counts and
+  // customer lines, entered by typing or as a sheet, one admin approves. The
+  // same lines sent again while the first request is open are refused at the
+  // door, whoever sends them: approving both could only leave the second
+  // "left as it was", line by line.
+  catalog_entry: {
+    icon: '📥',
+    label: 'Catalogue entry',
+    twin: { key: (aj) => (aj && aj.entryHash ? `entry:${aj.entryHash}` : null), policy: 'refuse', scope: 'open', anyRequester: true },
+    oneLine: (aj) => {
+      const c = (Array.isArray(aj.counts) ? aj.counts : []).length;
+      const h = (Array.isArray(aj.holdings) ? aj.holdings : []).length;
+      const bits = [c ? `${c} with us` : '', h ? `${h} with customers` : ''].filter(Boolean);
+      return `${c + h} ${c + h === 1 ? 'line' : 'lines'}${bits.length ? ` (${bits.join(' · ')})` : ''}`;
+    },
+  },
   register_payment_account: {
     icon: '🏦',
     label: 'Payee account',

@@ -25,6 +25,8 @@ const logger = require('../utils/logger');
 const usersRepository = require('../repositories/usersRepository');
 const { fmtQty } = require('../utils/format');
 const fmtDate = require('../utils/formatDate');
+const { isNoShade, MIXED } = require('../utils/shadeWords');
+const { fitLines } = require('../utils/textBudget');
 // CUR-1 — every money figure on a card states its side (BUSINESS_RULES §17).
 // This file is SIDE B throughout: the sale, return-credit, customer-payment-IN,
 // credit-limit and "Owes" lines are the printed output of approvals that
@@ -64,6 +66,8 @@ const ACTION_LABELS = {
   task_reminder_enable: '🔁 arm task reminders',
   // BKP-3 — what the second admin signs: the release of the backup files.
   release_backup: '💾 backup on demand',
+  // CAT-E1 — counts and customer lines entered by an employee.
+  catalog_entry: '📥 catalogue entry',
   sale_bundle: 'sale bale',
   revert_sale_bundle: 'revert sale bale',
   sell_package: 'sell bale',
@@ -759,7 +763,10 @@ async function returnBundleLines(aj, esc = (s) => String(s)) {
           }
         }
         if (!goods.length) continue;
-        out.push({ text: ` ${esc(shadeHeading(sh, names.get(design) || new Map()))}` });
+        // MIX-1 — a bale with no shade reads `Mixed` under a known design
+        // (an unknown design's blank group keeps its old heading).
+        const heading = design && isNoShade(sh) ? MIXED : shadeHeading(sh, names.get(design) || new Map());
+        out.push({ text: ` ${esc(heading)}` });
         for (const line of goods) out.push({ goods: line });
       }
     }
@@ -1361,11 +1368,9 @@ function buildReceiveDetail(aj) {
       byDesign.set(key, d);
     }
     lines.push('Designs:');
-    let i = 0;
-    for (const [design, d] of byDesign) {
-      if (i++ >= 12) { lines.push(`  …+${byDesign.size - 12} more designs`); break; }
-      lines.push(`  • ${design}: ${d.pkgs.size} bale${d.pkgs.size === 1 ? '' : 's'}, ${fmtQty(d.yards)} yds`);
-    }
+    // PGN-1 — every design, within the card's room (textBudget.fitLines).
+    const per = [...byDesign].map(([design, d]) => `  • ${design}: ${d.pkgs.size} bale${d.pkgs.size === 1 ? '' : 's'}, ${fmtQty(d.yards)} yds`);
+    lines.push(...fitLines(per, [...byDesign.keys()]));
   } else if (aj.stagedCount) {
     // PL-3c — a whole container's rows wait in a staged file, so the card
     // had nothing to show and told the approver to "review the source file"
@@ -1374,10 +1379,8 @@ function buildReceiveDetail(aj) {
     const staged = Array.isArray(aj.stagedByDesign) ? aj.stagedByDesign : [];
     if (staged.length) {
       lines.push('Designs:');
-      staged.slice(0, 12).forEach((d) => {
-        lines.push(`  • ${d.design}: ${fmtQty(d.bales)} bale${Number(d.bales) === 1 ? '' : 's'}, ${fmtQty(d.thans)} thans, ${fmtQty(d.yards)} yds`);
-      });
-      if (staged.length > 12) lines.push(`  …+${staged.length - 12} more designs`);
+      const per = staged.map((d) => `  • ${d.design}: ${fmtQty(d.bales)} bale${Number(d.bales) === 1 ? '' : 's'}, ${fmtQty(d.thans)} thans, ${fmtQty(d.yards)} yds`);
+      lines.push(...fitLines(per, staged.map((d) => String(d.design))));
       lines.push(`ℹ️ ${fmtQty(aj.stagedCount)} rows wait in a staged file (too many for this card). Check the store, the container and these totals against the packing list before approving.`);
     } else {
       lines.push(`⚠️ ${aj.stagedCount} rows staged locally (too large for the queue row) — review the source file before approving.`);
@@ -1616,6 +1619,10 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     }
     // BKP-3 — the release of a backup: what is handed over, and to whom.
     if (aj.action === 'release_backup') return buildBackupReleaseCard(aj, { decided: opts.decided });
+    // CAT-E1 — a catalogue entry: every line with the number it changes, the
+    // card the admins were sent (🛂 Approvals and the reminder rebuild it from
+    // the row). The record of a decided one also lists what was left as it was.
+    if (aj.action === 'catalog_entry') return require('./catalogueEntry').approvalSummary(aj, { decided: opts.decided });
     // PL-3c — a bulk receive. The card an admin is SENT lists the totals and
     // the designs; this copy (🛂 Approvals, the hourly reminder) showed the
     // store, the container and the supplier only, and it is the one an admin

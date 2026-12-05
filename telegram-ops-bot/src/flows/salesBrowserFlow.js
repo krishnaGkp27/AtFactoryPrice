@@ -45,6 +45,7 @@ const { aggregateDesigns, baleGroupKey } = require('../utils/inventoryPickers');
 const fmtDate = require('../utils/formatDate');
 const logger = require('../utils/logger');
 const { LAGOS_TZ } = require('../utils/dates');
+const { isStandInKey, MIXED } = require('../utils/shadeWords'); // MIX-1 — a stored stand-in key reads "Mixed"
 
 const SESSION_TYPE = 'sales_browser_flow';
 const NS = 'sbr:';
@@ -321,7 +322,7 @@ async function showDetail(bot, chatId, userId, idx) {
     }
   } else {
     const cartLines = (g.cart || []).slice(0, 15).map((c) =>
-      `  • ${esc(c.design)}${c.shade ? ` sh ${esc(c.shade)}` : ''} × ${c.quantity}`);
+      `  • ${esc(c.design)}${c.shade ? (isStandInKey(c.shade) ? ` ${MIXED}` : ` sh ${esc(c.shade)}`) : ''} × ${c.quantity}`);
     text = `📦 *Supply — ${esc(g.customer)}*\n\n`
       + `📅 Date: ${fmtDate(g.salesDate)}\n🏭 Warehouse: ${esc(g.warehouse)}\n`
       + (g.salesperson ? `🧑 Salesperson: ${esc(g.salesperson)}\n` : '')

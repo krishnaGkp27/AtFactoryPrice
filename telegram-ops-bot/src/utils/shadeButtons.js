@@ -24,6 +24,8 @@
  *    shade value (which is normally numeric for catalog-aware designs).
  */
 
+const shadeWords = require('./shadeWords');
+
 /**
  * @param {{shades?: Array<{number:number,name:string}>, shadeNames?: string[]}} asset
  * @returns {Map<string,string>}  shadeKey (string form of number) → name
@@ -76,7 +78,10 @@ function buildShadeLabel(shadeKey, nameMap, qty, unit) {
     // rare in practice — non-numeric shades usually aren't in nameMap.
     head = `${key} - ${name}`;
   } else {
-    head = key || '—';
+    // MIX-1 — a group of bales with no shade (an empty cell, or the key a
+    // door minted for it: DEFAULT, (NO-SHADE)) reads "Mixed". The key and
+    // the callback that carry it are the caller's and do not change.
+    head = shadeWords.isNoShade(key) ? shadeWords.MIXED : key;
   }
 
   // TV-3 — a preformatted quantity string (e.g. "5t") is used as-is.
@@ -168,6 +173,10 @@ function buildSelectAllLines(shades, nameMap) {
 function formatShadeRef(shade, name) {
   const s = String(shade == null ? '' : shade).trim();
   if (!s) return '';
+  // MIX-1 — a stand-in key (the supply cart's DEFAULT) reads "Mixed". An
+  // EMPTY shade stays empty: on a request line it can mean "no shade was
+  // named" (a linked customer's design-level request), which is not Mixed.
+  if (shadeWords.isStandInKey(s)) return shadeWords.MIXED;
   const n = String(name == null ? '' : name).trim();
   return n ? `${s} - ${n}` : s;
 }

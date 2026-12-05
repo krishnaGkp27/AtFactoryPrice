@@ -97,7 +97,12 @@ function computeShadeBreakdown(invRows, design) {
   const balPkgs = new Set();
 
   for (const s of byShade.values()) {
-    const sp = pricingService.resolveSalePrice(avail, design, s.shade);
+    // MIX-1 — the no-shade bucket is keyed '-' here; handing '-' to the
+    // lookup matched no row (price 0). An empty shade means ANY shade in
+    // resolveSalePrice, so hand it only the rows of this bucket.
+    const sp = s.shade === '-'
+      ? pricingService.resolveSalePrice(avail.filter((r) => String(r.shade || '-').trim() === '-'), design)
+      : pricingService.resolveSalePrice(avail, design, s.shade);
     const sellingPrice = sp.price;
     const differs = sellingPrice > 0 && dominant.price > 0 && sellingPrice !== dominant.price;
     rows.push({

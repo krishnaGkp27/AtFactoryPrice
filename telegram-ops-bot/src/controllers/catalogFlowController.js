@@ -16,6 +16,10 @@ const fmtDate = require('../utils/formatDate');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { editOrSend, safeDelete, cbSafe } = require('../utils/telegramUI');
+const catalogueHoldingsView = require('../flows/catalogueHoldingsView');
+const { withCatalogueLock } = require('../services/catalogueLock');
+const { rowsOf, rowNumbers, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
+const sheetsClient = require('../repositories/sheetsClient');
 
 const DESIGNS_PER_PAGE = 12;
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -461,11 +465,7 @@ async function renderRecipientPicker(bot, chatId, userId, session, fc) {
     }
     rows.push(row);
   }
-  // CAT-F2 (05-Dec-2026) — only a flow that has a ➕ door draws one. Supply
-  // Catalog lost its button at CUS-1, and the row was still pushed with no
-  // text: Telegram refuses a button without text (400), so the customer
-  // picker never appeared and the door stopped at the quantity step.
-  if (fc.newCb) rows.push([{ text: fc.newLabel, callback_data: fc.newCb }]);
+  rows.push([{ text: fc.newLabel, callback_data: fc.newCb }]);
   rows.push([{ text: '◀️ Back', callback_data: `${fc.prefix}:back:qty` }, { text: '❌ Cancel', callback_data: `${fc.prefix}:cancel` }]);
   const header = buildBreadcrumb(session, fc.recipientLabel);
   const msg = await editOrSend(bot, chatId, session.flowMessageId, header + `${fc.recipientIcon} Select ${fc.recipientLabel.toLowerCase()}:`, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
@@ -917,14 +917,26 @@ async function handleReturnCb(bot, callbackQuery) {
    ═══════════════════════════════════════════════════════════════════ */
 
 async function startCatalogTracker(bot, chatId, userId, messageId) {
-  const session = { type: 'catalog_tracker', step: 'menu', flowMessageId: null };
-  const msg = await renderTrackerMenu(bot, chatId, messageId);
+  // CAT-H1 (owner, 04-Dec-2026: "I want to see the sample catalogue same
+  // like the picture above to know the quantity of each catalogue remaining
+  // with us") — the tile opens on the catalogues BY DESIGN; the tracker's
+  // other views are one tap away under 📊 More views (ctr:back).
+  const session = { type: 'catalog_tracker', step: 'by_design', flowMessageId: messageId || null };
+  let msg;
+  try {
+    msg = await catalogueHoldingsView.showList(bot, chatId, session, 0);
+  } catch (e) {
+    logger.warn(`catalog tracker: the design list could not be drawn (${e.message}); showing the menu`);
+    session.step = 'menu';
+    msg = await renderTrackerMenu(bot, chatId, messageId);
+  }
   trackMsg(session, msg); saveSession(userId, session);
 }
 
 async function renderTrackerMenu(bot, chatId, messageId) {
   const text = '📊 *Catalog Tracker*\n\nSelect a view:';
   const kb = { inline_keyboard: [
+    [{ text: '📚 By Design', callback_data: 'ctr:dv:l:0' }],
     [{ text: '📦 Stock Overview', callback_data: 'ctr:stock' }],
     [{ text: '👤 By Customer', callback_data: 'ctr:customers' }],
     [{ text: '🧑‍💼 By Marketer', callback_data: 'ctr:marketers' }],
@@ -1149,6 +1161,15 @@ async function handleTrackerCb(bot, callbackQuery) {
   await bot.answerCallbackQuery(callbackQuery.id);
   if (data === 'ctr:noop') return true;
 
+  // CAT-H1 — catalogues by design (list · design · with us · with customers).
+  if (data.startsWith('ctr:dv:')) {
+    await cleanTrackerPhotos(bot, chatId, session);
+    session.step = 'by_design';
+    const msg = await catalogueHoldingsView.handle(bot, chatId, session, data);
+    trackMsg(session, msg); saveSession(userId, session);
+    return true;
+  }
+
   if (data === 'ctr:back') {
     await cleanTrackerPhotos(bot, chatId, session);
     const msg = await renderTrackerMenu(bot, chatId, session.flowMessageId);
@@ -1367,8 +1388,9 @@ async function showCmsAddQuantityPicker(bot, chatId, userId) {
   session.step = 'quantity';
   saveSession(userId, session);
 
-  const existing = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
-  const existNote = existing ? `\n\n_Existing stock: ${existing.in_office_qty} in office_` : '';
+  const held = rowsOf(await catalogStockRepo.getAll(), session.design, session.catalogSize, session.warehouse);
+  let existNote = held[0] ? `\n\n_Existing stock: ${held[0].in_office_qty} in office_` : '';
+  if (held.length > 1) existNote = `\n\n⚠️ The sheet holds this design, size and place in ${held.length} rows (${rowNumbers(held)}). Nothing can be added until they are one row.`;
 
   const rows = [
     [
@@ -1386,6 +1408,22 @@ async function showCmsAddQuantityPicker(bot, chatId, userId) {
     { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }
 
+/** A catalogue stock read that failed inside one of the admin tool's writes: nothing is written on it. */
+const CMS_UNREAD = Symbol('catalogue stock unread');
+const CMS_UNSAVED = Symbol('catalogue stock not saved');
+const CMS_UNSEEN = Symbol('catalogue stock write not seen yet');
+const CMS_UNCLEAR = Symbol('catalogue stock write unclear');
+const CMS_DOUBLED = Symbol('catalogue stock held in two rows');
+const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
+/**
+ * The sheet holds this design + size + place in more than one row (typed in
+ * by hand, twice: `Store One` and `Store  One`). The tool never chooses
+ * between them: it changes neither and names the rows (review, round 3:
+ * the list showed both rows and every tap changed the first one).
+ */
+const cmsDoubledText = (design, size, place, rows) =>
+  `⚠️ Nothing was changed: ${doubledText(design, size, place, rows)}. ${MAKE_ONE} Until then the bot changes neither.`;
+
 async function submitCmsAdd(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session) return;
@@ -1396,26 +1434,61 @@ async function submitCmsAdd(bot, chatId, userId) {
     return;
   }
 
-  const existing = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
-  if (existing) {
-    await catalogStockRepo.updateQty(
-      existing.rowIndex,
-      existing.in_office_qty + qty,
-      existing.with_customers_qty,
-      existing.with_marketers_qty,
-    );
-  } else {
-    await catalogStockRepo.append({
-      design: session.design,
-      catalogSize: session.catalogSize,
-      warehouse: session.warehouse,
-      totalQty: qty,
-      inOfficeQty: qty,
-      withCustomersQty: 0,
-      withMarketersQty: 0,
-    });
+  // CAT-E1 — read and written inside the ONE catalogue lock, on a fresh
+  // read, so an approval that is writing the same row cannot be overwritten
+  // with the numbers this screen read before it. A sheet that could not be
+  // read is not a sheet without the row: nothing is added on a failed read
+  // (it would be a second row for the same design, size and place).
+  let twins = [];
+  const existing = await withCatalogueLock(async () => {
+    let held;
+    try { held = await catalogStockRepo.findAllFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
+    if (held.length > 1) { twins = held; return CMS_DOUBLED; }
+    const row = held[0] || null;
+    if (row) {
+      await catalogStockRepo.updateQty(
+        row.rowIndex,
+        row.in_office_qty + qty,
+        row.with_customers_qty,
+        row.with_marketers_qty,
+      );
+    } else {
+      // A NEW row is sent ONCE, with its cells stored exactly as given (a
+      // design such as 0746 or 10/11 stays the text it is, so the row is
+      // found again). A write that answers with an error is looked for in
+      // the sheet before anything is said: sent a second time on a guess,
+      // it would be a second row for the same design, size and place.
+      try {
+        await sheetsClient.atomicWrite([catalogStockRepo.appendOp([{
+          design: session.design, catalog_size: session.catalogSize, warehouse: session.warehouse,
+          in_office_qty: qty, with_customers_qty: 0, with_marketers_qty: 0,
+        }])]);
+      } catch (e) {
+        logger.warn(`Manage Catalog Stock: the new row for ${session.design} ${session.catalogSize} at ${session.warehouse} answered with an error: ${e && e.message}`);
+        let landed;
+        try { landed = await catalogStockRepo.findFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNCLEAR; }
+        // Refused by Google (a quota, a request it would not take): nothing
+        // was written. Any other error does not say, and a write can land a
+        // moment after its connection broke: "nothing was added" is then
+        // not known, and a second add on top of a late row would double it.
+        if (!landed) return sheetsClient.wasRefused(e) ? CMS_UNSAVED : CMS_UNSEEN;
+      }
+    }
+    catalogStockRepo.invalidateCache();
+    return row;
+  });
+  // In each of these the session stays: the quantity can be tapped or typed again.
+  if (existing === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return; }
+  if (existing === CMS_DOUBLED) { await bot.sendMessage(chatId, cmsDoubledText(session.design, session.catalogSize, session.warehouse, twins)); return; }
+  if (existing === CMS_UNSAVED) { await bot.sendMessage(chatId, '⚠️ The catalogue stock could not be saved right now. Nothing was added. Try again in a minute.'); return; }
+  if (existing === CMS_UNSEEN) {
+    await bot.sendMessage(chatId, '⚠️ The row was sent and the answer was not clear. The sheet does not show it right now. Open 📋 View stock in a minute BEFORE adding again: the row may still arrive.');
+    return;
   }
-  catalogStockRepo.invalidateCache();
+  if (existing === CMS_UNCLEAR) {
+    await bot.sendMessage(chatId, '⚠️ The row was sent, the answer was not clear, and the sheet could not be read to see. Open 📋 View stock in a minute BEFORE adding again: the row may be there.');
+    return;
+  }
 
   const action = existing ? 'Updated' : 'Added';
   const newTotal = existing ? existing.in_office_qty + qty : qty;
@@ -1451,7 +1524,8 @@ async function showCmsStockList(bot, chatId, userId, page, messageId) {
     return;
   }
 
-  all.sort((a, b) => a.design.localeCompare(b.design, undefined, { numeric: true }) || a.catalog_size.localeCompare(b.catalog_size) || a.warehouse.localeCompare(b.warehouse));
+  // A copy is sorted: the list the repository keeps stays in the order of the sheet's rows.
+  all = [...all].sort((a, b) => a.design.localeCompare(b.design, undefined, { numeric: true }) || a.catalog_size.localeCompare(b.catalog_size) || a.warehouse.localeCompare(b.warehouse));
 
   const totalPages = Math.max(1, Math.ceil(all.length / CMS_PAGE_SIZE));
   if (page < 0) page = 0;
@@ -1478,7 +1552,20 @@ async function showCmsStockList(bot, chatId, userId, page, messageId) {
 }
 
 async function showCmsEditEntry(bot, chatId, userId, design, catalogSize, warehouse, messageId) {
-  const entry = await catalogStockRepo.find(design, catalogSize, warehouse);
+  const held = rowsOf(await catalogStockRepo.getAll(), design, catalogSize, warehouse);
+  if (held.length > 1) {
+    // Two rows of one design + size + place: the card of neither. The tool
+    // must not show one row's numbers and offer buttons that change another.
+    const lines = [...held].sort((a, b) => a.rowIndex - b.rowIndex)
+      .map((r) => `• row ${r.rowIndex}: ${r.in_office_qty} in office · ${r.with_customers_qty} with customers · ${r.with_marketers_qty} with marketers`);
+    await editOrSend(bot, chatId, messageId,
+      `⚠️ ${design} ${catalogSize} · 🏭 ${warehouse}\n\n`
+      + `The CatalogStock sheet holds this design, size and place in ${held.length} rows (${rowNumbers(held)}):\n${lines.join('\n')}\n\n`
+      + `${MAKE_ONE} Until then the bot changes neither.`,
+      { reply_markup: { inline_keyboard: [[{ text: '◀️ Back to list', callback_data: 'cms:list' }]] } });
+    return;
+  }
+  const entry = held[0] || null;
   if (!entry) {
     await bot.sendMessage(chatId, `⚠️ Stock entry not found for ${design} ${catalogSize} at ${warehouse}.`);
     return;
@@ -1668,11 +1755,22 @@ async function handleCmsCallback(bot, callbackQuery) {
     const parts = rest.slice(pipeIdx + 1).split('|');
     if (parts.length < 3 || !delta) return true;
     const [design, catalogSize, warehouse] = parts;
-    const entry = await catalogStockRepo.find(design, catalogSize, warehouse);
+    // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
+    let twins = [];
+    const entry = await withCatalogueLock(async () => {
+      let held;
+      try { held = await catalogStockRepo.findAllFresh(design, catalogSize, warehouse); } catch (_) { return CMS_UNREAD; }
+      if (held.length > 1) { twins = held; return CMS_DOUBLED; }
+      const row = held[0] || null;
+      if (!row) return null;
+      const newInOffice = Math.max(0, row.in_office_qty + delta);
+      await catalogStockRepo.updateQty(row.rowIndex, newInOffice, row.with_customers_qty, row.with_marketers_qty);
+      catalogStockRepo.invalidateCache();
+      return row;
+    });
+    if (entry === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return true; }
+    if (entry === CMS_DOUBLED) { await bot.sendMessage(chatId, cmsDoubledText(design, catalogSize, warehouse, twins)); return true; }
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); return true; }
-    const newInOffice = Math.max(0, entry.in_office_qty + delta);
-    await catalogStockRepo.updateQty(entry.rowIndex, newInOffice, entry.with_customers_qty, entry.with_marketers_qty);
-    catalogStockRepo.invalidateCache();
     await showCmsEditEntry(bot, chatId, uid, design, catalogSize, warehouse, messageId);
     return true;
   }
@@ -1739,10 +1837,28 @@ async function _handleCmsText(bot, chatId, userId, text) {
       await bot.sendMessage(chatId, '⚠️ Enter a valid non-negative number.');
       return true;
     }
-    const entry = await catalogStockRepo.find(session.design, session.catalogSize, session.warehouse);
+    // CAT-E1 — inside the ONE catalogue lock, on a fresh read (see submitCmsAdd).
+    let twins = [];
+    const entry = await withCatalogueLock(async () => {
+      let held;
+      try { held = await catalogStockRepo.findAllFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
+      if (held.length > 1) { twins = held; return CMS_DOUBLED; }
+      const row = held[0] || null;
+      if (!row) return null;
+      await catalogStockRepo.updateQty(row.rowIndex, qty, row.with_customers_qty, row.with_marketers_qty);
+      catalogStockRepo.invalidateCache();
+      return row;
+    });
+    // The step stays open: the number can be typed again.
+    if (entry === CMS_UNREAD) { await bot.sendMessage(chatId, `${CMS_UNREAD_TEXT} Then type the number again.`); return true; }
+    // Nothing a typed number can do here: the step is closed and the rows are named.
+    if (entry === CMS_DOUBLED) {
+      sessionStore.clear(userId);
+      await bot.sendMessage(chatId, cmsDoubledText(session.design, session.catalogSize, session.warehouse, twins),
+        { reply_markup: { inline_keyboard: [[{ text: '📋 View stock', callback_data: 'cms:list' }]] } });
+      return true;
+    }
     if (!entry) { await bot.sendMessage(chatId, '⚠️ Stock entry not found.'); sessionStore.clear(userId); return true; }
-    await catalogStockRepo.updateQty(entry.rowIndex, qty, entry.with_customers_qty, entry.with_marketers_qty);
-    catalogStockRepo.invalidateCache();
     sessionStore.clear(userId);
     await bot.sendMessage(chatId,
       `✅ Updated *${session.design} ${session.catalogSize}* at *${session.warehouse}* — in-office: *${qty}*`,

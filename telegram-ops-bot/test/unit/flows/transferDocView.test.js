@@ -176,7 +176,8 @@ test('TRF-12: dispatched rows print their bale numbers in brackets', () => {
       { design: '202/201', shade: '4', requested: 2, sent: 1, bales: ['1002'] },
     ],
   });
-  assert.match(block, /• Shade {2}×5 \(996, 997, 998, 999, 1000\)/, `full line carries brackets, got:\n${block}`);
+  // MIX-1 — a line with no shade reads "Mixed" (was "Shade  ×5").
+  assert.match(block, /• Mixed ×5 \(996, 997, 998, 999, 1000\)/, `full line carries brackets, got:\n${block}`);
   assert.match(block, /• Shade 4 — 1\/2 ⚠️ short \(1002\)/, `short line keeps warning + numbers, got:\n${block}`);
 });
 
