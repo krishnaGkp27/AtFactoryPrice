@@ -386,6 +386,14 @@ whether it did. The next Approve brings the rows into line.
 - The inbox and the approval DM reach the Railway `ADMIN_IDS` only; a
   Users-sheet admin can ask here but is sent no approval card (the house rule
   of every request).
+- **The "Mark as done" line on other request types.** When an action was
+  applied and Google refuses the write that marks the request approved, the
+  executor's general message tells the admin to tap Approve again and choose
+  `✅ Mark as done`. Only a sale is offered that button. This request type now
+  has its own true line (section 4); a bundle sale has its own too. For every
+  other type the general line stands, and whether a second Approve is safe
+  there differs type by type (some executors would apply twice). Older than
+  this change (11-Nov); to be decided type by type: the owner's word.
 - **A request nobody can tap, in one admin set-up** (the queue's rule, every
   request type). The approval handler takes ✅ Approve and ❌ Reject from the
   Railway `ADMIN_IDS` only, and refuses an admin's taps on their OWN request,
