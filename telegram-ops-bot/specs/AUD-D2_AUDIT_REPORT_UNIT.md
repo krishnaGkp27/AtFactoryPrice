@@ -260,6 +260,8 @@ waits):
 | The write failed and the row, read again, does not say the new unit | `… has not changed: the Settings sheet could not be written right now (…). …` |
 | The write failed and the row cannot be read again | `It is not known whether the audit report of IDUMOTA changed: the Settings sheet could not be written or read back right now (…). The request is still waiting. Approve it again from 🛂 Approvals in a minute. Approving again changes nothing twice.` |
 | The write failed but the row, read again, says the new unit | done: the write landed although its answer was an error |
+| The unit was applied, and the request itself could not be marked approved | `Applied. Only the request could not be marked approved (…). Wait one minute, then tap ✅ Approve again from 🛂 Approvals: it closes the request and changes nothing twice.` (not the sale wording of that failure, which names a `Mark as done` button this request does not have) |
+| The pair is no longer two admins, an earlier Approve tried to write, and the Settings sheet cannot be read | `Nothing was changed: the Settings sheet could not be read right now, so it is not known whether an earlier Approve of this request already moved the audit report of IDUMOTA. The request is still waiting. Approve it again from 🛂 Approvals in a minute.` |
 
 **Every change is announced, once.** Before its first write an approval notes
 on the request itself the unit the store was in (`applyTried.was`) and the
@@ -271,19 +273,28 @@ announced by none. Once the admins have been told, the request notes that too
 (`applyTried.told`): an Approve repeated because the request could not be
 marked approved writes the same setting again and tells nobody a second time.
 
-**When another admin closes it.** An admin whose Approve could not be finished
-read an error. If a different admin's Approve then closes the request, the
-notice to the other admins (when it had not gone out yet) names both, `Asked
-by Krishna · approved by Musa, closed by Office`, and the first admin is sent
-one line of their own:
+**When a second admin's Approve is needed.** An admin whose Approve could not
+be finished read an error. If a different admin's Approve then goes through:
+
+- the notice to the other admins (when it had not gone out yet) names both
+  admins who approved: `Asked by Krishna · approved by Musa and Office`. An
+  Approve that only closes a request already written ("No dead end" below)
+  is not an approval of the change and is not named;
+- **once the request is marked approved**, the first admin is sent one line
+  of their own:
 
 ```
 📐 IDUMOTA: the audit report now arrives in thans.
 You approved R-4F72 earlier and it could not be finished then; Office has now closed it.
 ```
 
-No message says whose write landed: an Approve that answered with an error may
-or may not have written the row, and the bot does not guess.
+That line is sent by the executor after its last write (`afterClosed`, a step
+the service hands back; `inventoryService` runs it once the request is marked
+approved, and its failure fails nothing). So it is never sent while the
+request is still open, and never twice. No message says whose write landed:
+an Approve that answered with an error may or may not have written the row,
+and the bot does not guess. No notice says "closed": it goes out before the
+request is marked approved.
 
 **A request whose write has landed is closed by Approve, never rejected.** An
 Approve can write the setting and still leave the request waiting (its answer
@@ -306,8 +317,11 @@ the two-admin check) AND the store's row already says the unit it asks for,
 an Approve writes nothing and closes the request, with the audit line and the
 notices above. With the row saying anything else the Approve is refused
 (`Nothing was changed. …`) and the request can be rejected; while the row
-cannot be read neither happens, and both say to try again. So every waiting
-request can be approved or rejected, and no store moves on one admin's word.
+cannot be read neither happens, and both say to try again. So this service
+never leaves a request that it will neither apply nor let be rejected, and no
+store moves on one admin's word. Who may TAP Approve or Reject is the queue's
+own rule, older than this change: see section 7 for the one admin set-up in
+which the queue itself refuses every tap.
 
 **Two spellings of one store's row** (only by hand: the bot writes one). When
 they disagree, the spelling that comes later in the sheet's key order decides.
@@ -345,6 +359,11 @@ whether it did. The next Approve brings the rows into line.
   (`src/events/approvalEvents.js`, an ask-first file): the owner's word.
 - Two stores whose names differ only in letter case or in spacing are one
   store for this setting (one row, one waiting request).
+- **Told once, with one exception.** That the admins were told is noted on
+  the request and remembered by the running bot. If that note cannot be
+  saved, the request cannot be marked approved either, AND the bot restarts
+  before the next Approve, the admins are told a second time and a second
+  audit line counts. Three failures together; the second notice is true.
 
 ## 7. Noticed, not changed (the owner's word)
 
@@ -359,6 +378,16 @@ whether it did. The next Approve brings the rows into line.
 - The inbox and the approval DM reach the Railway `ADMIN_IDS` only; a
   Users-sheet admin can ask here but is sent no approval card (the house rule
   of every request).
+- **A request nobody can tap, in one admin set-up** (the queue's rule, every
+  request type). The approval handler takes ✅ Approve and ❌ Reject from the
+  Railway `ADMIN_IDS` only, and refuses an admin's taps on their OWN request,
+  Approve and Reject alike, while any other admin exists; it counts
+  Users-sheet admins as "other". So if the admin who asked becomes the only
+  id in Railway `ADMIN_IDS` while someone is still an admin on the Users
+  sheet, nobody can approve or reject that admin's waiting requests until the
+  two lists agree again (add the other admin to `ADMIN_IDS`, or change their
+  role on the sheet). `src/events/approvalEvents.js`, an ask-first file: the
+  owner's word.
 
 ## 8. Live check (owner)
 
@@ -396,7 +425,7 @@ whether it did. The next Approve brings the rows into line.
 - `test/unit/flows/auditFullSheet.test.js` (8): the thans arrival for IDUMOTA
   changed on purpose; Kano, a moved store, a junk cell, an unreadable sheet,
   and that the count and the auditor's reply are the same in both units.
-- `test/characterization/auditUnitSwitch.test.js` (24): the whole path
+- `test/characterization/auditUnitSwitch.test.js` (25): the whole path
   through the real controller and the real approval pipeline.
 
 ## 10. The independent review (05-Dec-2026)
@@ -464,4 +493,29 @@ major**: two minor, two nits.
 | When another admin closed such a request, the admin whose Approve had read an error was never told how it ended | minor | That admin is sent one line; the notice names both admins. |
 | A repeated Approve wrote a second audit line that also said `changed: true` | nit | One line counts; the later one carries `repeat: true`. |
 | The reject refusal said "this request has already moved" the store, which is not known when the row was typed by hand since | nit | The sentence says what is known: the store is in the unit the request asks for, and an earlier Approve tried to write it. |
+
+### The check of that last correction
+
+Two more reviewers went over the correction above alone (the path that closes
+a request already written; every state of a waiting request and what each
+message says), and a second reviewer tried to refute each finding. The
+two-admin rule held again: no write to Settings and no change of a store's
+unit without two different admins, no way for the bot's own doors to put the
+mark on a request, no request closed while its store is not in the unit asked
+for. Six findings, all confirmed, two of them the same fault: **none major**,
+two minor, three nits.
+
+| Finding | Severity | What was done |
+|---|---|---|
+| The line to the admin whose Approve could not be finished said "has now closed it" before the request was closed, and was sent again on every retry (found by both reviewers) | minor | The executor sends it once the request is marked approved (`afterClosed`). The notice to the other admins no longer says "closed"; it names the admins who approved. |
+| With the pair no longer two admins and the Settings sheet unreadable, the Approve answered with the pair rule, which read as "this can never be approved" | minor | It says the sheet could not be read and to approve again in a minute. |
+| "Every waiting request can be approved or rejected" does not hold when the admin who asked is the only id in Railway `ADMIN_IDS` and a Users-sheet admin exists: the queue refuses every tap | nit | The sentence is narrowed to what this service does; the queue's rule is listed in section 7 (`approvalEvents.js`, the owner's word). |
+| When the request could not be marked approved after the unit was applied, the message told the admin to choose `Mark as done`, a button only a sale has, and said "booked" | nit | This request type has its own true line: applied, tap ✅ Approve again from 🛂 Approvals. |
+| If the "admins were told" note fails, the request cannot be marked approved and the bot restarts, the admins are told twice | nit | Listed under Limits (three failures together; the second notice is true). |
+
+Deliberate one-line faults on the lines of the last check: 37 put in, 34
+caught; the three that were not (the names in the notice, and two cases of
+the "named admins only" list) got a test each, and all 37 were then caught.
+On the lines of this correction: 29 put in, 27 caught; one got a test, the
+other changes nothing a user or a test could see.
 
