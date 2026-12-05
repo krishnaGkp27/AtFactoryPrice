@@ -53,7 +53,7 @@ test('the store\'s own row: any spelling of the prefix and the name; the last ro
   assert.equal(auditUnit.overrideIn({ 'AUDIT_UNIT.IDUMOTA': '' }, 'IDUMOTA'), null);
   assert.equal(auditUnit.overrideIn({ 'AUDIT_UNIT.': 'thans' }, ''), null, 'no store, no row');
   assert.equal(auditUnit.overrideIn(null, 'IDUMOTA'), null);
-  // Two spellings of one store: the later row that says a unit decides.
+  // Two spellings of one store: the spelling that comes later in the map decides.
   assert.equal(auditUnit.overrideIn({ 'AUDIT_UNIT.IDUMOTA': 'thans', 'AUDIT_UNIT.idumota': 'bales' }, 'IDUMOTA').unit, 'bales');
   assert.equal(auditUnit.overrideIn({ 'AUDIT_UNIT.IDUMOTA': 'thans', 'AUDIT_UNIT.idumota': 'x' }, 'IDUMOTA').unit, 'thans');
 });
@@ -104,9 +104,10 @@ test('write: the store\'s own row under whatever spelling it has, else a new AUD
   settingsRepository.set = async (k, v) => { written.push([k, v]); };
   try {
     settingsRepository.getAllStrict = async () => ({ RISK_THRESHOLD: 300 });
-    assert.deepEqual(await auditUnit.write('Kano  office ', 'Thans'), { keys: ['AUDIT_UNIT.Kano office'], unit: 'thans' });
+    assert.deepEqual(await auditUnit.write('Kano  office ', 'Thans'), { keys: ['AUDIT_UNIT.Kano office'], unit: 'thans', before: null });
     settingsRepository.getAllStrict = async () => ({ 'audit_unit.idumota': 'thans', 'AUDIT_UNIT.IDUMOTA': 'bales', 'AUDIT_UNIT.Lagos': 'thans' });
-    assert.deepEqual(await auditUnit.write('IDUMOTA', 'bales'), { keys: ['audit_unit.idumota', 'AUDIT_UNIT.IDUMOTA'], unit: 'bales' });
+    // `before` is what the store's row said: the later spelling decides.
+    assert.deepEqual(await auditUnit.write('IDUMOTA', 'bales'), { keys: ['audit_unit.idumota', 'AUDIT_UNIT.IDUMOTA'], unit: 'bales', before: 'bales' });
     assert.deepEqual(written, [['AUDIT_UNIT.Kano office', 'thans'], ['audit_unit.idumota', 'bales'], ['AUDIT_UNIT.IDUMOTA', 'bales']]);
     assert.equal(invalidated, 2, 'the rows are looked for on a fresh read');
     await assert.rejects(() => auditUnit.write('IDUMOTA', 'both'), /not a unit/);
@@ -135,4 +136,101 @@ test('findOpen: the waiting request of THIS store, the oldest first; an unreadab
     queue.getAllPending = async () => { throw new Error('Sheets down'); };
     await assert.rejects(() => auditUnit.findOpen('IDUMOTA'), /Sheets down/);
   } finally { queue.getAllPending = real; }
+});
+
+/* ── review round 1 ──────────────────────────────────────────────────── */
+
+test('resolveStrict: the same answer, but a Settings sheet that cannot be read throws', async () => {
+  const real = settingsRepository.getAllStrict;
+  try {
+    settingsRepository.getAllStrict = async () => ({ 'AUDIT_UNIT.IDUMOTA': 'thans' });
+    assert.deepEqual(await auditUnit.resolveStrict('IDUMOTA', { city: 'Lagos' }),
+      { store: 'IDUMOTA', city: 'Lagos', rule: 'bales', unit: 'thans', source: 'store', key: 'AUDIT_UNIT.IDUMOTA' });
+    settingsRepository.getAllStrict = async () => { throw new Error('Sheets down'); };
+    await assert.rejects(() => auditUnit.resolveStrict('IDUMOTA', { city: 'Lagos' }), /Sheets down/);
+  } finally { settingsRepository.getAllStrict = real; }
+});
+
+test('storeTag: one tag for every spelling of a store, six characters, different stores differ', () => {
+  const tag = auditUnit.storeTag('IDUMOTA');
+  assert.match(tag, /^[0-9a-f]{6}$/);
+  assert.equal(auditUnit.storeTag('  idumota '), tag);
+  assert.equal(auditUnit.storeTag('Kano  office'), auditUnit.storeTag('kano office'));
+  assert.notEqual(auditUnit.storeTag('Kano office'), tag);
+  assert.ok(`wai:auask:t:${tag}`.length <= 64);
+});
+
+/** applyApproved with a fake Settings sheet and a recording notice. */
+async function approveWith({ rows, failOn = null, failRead = false, aj }) {
+  const auth = require(path.join(SRC, 'middlewares/auth'));
+  const adminNotice = require(path.join(SRC, 'services/adminNotice'));
+  const auditLog = require(path.join(SRC, 'repositories/auditLogRepository'));
+  const real = {
+    getAllStrict: settingsRepository.getAllStrict, set: settingsRepository.set, invalidateCache: settingsRepository.invalidateCache,
+    isAdmin: auth.isAdmin, tell: adminNotice.tell, append: auditLog.append,
+  };
+  const sheet = { ...rows };
+  const told = [];
+  const logged = [];
+  let reads = 0;
+  settingsRepository.invalidateCache = () => {};
+  settingsRepository.getAllStrict = async () => { reads += 1; if (failRead && reads > 1) throw new Error('read failed'); return { ...sheet }; };
+  settingsRepository.set = async (k, v) => {
+    if (failOn && failOn.key === k) { if (failOn.landed) sheet[k] = v; throw new Error('quota'); }
+    sheet[k] = v;
+  };
+  auth.isAdmin = (id) => ['777', '888'].includes(String(id));
+  adminNotice.tell = async (text, opts) => { told.push({ text, except: (opts && opts.except) || [] }); return { bound: true, sent: 1, failed: 0 }; };
+  auditLog.append = async (event, details) => { logged.push({ event, details }); };
+  try {
+    const res = await auditUnit.applyApproved({ requestId: 'REQ-1', aj, requestedBy: '777', approvedBy: '888' });
+    return { res, sheet, told, logged };
+  } finally {
+    settingsRepository.getAllStrict = real.getAllStrict; settingsRepository.set = real.set; settingsRepository.invalidateCache = real.invalidateCache;
+    auth.isAdmin = real.isAdmin; adminNotice.tell = real.tell; auditLog.append = real.append;
+  }
+}
+const TO_THANS = { action: 'set_audit_unit', warehouse: 'IDUMOTA', unit: 'thans', unit_before: 'bales', city: 'Lagos' };
+
+test('applyApproved: a change is written, logged and told to the other admins; the store\'s old unit comes from the sheet, not from the request', async () => {
+  const moved = await approveWith({ rows: {}, aj: TO_THANS });
+  assert.deepEqual([moved.res.ok, moved.res.changed, moved.res.note], [true, true, '📐 IDUMOTA: the audit report now arrives in thans.']);
+  assert.deepEqual(moved.sheet, { 'AUDIT_UNIT.IDUMOTA': 'thans' });
+  assert.equal(moved.told.length, 1);
+  assert.deepEqual(moved.told[0].except, ['777', '888']);
+  assert.match(moved.told[0].text, /^📐 Audit report unit changed · R-REQ1\nIDUMOTA: bales → thans\nAsked by /);
+  assert.deepEqual([moved.logged[0].event, moved.logged[0].details.from, moved.logged[0].details.to, moved.logged[0].details.changed], ['audit_unit_changed', 'bales', 'thans', true]);
+
+  // Already in thans by its own row: written all the same, nobody is told "changed".
+  const same = await approveWith({ rows: { 'AUDIT_UNIT.IDUMOTA': 'thans' }, aj: TO_THANS });
+  assert.deepEqual([same.res.ok, same.res.changed, same.res.note], [true, false, '📐 IDUMOTA: the audit report was already in thans. Nothing changed.']);
+  assert.equal(same.told.length, 0);
+  assert.equal(same.logged[0].details.changed, false);
+  // Already in the unit by its city's rule (a Kano store asked into thans).
+  const byRule = await approveWith({ rows: {}, aj: { ...TO_THANS, warehouse: 'Kano office', city: 'Kano', unit_before: 'bales' } });
+  assert.deepEqual([byRule.res.changed, byRule.told.length], [false, 0]);
+  assert.deepEqual(byRule.sheet, { 'AUDIT_UNIT.Kano office': 'thans' });
+});
+
+test('applyApproved: a write that fails says what is true — half of two spellings is not a change, an answer lost after it landed is', async () => {
+  // Two spellings typed by hand; the second write fails: the deciding row is unwritten.
+  const half = await approveWith({
+    rows: { 'AUDIT_UNIT.IDUMOTA': 'bales', 'audit_unit.idumota': 'bales' },
+    failOn: { key: 'audit_unit.idumota' }, aj: TO_THANS,
+  });
+  assert.equal(half.res.ok, false);
+  assert.equal(half.res.message, 'The audit report of IDUMOTA has not changed: the Settings sheet could not be written right now (quota). The request is still waiting. Approve it again from 🛂 Approvals in a minute.');
+  assert.deepEqual(half.sheet, { 'AUDIT_UNIT.IDUMOTA': 'thans', 'audit_unit.idumota': 'bales' });
+  assert.equal(auditUnit.overrideIn(half.sheet, 'IDUMOTA').unit, 'bales', 'the unit in force did not move');
+  assert.deepEqual([half.told.length, half.logged.length], [0, 0]);
+
+  // The write landed but its answer was an error: read back, it is a change.
+  const landed = await approveWith({ rows: {}, failOn: { key: 'AUDIT_UNIT.IDUMOTA', landed: true }, aj: TO_THANS });
+  assert.deepEqual([landed.res.ok, landed.res.note], [true, '📐 IDUMOTA: the audit report now arrives in thans.']);
+  assert.equal(landed.told.length, 1);
+
+  // The write failed and the sheet cannot be read back: not a change, the request waits.
+  const blind = await approveWith({ rows: {}, failOn: { key: 'AUDIT_UNIT.IDUMOTA', landed: true }, failRead: true, aj: TO_THANS });
+  assert.equal(blind.res.ok, false);
+  assert.match(blind.res.message, /has not changed: the Settings sheet could not be written right now \(quota\)\. The request is still waiting\./);
 });

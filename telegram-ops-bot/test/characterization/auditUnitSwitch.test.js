@@ -97,6 +97,9 @@ function said(bot, uid) {
 const last = (bot, uid) => said(bot, uid).pop() || { text: '', kb: [] };
 const toasts = (bot) => bot.callsTo('answerCallbackQuery').map((c) => (c.args.opts && c.args.opts.text) || '');
 
+/** The callback of an Ask button drawn for `store`: it names the unit and the store. */
+const ASK = (unit, store) => `wai:auask:${unit}:${auditUnit.storeTag(store)}`;
+
 /** Settings rows that are a store's audit unit: [[key, value], …]. */
 function unitRows() {
   return (sheets._store.get('Settings') || []).slice(1)
@@ -167,7 +170,7 @@ test('the store screen: admins get the row, an employee does not; the card says 
   // A forged tap from an employee opens nothing and asks nothing.
   const before = said(botE, ABDUL).length;
   await controller.handleCallbackQuery(botE, cb('wai:au', ABDUL));
-  await controller.handleCallbackQuery(botE, cb('wai:auask:t', ABDUL));
+  await controller.handleCallbackQuery(botE, cb(ASK('t', 'IDUMOTA'), ABDUL));
   assert.equal(said(botE, ABDUL).length, before, 'nothing is drawn for an employee');
   assert.deepEqual(await pendingUnitRequests(), []);
 
@@ -180,7 +183,7 @@ test('the store screen: admins get the row, an employee does not; the card says 
     'Only the audit report changes.',
     'Two admins: you ask, another admin approves.',
   ].join('\n'));
-  assert.deepEqual(card.kb.map((b) => [b.text, b.callback_data]), [['✅ Ask to change to thans', 'wai:auask:t'], ['⬅ Back', 'wai:back']]);
+  assert.deepEqual(card.kb.map((b) => [b.text, b.callback_data]), [['✅ Ask to change to thans', ASK('t', 'IDUMOTA')], ['⬅ Back', 'wai:back']]);
   // ⬅ Back returns to the store screen.
   await controller.handleCallbackQuery(bot, cb('wai:back', KRISHNA));
   assert.ok(last(bot, KRISHNA).kb.some((b) => b.callback_data === 'wai:au'));
@@ -202,7 +205,7 @@ test('✅ Ask raises ONE request for the other admins and writes no setting', as
   await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA');
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
   const settingsBefore = settingsSheet();
-  await controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), KRISHNA));
 
   const open = await pendingUnitRequests();
   assert.equal(open.length, 1);
@@ -247,19 +250,19 @@ test('✅ Ask raises ONE request for the other admins and writes no setting', as
 test('one request per store: a second ask, by anyone, raises nothing and is shown the one that waits', async () => {
   const bot = createFakeBot();
   // The asker again (an old button).
-  await controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), KRISHNA));
   // Another admin, from their own audit screen.
   await openStore(bot, MUSA, 'Lagos', 'IDUMOTA');
   await controller.handleCallbackQuery(bot, cb('wai:au', MUSA));
   const card = last(bot, MUSA);
   assert.match(card.text, /⏳ A change to THANS is waiting for another admin · R-[A-Z0-9]{4} · asked by Krishna\nApprove or reject it in 🛂 Approvals\./);
   assert.ok(!card.kb.some((b) => /^wai:auask/.test(b.callback_data || '')));
-  await controller.handleCallbackQuery(bot, cb('wai:auask:t', MUSA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), MUSA));
   assert.equal((await pendingUnitRequests()).length, 1, 'still one request');
   // Another store is not held up by it.
   await openStore(bot, MUSA, 'Kano', 'Kano office');
   await controller.handleCallbackQuery(bot, cb('wai:au', MUSA));
-  assert.ok(last(bot, MUSA).kb.some((b) => b.callback_data === 'wai:auask:b'), 'Kano office can still be asked');
+  assert.ok(last(bot, MUSA).kb.some((b) => b.callback_data === ASK('b', 'Kano office')), 'Kano office can still be asked');
   sessionStore.clear(MUSA);
 });
 
@@ -312,6 +315,9 @@ test('a different admin approves: the store\'s own Settings row is written, ever
   const notice = said(bot, OFFICE).find((m) => /Audit report unit changed/.test(m.text));
   assert.ok(notice, 'the third admin is told');
   assert.equal(notice.text, `📐 Audit report unit changed · ${ref}\nIDUMOTA: bales → thans\nAsked by Krishna · approved by Musa\nOnly the audit report of this store changes.`);
+  for (const signer of [KRISHNA, MUSA]) {
+    assert.ok(!said(bot, signer).some((m) => /Audit report unit changed/.test(m.text)), 'the two who signed are told by the approval itself, once');
+  }
   assert.ok(!said(bot, ABDUL).length, 'an employee is told nothing');
   const audit = (sheets._store.get('AuditLog') || []).filter((r) => r[1] === 'audit_unit_changed');
   assert.equal(audit.length, 1);
@@ -355,13 +361,13 @@ test('moved back by two admins: the SAME row is rewritten, never a second one; a
   // Musa opens the card while IDUMOTA is in thans: its button asks for bales.
   await openStore(bot, MUSA, 'Lagos', 'IDUMOTA');
   await controller.handleCallbackQuery(bot, cb('wai:au', MUSA));
-  assert.ok(last(bot, MUSA).kb.some((b) => b.callback_data === 'wai:auask:b'));
+  assert.ok(last(bot, MUSA).kb.some((b) => b.callback_data === ASK('b', 'IDUMOTA')));
   // An old "ask for thans" button, now that the store IS in thans: nothing is asked.
-  await controller.handleCallbackQuery(bot, cb('wai:auask:t', MUSA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), MUSA));
   assert.match(last(bot, MUSA).text, /The audit report of IDUMOTA is already in thans\. Nothing was asked\./);
   assert.deepEqual(await pendingUnitRequests(), []);
 
-  await controller.handleCallbackQuery(bot, cb('wai:auask:b', MUSA));
+  await controller.handleCallbackQuery(bot, cb(ASK('b', 'IDUMOTA'), MUSA));
   const [req] = await pendingUnitRequests();
   assert.deepEqual([req.actionJSON.unit, req.actionJSON.unit_before, String(req.user)], ['bales', 'thans', MUSA]);
   await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, KRISHNA, 44));
@@ -374,7 +380,7 @@ test('rejected: nothing changes, and the store can be asked again', async () => 
   const bot = createFakeBot();
   await openStore(bot, KRISHNA, 'Kano', 'Kano office');
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
-  await controller.handleCallbackQuery(bot, cb('wai:auask:b', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('b', 'Kano office'), KRISHNA));
   const [req] = (await pendingUnitRequests()).filter((r) => r.actionJSON.warehouse === 'Kano office');
   assert.ok(req);
   const before = settingsSheet();
@@ -389,7 +395,7 @@ test('rejected: nothing changes, and the store can be asked again', async () => 
   assert.match((await deltaCard('Kano office', '7001 = 0+4')).text, /Counted vs book · in thans/);
   // The store can be asked again.
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
-  assert.ok(last(bot, KRISHNA).kb.some((b) => b.callback_data === 'wai:auask:b'));
+  assert.ok(last(bot, KRISHNA).kb.some((b) => b.callback_data === ASK('b', 'Kano office')));
   sessionStore.clear(KRISHNA);
 });
 
@@ -401,7 +407,7 @@ test('a row typed by hand in another spelling is the row an approval writes', as
   await openStore(bot, KRISHNA, 'Kano', 'Kano office');
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
   assert.match(last(bot, KRISHNA).text, /Now: THANS \(set for this store\)\nChange to: BALES\n/);
-  await controller.handleCallbackQuery(bot, cb('wai:auask:b', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('b', 'Kano office'), KRISHNA));
   const [req] = (await pendingUnitRequests()).filter((r) => r.actionJSON.warehouse === 'Kano office');
   await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, OFFICE, 46));
   assert.deepEqual(unitRows().sort(), [['AUDIT_UNIT.IDUMOTA', 'bales'], ['audit_unit.kano office', 'bales']], 'no third row');
@@ -422,7 +428,7 @@ test('with one admin only there is nobody to approve: nothing can be asked', asy
     const card = last(bot, KRISHNA);
     assert.match(card.text, /🔐 Changing it needs two admins, and there is no other admin to approve\./);
     assert.ok(!card.kb.some((b) => /^wai:auask/.test(b.callback_data || '')));
-    await controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA));
+    await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), KRISHNA));
     assert.equal((await pendingUnitRequests()).length, waiting, 'a forged tap raises nothing');
     assert.deepEqual(auditUnit.approversFor(KRISHNA), []);
   } finally {
@@ -452,7 +458,7 @@ test('the executor stands on its own: one admin alone, a non-admin asker, a shee
   const bot = createFakeBot();
   await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA');
   await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
-  await controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'IDUMOTA'), KRISHNA));
   const [req] = (await pendingUnitRequests()).filter((r) => r.actionJSON.warehouse === 'IDUMOTA');
   assert.ok(req);
   const realSet = settingsRepository.set;
@@ -462,8 +468,10 @@ test('the executor stands on its own: one admin alone, a non-admin asker, a shee
   } finally { settingsRepository.set = realSet; }
   assert.equal(settingsSheet(), before, 'nothing was written');
   assert.equal((await pendingUnitRequests()).filter((r) => r.requestId === req.requestId).length, 1, 'the request still waits');
-  assert.ok(said(bot, MUSA).some((m) => /Nothing was changed: the Settings sheet could not be written right now/.test(m.text)),
+  // The reply says what is true and where to approve again: the card that was tapped has lost its buttons.
+  assert.ok(said(bot, MUSA).some((m) => /The audit report of IDUMOTA has not changed: the Settings sheet could not be written right now \(quota\)\. The request is still waiting\. Approve it again from 🛂 Approvals in a minute\./.test(m.text)),
     said(bot, MUSA).map((m) => m.text).join('\n---\n'));
+  assert.ok(!said(bot, MUSA).some((m) => /Tap ✅ Approve again/.test(m.text)));
   // The same request, approved again once the sheet answers: applied once.
   await controller.handleCallbackQuery(bot, cb(`approve:${req.requestId}`, MUSA, 48));
   assert.deepEqual(unitRows().sort(), [['AUDIT_UNIT.IDUMOTA', 'thans'], ['audit_unit.kano office', 'bales']]);
@@ -485,8 +493,8 @@ test('two admins asking for one store at the same instant raise ONE request (a s
   await controller.handleCallbackQuery(bot, cb('wai:au', MUSA));
   assert.deepEqual(await pendingUnitRequests(), []);
   await Promise.all([
-    controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA)),
-    controller.handleCallbackQuery(bot, cb('wai:auask:t', MUSA)),
+    controller.handleCallbackQuery(bot, cb(ASK('t', STORE), KRISHNA)),
+    controller.handleCallbackQuery(bot, cb(ASK('t', STORE), MUSA)),
   ]);
   const open = (await pendingUnitRequests()).filter((r) => r.actionJSON.warehouse === STORE);
   assert.equal(open.length, 1, 'one request for the store');
@@ -509,5 +517,137 @@ test('a waiting list that cannot be read is not "nothing is waiting": no Ask is 
   assert.match(card.text, /could not be read right now, so nothing can be asked/);
   assert.ok(!card.kb.some((b) => /^wai:auask/.test(b.callback_data || '')));
   assert.ok(card.kb.some((b) => b.callback_data === 'wai:au' && /Try again/.test(b.text)));
+  sessionStore.clear(KRISHNA);
+});
+
+/* ── review round 1 (05-Dec-2026) ────────────────────────────────────── */
+
+/** Decide whatever is still waiting, so a test starts from a clean board. */
+async function clearBoard() {
+  for (const r of await pendingUnitRequests()) await approvalQueueRepository.updateStatus(r.requestId, 'rejected', new Date().toISOString(), 'test');
+}
+
+test('a card left on screen from an earlier visit cannot ask for the store the admin is looking at now', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  // Krishna opens IDUMOTA's card, then comes back through the tile and opens MAIN OFFICE's.
+  await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA');
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  const oldAsk = last(bot, KRISHNA).kb.find((b) => /^wai:auask:/.test(b.callback_data || ''));
+  assert.ok(oldAsk, 'the IDUMOTA card offers an Ask');
+  await openStore(bot, KRISHNA, 'Lagos', 'MAIN OFFICE');
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  assert.match(last(bot, KRISHNA).text, /^📐 MAIN OFFICE · audit report/);
+  // The old IDUMOTA button is tapped.
+  await controller.handleCallbackQuery(bot, cb(oldAsk.callback_data, KRISHNA, 100));
+  assert.deepEqual(await pendingUnitRequests(), [], 'nothing is asked, for either store');
+  assert.match(last(bot, KRISHNA).text, /That button was for another store\. Nothing was asked\. This card is for MAIN OFFICE\./);
+  // A tap with no store on it (a hand-made callback) asks nothing either.
+  await controller.handleCallbackQuery(bot, cb('wai:auask:t', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb('wai:auask:x:abcdef', KRISHNA));
+  assert.deepEqual(await pendingUnitRequests(), []);
+  sessionStore.clear(KRISHNA);
+});
+
+test('one request per store holds when the gate cannot check: a waiting list that fails at the tap, and the twin valve switched off', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  // Musa draws the card first; Krishna then asks.
+  await openStore(bot, MUSA, 'Lagos', 'MAIN OFFICE');
+  await controller.handleCallbackQuery(bot, cb('wai:au', MUSA));
+  await openStore(bot, KRISHNA, 'Lagos', 'MAIN OFFICE');
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb(ASK('t', 'MAIN OFFICE'), KRISHNA));
+  assert.equal((await pendingUnitRequests()).length, 1);
+  // Musa taps his older Ask while the waiting list cannot be read: nothing is raised.
+  const real = approvalQueueRepository.getAllPending;
+  let fails = 3;
+  approvalQueueRepository.getAllPending = async () => { if (fails > 0) { fails -= 1; throw new Error('Sheets down'); } return real(); };
+  try {
+    await controller.handleCallbackQuery(bot, cb(ASK('t', 'MAIN OFFICE'), MUSA));
+  } finally { approvalQueueRepository.getAllPending = real; }
+  assert.equal((await pendingUnitRequests()).length, 1, 'still one request');
+  assert.ok(!/✅ Asked/.test(last(bot, MUSA).text), 'Musa is not told he asked');
+  // The valve that lets every other door raise a twin is off: this rule holds all the same.
+  await settingsRepository.set('APPROVAL_TWIN_GUARD', 0);
+  try {
+    await controller.handleCallbackQuery(bot, cb(ASK('t', 'MAIN OFFICE'), MUSA));
+    assert.equal((await pendingUnitRequests()).length, 1, 'still one request with the valve off');
+    assert.match(last(bot, MUSA).text, /⏳ A change to THANS is waiting for another admin · R-[A-Z0-9]{4} · asked by Krishna/);
+  } finally { await settingsRepository.set('APPROVAL_TWIN_GUARD', 1); }
+  await clearBoard();
+  sessionStore.clear(KRISHNA); sessionStore.clear(MUSA);
+});
+
+test('a request for the unit the store is already in moves nothing and tells nobody "changed"', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  adminNotice.bind(bot);
+  // IDUMOTA is in thans (its own row). A request "bales → thans" written straight into the queue
+  // stands for one raised before the row was typed by hand.
+  assert.deepEqual(unitRows().filter((r) => /idumota/i.test(r[0])), [['AUDIT_UNIT.IDUMOTA', 'thans']]);
+  const requestId2 = 'REQ-ALREADY-1';
+  await approvalQueueRepository.append({
+    requestId: requestId2, user: KRISHNA, status: 'pending', riskReason: '',
+    actionJSON: auditUnit.payloadFor({ store: 'IDUMOTA', from: 'bales', to: 'thans', city: 'Lagos', requesterName: 'Krishna' }),
+  });
+  await controller.handleCallbackQuery(bot, cb(`approve:${requestId2}`, MUSA, 60));
+  assert.equal((await approvalQueueRepository.getByRequestId(requestId2)).status, 'approved');
+  assert.deepEqual(unitRows().filter((r) => /idumota/i.test(r[0])), [['AUDIT_UNIT.IDUMOTA', 'thans']]);
+  assert.ok(said(bot, MUSA).some((m) => /📐 IDUMOTA: the audit report was already in thans\. Nothing changed\./.test(m.text)),
+    said(bot, MUSA).map((m) => m.text).join('\n---\n'));
+  for (const id of [KRISHNA, MUSA, OFFICE]) {
+    assert.ok(!said(bot, id).some((m) => /Audit report unit changed/.test(m.text)), `${id} is not told it changed`);
+  }
+});
+
+test('the row stays usable while ➕ Add designs waits; typed words on the unit card are answered for that card', async () => {
+  const bot = createFakeBot();
+  await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA');
+  await controller.handleCallbackQuery(bot, cb('wai:xd', KRISHNA));
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  assert.match(last(bot, KRISHNA).text, /^📐 IDUMOTA · audit report\nNow: THANS \(set for this store\)/);
+  await controller.handleMessage(bot, { from: { id: KRISHNA }, chat: { id: KRISHNA }, text: 'change it please' });
+  const reply = said(bot, KRISHNA).pop().text;
+  assert.match(reply, /This card works by its buttons: ✅ Ask, or ⬅ Back to the store\./);
+  assert.ok(!/✖ Close/.test(reply), 'no button the card does not have is named');
+  assert.deepEqual(await pendingUnitRequests(), [], 'typed words ask nothing');
+  // ⬅ Back still returns to the store screen.
+  await controller.handleCallbackQuery(bot, cb('wai:back', KRISHNA));
+  assert.ok(last(bot, KRISHNA).kb.some((b) => b.callback_data === 'wai:au'));
+  sessionStore.clear(KRISHNA);
+});
+
+test('a Settings sheet that cannot be read: the card does not show the rule as the unit in force, and nothing can be asked', async () => {
+  await clearBoard();
+  const bot = createFakeBot();
+  await openStore(bot, KRISHNA, 'Lagos', 'IDUMOTA'); // IDUMOTA is set to thans
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  const ask = last(bot, KRISHNA).kb.find((b) => /^wai:auask:/.test(b.callback_data || ''));
+  assert.equal(ask.callback_data, ASK('b', 'IDUMOTA'));
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  const realRead = sheetsClient.readRange;
+  sheetsClient.readRange = async (sheet, ...rest) => { if (sheet === 'Settings') throw new Error('Sheets down'); return realRead(sheet, ...rest); };
+  settingsRepository.invalidateCache();
+  try {
+    await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+    const card = last(bot, KRISHNA);
+    assert.match(card.text, /^📐 IDUMOTA · audit report\n⚠️ The settings could not be read right now, so the unit in force is not known and nothing can be asked\./);
+    assert.ok(!/Now:/.test(card.text), 'no unit is claimed');
+    assert.deepEqual(card.kb.map((b) => b.callback_data), ['wai:au', 'wai:back']);
+    // The Ask of the card drawn before the outage asks nothing.
+    await controller.handleCallbackQuery(bot, cb(ask.callback_data, KRISHNA));
+    assert.deepEqual(await pendingUnitRequests(), []);
+    // The store screen names no unit either.
+    await controller.handleCallbackQuery(bot, cb('wai:back', KRISHNA));
+    assert.equal(last(bot, KRISHNA).kb.find((b) => b.callback_data === 'wai:au').text, '📐 Audit report');
+    // The delta card itself still goes out, by the rule.
+    assert.match((await deltaCard('IDUMOTA', '7001 = 1')).text, /sealed bales \+ loose thans, as counted/);
+  } finally {
+    sheetsClient.readRange = realRead;
+    settingsRepository.invalidateCache();
+  }
+  await controller.handleCallbackQuery(bot, cb('wai:au', KRISHNA));
+  assert.match(last(bot, KRISHNA).text, /Now: THANS \(set for this store\)/, 'back to what the sheet says');
   sessionStore.clear(KRISHNA);
 });
