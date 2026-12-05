@@ -119,7 +119,8 @@ Three changes to the card, in **every** view and for every store:
    = 64t)`).
 
 And the card is kept within one Telegram message. A card over 4,096 characters
-was refused by Telegram and reached nobody; the failure was only logged. Now
+was refused by Telegram and reached nobody; the failure was only logged. A card
+that fits is printed whole, as before. Only a card that does not fit is cut:
 every design that fits is printed whole (never cut in the middle), the rest
 are named by code on one line (`…and 12 more designs not shown here: 9060,
 9121, …`), and the Store line always counts every design.
@@ -159,15 +160,17 @@ IDUMOTA: bales → thans
 ```
 
   The same two lines are the request's card in 🛂 Approvals →
-  `🏭 Warehouse & labels`, in the hourly reminder and in 📨 My Requests.
+  `🏭 Warehouse & labels` and in the hourly reminder. 📨 My Requests lists it
+  on one line: `📐 Audit report unit · IDUMOTA: bales → thans`.
 - The asker's card then reads `⏳ A change to THANS is waiting for another
   admin · R-4F72 · asked by you` / `Nothing changes until another admin
   approves it.`, with 🔔 Remind approvers and 📋 Status.
 - **The admin who asked cannot approve it** (`🔒 You cannot approve your own
   request`). A different admin's ✅ Approve applies it at once.
 - On approval: the store's Settings row is written, the approving admin's
-  reply and the asker's closing card end `📐 IDUMOTA: the audit report now
-  arrives in thans.`, and every other admin is told:
+  reply and the asker's closing card carry `📐 IDUMOTA: the audit report now
+  arrives in thans.` (the closing card then ends with its `Ref R-XXXX` line),
+  and every other admin is told:
 
 ```
 📐 Audit report unit changed · R-4F72
@@ -178,23 +181,39 @@ Only the audit report of this store changes.
 
 - The next audit of that store arrives in the new unit.
 - **One request per store at a time**, whoever asks: while one waits, the card
-  shows it and offers no second Ask.
+  shows it and offers no second Ask. The Ask reads the waiting list itself,
+  under a lock per store, before it raises anything: the rule holds when two
+  admins ask at the same instant, when the list cannot be read (nothing is
+  raised) and when the approval gate's twin valve (`APPROVAL_TWIN_GUARD`) is
+  off.
 - A rejection changes nothing; the store can be asked again.
 - With no other admin able to approve, nothing can be asked (`🔐 Changing it
   needs two admins, and there is no other admin to approve.`).
 - A waiting list that cannot be read is not "nothing is waiting": the card
   says so and offers `🔄 Try again`, no Ask.
-- The Ask button carries the unit it asks for, so a card drawn before the
-  store was moved cannot ask the wrong way (`… is already in thans. Nothing
-  was asked.`).
+- A Settings sheet that cannot be read: the card does not show the city's
+  rule as the unit in force. It says the unit is not known, offers
+  `🔄 Try again` and no Ask, and the row on the store screen reads
+  `📐 Audit report` with no unit. (The delta card itself still goes out, by
+  the rule.)
+- The Ask button carries the unit it asks for AND the store it was drawn for
+  (`wai:auask:<t|b>:<tag>`). A card drawn before the store was moved cannot
+  ask the wrong way (`… is already in thans. Nothing was asked.`), and a card
+  left on screen from an earlier visit cannot ask for the store the admin is
+  looking at now (`That button was for another store. Nothing was asked.`).
+- A request that asks for the unit the store is already in (the row was typed
+  by hand since it was raised) moves nothing: its approval says `the audit
+  report was already in thans. Nothing changed.` and nobody is told "changed".
+- Typed words on the unit card ask nothing: the reply names the card's own
+  buttons.
 
 ## 4. As built
 
 | File | What |
 |---|---|
-| `src/services/auditUnit.js` (new) | The rule (`ruleFor`), the store's own row under any spelling (`overrideIn`), `resolve` (never throws), `viewFor`; the switch: `payloadFor`, `approvalSummary`, `findOpen` (throws on an unreadable queue), `approversFor`, `pairProblem`, `write`, `applyApproved`. |
+| `src/services/auditUnit.js` (new) | The rule (`ruleFor`), the store's own row under any spelling (`overrideIn`), `resolve` (never throws: the delta card) and `resolveStrict` (throws on an unreadable Settings sheet: the card an admin acts on), `viewFor`, `storeTag`; the switch: `payloadFor`, `approvalSummary`, `findOpen` (throws on an unreadable queue), `approversFor`, `pairProblem`, `write`, `applyApproved`. |
 | `src/services/auditDeltaViews.js` | The three card changes and the one-message budget (`storeParts`, `foldSizes`, `CARD_LIMIT`). The chip, the key and the rebuild after a restart are unchanged. |
-| `src/flows/warehouseAuditFlow.js` | `handleBatchText` sends the view of the store's unit; the admins' row on both store screens, the unit card (`renderAuditUnit`, step `audit_unit`), the ask (`askAuditUnit`); callbacks `wai:au` and `wai:auask:<t|b>`. |
+| `src/flows/warehouseAuditFlow.js` | `handleBatchText` sends the view of the store's unit; the admins' row on both store screens, the unit card (`renderAuditUnit`, step `audit_unit`), the ask (`askAuditUnit`); callbacks `wai:au` and `wai:auask:<t|b>:<tag>`. |
 | `src/risk/evaluate.js` | `set_audit_unit` in `WRITE_ACTIONS`, `ALWAYS_APPROVAL_ACTIONS` and `DUAL_ADMIN_ACTIONS` (the owner's yes, 05-Dec). Tap-only: not in the intent parser's list. |
 | `src/services/approvalRegistry.js` | The request type: `📐 Audit report unit`, one open request per store (refused at the door, whoever asks), its one line. |
 | `src/services/approvalCards.js`, `src/flows/approvalsInboxFlow.js` | The label, the two-line card, the 🏭 Warehouse & labels group. |
@@ -221,9 +240,18 @@ spellings: both); a store with none gets `AUDIT_UNIT.<store>`. One cell per
 row, through `settingsRepository.set`; no list is rewritten. It applies the
 requested end state, so a second Approve after a half-finished one changes
 nothing twice. A Settings sheet that cannot be read or written changes
-nothing and the request waits (`Nothing was changed: the Settings sheet could
-not be written right now (…). Tap ✅ Approve again in a minute.`). AuditLog
-gets `audit_unit_changed` (store, from, to, who asked, who approved).
+nothing and the request waits: `The audit report of IDUMOTA has not changed:
+the Settings sheet could not be written right now (…). The request is still
+waiting. Approve it again from 🛂 Approvals in a minute.` After a failed write
+the row is read once more: a write that landed although its answer was an
+error is taken as done. AuditLog gets `audit_unit_changed` (store, from, to,
+changed, who asked, who approved).
+
+**Two spellings of one store's row** (only by hand: the bot writes one). When
+they disagree, the spelling that comes later in the sheet's key order decides,
+and an approval writes the deciding spelling last. So a write that stops
+half-way leaves the unit in force where it was, and the next Approve brings
+the rows into line.
 
 ## 5. Decided by the agent (say if different)
 
@@ -244,7 +272,17 @@ gets `audit_unit_changed` (store, from, to, who asked, who approved).
   (Data → Protect sheets and ranges) if that matters.
 - **Tested offline only.** Nothing has run on a real phone or sheet.
 - A request raised before a store's own row was typed by hand shows the unit
-  it was asked from; the approval applies the unit it asks for.
+  it was asked from; the approval applies the unit it asks for, and says so
+  when the store was already there.
+- **When an approval is refused by the write** (the sheet could not be
+  written, or the pair is not two different admins), the approving admin's
+  message still opens `Approved but execution failed:` and the asker is told
+  the request `was approved but could not be completed`, although it is still
+  waiting; the card that was tapped has lost its buttons, so the next Approve
+  is from 🛂 Approvals. This is the wording of every refused approval
+  (`src/events/approvalEvents.js`, an ask-first file): the owner's word.
+- Two stores whose names differ only in letter case or in spacing are one
+  store for this setting (one row, one waiting request).
 
 ## 7. Noticed, not changed (the owner's word)
 
@@ -280,15 +318,44 @@ gets `audit_unit_changed` (store, from, to, who asked, who approved).
 
 ## 9. Tests
 
-- `test/unit/services/auditDeltaViews.test.js` (12): the 29-Oct layout with
+- `test/unit/services/auditDeltaViews.test.js` (13): the 29-Oct layout with
   the changed pins, the Lagos card word for word, the opened bale, the fold,
-  the Store line and its nets, the one-message budget.
-- `test/unit/services/auditUnit.test.js` (8): the rule, a cell that is not a
-  unit, the store's own row, `resolve` and an unreadable sheet, the request in
-  words, `write`, `findOpen`.
+  the Store line and its nets, the one-message budget, a card that fits
+  printed whole.
+- `test/unit/services/auditUnit.test.js` (12): the rule, a cell that is not a
+  unit, the store's own row, `resolve` and an unreadable sheet, `resolveStrict`,
+  the store tag, the request in words, `write`, `findOpen`, and what an
+  approval writes, logs and says (a change, no change, a failed write).
 - `test/unit/services/adminNotice.test.js` (2).
 - `test/unit/flows/auditFullSheet.test.js` (8): the thans arrival for IDUMOTA
   changed on purpose; Kano, a moved store, a junk cell, an unreadable sheet,
   and that the count and the auditor's reply are the same in both units.
-- `test/characterization/auditUnitSwitch.test.js` (15): the whole path
+- `test/characterization/auditUnitSwitch.test.js` (21): the whole path
   through the real controller and the real approval pipeline.
+
+## 10. The independent review (05-Dec-2026)
+
+Four reviewers, one lens each (the card; the rule and the arriving view; the
+two-admin rule end to end; the screens and this spec against the code), each
+probing the real code offline; then a second reviewer for each lens tried to
+refute every finding. 13 findings; 11 confirmed, 1 plausible, 1 refuted; two
+of them were the same fault found twice. **No major fault**: no way found to
+move a store without two different admins, to write the wrong unit, or to
+show an auditor a book figure or this setting. Besides, 53 deliberate
+one-line faults were put into the new code in a separate copy: the tests
+caught 52, and the gap got its assertion.
+
+| Finding | Severity | What was done |
+|---|---|---|
+| A card that fits one message hid designs: 500 characters were always kept free for the "more designs" line (a Kano card of 40 to 45 designs used to arrive whole) | minor | A card that fits is printed whole; room is kept only when a card must be cut. Limit 4,096. |
+| An Ask button on a card left from an earlier visit raised the request for the store the admin was looking at now (found by two reviewers) | minor | The button names its store; a tap for another store asks nothing. |
+| A refused approval told the approver to tap ✅ Approve again on a card that had lost its buttons | minor | The message says where to approve again. The generic wording around it is `approvalEvents.js` (Limits). |
+| A waiting list that failed at the tap, or the gate's valve switched off, let a second request for one store through; its approval then told everyone "changed" | nit | The Ask reads the waiting list itself under the store's lock; an approval that changes nothing says so and tells nobody. |
+| A write that stopped between two hand-typed spellings said "Nothing was changed" while one cell had changed | nit | The message says the unit has not changed (true: the deciding row is written last), and a write that landed with a lost answer is recognised. |
+| "The last row wins" was not true for two spellings of one store | nit | The comment and this spec say which spelling decides. |
+| The row stayed on screen during ➕ Add designs but did nothing | nit | It opens the card from there too. |
+| Typed words on the unit card were answered with "Tap ✖ Close", a button the card does not have | nit | The reply names the card's own buttons. |
+| During a Settings outage the unit card showed the city's rule as the unit in force (plausible, not reproduced) | nit | The card and the row read strictly and say the unit is not known. |
+| The Settings key list of the blank-cell test did not name the new rows | nit | Added. |
+| Three sentences of this spec (My Requests, the closing card's last line, a test count) | nit | Corrected. |
+| Two stores differing only in spacing share one row and one waiting request | refuted | Deliberate (one spelling of a store's name); listed under Limits. |

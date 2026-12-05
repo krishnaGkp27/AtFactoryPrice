@@ -231,7 +231,7 @@ test('AUD-D2: a card never outgrows one Telegram message — whole designs, the 
   for (const view of views.VIEWS) {
     const card = views.buildCard(view, { ...IDUMOTA, deltas });
     assert.ok(card.length <= 4096, `${view}: ${card.length} characters`);
-    assert.ok(card.length <= views.CARD_LIMIT + 200);
+    assert.equal(views.CARD_LIMIT, 4096);
     const more = card.match(/\n\n…and (\d+) more designs not shown here: (.+)\n\nStore: /);
     assert.ok(more, `${view}: the designs left out are named`);
     const shown = (card.match(/^D\d{4} · /gm) || []).length;
@@ -246,4 +246,28 @@ test('AUD-D2: a card never outgrows one Telegram message — whole designs, the 
   }
   // A card that fits is printed whole, with no such line.
   assert.ok(!/not shown here/.test(views.buildCard('t', IDUMOTA)));
+});
+
+test('AUD-D2 (review): a card that fits one message is printed whole — nothing is held back for a line it does not need', () => {
+  const sealedShort = (n) => Array.from({ length: n }, (_, i) => (
+    { design: `D${1000 + i}`, status: 'recount', bookB: 10, bookT: 0, cntB: 9, cntT: 0, sizes: Array(10).fill(5) }));
+  // 38, 40 and 45 sealed-short designs at Kano office in thans: 3,456 to 4,058 characters.
+  for (const n of [38, 40, 45]) {
+    const card = views.buildCard('t', { ...KANO, deltas: sealedShort(n) });
+    assert.ok(card.length > 3300 && card.length <= 4096, `${n} designs: ${card.length} characters`);
+    assert.equal((card.match(/^D\d{4} · /gm) || []).length, n, `${n} designs: every one is printed`);
+    assert.ok(!/not shown here/.test(card));
+  }
+  // One design more than fits: the card is cut, whole designs only, and stays one message.
+  let n = 46;
+  while (views.buildCard('t', { ...KANO, deltas: sealedShort(n) }).indexOf('not shown here') === -1) n += 1;
+  const over = views.buildCard('t', { ...KANO, deltas: sealedShort(n) });
+  assert.ok(over.length <= 4096);
+  const more = over.match(/…and (\d+) more designs? not shown here: D\d{4}/);
+  assert.ok(more);
+  assert.equal((over.match(/^D\d{4} · /gm) || []).length + Number(more[1]), n);
+  // A design whose code is too long to name is counted without a dangling list.
+  const huge = views.buildCard('t', { ...KANO, deltas: [...sealedShort(60), { design: 'X'.repeat(600), status: 'recount', bookB: 2, bookT: 0, cntB: 1, cntT: 0, sizes: [5, 5] }].reverse() });
+  assert.ok(huge.length <= 4096);
+  assert.ok(!/not shown here:\s+…/.test(huge), 'no empty list of names');
 });
