@@ -1638,6 +1638,50 @@ deploy"*.
 Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`.
 
+## 24 · The audit report is counted in the store's unit; two admins move a store
+
+**Locked 05-Dec-2026 (owner, AUD-D2).** On a screenshot of the admins'
+📊 Audit delta card for IDUMOTA in thans:
+
+> "When, in the case of stores present in Lagos (that is, cashmira, Chinos,
+> Idumota), the reconciliation audit report, the audit delta which I have
+> attached in the image, must be counted in bales unless and otherwise there
+> is any design where it is opened and entered as Bales + bundles(thans) and
+> we have bundles available in the store as well. Make a thumb rule which
+> will only get toggled for any store by two admin approvals."
+
+On the layout and its four choices: *"Go with all your recommendations"*.
+
+- **The thumb rule.** The admins' audit delta card arrives in **bales** for
+  a store in Lagos and in **thans** for a store in Kano. The city is the one
+  the audit tile groups the store under, so a new store follows its city.
+  Any other city follows the bales rule.
+- **A design still shows what it holds.** In the bales view a design sealed
+  on both sides reads in bales, a design with loose thans reads `xB + yt`,
+  a design with every bale opened reads in thans (the 29-Oct rule, kept). A
+  bale opened since the last count reads `book 12B → counted 11B + 4t`,
+  `1t short`: it is never forced into bales.
+- **Two admins move one store.** One admin asks, a DIFFERENT admin approves;
+  only admins can ask; one request per store at a time; every admin is told
+  when it changes. The admin who asked cannot approve it, and the write
+  itself refuses a pair that is not two different admins.
+- **Only the audit report changes.** The unit decides the view the card
+  arrives in. It does not change the count, the match / recount decision,
+  what the auditor is told, 🔬 Deep inspect, 📐 Display Units, or any sale
+  screen. The chip on the card still shows the other views.
+- **A card always arrives, and in one message.** A Settings sheet that
+  cannot be read is the rule. A long card prints every design that fits,
+  names the rest by code, and its Store line counts every design.
+- **On the card:** bales are named before thans, each unit with its own net;
+  a zero part is not printed (`12B`, never `12B + 0t`); bale sizes are
+  folded (`book: 85 bales of 5t, 9 of 4t, 10 of 3t`).
+
+Where: `src/services/auditUnit.js` (the rule, the store's own Settings row
+`AUDIT_UNIT.<store>`, the switch), `src/services/auditDeltaViews.js` (the
+card), `src/flows/warehouseAuditFlow.js` (the arriving view, the admins' row
+and card), `src/risk/evaluate.js` (`set_audit_unit`).
+Spec: `specs/AUD-D2_AUDIT_REPORT_UNIT.md`.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1703,5 +1747,6 @@ Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 | 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
 | 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer. A second round on those corrections found the return matching its stock row by letter case alone while the entry door matched by the fuller reading (a catalogue entered against a hand-typed row `Store  One` came back as a second row), and a tap at the door that could send lines the tapped card did not show: one reading of a row for every catalogue writer, and one thing at a time at the door | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`; `src/utils/catalogueKey.js`) |
 | 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
+| 05-Dec-2026 | The audit delta card for IDUMOTA arrived in thans (the 29-Oct layout): a store that holds sealed bales read `9060 · 📉 4–5t short` with about a hundred bale sizes listed one by one, and a card that long could be refused by Telegram and reach nobody (the failure was only logged). Owner: Lagos stores are counted in bales unless a design is opened and holds loose thans; *"Make a thumb rule which will only get toggled for any store by two admin approvals"*; on the layout: *"Go with all your recommendations"*. This amends the 29-Oct row in three points: the card arrives in the store's unit (Lagos bales, Kano thans; the three views and the chip stay), the Store line names bales first with a net per unit, a zero part is not printed and sizes are folded. A first draft that rode the 📐 Display Units switch was dropped before it was shown: that switch changes every sold, supplied and returned figure of a store | §24 (AUD-D2: `src/services/auditUnit.js`; `specs/AUD-D2_AUDIT_REPORT_UNIT.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
