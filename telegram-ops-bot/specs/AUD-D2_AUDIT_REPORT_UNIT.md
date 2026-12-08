@@ -407,21 +407,39 @@ whether it did. The next Approve brings the rows into line.
 
 ## 8. Live check (owner)
 
-1. Have Abdul send one AUDIT batch for IDUMOTA with a short sealed design and
-   an opened bale. Your card arrives in **bales**: the sealed design reads
-   `book 10B → counted 9B`, the opened one `book 12B → counted 11B + 4t`, the
-   Store line starts with bales, the chip reads `🔁 Show both`.
-2. Tap the chip twice: both, then thans. In thans the sizes are folded
-   (`book: 9 bales of 5t, 1 of 4t`), not listed.
-3. An AUDIT batch for Kano office still arrives in **thans**.
-4. 🔍 Warehouse Audit → Lagos → IDUMOTA → `📐 Audit report: in bales` →
-   `✅ Ask to change to thans`. Musa gets `🔔 Approval required` with
-   `IDUMOTA: bales → thans`; you do not. The Settings sheet has no new row yet.
-5. Tap ✅ Approve on your own request from 🛂 Approvals: refused.
-6. Musa approves: the Settings sheet gains exactly one row
-   `AUDIT_UNIT.IDUMOTA = thans`; you, Musa and the third admin are each told.
-   The next IDUMOTA audit arrives in thans.
-7. Musa asks to change it back, you approve: the same row now says `bales`.
+The check starts WITHOUT an audit: every AUDIT message is a real audit. It
+writes StockTakes rows, and a design that differs from the book twice in one
+day is flagged and locked for that day. So no made-up count is ever sent to
+"see the card". (The first version of this section asked for a batch "with a
+short sealed design and an opened bale"; the check of the owner's one-page
+note, 08-Dec-2026, found that this invites a made-up count.)
+
+1. 🔍 Warehouse Audit → Lagos → IDUMOTA: the admins' button reads
+   `📐 Audit report: in bales`. For Kano office it reads
+   `📐 Audit report: in thans`.
+2. On IDUMOTA tap that button, then `✅ Ask to change to thans`. Musa gets
+   `🔔 Approval required` with `IDUMOTA: bales → thans`; you do not. The
+   Settings sheet has no new row yet.
+3. Tap ✅ Approve on your own request from 🛂 Approvals: refused. Musa
+   approves: the Settings sheet gains exactly one row
+   `AUDIT_UNIT.IDUMOTA = thans`; you, Musa and the third admin are each told;
+   the button reads `📐 Audit report: in thans`.
+4. Musa asks to change it back, you approve: the same row now says `bales`.
+5. At the next REAL AUDIT message for IDUMOTA (a count on the tap pad sends
+   the admins no such card) the card's second line reads `Counted vs
+   book · sealed bales + loose thans, as counted` and its chip `🔁 Show both`
+   (a Kano card: `… in thans …` and `🔁 Show in bales`). Figures are listed
+   only for designs that differ from the book: a sealed design reads `book
+   10B → counted 9B`, an opened bale `book 12B → counted 11B + 4t`; with no
+   difference the card says `No increases, no decreases.` Tapping the chip
+   twice shows both, then thans, where bale sizes are folded.
+
+The owner's one-page note for his go carries the same check:
+`docs/AUD-D2_DEPLOY_NOTE.pdf` (build: `python3
+scripts/build-aud-d2-deploy-note.py`; its cards are the bot's own, captured
+offline by `scripts/aud-d2-capture/capture.js`, and the build stops unless
+the page is one page and every card, button and figure it names was drawn by
+the bot in that capture).
 
 ## 9. Tests
 
@@ -550,4 +568,30 @@ confirmed, **minor**:
 
 Deliberate one-line faults on these lines: 30 put in, 30 caught. This last
 correction was checked by its tests and those faults, not by another reviewer.
+
+### The check of the owner's one-page note (08-Dec-2026)
+
+The note was read by two independent readers (every statement against the
+code; the owner's own reading), and a second reviewer tried to refute each of
+their 18 findings: 11 confirmed, 7 refuted. One was **major**, and it was
+about the check steps, not about the change: they asked for an AUDIT message
+"to see the card", which invites a made-up count on real stock (section 8
+above is corrected with the note). The rest were wording: what to do when an
+approval answers with an error, how to read the net on the Store line (it is
+per unit), what the Ask itself writes, the city step of the path.
+
+The corrected note was then read once more by a fresh reader, with a second
+one on its two larger points: no false statement and no harmful step; six
+small points, all applied (the delta card comes from an AUDIT message, not
+from a count on the tap pad; an error line may begin "Approved but execution
+failed" while the request is still waiting; the lock lasts until an admin
+clears the flag; the button shows its new unit when the store is opened
+again).
+
+Noticed there, not changed (the owner's word, a layout question): on a bales
+card whose bales went one way and whose loose thans went both ways, the Store
+line reads `Store: 📉 1B short · 📉 1t short · 📈 2t over · net 📈 1t`. The
+net is the loose thans' own, and a reader can take it for the store's. A
+divider between the two units (`… 1B short | 📉 1t short · 📈 2t over · net
+📈 1t`) would make that plain.
 
