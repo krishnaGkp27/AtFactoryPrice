@@ -27,7 +27,7 @@ department: with a short or empty list the totals were short or empty.
 |---|---|
 | R1 | It lives inside 🗓 Attendance Report. Admins only. Read-only. No sheet change, no new Settings key, no change to the main controller. |
 | R2 | **Periods:** `📅 7d` · `📅 Week` · `📅 Month` · `📅 Last month` · `📆 Pick dates`. Pick dates is the Sales Report's calendar: tap the start day, then the end day; both are included; one year back; no day in the future. |
-| R3 | **Who is counted:** everyone who is asked to mark — every active employee with a department who is not an admin, plus the Required Users list (`attendanceService.getAudience`). Not the Required list alone. |
+| R3 | **Who is counted:** everyone who is asked to mark — every active employee with a department who is not an admin, plus the Required Users list (`attendanceService.getAudience`). Not the Required list alone. This follows Settings `ATTENDANCE_AUDIENCE`, as the reminder and the chase do: `departments` (the default) is the above; with `list` only the Required Users list is asked to mark, and only it is counted. |
 | R4 | **After the deadline** is counted and shown as `After 09:30: 3` (the time is Settings `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the card is drawn; nothing is stored. |
 | R5 | A working day with no mark reads **`Not marked`**, never `Absent`: leave and holidays are not recorded. |
 | R6 | **`👤 One person`**: the list of people, then that person's card with totals and one line per working day. The period buttons stay on the card, so the dates change without choosing the person again. |
@@ -61,14 +61,14 @@ the way back.
 
 ```
 👤 Abdul · 01 Nov – 30 Nov 2026
-✅ Marked 22 of 26 working days (85%)
-⏳ Not marked 4
+✅ Marked 22 of 25 working days (88%)
+⏳ Not marked 3
 🕘 After 09:30: 3
 ✍️ Marked by an admin: 2
 
-Sat 01 Nov · Lagos office · 08:42
-Mon 03 Nov · Lagos office · 09:51 🕘
-Tue 04 Nov · not marked
+Mon 02 Nov · Lagos office · 08:42
+Tue 03 Nov · Lagos office · 09:51 🕘
+Wed 04 Nov · not marked
 …
 [📅 7d] [📅 Week] [📅 Month] [📅 Last month]
 [📆 Pick dates]  [👥 Change person]
@@ -199,6 +199,28 @@ Tests: `test/unit/services/attendanceReportFigures.test.js`,
 `test/characterization/attendanceReportCorners.test.js`,
 `test/unit/utils/listPager.test.js`.
 
+### The last check (09-Dec-2026)
+
+Two more readers after the fixes: one attacked each fix, one carried out the
+ten live-check steps through the real controller, button by button, and
+checked every sentence of the project notes and of BUSINESS_RULES §24
+against the code. All ten steps held. Five small points, all closed:
+
+1. The calendar opened from a person's card took its title from the first
+   Users row of the id, not the active one (a person added again under
+   another name). It now reads the row the card reads.
+2. A time cell that holds a day and no time (`2026-12-08`) was read as
+   midnight and printed as 01:00, and could hide a real, later mark of the
+   same day. It now reads `time not recorded`.
+3. With Settings `ATTENDANCE_AUDIENCE` = `list` the report counts the
+   Required list alone (as the reminder and the chase do), and the card's
+   line for an empty audience gave a wrong reason. The line now names the
+   setting; R3 and §24 say the count follows it.
+4. The layout and step 4 quoted day lines with weekdays that are wrong for
+   November 2026. Corrected.
+5. A closed period with no working day said `no working day counted yet`.
+   "Yet" is now printed only while today may still count.
+
 ## Owner: live check
 
 1. Main menu → 📊 Reporting → 🗓 **Attendance Report**. The card reads
@@ -215,7 +237,7 @@ Tests: `test/unit/services/attendanceReportFigures.test.js`,
    person. The card reads `👤 <name> · <period>`, `✅ Marked x of y working
    days (z%)`, `⏳ Not marked n`, and, when not zero, `🕘 After 09:30: n`
    and `✍️ Marked by an admin: n`; then one line per working day
-   (`Mon 03 Nov · Lagos office · 09:51 🕘`, `Tue 04 Nov · not marked`).
+   (`Tue 03 Nov · Lagos office · 09:51 🕘`, `Wed 04 Nov · not marked`).
 5. On that card tap `📅 Last month`: the same person, last month.
 6. Tap `📆 Pick dates`, pick a start and an end day: you come back to the
    same person's card for that range.

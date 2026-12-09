@@ -1698,7 +1698,10 @@ recommendations"*.
   department who is not an admin, plus the Required Users list — the same
   people the 09:00 reminder and the chase address. Not the Required Users
   list alone. *(Before: the report's totals counted the Required list only,
-  so with an empty list they were empty.)*
+  so with an empty list they were empty.)* The report follows Settings
+  `ATTENDANCE_AUDIENCE` exactly as the reminder and the chase do: when that
+  cell says `list`, only the Required Users list is asked to mark, and only
+  it is counted.
 - **A mark after the deadline is counted and shown.** It counts as marked,
   and the card says how many: `After 09:30: 3` (the time is Settings
   `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the

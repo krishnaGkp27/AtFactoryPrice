@@ -203,11 +203,15 @@ function everyoneText(r) {
 
   let personLines;
   if (!r.people.length) {
-    personLines = ['No one is asked to mark attendance: no employee has a department and the Required Users list is empty.'];
+    personLines = [r.audienceMode === 'list'
+      ? 'No one is asked to mark attendance: the Required Users list is empty (Settings ATTENDANCE_AUDIENCE = list).'
+      : 'No one is asked to mark attendance: no employee has a department and the Required Users list is empty.'];
   } else {
     const lines = r.people.map((f) => {
       if (f.pct == null) {
-        return `${rankIcon(null)} ${esc(f.name)} — no working day counted yet${f.countsFrom ? ` · from ${dayLabel(f.countsFrom, false)}` : ''}`;
+        // "yet" only while a day may still count: today before the cutoff.
+        const why = f.pending ? 'no working day counted yet' : 'no working day to count';
+        return `${rankIcon(null)} ${esc(f.name)} — ${why}${f.countsFrom ? ` · from ${dayLabel(f.countsFrom, false)}` : ''}`;
       }
       let s = `${rankIcon(f.pct)} ${esc(f.name)} — ${f.marked}/${f.working} days (${f.pct}%)`;
       if (f.late) s += ` · ${f.late} after ${r.deadline}`;
@@ -353,7 +357,8 @@ async function calendarTitle(who) {
   if (who === 'a') return '📊 *Attendance Report*';
   let name = '';
   try {
-    const u = (await usersRepo.getAll()).find((x) => String(x.user_id) === who);
+    // The active row of a person who has several — the row the card reads.
+    const u = await usersRepo.findByUserId(who);
     name = u && u.name;
   } catch (_) { /* the name is only a title */ }
   return `👤 ${esc(name || 'One person')}`;

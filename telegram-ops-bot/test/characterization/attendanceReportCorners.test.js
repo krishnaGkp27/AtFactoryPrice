@@ -72,6 +72,9 @@ installFakeSheets(createFakeSheets({
     user('703', 'EARLY MARK PERSON', '2026-12-05T08:00:00.000Z'),
     user('704', 'NEW PERSON', '2026-12-04T08:00:00.000Z'),
     user('705', 'NO TIME PERSON'),
+    // 706 was added again: the older, inactive row comes first in the sheet.
+    user('706', 'OLD NAME PERSON', '2026-01-01T00:00:00.000Z', 'inactive'),
+    user('706', 'NEW NAME PERSON', '2026-11-02T08:00:00.000Z'),
   ],
   Settings: [['key', 'value', 'updated_at']],
   Attendance: attendance,
@@ -184,6 +187,18 @@ test('a mark with no recorded time says so, on the day line, in the totals and o
   assert.match(text, /Tue 08 Dec · Store One · time not recorded/);
   assert.match(text, /❔ Time not recorded: 1 \(not counted as after 09:30\)/);
   assert.ok(!/🕘 After/.test(text));
+});
+
+test('a person added again: the card and the calendar opened from it both carry the active row\'s name', async () => {
+  const card = await tap('atd_rpt:u:706:7d');
+  assert.match(textOf(card), /^👤 NEW NAME PERSON · Last 7 days/);
+  const pick = buttonsOf(card).find((b) => b.text === '📆 Pick dates');
+  const grid = await tap(pick.callback_data);
+  assert.match(textOf(grid), /^👤 NEW NAME PERSON\n\nFrom which date\? Tap a day\./);
+  assert.ok(!/OLD NAME/.test(textOf(grid)));
+  const list = await tap('atd_rpt:l:0:7d');
+  assert.ok(buttonsOf(list).some((b) => b.text === '👤 NEW NAME PERSON'));
+  assert.ok(!buttonsOf(list).some((b) => /OLD NAME/.test(b.text)), 'one chip per person');
 });
 
 test('a made-up range key draws the out-of-date card, for everyone and for one person', async () => {

@@ -130,6 +130,11 @@ test('a mark whose time cannot be read is a mark, is not called late, and is fla
 
   const read = fig([mark('501', '2026-12-08', '08:00')], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
   assert.deepEqual([read.noTime, read.days[0].timeUnknown], [0, false]);
+
+  // A cell with a day and no time is not midnight: it has no time to print.
+  const dayOnly = { ...mark('501', '2026-12-08', '08:00'), logged_at: '2026-12-08' };
+  const d = fig([dayOnly], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
+  assert.deepEqual([d.marked, d.noTime, d.days[0].time, d.days[0].timeUnknown], [1, 1, '', true]);
 });
 
 test('two rows on one day: a row with no readable time never hides the other row, in either order', () => {
@@ -139,6 +144,13 @@ test('two rows on one day: a row with no readable time never hides the other row
     const f = fig(rows, '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
     assert.deepEqual([f.marked, f.late, f.noTime], [1, 1, 0]);
     assert.equal(f.days[0].time, '11:00');
+  }
+  // A day-only cell beside a late mark: the late mark and its time stay.
+  const dayOnly = { ...mark('501', '2026-12-08', '08:00'), logged_at: '2026-12-08' };
+  const tenOhFive = { ...mark('501', '2026-12-08', '10:05'), logged_at: '2026-12-08T09:05:00Z' };
+  for (const rows of [[dayOnly, tenOhFive], [tenOhFive, dayOnly]]) {
+    const f = fig(rows, '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
+    assert.deepEqual([f.late, f.noTime, f.days[0].time], [1, 0, '10:05']);
   }
   // Two readable rows: the earlier INSTANT wins, however the cells are written.
   const a = { ...mark('501', '2026-12-08', '09:00'), logged_at: '2026-12-08T09:00:00+01:00' }; // 08:00Z
@@ -257,6 +269,36 @@ test('R3 — the audience is counted, not the Required list alone: a department 
   const listOnly = await service.buildReport({ period: '7d', now: NOW });
   assert.deepEqual(listOnly.people.map((p) => p.id), ['501'], 'list mode keeps the list');
   assert.deepEqual(listOnly.others.map((o) => o.name), ['SECOND PERSON'], 'a marker outside the audience is named apart');
+});
+
+test('the card names why nobody is counted, by the audience setting; and never says "yet" of a closed period', async () => {
+  const flow = require(path.join(SRC, 'flows/attendanceReportFlow'));
+  const dateRange = require(path.join(SRC, 'utils/dateRange'));
+
+  settings = { ATTENDANCE_AUDIENCE: 'list', ATTENDANCE_REQUIRED_USERS: '' };
+  const list = await service.buildReport({ period: '7d', now: NOW });
+  assert.deepEqual([list.audienceMode, list.people.length], ['list', 0], 'department members are not asked to mark in list mode');
+  const listText = flow._internals.everyoneText(list);
+  assert.match(listText, /No one is asked to mark attendance: the Required Users list is empty \(Settings ATTENDANCE_AUDIENCE = list\)\./);
+  assert.ok(!/no employee has a department/.test(listText), 'SECOND PERSON has a department');
+
+  settings = {};
+  users = users.map((u) => ({ ...u, departments: [] }));
+  const dept = await service.buildReport({ period: '7d', now: NOW });
+  assert.equal(dept.audienceMode, 'departments');
+  assert.match(flow._internals.everyoneText(dept), /No one is asked to mark attendance: no employee has a department and the Required Users list is empty\./);
+
+  // A past Sunday: a closed period with no working day.
+  settings = { ATTENDANCE_REQUIRED_USERS: '501' };
+  const sunday = await service.buildReport({ period: dateRange.rangeKey('2026-12-06', '2026-12-06'), now: NOW });
+  const sundayText = flow._internals.everyoneText(sunday);
+  assert.match(sundayText, /No working day in this period\./);
+  assert.match(sundayText, /⚪ EXAMPLE PERSON — no working day to count/);
+  assert.ok(!/yet/.test(sundayText), 'nothing is still to come in a closed period');
+
+  // Today alone, before the cutoff: the one day may still count.
+  const today = await service.buildReport({ period: dateRange.rangeKey('2026-12-09', '2026-12-09'), now: NOW });
+  assert.match(flow._internals.everyoneText(today), /⚪ EXAMPLE PERSON — no working day counted yet/);
 });
 
 test('A9 — the Today block is not printed for a period that does not include today', async () => {

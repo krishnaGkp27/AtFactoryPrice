@@ -6,8 +6,10 @@
  *
  * Owner rulings of 09-Dec-2026 (spec ATT-RPT-2, BUSINESS_RULES "Attendance"):
  *  - R3 who is counted: the people asked to mark (`attendanceService`
- *    audience — every active non-admin with a department, plus the Required
- *    Users list), not the Required list alone;
+ *    audience). With Settings `ATTENDANCE_AUDIENCE` = `departments` (the
+ *    default) that is every active non-admin with a department, plus the
+ *    Required Users list; with `list` it is the Required list alone — the
+ *    same people the reminder and the chase address in either mode;
  *  - R4 a mark after `ATTENDANCE_DEADLINE_TIME` is counted and shown;
  *  - R5 a working day with no mark is "Not marked", never "Absent".
  *
@@ -267,10 +269,15 @@ function personFigures({ person, rows, cfg, from, to, now }) {
   return out;
 }
 
-/** The instant a mark was made, or NaN when its `logged_at` cannot be read. */
+/**
+ * The instant a mark was made, or NaN when its `logged_at` cannot be read.
+ * A cell that holds a day and no time (`2026-12-08`) has no time to read: it
+ * must not be taken for midnight and printed as an hour nobody recorded.
+ */
 function instantOf(row) {
   const raw = String((row && row.logged_at) || '').trim();
-  return raw ? new Date(raw).getTime() : NaN;
+  if (!raw || !/\d:\d{2}/.test(raw)) return NaN;
+  return new Date(raw).getTime();
 }
 
 /** Whether mark `a` replaces mark `b` as its day's mark (see `personFigures`). */
@@ -434,6 +441,9 @@ async function buildReport(opts = {}) {
     period,
     timezone: tz,
     deadline: normHm(loaded.cfg.deadlineTime, '09:30'),
+    // Settings ATTENDANCE_AUDIENCE: 'departments' (department members + the
+    // Required list) or 'list' (the Required list alone) — the card names it.
+    audienceMode: loaded.cfg.audienceMode === 'list' ? 'list' : 'departments',
     workingDates,
     daily: [...perDay.values()],
     people: ranked,
