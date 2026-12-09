@@ -11,7 +11,7 @@
  *   calendar       — the Sales Report's two taps (utils/dateRange): the start
  *                    day, then the end day (days before the start inert)
  *   people         — eight a page, the house pager
- *   one person     — totals, one line per working day (31 a page), the same
+ *   one person     — totals, one line per working day (at most 31 a page), the same
  *                    period chips, 📆 Pick dates, 👥 Change person
  *
  * Callbacks (all `atd_rpt:`; routed by the controller's prefix table). Every
@@ -35,10 +35,9 @@ const sessionStore = require('../utils/sessionStore');
 const auth = require('../middlewares/auth');
 const usersRepo = require('../repositories/usersRepository');
 const { editOrSend } = require('../utils/telegramUI');
-const { mdEscape } = require('../utils/flowKit');
 const { lagosISO, checkRange } = require('../utils/dateCalendar');
 const { dayLabel, rangeKey, rangeGridRows } = require('../utils/dateRange');
-const { paginate, navRow, pageSuffix } = require('../utils/listPager');
+const { paginate, paginateWithin, navRow, pageSuffix } = require('../utils/listPager');
 const { fitLines, joinWithin } = require('../utils/textBudget');
 
 const CALLBACK_PREFIX = 'atd_rpt:';
@@ -55,8 +54,17 @@ const ID_RE = /^\d{1,20}$/;
 /** A period token as buttons carry it (the service decides whether it is still a period). */
 const TOK_RE = /^(7d|wk|mo|lm|week|month|lastmonth|D[0-9a-z]{1,6}\.[0-9a-z]{1,6})$/;
 
+/** A place name longer than this is cut on a line (a day line must stay one line). */
+const PLACE_MAX = 60;
+const NAME_MAX = 60;
+
 const now = () => new Date(Date.now());
-const esc = (s) => mdEscape(s);
+/**
+ * Escape a name or a place for legacy Markdown. `]` is left alone: this
+ * Markdown cannot escape it and would print the backslash (CART-PEEK).
+ */
+const esc = (s) => String(s == null ? '' : s).replace(/([_*`[])/g, '\\$1');
+const cut = (s, max) => { const t = String(s == null ? '' : s); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
 // ---- entry ------------------------------------------------------------------
 
@@ -117,8 +125,9 @@ function rankIcon(pct) {
 /** `Lagos Office · 08:42 🕘 ✍️` — place and time of a mark, escaped. */
 function markBits(d) {
   const bits = [];
-  if (d.location) bits.push(esc(d.location));
+  if (d.location) bits.push(esc(cut(d.location, PLACE_MAX)));
   if (d.time) bits.push(d.time);
+  else if (d.timeUnknown) bits.push('time not recorded');
   let s = bits.join(' · ');
   if (d.late) s += ' 🕘';
   if (d.byAdmin) s += ' ✍️';
@@ -280,27 +289,34 @@ function reportLabel(iso) {
 }
 
 function personText(period, f, page) {
-  const head = [`👤 ${esc(f.name)} · ${periodLine(period)}`];
+  const head = [`👤 ${esc(cut(f.name, NAME_MAX))} · ${periodLine(period)}`];
   if (!f.onList) head.push('ℹ️ Not on the attendance list today.');
-  if (f.countsFrom) head.push(`ℹ️ Counted from ${dayLabel(f.countsFrom, true)}, the day they were added.`);
+  if (f.countsFrom) {
+    head.push(f.countsFromKind === 'mark'
+      ? `ℹ️ Counted from ${dayLabel(f.countsFrom, true)}, their first mark.`
+      : `ℹ️ Counted from ${dayLabel(f.countsFrom, true)}, the day they were added.`);
+  }
   if (f.working) {
     head.push(`✅ Marked ${f.marked} of ${f.working} working day${f.working === 1 ? '' : 's'} (${f.pct}%)`);
     head.push(`⏳ Not marked ${f.notMarked}`);
     if (f.late) head.push(`🕘 After ${f.deadline}: ${f.late}`);
     if (f.byAdmin) head.push(`✍️ Marked by an admin: ${f.byAdmin}`);
+    if (f.noTime) head.push(`❔ Time not recorded: ${f.noTime} (not counted as after ${f.deadline})`);
   } else {
     head.push('No working day to count in this period.');
   }
   if (f.extra) head.push(`➕ Marked on a day off: ${f.extra} (outside the totals)`);
   if (f.pending) head.push('⏳ Today is not marked yet (outside the totals).');
 
-  const pg = paginate(f.days, page, DAYS_PAGE);
+  // A6 — 31 day lines a page, and fewer when the lines are long: a page ends
+  // where the message would run out of room, and the rest opens the next
+  // page. No day is left off every page.
+  const room = Math.max(400, ROOM - head.join('\n').length - 80);
+  const pg = paginateWithin(f.days.map(dayLine), page, DAYS_PAGE, room - 200);
   const body = [''];
   if (!f.days.length) body.push('No day to list.');
   else {
-    const lines = pg.items.map(dayLine);
-    const room = Math.max(400, ROOM - head.join('\n').length - 80);
-    body.push(...fitLines(lines, pg.items.map((d) => reportLabel(d.date)), { budget: room - 200, moreBudget: 200 }));
+    body.push(...pg.items);
     const suffix = pageSuffix(pg, '');
     if (suffix) body.push(suffix);
   }

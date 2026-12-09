@@ -110,3 +110,33 @@ test('the labels are the ones Customer Details draws', () => {
   assert.strictEqual(pager.PREV_LABEL, '◀ Back');
   assert.strictEqual(pager.NEXT_LABEL, 'Next ▶');
 });
+
+test('paginateWithin: a page ends at the line count OR where the room runs out, and no line is left off every page', () => {
+  const { paginateWithin } = pager;
+  const short = Array.from({ length: 70 }, (_, i) => `line ${i}`);
+  const a = paginateWithin(short, 0, 31, 10000);
+  assert.deepStrictEqual([a.items.length, a.pages, a.total, a.start], [31, 3, 70, 0], 'room to spare: the size decides, as paginate');
+  assert.deepStrictEqual(paginateWithin(short, 2, 31, 10000).items, short.slice(62));
+
+  // 30 lines of 100 characters in room for 1,000: ten lines cost 1,010, so nine a page.
+  const long = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'x'.repeat(98));
+  const seen = [];
+  const first = paginateWithin(long, 0, 31, 1000);
+  assert.deepStrictEqual([first.items.length, first.pages], [9, 4]);
+  for (let p = 0; p < first.pages; p += 1) {
+    const pg = paginateWithin(long, p, 31, 1000);
+    assert.ok(pg.items.join('\n').length <= 1000, `page ${p} fits`);
+    assert.strictEqual(pg.start, seen.length, 'start is the absolute index of the first line');
+    seen.push(...pg.items);
+  }
+  assert.deepStrictEqual(seen, long, 'every line is on exactly one page, in order');
+
+  // One line longer than the room still gets a page of its own.
+  const huge = ['a', 'y'.repeat(50), 'b'];
+  assert.deepStrictEqual([0, 1, 2].map((p) => paginateWithin(huge, p, 31, 10).items), [['a'], ['y'.repeat(50)], ['b']]);
+
+  // Clamped like paginate; an empty list is one empty page.
+  assert.strictEqual(paginateWithin(short, 99, 31, 10000).page, 2);
+  assert.strictEqual(paginateWithin(short, -4, 31, 10000).page, 0);
+  assert.deepStrictEqual(paginateWithin([], 3, 31, 100), { items: [], page: 0, pages: 1, total: 0, start: 0, size: 31 });
+});

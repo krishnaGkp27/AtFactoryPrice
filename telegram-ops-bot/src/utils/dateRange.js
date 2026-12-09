@@ -27,6 +27,9 @@ const { calendarRows } = require('./dateCalendar');
 const EPOCH = Date.UTC(2000, 0, 1);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/** The last day number a key may carry (about the year 2547). */
+const MAX_DAY_NO = 200000;
+
 /** Days since 2000-01-01 of an ISO day. */
 const dayNo = (iso) => Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - EPOCH) / 86400000);
 /** The ISO day of a day number. */
@@ -47,7 +50,12 @@ function rangeKey(from, to) { return `D${dayNo(from).toString(36)}.${dayNo(to).t
 function parseRangeKey(key) {
   const m = /^D([0-9a-z]+)\.([0-9a-z]+)$/.exec(String(key || ''));
   if (!m) return null;
-  return { from: isoOf(parseInt(m[1], 36)), to: isoOf(parseInt(m[2], 36)) };
+  const a = parseInt(m[1], 36);
+  const b = parseInt(m[2], 36);
+  // A number no calendar holds (a made-up or damaged button) is not a range:
+  // without this the day could not be built and the tap drew nothing.
+  if (!(a <= MAX_DAY_NO) || !(b <= MAX_DAY_NO)) return null;
+  return { from: isoOf(a), to: isoOf(b) };
 }
 
 /**

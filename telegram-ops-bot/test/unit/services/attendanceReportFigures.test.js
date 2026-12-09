@@ -104,8 +104,11 @@ test('a person added in the middle of the range counts from that day (A3); an ea
   assert.equal(f.working, 3);
   assert.deepEqual(f.days.map((d) => d.date), ['2026-12-03', '2026-12-04', '2026-12-05']);
 
+  assert.equal(f.countsFromKind, 'added');
+
   const earlier = fig([mark('501', '2026-12-02', '08:00')], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', added);
   assert.equal(earlier.countsFrom, '2026-12-02');
+  assert.equal(earlier.countsFromKind, 'mark', 'the card must not call a first mark the day they were added');
   assert.deepEqual([earlier.working, earlier.marked], [4, 1]);
 
   const before = fig([], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', { ...PERSON, createdAt: '2026-11-01' });
@@ -113,6 +116,74 @@ test('a person added in the middle of the range counts from that day (A3); an ea
   const unreadable = fig([], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', { ...PERSON, createdAt: 'not a date' });
   assert.equal(unreadable.countsFrom, null);
   assert.equal(unreadable.working, 5, 'no readable date: the whole period counts');
+});
+
+test('a mark whose time cannot be read is a mark, is not called late, and is flagged', () => {
+  const blank = { ...mark('501', '2026-12-08', '08:00'), logged_at: '' };
+  const f = fig([blank], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
+  assert.deepEqual([f.marked, f.late, f.noTime], [1, 0, 1]);
+  assert.equal(f.days[0].time, '');
+  assert.equal(f.days[0].timeUnknown, true);
+
+  const text = { ...mark('501', '2026-12-08', '08:00'), logged_at: 'half past eight' };
+  assert.equal(fig([text], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z').noTime, 1);
+
+  const read = fig([mark('501', '2026-12-08', '08:00')], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
+  assert.deepEqual([read.noTime, read.days[0].timeUnknown], [0, false]);
+});
+
+test('two rows on one day: a row with no readable time never hides the other row, in either order', () => {
+  const late = mark('501', '2026-12-08', '11:00');
+  const blank = { ...mark('501', '2026-12-08', '08:00'), logged_at: '' };
+  for (const rows of [[late, blank], [blank, late]]) {
+    const f = fig(rows, '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z');
+    assert.deepEqual([f.marked, f.late, f.noTime], [1, 1, 0]);
+    assert.equal(f.days[0].time, '11:00');
+  }
+  // Two readable rows: the earlier INSTANT wins, however the cells are written.
+  const a = { ...mark('501', '2026-12-08', '09:00'), logged_at: '2026-12-08T09:00:00+01:00' }; // 08:00Z
+  const b = { ...mark('501', '2026-12-08', '09:30'), logged_at: '2026-12-08T08:30:00Z' };
+  for (const rows of [[a, b], [b, a]]) {
+    assert.equal(fig(rows, '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z').days[0].time, '09:00');
+  }
+});
+
+test('the deadline and the cutoff are read as a whole time cell, 24-hour or with AM / PM', () => {
+  const n = service._internals.normHm;
+  const table = {
+    '9:30': '09:30', '09:30': '09:30', '09:30:00': '09:30', '21:30': '21:30',
+    '9:30 PM': '21:30', '9:30:00 pm': '21:30', '11:30 p.m.': '23:30', '12:15 AM': '00:15', '12:15 PM': '12:15',
+    '0930': 'DEF', '9.30': 'DEF', '25:00': 'DEF', '9:75': 'DEF', '13:00 PM': 'DEF', '9:30 or so': 'DEF', '': 'DEF',
+  };
+  for (const [cell, want] of Object.entries(table)) assert.equal(n(cell, 'DEF'), want, JSON.stringify(cell));
+  // A cutoff typed as 11:30 PM is 23:30: today at noon is still "not marked yet".
+  const cfg = { ...CFG, cutoffTime: '11:30 PM' };
+  const f = fig([], '2026-12-09', '2026-12-09', '2026-12-09T11:00:00Z', PERSON, cfg);
+  assert.deepEqual([f.pending, f.notMarked, f.today], [1, 0, 'pending']);
+  // A deadline typed as 1:00 PM: a mark at 10:00 is not late.
+  const late = fig([mark('501', '2026-12-08', '10:00')], '2026-12-08', '2026-12-08', '2026-12-09T11:00:00Z', PERSON, { ...CFG, deadlineTime: '1:00 PM' });
+  assert.deepEqual([late.late, late.deadline], [0, '13:00']);
+});
+
+test('a person with several Users rows is read from the active row, wherever it sits', () => {
+  const pick = service._internals.rowsById;
+  const old = { user_id: '501', name: 'OLD ROW', status: 'inactive', created_at: '2026-01-01' };
+  const cur = { user_id: '501', name: 'CURRENT ROW', status: 'Active', created_at: '2026-12-03' };
+  assert.equal(pick([old, cur]).get('501').name, 'CURRENT ROW');
+  assert.equal(pick([cur, old]).get('501').name, 'CURRENT ROW');
+  const gone = { user_id: '502', name: 'LAST ROW', status: 'inactive' };
+  assert.equal(pick([{ user_id: '502', name: 'FIRST ROW', status: 'inactive' }, gone]).get('502').name, 'LAST ROW', 'no active row: the last one');
+  assert.equal(pick([{ name: 'NO ID' }, null]).size, 0);
+});
+
+test('a range key no calendar holds is not a period (a made-up button draws nothing wrong)', () => {
+  const dateRange = require(path.join(SRC, 'utils/dateRange'));
+  assert.equal(dateRange.parseRangeKey('Dzzzzzz.zzzzzz'), null);
+  assert.equal(dateRange.parseRangeKey('D1.zzzzzz'), null);
+  assert.deepEqual(dateRange.parseKey('Dzzzzzz.1'), { days: 30 }, 'the Sales Report falls back to its 30 days');
+  assert.equal(service.resolvePeriod('Dzzzzzz.zzzzzz', '2026-12-09'), null);
+  const key = dateRange.rangeKey('2026-11-12', '2026-12-03');
+  assert.deepEqual(dateRange.parseRangeKey(key), { from: '2026-11-12', to: '2026-12-03' });
 });
 
 test('the range of one day, and a range with no working day', () => {

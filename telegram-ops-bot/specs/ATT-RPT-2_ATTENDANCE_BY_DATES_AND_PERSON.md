@@ -38,11 +38,11 @@ department: with a short or empty list the totals were short or empty.
 |---|---|---|
 | A1 | ONE function works out a person's figures for a period. The card for everyone and the card for one person both print from it. | The two cards can never disagree. |
 | A2 | **Today** is counted once it is marked, or once the cutoff (`ATTENDANCE_CUTOFF_TIME`) has passed. Before that its line reads `not marked yet` and it is outside the totals. | A total drawn at 08:00 must not call the day missed. |
-| A3 | Working days before the day a person was added (Users `created_at`) are not counted, and the card says from which day it counts. With no readable date the whole period counts. | A new employee is not shown as missing days before they joined. |
+| A3 | Working days before the day a person was added (Users `created_at`) are not counted, and the card says from which day it counts. When the person has a mark older than that day, the count starts at that first mark instead (`Counted from 02 Dec 2026, their first mark.`). With no readable date the whole period counts. A person with several Users rows is read from the active row. | A new employee is not shown as missing days before they joined; a mark is never left off a card. |
 | A4 | The list of people is everyone in R3, then anyone else who has a mark inside the period (a person who has left, an admin who marked), named as not on the list today. | A leaver's last month can still be read for the final salary. |
 | A5 | When the Attendance sheet, the Users sheet or the settings cannot be read, no figure is shown: the card says so and offers 🔁 Refresh. | An unreadable sheet is never "0 days". |
-| A6 | Nothing is cut in silence. One person: 31 day lines a page with `◀ Back` / `Next ▶`. Everyone: a line per day for periods of up to 31 working days, else one line says they are left out; the per-employee lines that do not fit are counted. | Telegram holds 4,096 characters a message. |
-| A7 | A mark made after the deadline counts under `After 09:30` whoever made it; a mark an admin made also counts under `Marked by an admin` and carries ✍️ on its line. | The figures are literal. |
+| A6 | Nothing is cut in silence. One person: at most 31 day lines a page with `◀ Back` / `Next ▶`, and fewer when the lines are long (a page ends where the message runs out of room and the rest opens the next page); a place name over 60 characters is cut with `…`. Everyone: a line per day for periods of up to 31 working days, else one line says they are left out; the per-employee lines that do not fit are counted. | Telegram holds 4,096 characters a message. |
+| A7 | A mark made after the deadline counts under `After 09:30` whoever made it; a mark an admin made also counts under `Marked by an admin` and carries ✍️ on its line. A mark whose time cell is empty or unreadable counts as marked, reads `time not recorded` on its line and is counted under `Time not recorded`, never under `After 09:30`. When a day holds two rows the earlier one is used, and a row with a readable time is preferred to one without. | The figures are literal. |
 | A8 | Buttons carry the person's id and the period itself, never a position in a list. | A button on an older card cannot open another person, and still works after a restart. |
 | A9 | The `Today` block is printed only when the period includes today. | A report for last month is not about today. |
 
@@ -141,14 +141,63 @@ The longest is the end grid's day cell, 57 bytes with a 13-digit id.
   as the repository already does). Nothing writes another status today.
 - **A day line on the everyone card is left out past 31 working days**
   (`Last month` always fits; a long picked range says so in one line).
-- **A person's card counts from the earlier of `created_at` and their first
-  mark ever** (A3, agent's reading: a mark proves they were there).
+- **A person who left and was added again** keeps their old marks, so
+  their count starts at the first of those marks (A3) and the working days
+  between leaving and coming back read `Not marked`. The Users sheet does
+  not record the day a person left, so the bot cannot leave that gap out:
+  the owner's word on whether such a gap should be counted.
+- **The deadline and the cutoff are read as a whole time cell**: `09:30`,
+  `9:30`, `09:30:00`, `9:30 PM`. Anything else reads as the default (09:30,
+  23:30); the card prints the time it used (`After 09:30`). The chase reads
+  the same cells in 24-hour form only.
 - **Today's Full View, Mark on Behalf and the admin hub's Today panel still
   count the Required Users list alone** — not touched by this change (R1).
 - **The everyone card for a period that ends today shows the Today block
   for the audience only**; an admin's or leaver's mark today is named under
   `Also marked, not on the list today`.
 - **Nothing has run on a real phone or sheet.**
+
+## Independent review (09-Dec-2026)
+
+Three readers (the figures, the screens and buttons, regressions and the
+documents), each finding then attacked by a second reader. Eight points
+confirmed, none serious, all closed with a test:
+
+1. The card called a count that starts at a first mark "the day they were
+   added" (three findings, one cause). The figures now say which of the two
+   decided and the card names it; BUSINESS_RULES §24 states the rule.
+2. A mark with an empty time cell counted silently as on time, and on a day
+   with two rows it hid the other row's time and its late mark. Now: a
+   readable row is preferred, and an unreadable time reads
+   `time not recorded` (A7).
+3. A deadline or cutoff typed as `9:30 PM` was read as 09:30. Now read as
+   21:30; a cell that is not wholly a time reads as the default.
+4. Long place names squeezed the last days of a page into a `…and 2 more`
+   line that no page showed in full. Now a page ends where the room runs
+   out (`listPager.paginateWithin`) and the place is cut at 60 characters.
+5. A made-up range key (`Dzzzzzz.zzzzzz`) threw instead of drawing the
+   out-of-date card. `dateRange.parseRangeKey` now answers "not a range";
+   the Sales Report reads the same key as its last 30 days, as for any
+   unreadable key.
+6. A closing square bracket in a name or a place printed a backslash
+   (`Store [x\]`). The report now escapes only what legacy Markdown can
+   escape.
+
+Checked and found right: the four periods at a month start, a year end and
+on a Monday; marked + not marked = the working days counted; the deadline
+compared in Lagos time; today before and after the cutoff; the everyone card
+and the person card giving the same figures for the same person and period;
+a failed read never showing a figure; every button of every screen with 150
+people, 13-digit ids and a full year of marks (longest callback 57 bytes,
+largest message 3,826 characters); a non-admin tap; the Sales Report's
+calendar byte for byte in 384 cases; `getConfig` / `getAudience` unchanged
+for the reminder, the chase, the digest and the admin screens; the new tests
+under four time zones and two other dates.
+
+Tests: `test/unit/services/attendanceReportFigures.test.js`,
+`test/characterization/attendanceReportByDates.test.js`,
+`test/characterization/attendanceReportCorners.test.js`,
+`test/unit/utils/listPager.test.js`.
 
 ## Owner: live check
 

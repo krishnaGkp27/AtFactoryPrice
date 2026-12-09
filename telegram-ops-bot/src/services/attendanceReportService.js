@@ -99,11 +99,24 @@ function enumerateDates(startYmd, endYmd) {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** `9:30` → `09:30`; anything unreadable → the fallback. */
+/**
+ * A time cell as 24-hour `HH:MM`: `9:30` → `09:30`, `09:30:00` → `09:30`,
+ * `9:30 PM` → `21:30`. The WHOLE cell must be a time; anything else → the
+ * fallback (a cell cut short must never be read as another time).
+ */
 function normHm(s, fallback) {
-  const m = /^\s*(\d{1,2}):(\d{2})/.exec(String(s || ''));
-  if (!m || +m[1] > 23 || +m[2] > 59) return fallback;
-  return `${m[1].padStart(2, '0')}:${m[2]}`;
+  const m = /^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp])\.?[Mm]\.?\s*$|^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/.exec(String(s || ''));
+  if (!m) return fallback;
+  let h = Number(m[1] != null ? m[1] : m[4]);
+  const min = Number(m[2] != null ? m[2] : m[5]);
+  if (m[3]) {
+    if (h < 1 || h > 12) return fallback;
+    const pm = m[3].toLowerCase() === 'p';
+    if (h === 12) h = pm ? 12 : 0;
+    else if (pm) h += 12;
+  }
+  if (h > 23 || min > 59) return fallback;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
 // ---- periods ----------------------------------------------------------------
@@ -175,11 +188,12 @@ function dayOfCell(raw, tz) {
  * @param {Date} input.now the clock
  * @returns {{
  *   id:string, name:string, onList:boolean, countsFrom:string|null,
+ *   countsFromKind:('added'|'mark'|null),
  *   working:number, marked:number, notMarked:number, late:number, byAdmin:number,
- *   extra:number, pending:number, pct:number|null,
+ *   noTime:number, extra:number, pending:number, pct:number|null,
  *   today:('marked'|'pending'|'not_marked'|'off'|null),
  *   deadline:string,
- *   days:Array<{date:string, kind:('marked'|'not_marked'|'pending'|'extra'), location?:string, time?:string, late?:boolean, byAdmin?:boolean}>
+ *   days:Array<{date:string, kind:('marked'|'not_marked'|'pending'|'extra'), location?:string, time?:string, timeUnknown?:boolean, late?:boolean, byAdmin?:boolean}>
  * }}
  */
 function personFigures({ person, rows, cfg, from, to, now }) {
@@ -191,27 +205,33 @@ function personFigures({ person, rows, cfg, from, to, now }) {
   const nowHm = hhmmInTz(now, tz);
   const id = String(person.id);
 
-  // The person's marks, one per day — the earliest when a day holds two.
+  // The person's marks, one per day — the earliest when a day holds two. A
+  // row whose time can be read is preferred to one whose time cannot: an
+  // empty cell must never hide the time (and a late mark) of the other row.
   const marks = new Map();
   for (const r of rows || []) {
     if (String(r.telegram_id) !== id || !isMark(r) || !ISO_DAY.test(String(r.date || ''))) continue;
     const had = marks.get(r.date);
-    if (!had || String(r.logged_at || '') < String(had.logged_at || '')) marks.set(r.date, r);
+    if (!had || earlierMark(r, had)) marks.set(r.date, r);
   }
 
   // A3 — working days before the person was added are not counted. A mark
-  // older than `created_at` proves they were there: count from that mark.
+  // older than `created_at` proves they were there: count from that mark
+  // (no mark is ever left out of a card). `countsFromKind` says which of the
+  // two decided, so the card never calls a first mark "the day they were added".
   let countsFrom = null;
+  let countsFromKind = null;
   const created = dayOfCell(person.createdAt, tz);
   if (created) {
     const firstMark = [...marks.keys()].sort()[0];
-    const start = firstMark && firstMark < created ? firstMark : created;
-    if (start > from) countsFrom = start;
+    const byMark = !!firstMark && firstMark < created;
+    const start = byMark ? firstMark : created;
+    if (start > from) { countsFrom = start; countsFromKind = byMark ? 'mark' : 'added'; }
   }
 
   const out = {
-    id, name: person.name, onList: person.onList !== false, countsFrom,
-    working: 0, marked: 0, notMarked: 0, late: 0, byAdmin: 0, extra: 0, pending: 0,
+    id, name: person.name, onList: person.onList !== false, countsFrom, countsFromKind,
+    working: 0, marked: 0, notMarked: 0, late: 0, byAdmin: 0, noTime: 0, extra: 0, pending: 0,
     pct: null, today: null, deadline, days: [],
   };
   const end = to < today ? to : today;
@@ -229,6 +249,7 @@ function personFigures({ person, rows, cfg, from, to, now }) {
       out.working += 1; out.marked += 1;
       if (info.late) out.late += 1;
       if (info.byAdmin) out.byAdmin += 1;
+      if (info.timeUnknown) out.noTime += 1;
       out.days.push({ date, kind: 'marked', ...info });
       if (date === today) out.today = 'marked';
     } else if (date === today && nowHm < cutoff) {
@@ -246,12 +267,30 @@ function personFigures({ person, rows, cfg, from, to, now }) {
   return out;
 }
 
+/** The instant a mark was made, or NaN when its `logged_at` cannot be read. */
+function instantOf(row) {
+  const raw = String((row && row.logged_at) || '').trim();
+  return raw ? new Date(raw).getTime() : NaN;
+}
+
+/** Whether mark `a` replaces mark `b` as its day's mark (see `personFigures`). */
+function earlierMark(a, b) {
+  const ta = instantOf(a);
+  const tb = instantOf(b);
+  if (isNaN(ta)) return false;
+  if (isNaN(tb)) return true;
+  return ta < tb;
+}
+
 function markInfo(row, tz, deadline) {
-  const at = row.logged_at ? new Date(row.logged_at) : null;
-  const time = at ? hhmmInTz(at, tz) : '';
+  const t = instantOf(row);
+  const time = isNaN(t) ? '' : hhmmInTz(new Date(t), tz);
   return {
     location: String(row.location || ''),
     time,
+    // A mark whose time cannot be read is a mark, but nobody can say whether
+    // it was late: the card says so instead of calling it on time.
+    timeUnknown: !time,
     // A7 — after the deadline whoever made the mark; a mark exactly at the
     // deadline is on time.
     late: !!time && time > deadline,
@@ -276,6 +315,23 @@ async function load() {
   return { ok: true, cfg, users, rows };
 }
 
+/**
+ * One Users row per id: the ACTIVE row when the id has several (a person who
+ * was added again keeps the older, inactive row), else the last one — the
+ * choice `usersRepository.findByUserId` makes.
+ */
+function rowsById(users) {
+  const isActive = (u) => String(u.status || 'active').trim().toLowerCase() === 'active';
+  const out = new Map();
+  for (const u of users) {
+    if (!u || !u.user_id) continue;
+    const id = String(u.user_id);
+    const had = out.get(id);
+    if (!had || isActive(u) || !isActive(had)) out.set(id, u);
+  }
+  return out;
+}
+
 function nameOf(id, usersById, rows) {
   const u = usersById.get(id);
   if (u && u.name) return u.name;
@@ -290,7 +346,7 @@ function nameOf(id, usersById, rows) {
  */
 function peopleFor(loaded, period) {
   const { cfg, users, rows } = loaded;
-  const usersById = new Map(users.filter((u) => u && u.user_id).map((u) => [String(u.user_id), u]));
+  const usersById = rowsById(users);
   const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
   const audience = attendanceService.audienceFrom(cfg, users).map((a) => ({
     id: String(a.user_id),
@@ -403,7 +459,7 @@ async function personReport(opts) {
   const tz = loaded.cfg.timezone || DEFAULT_TZ;
   const period = resolvePeriod(opts.period || '7d', ymdInTz(now, tz));
   if (!period) return { ok: true, invalid: true };
-  const usersById = new Map(loaded.users.filter((u) => u && u.user_id).map((u) => [String(u.user_id), u]));
+  const usersById = rowsById(loaded.users);
   const onList = attendanceService.audienceFrom(loaded.cfg, loaded.users).some((a) => String(a.user_id) === id);
   const hasRows = loaded.rows.some((r) => String(r.telegram_id) === id);
   if (!id || (!usersById.has(id) && !hasRows)) return { ok: true, unknown: true, period };
@@ -453,5 +509,5 @@ module.exports = {
   toCsv,
   MAX_DAYS_BACK,
   // exposed for tests
-  _internals: { ymdInTz, hhmmInTz, weekdayInTz, weekdayOf, addDays, shortLabel, enumerateDates, normHm, isMark, dayOfCell },
+  _internals: { ymdInTz, hhmmInTz, weekdayInTz, weekdayOf, addDays, shortLabel, enumerateDates, normHm, isMark, dayOfCell, rowsById },
 };

@@ -1710,8 +1710,12 @@ recommendations"*.
 - Today is counted once it is marked, or once `ATTENDANCE_CUTOFF_TIME` has
   passed; before that it reads `not marked yet` and is outside the totals.
   Working days before the day a person was added (Users `created_at`) are
-  not counted. A mark on a day that is not a working day is listed as a day
-  off, outside the totals.
+  not counted; when the person has a mark older than that day, the count
+  starts at that first mark instead, so no mark is ever left off a card, and
+  the card says which of the two it used. A mark on a day that is not a
+  working day is listed as a day off, outside the totals. A mark whose time
+  was not recorded counts as marked and is shown as `time not recorded`: it
+  is never counted as after the deadline.
 - The report is read-only and for admins only. A sheet that could not be
   read shows no figure: never "0 days".
 
