@@ -1,0 +1,244 @@
+'use strict';
+
+/**
+ * ATT-RPT-2 (09-Dec-2026) — the attendance figures: one pure function for
+ * one person over a period (A1), the periods, who is counted (R3, A4) and a
+ * sheet that cannot be read (A5).
+ *
+ * The clock is passed in: no assertion depends on today's real date.
+ * Calendar used: 2026-12-01 is a Tuesday, 2026-12-06 a Sunday, 2026-12-09 a
+ * Wednesday. Lagos is UTC+1 all year.
+ */
+
+process.env.ADMIN_IDS = '777';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+
+const SRC = path.join(__dirname, '..', '..', '..', 'src');
+const settingsRepository = require(path.join(SRC, 'repositories/settingsRepository'));
+const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
+const attendanceRepository = require(path.join(SRC, 'repositories/attendanceRepository'));
+const service = require(path.join(SRC, 'services/attendanceReportService'));
+
+const CFG = { timezone: 'Africa/Lagos', workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], deadlineTime: '09:30', cutoffTime: '23:30' };
+const at = (iso) => new Date(iso);
+/** A mark: Lagos day + Lagos HH:MM. */
+const mark = (id, date, hhmm, via = 'self', location = 'Store One') => {
+  const [h, m] = hhmm.split(':').map(Number);
+  const logged = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10), h - 1, m)).toISOString();
+  return { date, telegram_id: id, employee_name: '', status: 'present', location, logged_at: logged, logged_via: via };
+};
+const PERSON = { id: '501', name: 'EXAMPLE PERSON', createdAt: '', onList: true };
+const fig = (rows, from, to, nowIso, person = PERSON, cfg = CFG) => service.personFigures({ person, rows, cfg, from, to, now: at(nowIso) });
+
+test('marks on some working days of a custom range: present, not marked, after the deadline, by an admin', () => {
+  const rows = [
+    mark('501', '2026-12-01', '08:42'),
+    mark('501', '2026-12-02', '09:51'),          // after 09:30
+    mark('501', '2026-12-04', '09:00', 'admin'), // by an admin
+    mark('501', '2026-12-05', '09:30'),          // exactly the deadline: on time
+    mark('999', '2026-12-03', '08:00'),          // someone else
+  ];
+  const f = fig(rows, '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z');
+  assert.equal(f.working, 5);
+  assert.equal(f.marked, 4);
+  assert.equal(f.notMarked, 1);
+  assert.equal(f.late, 1);
+  assert.equal(f.byAdmin, 1);
+  assert.equal(f.pct, 80);
+  assert.deepEqual(f.days.map((d) => `${d.date}:${d.kind}`), [
+    '2026-12-01:marked', '2026-12-02:marked', '2026-12-03:not_marked', '2026-12-04:marked', '2026-12-05:marked',
+  ]);
+  assert.equal(f.days[0].time, '08:42', 'Lagos time');
+  assert.equal(f.days[1].late, true);
+  assert.equal(f.days[3].byAdmin, true);
+  assert.equal(f.days[4].late, false);
+  assert.equal(f.today, null, 'today is outside the period');
+});
+
+test('a late mark made by an admin counts under both (A7); a second row the same day counts once', () => {
+  const rows = [mark('501', '2026-12-02', '10:15', 'admin'), mark('501', '2026-12-02', '11:00')];
+  const f = fig(rows, '2026-12-02', '2026-12-02', '2026-12-09T11:00:00Z');
+  assert.deepEqual([f.working, f.marked, f.late, f.byAdmin], [1, 1, 1, 1]);
+  assert.equal(f.days[0].time, '10:15', 'the earliest mark of the day');
+});
+
+test('a non-working day: listed as a day off when marked, outside the totals; not listed when not marked', () => {
+  const marked = fig([mark('501', '2026-12-06', '10:00')], '2026-12-05', '2026-12-07', '2026-12-09T11:00:00Z');
+  assert.equal(marked.working, 2, 'Sat + Mon');
+  assert.equal(marked.extra, 1);
+  assert.equal(marked.marked, 0);
+  assert.deepEqual(marked.days.map((d) => `${d.date}:${d.kind}`), ['2026-12-05:not_marked', '2026-12-06:extra', '2026-12-07:not_marked']);
+  const blank = fig([], '2026-12-05', '2026-12-07', '2026-12-09T11:00:00Z');
+  assert.deepEqual(blank.days.map((d) => d.date), ['2026-12-05', '2026-12-07'], 'the Sunday is not listed');
+  assert.equal(blank.extra, 0);
+});
+
+test('today before the cutoff: not marked yet and outside the totals; marked counts; after the cutoff it counts as not marked (A2)', () => {
+  const morning = '2026-12-09T09:00:00Z'; // 10:00 Lagos
+  const before = fig([], '2026-12-08', '2026-12-09', morning);
+  assert.equal(before.today, 'pending');
+  assert.equal(before.working, 1, 'only Tuesday counts');
+  assert.equal(before.pending, 1);
+  assert.equal(before.days[1].kind, 'pending');
+
+  const markedToday = fig([mark('501', '2026-12-09', '08:10')], '2026-12-08', '2026-12-09', morning);
+  assert.equal(markedToday.today, 'marked');
+  assert.deepEqual([markedToday.working, markedToday.marked], [2, 1]);
+
+  const late = '2026-12-09T22:45:00Z'; // 23:45 Lagos, past the 23:30 cutoff
+  const after = fig([], '2026-12-08', '2026-12-09', late);
+  assert.equal(after.today, 'not_marked');
+  assert.deepEqual([after.working, after.notMarked, after.pending], [2, 2, 0]);
+
+  const markedLate = fig([mark('501', '2026-12-09', '08:10')], '2026-12-08', '2026-12-09', late);
+  assert.equal(markedLate.today, 'marked');
+});
+
+test('a person added in the middle of the range counts from that day (A3); an earlier mark moves it back', () => {
+  const added = { ...PERSON, createdAt: '2026-12-03T10:00:00.000Z' };
+  const f = fig([], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', added);
+  assert.equal(f.countsFrom, '2026-12-03');
+  assert.equal(f.working, 3);
+  assert.deepEqual(f.days.map((d) => d.date), ['2026-12-03', '2026-12-04', '2026-12-05']);
+
+  const earlier = fig([mark('501', '2026-12-02', '08:00')], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', added);
+  assert.equal(earlier.countsFrom, '2026-12-02');
+  assert.deepEqual([earlier.working, earlier.marked], [4, 1]);
+
+  const before = fig([], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', { ...PERSON, createdAt: '2026-11-01' });
+  assert.equal(before.countsFrom, null, 'added before the range: the whole period counts');
+  const unreadable = fig([], '2026-12-01', '2026-12-05', '2026-12-09T11:00:00Z', { ...PERSON, createdAt: 'not a date' });
+  assert.equal(unreadable.countsFrom, null);
+  assert.equal(unreadable.working, 5, 'no readable date: the whole period counts');
+});
+
+test('the range of one day, and a range with no working day', () => {
+  const one = fig([mark('501', '2026-12-03', '08:00')], '2026-12-03', '2026-12-03', '2026-12-09T11:00:00Z');
+  assert.deepEqual([one.working, one.marked, one.pct], [1, 1, 100]);
+  const sunday = fig([], '2026-12-06', '2026-12-06', '2026-12-09T11:00:00Z');
+  assert.deepEqual([sunday.working, sunday.pct, sunday.days.length], [0, null, 0]);
+});
+
+test('periods: the four chips, a picked range, last month across a year end', () => {
+  assert.deepEqual(service.resolvePeriod('7d', '2026-12-09'), { token: '7d', from: '2026-12-03', to: '2026-12-09', name: 'Last 7 days', dates: '03 Dec – 09 Dec 2026', custom: false });
+  const wk = service.resolvePeriod('wk', '2026-12-09');
+  assert.deepEqual([wk.from, wk.to, wk.name], ['2026-12-07', '2026-12-09', 'This week']);
+  assert.equal(service.resolvePeriod('wk', '2026-12-13').from, '2026-12-07', 'a Sunday belongs to the week that began on Monday');
+  assert.equal(service.resolvePeriod('week', '2026-12-09').token, 'wk', 'the ATT-RPT-1 name still works');
+  const mo = service.resolvePeriod('mo', '2026-12-09');
+  assert.deepEqual([mo.from, mo.to], ['2026-12-01', '2026-12-09']);
+  const lm = service.resolvePeriod('lm', '2027-01-04');
+  assert.deepEqual([lm.from, lm.to, lm.dates], ['2026-12-01', '2026-12-31', '01 Dec – 31 Dec 2026']);
+  assert.deepEqual([service.resolvePeriod('7d', '2027-01-02').from], ['2026-12-27']);
+
+  const { rangeKey } = require(path.join(SRC, 'utils/dateRange'));
+  const custom = service.resolvePeriod(rangeKey('2026-11-12', '2026-12-03'), '2026-12-09');
+  assert.deepEqual([custom.from, custom.to, custom.name, custom.custom], ['2026-11-12', '2026-12-03', '12 Nov – 03 Dec 2026', true]);
+  assert.equal(service.resolvePeriod(rangeKey('2026-12-03', '2026-12-01'), '2026-12-09'), null, 'reversed');
+  assert.equal(service.resolvePeriod(rangeKey('2026-12-03', '2026-12-10'), '2026-12-09'), null, 'in the future');
+  assert.equal(service.resolvePeriod(rangeKey('2024-01-01', '2024-01-05'), '2026-12-09'), null, 'further back than a year');
+  assert.equal(service.resolvePeriod('nonsense', '2026-12-09'), null);
+});
+
+// ---- the reads ---------------------------------------------------------------
+
+let settings = {};
+let users = [];
+let rows = [];
+let failAttendance = false;
+let failSettings = false;
+settingsRepository.getAllStrict = async () => { if (failSettings) throw new Error('quota'); return { ...settings }; };
+settingsRepository.getAll = async () => ({ ...settings });
+usersRepository.getAll = async () => users;
+attendanceRepository.getAllStrict = async () => { if (failAttendance) throw new Error('quota'); return rows; };
+const NOW = at('2026-12-09T11:00:00Z');
+
+test.beforeEach(() => {
+  settings = { ATTENDANCE_REQUIRED_USERS: '501' };
+  users = [
+    { user_id: '501', name: 'EXAMPLE PERSON', role: 'employee', status: 'active', departments: [] },
+    { user_id: '502', name: 'SECOND PERSON', role: 'employee', status: 'active', departments: ['Sales'] },
+    { user_id: '503', name: 'LEFT PERSON', role: 'employee', status: 'inactive', departments: ['Sales'] },
+    { user_id: '777', name: 'ADMIN ONE', role: 'admin', status: 'active', departments: ['Sales'] },
+  ];
+  rows = [];
+  failAttendance = false;
+  failSettings = false;
+});
+
+test('R3 — the audience is counted, not the Required list alone: a department member who is not on the list', async () => {
+  rows = [mark('502', '2026-12-08', '08:30'), mark('501', '2026-12-08', '09:45')];
+  const r = await service.buildReport({ period: '7d', now: NOW });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.people.map((p) => p.id).sort(), ['501', '502'], 'the list member AND the department member; never the admin, never the inactive row');
+  const second = r.people.find((p) => p.id === '502');
+  assert.equal(second.marked, 1);
+  assert.equal(r.people.find((p) => p.id === '501').late, 1);
+  assert.equal(r.today.date, '2026-12-09');
+  assert.deepEqual(r.today.pending.sort(), ['EXAMPLE PERSON', 'SECOND PERSON'], 'before the cutoff');
+  const tue = r.daily.find((d) => d.date === '2026-12-08');
+  assert.deepEqual([tue.present, tue.expected], [2, 2]);
+
+  settings = { ATTENDANCE_REQUIRED_USERS: '501', ATTENDANCE_AUDIENCE: 'list' };
+  const listOnly = await service.buildReport({ period: '7d', now: NOW });
+  assert.deepEqual(listOnly.people.map((p) => p.id), ['501'], 'list mode keeps the list');
+  assert.deepEqual(listOnly.others.map((o) => o.name), ['SECOND PERSON'], 'a marker outside the audience is named apart');
+});
+
+test('A9 — the Today block is not printed for a period that does not include today', async () => {
+  const r = await service.buildReport({ period: 'lm', now: NOW });
+  assert.equal(r.today, null);
+  assert.deepEqual([r.period.from, r.period.to], ['2026-11-01', '2026-11-30']);
+});
+
+test('A4 — a person who left but has marks is listed after the audience and has a card', async () => {
+  rows = [mark('503', '2026-12-02', '08:00'), mark('503', '2026-12-03', '08:00')];
+  const list = await service.listPeople({ period: 'mo', now: NOW });
+  assert.deepEqual(list.people.map((p) => `${p.name}:${p.onList}`), ['EXAMPLE PERSON:true', 'SECOND PERSON:true', 'LEFT PERSON:false']);
+  const lm = await service.listPeople({ period: 'lm', now: NOW });
+  assert.ok(!lm.people.some((p) => p.id === '503'), 'no mark in last month: not listed');
+
+  const card = await service.personReport({ id: '503', period: 'mo', now: NOW });
+  assert.equal(card.figures.onList, false);
+  assert.equal(card.figures.name, 'LEFT PERSON');
+  assert.equal(card.figures.marked, 2);
+
+  const unknown = await service.personReport({ id: '123456', period: 'mo', now: NOW });
+  assert.equal(unknown.unknown, true, 'an id that is nowhere is never shown as someone');
+});
+
+test('A5 — an unreadable sheet is never zeros', async () => {
+  failAttendance = true;
+  assert.deepEqual(await service.buildReport({ period: '7d', now: NOW }), { ok: false, what: 'Attendance sheet' });
+  assert.deepEqual(await service.personReport({ id: '501', period: '7d', now: NOW }), { ok: false, what: 'Attendance sheet' });
+  assert.deepEqual(await service.listPeople({ period: '7d', now: NOW }), { ok: false, what: 'Attendance sheet' });
+  failAttendance = false;
+  failSettings = true;
+  assert.deepEqual(await service.buildReport({ period: '7d', now: NOW }), { ok: false, what: 'settings' });
+  failSettings = false;
+  usersRepository.getAll = async () => { throw new Error('quota'); };
+  try {
+    assert.deepEqual(await service.buildReport({ period: '7d', now: NOW }), { ok: false, what: 'Users sheet' });
+  } finally {
+    usersRepository.getAll = async () => users;
+  }
+});
+
+test('the strict reader throws where getAll answers []', async () => {
+  const sheets = require(path.join(SRC, 'repositories/sheetsClient'));
+  const orig = sheets.readRange;
+  const realStrict = require(path.join(SRC, 'repositories/attendanceRepository'));
+  delete require.cache[require.resolve(path.join(SRC, 'repositories/attendanceRepository'))];
+  const fresh = require(path.join(SRC, 'repositories/attendanceRepository'));
+  sheets.readRange = async () => { throw new Error('quota'); };
+  try {
+    assert.deepEqual(await fresh.getAll(), [], 'the older reader is unchanged');
+    await assert.rejects(() => fresh.getAllStrict(), /quota/);
+  } finally {
+    sheets.readRange = orig;
+    require.cache[require.resolve(path.join(SRC, 'repositories/attendanceRepository'))].exports = realStrict;
+  }
+});

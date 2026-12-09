@@ -1,19 +1,28 @@
 /**
- * Attendance Report aggregator (ATT-RPT-1).
+ * Attendance Report figures (ATT-RPT-1, ATT-RPT-2 09-Dec-2026).
  *
- * Read-only summaries built on top of attendanceRepository + attendanceService.
- * Three windows: 7d (rolling), This Week (Mon–today, working days only),
- * This Month (1st of month → today).
+ * Read-only. Nothing here writes a sheet; every figure is worked out when a
+ * card is drawn (CLAUDE.md 5b).
  *
- * Design notes:
- * - All dates are computed in the admin's attendance timezone so "today"
- *   means today *for them*, not UTC.
- * - Per-employee stats are restricted to a scoped userIds list when the
- *   caller passes one — leaves the door open for the future
- *   "manager sees only their team" hierarchy without re-architecting.
- * - Working-day awareness: percentages divide by working-day count in
- *   the window, not raw 7. So a Sunday with no logs doesn't drag down
- *   coverage when Sunday isn't a working day.
+ * Owner rulings of 09-Dec-2026 (spec ATT-RPT-2, BUSINESS_RULES "Attendance"):
+ *  - R3 who is counted: the people asked to mark (`attendanceService`
+ *    audience — every active non-admin with a department, plus the Required
+ *    Users list), not the Required list alone;
+ *  - R4 a mark after `ATTENDANCE_DEADLINE_TIME` is counted and shown;
+ *  - R5 a working day with no mark is "Not marked", never "Absent".
+ *
+ * A period is `7d` (today and the six days before), `wk` (Monday to today),
+ * `mo` (the 1st to today), `lm` (last month, whole) or a picked range
+ * (`D<from>.<to>`, both ends included — utils/dateRange).
+ *
+ * ONE pure function, `personFigures`, works out one person's figures for a
+ * period from the rows, the settings and the clock (A1). The card for
+ * everyone and the card for one person both print from it, so they can never
+ * disagree.
+ *
+ * Reads are strict (A5): an Attendance, Users or Settings read that fails
+ * answers `{ ok: false, what }` — never zeros. The sheet is read ONCE per
+ * card.
  */
 
 'use strict';
@@ -21,6 +30,12 @@
 const attendanceRepo = require('../repositories/attendanceRepository');
 const attendanceService = require('./attendanceService');
 const usersRepo = require('../repositories/usersRepository');
+const { normDay } = require('../utils/dates');
+const { rangeKey, parseRangeKey, rangeLabel, dayLabel } = require('../utils/dateRange');
+
+const DEFAULT_TZ = 'Africa/Lagos';
+/** How far back a picked range may start (as the Sales Report's calendar). */
+const MAX_DAYS_BACK = 366;
 
 // ---- date helpers (timezone-aware) -----------------------------------------
 
@@ -32,6 +47,18 @@ function ymdInTz(date, tz) {
     const get = (t) => parts.find((p) => p.type === t).value;
     return `${get('year')}-${get('month')}-${get('day')}`;
   } catch (_) { return date.toISOString().slice(0, 10); }
+}
+
+/** `HH:MM` (24 h) of an instant in a timezone, or '' when unreadable. */
+function hhmmInTz(date, tz) {
+  if (!(date instanceof Date) || isNaN(date.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t).value;
+    return `${get('hour')}:${get('minute')}`;
+  } catch (_) { return date.toISOString().slice(11, 16); }
 }
 
 function weekdayInTz(date, tz) {
@@ -48,13 +75,15 @@ function addDays(ymd, n) {
   return ymdInTz(dt, 'UTC');
 }
 
+/** `Mon`..`Sun` of an ISO day. */
+function weekdayOf(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
 function shortLabel(ymd) {
   // "2026-05-20" -> "Wed 20 May"
-  const [y, m, d] = ymd.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  const wk = weekdayInTz(dt, 'UTC');
-  const mon = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short' }).format(dt);
-  return `${wk} ${String(d).padStart(2, '0')} ${mon}`;
+  return `${weekdayOf(ymd)} ${dayLabel(ymd, false)}`;
 }
 
 function enumerateDates(startYmd, endYmd) {
@@ -68,169 +97,361 @@ function enumerateDates(startYmd, endYmd) {
   return out;
 }
 
-// ---- window selectors -------------------------------------------------------
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-function windowFor(kind, tz) {
-  const today = ymdInTz(new Date(), tz);
-  if (kind === '7d') {
-    return { startYmd: addDays(today, -6), endYmd: today, label: 'Last 7 days (rolling)' };
-  }
-  if (kind === 'week') {
-    // Monday → today, treating Mon as the week start (Western/ISO).
-    const dt = new Date();
-    const wk = weekdayInTz(dt, tz); // Sun/Mon/Tue/...
-    const offsetToMon = { Mon: 0, Tue: -1, Wed: -2, Thu: -3, Fri: -4, Sat: -5, Sun: -6 }[wk] ?? 0;
-    return { startYmd: addDays(today, offsetToMon), endYmd: today, label: 'This week (Mon–today)' };
-  }
-  // 'month'
-  return { startYmd: today.slice(0, 7) + '-01', endYmd: today, label: 'This month' };
+/** `9:30` → `09:30`; anything unreadable → the fallback. */
+function normHm(s, fallback) {
+  const m = /^\s*(\d{1,2}):(\d{2})/.exec(String(s || ''));
+  if (!m || +m[1] > 23 || +m[2] > 59) return fallback;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
 
-// ---- core aggregator --------------------------------------------------------
+// ---- periods ----------------------------------------------------------------
+
+const PERIOD_ALIASES = { '7d': '7d', wk: 'wk', week: 'wk', mo: 'mo', month: 'mo', lm: 'lm', lastmonth: 'lm' };
+const PERIOD_NAMES = { '7d': 'Last 7 days', wk: 'This week', mo: 'This month', lm: 'Last month' };
 
 /**
- * Build a structured summary for the given window.
- *
- * @param {object} opts
- * @param {'7d'|'week'|'month'} opts.kind
- * @param {string[]} [opts.scopedUserIds]  If passed, restrict per-employee
- *                                         stats to this subset (useful for
- *                                         hierarchical "manager sees team"
- *                                         later).
+ * A period token read against today.
+ * @param {string} token '7d' | 'wk' | 'mo' | 'lm' (or the long names) | 'D<a>.<b>'
+ * @param {string} today ISO day in the attendance timezone
+ * @returns {{token:string, from:string, to:string, name:string, dates:string, custom:boolean}|null}
+ *   null for a token that is not a period, or a picked range that is reversed,
+ *   in the future or further back than a year.
  */
-async function buildReport(opts) {
-  const kind = opts && opts.kind ? opts.kind : '7d';
-  const cfg = await attendanceService.getConfig();
-  const tz = cfg.timezone;
-  const win = windowFor(kind, tz);
+function resolvePeriod(token, today) {
+  const t = PERIOD_ALIASES[String(token || '')];
+  let from;
+  let to = today;
+  if (t === '7d') from = addDays(today, -6);
+  else if (t === 'wk') {
+    const back = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }[weekdayOf(today)];
+    from = addDays(today, -back);
+  } else if (t === 'mo') from = `${today.slice(0, 7)}-01`;
+  else if (t === 'lm') {
+    const firstThis = `${today.slice(0, 7)}-01`;
+    to = addDays(firstThis, -1);
+    from = `${to.slice(0, 7)}-01`;
+  } else {
+    const r = parseRangeKey(token);
+    if (!r || r.from > r.to || r.to > today || r.from < addDays(today, -MAX_DAYS_BACK)) return null;
+    from = r.from; to = r.to;
+    const key = rangeKey(from, to);
+    return { token: key, from, to, name: rangeLabel(from, to), dates: rangeLabel(from, to), custom: true };
+  }
+  return { token: t, from, to, name: PERIOD_NAMES[t], dates: rangeLabel(from, to), custom: false };
+}
 
-  // Pull all attendance rows in window. attendanceRepo.getRange uses
-  // string compare which is safe because dates are zero-padded YYYY-MM-DD.
-  let rows = [];
-  try { rows = await attendanceRepo.getRange(win.startYmd, win.endYmd); }
-  catch (_) {}
+// ---- the one function (A1) --------------------------------------------------
 
-  // Resolve user names + filter to scoped + active users.
-  let allUsers = [];
-  try { allUsers = await usersRepo.getAll(); } catch (_) {}
-  const activeMap = new Map(
-    allUsers
-      .filter((u) => String(u.status || 'active').trim().toLowerCase() === 'active' && u.user_id)
-      .map((u) => [String(u.user_id), u]),
-  );
+/** A row is a mark when its status is present (an empty status reads present). */
+function isMark(row) {
+  return String((row && row.status) || 'present').trim().toLowerCase() === 'present';
+}
 
-  // Required set = ghost-filtered required users (intersected with active).
-  // We only count people who are *required* to log attendance — anyone else
-  // who happened to log is surfaced separately, not folded into coverage.
-  const requiredIds = cfg.requiredUsers.filter((id) => activeMap.has(id));
-  const requiredSet = new Set(requiredIds);
-  const scopeSet = opts && Array.isArray(opts.scopedUserIds) && opts.scopedUserIds.length
-    ? new Set(opts.scopedUserIds.map(String))
-    : null;
-  const inScope = (id) => (scopeSet ? scopeSet.has(String(id)) : true);
+/** The day of a Users `created_at` cell, or '' when it cannot be read. */
+function dayOfCell(raw, tz) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s) && /(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) return ymdInTz(d, tz);
+  }
+  const day = normDay(s);
+  return ISO_DAY.test(day) ? day : '';
+}
 
-  // Build per-date map: date -> Map<telegram_id, row>
-  const byDate = new Map();
-  for (const r of rows) {
-    if (!byDate.has(r.date)) byDate.set(r.date, new Map());
-    byDate.get(r.date).set(r.telegram_id, r);
+/**
+ * One person's figures for a period (pure).
+ *
+ * @param {object} input
+ * @param {{id:string, name:string, createdAt?:string, onList?:boolean}} input.person
+ * @param {Array<object>} input.rows Attendance rows (parsed); every row of the
+ *   sheet may be passed — only this person's are used, and their earliest
+ *   mark ever decides A3 with `createdAt`
+ * @param {{timezone?:string, workingDays:string[], deadlineTime?:string, cutoffTime?:string}} input.cfg
+ * @param {string} input.from ISO day (included)
+ * @param {string} input.to ISO day (included)
+ * @param {Date} input.now the clock
+ * @returns {{
+ *   id:string, name:string, onList:boolean, countsFrom:string|null,
+ *   working:number, marked:number, notMarked:number, late:number, byAdmin:number,
+ *   extra:number, pending:number, pct:number|null,
+ *   today:('marked'|'pending'|'not_marked'|'off'|null),
+ *   deadline:string,
+ *   days:Array<{date:string, kind:('marked'|'not_marked'|'pending'|'extra'), location?:string, time?:string, late?:boolean, byAdmin?:boolean}>
+ * }}
+ */
+function personFigures({ person, rows, cfg, from, to, now }) {
+  const tz = (cfg && cfg.timezone) || DEFAULT_TZ;
+  const deadline = normHm(cfg && cfg.deadlineTime, '09:30');
+  const cutoff = normHm(cfg && cfg.cutoffTime, '23:30');
+  const working = new Set(((cfg && cfg.workingDays) || []).map((d) => String(d).trim().slice(0, 3).toLowerCase()));
+  const today = ymdInTz(now, tz);
+  const nowHm = hhmmInTz(now, tz);
+  const id = String(person.id);
+
+  // The person's marks, one per day — the earliest when a day holds two.
+  const marks = new Map();
+  for (const r of rows || []) {
+    if (String(r.telegram_id) !== id || !isMark(r) || !ISO_DAY.test(String(r.date || ''))) continue;
+    const had = marks.get(r.date);
+    if (!had || String(r.logged_at || '') < String(had.logged_at || '')) marks.set(r.date, r);
   }
 
-  // Working-day filter — percentages divide by working-day count.
-  const allDates = enumerateDates(win.startYmd, win.endYmd);
-  const workingDays = new Set(cfg.workingDays); // ['Mon','Tue',...]
-  const workingDates = allDates.filter((d) => {
-    const [y, m, dd] = d.split('-').map(Number);
-    const wk = weekdayInTz(new Date(Date.UTC(y, m - 1, dd)), 'UTC');
-    return workingDays.has(wk);
-  });
+  // A3 — working days before the person was added are not counted. A mark
+  // older than `created_at` proves they were there: count from that mark.
+  let countsFrom = null;
+  const created = dayOfCell(person.createdAt, tz);
+  if (created) {
+    const firstMark = [...marks.keys()].sort()[0];
+    const start = firstMark && firstMark < created ? firstMark : created;
+    if (start > from) countsFrom = start;
+  }
 
-  // ---- Daily breakdown -----------------------------------------------------
-  const daily = workingDates.map((date) => {
-    const present = byDate.get(date) || new Map();
-    const presentCount = requiredIds.filter((id) => present.has(id) && inScope(id)).length;
-    const requiredCount = requiredIds.filter(inScope).length;
-    const pct = requiredCount ? Math.round((presentCount / requiredCount) * 100) : 0;
-    return { date, label: shortLabel(date), present: presentCount, required: requiredCount, pct };
-  });
+  const out = {
+    id, name: person.name, onList: person.onList !== false, countsFrom,
+    working: 0, marked: 0, notMarked: 0, late: 0, byAdmin: 0, extra: 0, pending: 0,
+    pct: null, today: null, deadline, days: [],
+  };
+  const end = to < today ? to : today;
+  for (const date of (from <= end ? enumerateDates(from, end) : [])) {
+    const isWorking = working.has(weekdayOf(date).toLowerCase());
+    const m = marks.get(date);
+    const info = m ? markInfo(m, tz, deadline) : null;
+    if (!isWorking) {
+      if (date === today) out.today = 'off';
+      if (m) { out.extra += 1; out.days.push({ date, kind: 'extra', ...info }); }
+      continue;
+    }
+    if (countsFrom && date < countsFrom) continue;
+    if (m) {
+      out.working += 1; out.marked += 1;
+      if (info.late) out.late += 1;
+      if (info.byAdmin) out.byAdmin += 1;
+      out.days.push({ date, kind: 'marked', ...info });
+      if (date === today) out.today = 'marked';
+    } else if (date === today && nowHm < cutoff) {
+      // A2 — today is outside the totals until it is marked or the cutoff passed.
+      out.pending += 1;
+      out.days.push({ date, kind: 'pending' });
+      out.today = 'pending';
+    } else {
+      out.working += 1; out.notMarked += 1;
+      out.days.push({ date, kind: 'not_marked' });
+      if (date === today) out.today = 'not_marked';
+    }
+  }
+  out.pct = out.working ? Math.round((out.marked / out.working) * 100) : null;
+  return out;
+}
 
-  // ---- Per-employee summary ------------------------------------------------
-  const perEmployee = requiredIds
-    .filter(inScope)
-    .map((id) => {
-      const u = activeMap.get(id);
-      const name = (u && u.name) || `User ${id.slice(-4)}`;
-      const daysPresent = workingDates.filter((d) => byDate.get(d) && byDate.get(d).has(id)).length;
-      const totalDays = workingDates.length;
-      const pct = totalDays ? Math.round((daysPresent / totalDays) * 100) : 0;
-      return { id, name, daysPresent, totalDays, pct };
-    })
-    .sort((a, b) => b.pct - a.pct || a.name.localeCompare(b.name));
-
-  // ---- Today (same as embedded hub panel, kept for the report card) --------
-  const todayDate = ymdInTz(new Date(), tz);
-  const todayPresentMap = byDate.get(todayDate) || new Map();
-  const todayPresent = requiredIds
-    .filter((id) => todayPresentMap.has(id) && inScope(id))
-    .map((id) => {
-      const u = activeMap.get(id);
-      const row = todayPresentMap.get(id);
-      return {
-        id,
-        name: (u && u.name) || `User ${id.slice(-4)}`,
-        location: row.location,
-        loggedAt: row.logged_at,
-        viaAdmin: row.logged_via === 'admin',
-      };
-    });
-  const todayMissing = requiredIds
-    .filter((id) => !todayPresentMap.has(id) && inScope(id))
-    .map((id) => {
-      const u = activeMap.get(id);
-      return { id, name: (u && u.name) || `User ${id.slice(-4)}` };
-    });
-
+function markInfo(row, tz, deadline) {
+  const at = row.logged_at ? new Date(row.logged_at) : null;
+  const time = at ? hhmmInTz(at, tz) : '';
   return {
-    kind,
-    label: win.label,
-    timezone: tz,
-    startYmd: win.startYmd,
-    endYmd: win.endYmd,
-    requiredCount: requiredIds.filter(inScope).length,
-    workingDateCount: workingDates.length,
-    daily,
-    perEmployee,
-    today: {
-      date: todayDate,
-      present: todayPresent,
-      missing: todayMissing,
-    },
+    location: String(row.location || ''),
+    time,
+    // A7 — after the deadline whoever made the mark; a mark exactly at the
+    // deadline is on time.
+    late: !!time && time > deadline,
+    byAdmin: String(row.logged_via || '').trim().toLowerCase() === 'admin',
   };
 }
 
+// ---- reads (A5) -------------------------------------------------------------
+
 /**
- * Format report -> CSV string (one row per employee per working day, plus
- * a header row). Used by [📥 Export CSV] button to send the admin a file.
+ * Config, Users and every Attendance row, each read once and strictly.
+ * @returns {Promise<{ok:true, cfg:object, users:Array<object>, rows:Array<object>}|{ok:false, what:string}>}
+ */
+async function load() {
+  let cfg;
+  try { cfg = await attendanceService.getConfigStrict(); } catch (_) { return { ok: false, what: 'settings' }; }
+  let users;
+  try { users = await usersRepo.getAll(); } catch (_) { return { ok: false, what: 'Users sheet' }; }
+  if (!Array.isArray(users)) return { ok: false, what: 'Users sheet' };
+  let rows;
+  try { rows = await attendanceRepo.getAllStrict(); } catch (_) { return { ok: false, what: 'Attendance sheet' }; }
+  return { ok: true, cfg, users, rows };
+}
+
+function nameOf(id, usersById, rows) {
+  const u = usersById.get(id);
+  if (u && u.name) return u.name;
+  const r = rows.find((x) => String(x.telegram_id) === id && x.employee_name);
+  return (r && r.employee_name) || `User ${id.slice(-4)}`;
+}
+
+/**
+ * Who the report is about (R3 + A4): the audience, then anyone else with a
+ * mark inside the period (a person who has left, an admin who marked).
+ * @returns {Array<{id:string, name:string, createdAt:string, onList:boolean}>}
+ */
+function peopleFor(loaded, period) {
+  const { cfg, users, rows } = loaded;
+  const usersById = new Map(users.filter((u) => u && u.user_id).map((u) => [String(u.user_id), u]));
+  const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  const audience = attendanceService.audienceFrom(cfg, users).map((a) => ({
+    id: String(a.user_id),
+    name: a.name,
+    createdAt: (usersById.get(String(a.user_id)) || {}).created_at || '',
+    onList: true,
+  })).sort(byName);
+  const listed = new Set(audience.map((p) => p.id));
+  const others = new Map();
+  for (const r of rows) {
+    const id = String(r.telegram_id);
+    if (listed.has(id) || others.has(id) || !isMark(r) || r.date < period.from || r.date > period.to) continue;
+    others.set(id, { id, name: nameOf(id, usersById, rows), createdAt: (usersById.get(id) || {}).created_at || '', onList: false });
+  }
+  return [...audience, ...[...others.values()].sort(byName)];
+}
+
+const failed = (what) => ({ ok: false, what });
+
+// ---- the report for everyone ------------------------------------------------
+
+/**
+ * @param {object} [opts]
+ * @param {string} [opts.period] period token (default '7d'); `kind` is the
+ *   ATT-RPT-1 name of the same thing
+ * @param {Date} [opts.now]
+ * @returns {Promise<object>} `{ok:false, what}` when a read failed;
+ *   `{ok:true, invalid:true}` for a token that is not a period; else the report
+ */
+async function buildReport(opts = {}) {
+  const now = opts.now || new Date(Date.now());
+  const loaded = await load();
+  if (!loaded.ok) return failed(loaded.what);
+  const tz = loaded.cfg.timezone || DEFAULT_TZ;
+  const today = ymdInTz(now, tz);
+  const period = resolvePeriod(opts.period || opts.kind || '7d', today);
+  if (!period) return { ok: true, invalid: true };
+
+  const everyone = peopleFor(loaded, period);
+  const listed = everyone.filter((p) => p.onList);
+  const people = listed.map((person) => personFigures({
+    person, rows: loaded.rows, cfg: loaded.cfg, from: period.from, to: period.to, now,
+  }));
+  const ranked = [...people].sort((a, b) => ((b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct))
+    || (b.marked - a.marked) || a.name.localeCompare(b.name));
+
+  const workingSet = new Set(loaded.cfg.workingDays.map((d) => String(d).trim().slice(0, 3).toLowerCase()));
+  const end = period.to < today ? period.to : today;
+  const workingDates = (period.from <= end ? enumerateDates(period.from, end) : [])
+    .filter((d) => workingSet.has(weekdayOf(d).toLowerCase()));
+
+  // The line per day, from the same figures.
+  const perDay = new Map(workingDates.map((d) => [d, { date: d, label: shortLabel(d), present: 0, expected: 0, pending: 0 }]));
+  for (const f of people) {
+    for (const d of f.days) {
+      const slot = perDay.get(d.date);
+      if (!slot || d.kind === 'extra') continue;
+      slot.expected += 1;
+      if (d.kind === 'marked') slot.present += 1;
+      if (d.kind === 'pending') slot.pending += 1;
+    }
+  }
+
+  // A9 — the Today block only when the period includes today.
+  let todayBlock = null;
+  if (period.from <= today && today <= period.to) {
+    const marked = [];
+    const pending = [];
+    const notMarked = [];
+    for (const f of people) {
+      const d = f.days.find((x) => x.date === today);
+      if (!d) continue;
+      if (d.kind === 'marked' || d.kind === 'extra') marked.push({ name: f.name, ...d });
+      else if (d.kind === 'pending') pending.push(f.name);
+      else notMarked.push(f.name);
+    }
+    todayBlock = {
+      date: today, label: shortLabel(today), working: workingSet.has(weekdayOf(today).toLowerCase()),
+      marked, pending, notMarked,
+    };
+  }
+
+  return {
+    ok: true,
+    period,
+    timezone: tz,
+    deadline: normHm(loaded.cfg.deadlineTime, '09:30'),
+    workingDates,
+    daily: [...perDay.values()],
+    people: ranked,
+    others: everyone.filter((p) => !p.onList).map((p) => ({ id: p.id, name: p.name })),
+    today: todayBlock,
+  };
+}
+
+// ---- one person -------------------------------------------------------------
+
+/**
+ * One person's card figures.
+ * @param {{id:string, period?:string, now?:Date}} opts
+ * @returns {Promise<object>} `{ok:false, what}` · `{ok:true, invalid:true}` (a
+ *   period that is not one) · `{ok:true, unknown:true}` (an id that is
+ *   neither a Users row nor on any Attendance row) · else `{ok:true, period, figures}`
+ */
+async function personReport(opts) {
+  const now = opts.now || new Date(Date.now());
+  const id = String(opts.id || '');
+  const loaded = await load();
+  if (!loaded.ok) return failed(loaded.what);
+  const tz = loaded.cfg.timezone || DEFAULT_TZ;
+  const period = resolvePeriod(opts.period || '7d', ymdInTz(now, tz));
+  if (!period) return { ok: true, invalid: true };
+  const usersById = new Map(loaded.users.filter((u) => u && u.user_id).map((u) => [String(u.user_id), u]));
+  const onList = attendanceService.audienceFrom(loaded.cfg, loaded.users).some((a) => String(a.user_id) === id);
+  const hasRows = loaded.rows.some((r) => String(r.telegram_id) === id);
+  if (!id || (!usersById.has(id) && !hasRows)) return { ok: true, unknown: true, period };
+  const person = {
+    id, name: nameOf(id, usersById, loaded.rows), createdAt: (usersById.get(id) || {}).created_at || '', onList,
+  };
+  const figures = personFigures({ person, rows: loaded.rows, cfg: loaded.cfg, from: period.from, to: period.to, now });
+  return { ok: true, period, figures };
+}
+
+/**
+ * The people the picker lists (A4).
+ * @param {{period?:string, now?:Date}} opts
+ * @returns {Promise<{ok:false, what:string}|{ok:true, invalid:true}|{ok:true, period:object, people:Array<{id:string,name:string,onList:boolean}>}>}
+ */
+async function listPeople(opts = {}) {
+  const now = opts.now || new Date(Date.now());
+  const loaded = await load();
+  if (!loaded.ok) return failed(loaded.what);
+  const period = resolvePeriod(opts.period || '7d', ymdInTz(now, loaded.cfg.timezone || DEFAULT_TZ));
+  if (!period) return { ok: true, invalid: true };
+  return { ok: true, period, people: peopleFor(loaded, period).map(({ id, name, onList }) => ({ id, name, onList })) };
+}
+
+/**
+ * Report -> CSV string (one line per person, then one per day). Not wired to
+ * a button (ATT-C3 decision menu).
  */
 function toCsv(report) {
-  const lines = ['date,telegram_id,name,present,location,logged_at,via'];
-  // Reconstruct from perEmployee + daily wouldn't preserve location/via.
-  // Re-pull rows via attendanceRepo? Caller can do that; for now we
-  // serialise the *summary* shape so the export reflects what's shown.
-  for (const emp of report.perEmployee) {
-    lines.push(`# ${emp.name},${emp.id},,${emp.daysPresent}/${emp.totalDays} (${emp.pct}%),,,`);
+  const lines = ['telegram_id,name,marked,working_days,not_marked,after_deadline,by_admin,pct'];
+  const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  for (const p of (report && report.people) || []) {
+    lines.push([p.id, q(p.name), p.marked, p.working, p.notMarked, p.late, p.byAdmin, p.pct == null ? '' : `${p.pct}%`].join(','));
   }
   lines.push('');
-  lines.push('day_summary_date,present,required,pct');
-  for (const d of report.daily) {
-    lines.push(`${d.date},${d.present},${d.required},${d.pct}%`);
-  }
+  lines.push('date,marked,expected');
+  for (const d of (report && report.daily) || []) lines.push(`${d.date},${d.present},${d.expected}`);
   return lines.join('\n');
 }
 
 module.exports = {
   buildReport,
+  personReport,
+  listPeople,
+  personFigures,
+  resolvePeriod,
   toCsv,
+  MAX_DAYS_BACK,
   // exposed for tests
-  _internals: { ymdInTz, weekdayInTz, addDays, shortLabel, windowFor, enumerateDates },
+  _internals: { ymdInTz, hhmmInTz, weekdayInTz, weekdayOf, addDays, shortLabel, enumerateDates, normHm, isMark, dayOfCell },
 };

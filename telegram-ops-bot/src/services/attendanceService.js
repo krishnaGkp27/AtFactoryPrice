@@ -70,7 +70,20 @@ function parseCsv(v) {
 }
 
 async function getConfig() {
-  const all = await settingsRepo.getAll();
+  return configFrom(await settingsRepo.getAll());
+}
+
+/**
+ * ATT-RPT-2 — the same config, but a Settings sheet that cannot be read
+ * THROWS instead of answering with the in-code defaults: a report must
+ * never count against a deadline or working days nobody set.
+ */
+async function getConfigStrict() {
+  return configFrom(await settingsRepo.getAllStrict());
+}
+
+/** The attendance config out of a Settings map (pure). */
+function configFrom(all) {
   const get = (k) => {
     const raw = all[k];
     if (raw === undefined || raw === null || raw === '') return DEFAULTS[k];
@@ -155,8 +168,18 @@ async function setLocationCoords(name, lat, lng, radiusM = DEFAULT_GEOFENCE_M) {
  */
 async function getAudience() {
   const cfg = await getConfig();
-  const config = require('../config');
   const users = await usersRepo.getAll();
+  return audienceFrom(cfg, users);
+}
+
+/**
+ * The audience out of a config and the Users rows (pure; ATT-RPT-2 shares
+ * it so the report counts exactly the people the reminder and the chase
+ * address).
+ * @returns {Array<{user_id: string, name: string}>}
+ */
+function audienceFrom(cfg, users) {
+  const config = require('../config');
   // Status is compared trimmed + lower-cased, as auth does: a cell reading
   // `Active` is an active person here too (tile, nudge, chase).
   const active = users.filter((u) => String(u.status || 'active').trim().toLowerCase() === 'active');
@@ -428,12 +451,15 @@ module.exports = {
   KEYS,
   DEFAULTS,
   getConfig,
+  getConfigStrict,
+  configFrom,
   setConfigKey,
   setRequiredUsers,
   getRequiredUsersDetailed,
   todayInTz,
   weekdayInTz,
   getAudience,
+  audienceFrom,
   isRequired,
   isWorkingDay,
   getTodayEntry,

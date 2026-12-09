@@ -1,6 +1,6 @@
 # ATT-RPT-2 — attendance by dates and by person
 
-**Status:** being built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report).
+**Status:** built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report); tested offline only.
 
 ## The owner's words (09-Dec-2026)
 
@@ -89,10 +89,92 @@ The Sales Report's screens and buttons, byte for byte (its two test files
 stay as they are). Marking attendance, the reminder, the chase, the admins'
 notice, the settings. No mark is written, corrected or deleted here.
 
+## How it is built
+
+- **The figures** — `src/services/attendanceReportService.js`:
+  `personFigures` (pure: one person, a period, the rows, the settings, the
+  clock — A1), `buildReport` (everyone), `personReport` (one person),
+  `listPeople` (the picker, A4), `resolvePeriod` (`7d` · `wk` · `mo` · `lm`
+  · `D<from>.<to>`). One read of Settings, Users and the Attendance sheet
+  per card, each strict (A5): `settingsRepository.getAllStrict`,
+  `usersRepository.getAll`, the new `attendanceRepository.getAllStrict`
+  (`getAll` still answers `[]` on a failed read for its older callers).
+  The audience is `attendanceService.audienceFrom(cfg, users)`, the pure
+  half of `getAudience` (R3); `attendanceService.getConfigStrict` is
+  `getConfig` over the strict Settings read.
+- **The date range** — `src/utils/dateRange.js` holds the Sales Report's
+  pure range pieces (the `D<from>.<to>` key, its parser, the range label,
+  the two-tap grid over `dateCalendar.calendarRows` with the callback
+  prefix as an argument). `salesReportFlow.js` calls it and exports what it
+  exported; its two test files are unchanged and pass.
+- **The screens** — `src/flows/attendanceReportFlow.js`, namespace
+  `atd_rpt:` only (the controller already routes it; not edited). Every
+  button carries the person's id and the period (A8); the calendar keeps
+  its start day in the button, so no screen needs a session and a card
+  tapped after a restart draws the same card. Every tap re-checks admin.
+  Names and places are Markdown-escaped and never sit inside bold.
+
+| Callback | Carries |
+|---|---|
+| `atd_rpt:tab:<7d\|week\|month>` | an ATT-RPT-1 card: the everyone card |
+| `atd_rpt:p:<period>` | the everyone card (chips, Refresh) |
+| `atd_rpt:l:<page>:<period>` | the people list, page |
+| `atd_rpt:u:<id>:<period>[:<page>]` | one person's card, page of day lines |
+| `atd_rpt:c:<who>:<period>` | the start-day grid; `who` = `a` (everyone) or the person's id; `period` = the card ⬅ Back returns to |
+| `atd_rpt:s:<who>:<period>:dd:<ISO>` · `:dm:<YYYY-MM>` · `:noop` | start-grid cells |
+| `atd_rpt:e:<who>:<period>:<from>:dd:<ISO>` · `:dm:<YYYY-MM>` · `:noop` | end-grid cells (the start day rides the button) |
+
+The longest is the end grid's day cell, 57 bytes with a 13-digit id.
+
 ## Not done
 
-Filled in at the end of the build.
+- **No export** (the old unused `toCsv` now serialises the new shape; still
+  no button) and **no per-day evidence** (a day line does not open that
+  day's selfie or distance): the owner's word.
+- **No holiday or leave list.** A public holiday on a working weekday
+  counts as `Not marked` (R5 says why the word is not `Absent`).
+- **Who was asked to mark on a past day is not recorded.** The audience is
+  read as it is today: a person who changed department or left is counted
+  by today's Users sheet (a leaver appears under A4 only when they marked
+  in the period). The deadline and the cutoff are today's settings too.
+- **Only a `present` row counts as a mark** (an empty status reads present,
+  as the repository already does). Nothing writes another status today.
+- **A day line on the everyone card is left out past 31 working days**
+  (`Last month` always fits; a long picked range says so in one line).
+- **A person's card counts from the earlier of `created_at` and their first
+  mark ever** (A3, agent's reading: a mark proves they were there).
+- **Today's Full View, Mark on Behalf and the admin hub's Today panel still
+  count the Required Users list alone** — not touched by this change (R1).
+- **The everyone card for a period that ends today shows the Today block
+  for the audience only**; an admin's or leaver's mark today is named under
+  `Also marked, not on the list today`.
+- **Nothing has run on a real phone or sheet.**
 
 ## Owner: live check
 
-Filled in at the end of the build.
+1. Main menu → 📊 Reporting → 🗓 **Attendance Report**. The card reads
+   `📊 Attendance Report` / `Last 7 days · <dates>` / `<n> working days`,
+   then `📅 Today · …`, `Day by day`, `Per person`. Check that everyone
+   with a department is in `Per person`, not only the Required Users list.
+2. Tap `📅 Week`, `📅 Month`, `📅 Last month`: the title and the dates
+   change, the tapped chip shows ✅, and `Last month` has no Today block.
+3. Tap `📆 Pick dates` → `◀` to last month → tap a day → the card reads
+   `From <day> — to which date? Tap a day.`, the day is shown as `[12]` and
+   the days before it are dots → tap a later day. The card is titled with
+   the range (`12 Nov – 03 Dec 2026`) and no chip is ticked.
+4. Tap `👤 One person` → `Next ▶` if there is a second page → tap a
+   person. The card reads `👤 <name> · <period>`, `✅ Marked x of y working
+   days (z%)`, `⏳ Not marked n`, and, when not zero, `🕘 After 09:30: n`
+   and `✍️ Marked by an admin: n`; then one line per working day
+   (`Mon 03 Nov · Lagos office · 09:51 🕘`, `Tue 04 Nov · not marked`).
+5. On that card tap `📅 Last month`: the same person, last month.
+6. Tap `📆 Pick dates`, pick a start and an end day: you come back to the
+   same person's card for that range.
+7. Pick a range longer than 31 working days for one person: the day lines
+   end with `page 1 of 2`; `Next ▶` shows the rest.
+8. Tap `👥 Change person`: the list for the same period.
+9. Before 23:30 on a working day, check that a person who has not marked
+   today shows `not marked yet` on today's line and that today is not in
+   their `Not marked` total.
+10. On an employee's phone, 📊 Reporting does not offer 🗓 Attendance
+    Report (admins only, as before).
