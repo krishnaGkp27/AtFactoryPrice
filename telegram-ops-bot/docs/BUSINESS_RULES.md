@@ -1703,7 +1703,7 @@ recommendations"*.
   cell says `list`, only the Required Users list is asked to mark, and only
   it is counted.
 - **A mark after the deadline is counted and shown.** It counts as marked,
-  and the card says how many: `After 09:30: 3` (the time is Settings
+  and the person's card says how many on its filter chip `🕘 After 09:30 · 3` (the time is Settings
   `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the
   card is drawn; nothing is stored. A mark exactly at the deadline is on
   time.

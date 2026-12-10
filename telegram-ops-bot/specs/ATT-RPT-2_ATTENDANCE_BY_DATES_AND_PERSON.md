@@ -49,7 +49,7 @@ department: with a short or empty list the totals were short or empty.
 | R1 | It lives inside 🗓 Attendance Report. Admins only. Read-only. No sheet change, no new Settings key, no change to the main controller. |
 | R2 | **Periods:** `📅 7d` · `📅 Week` · `📅 Month` · `📅 Last month` · `📆 Pick dates`. Pick dates is the Sales Report's calendar: tap the start day, then the end day; both are included; one year back; no day in the future. |
 | R3 | **Who is counted:** everyone who is asked to mark — every active employee with a department who is not an admin, plus the Required Users list (`attendanceService.getAudience`). Not the Required list alone. This follows Settings `ATTENDANCE_AUDIENCE`, as the reminder and the chase do: `departments` (the default) is the above; with `list` only the Required Users list is asked to mark, and only it is counted. |
-| R4 | **After the deadline** is counted and shown as `After 09:30: 3` (the time is Settings `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the card is drawn; nothing is stored. |
+| R4 | **After the deadline** is counted and shown on the person's card as the filter chip `🕘 After 09:30 · 3` (first build: a line `After 09:30: 3`) (the time is Settings `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the card is drawn; nothing is stored. |
 | R5 | A working day with no mark reads **`Not marked`**, never `Absent`: leave and holidays are not recorded. |
 | R6 | **`👤 One person`**: the list of people, then that person's card with totals and one line per working day. The period buttons stay on the card, so the dates change without choosing the person again. *(10-Dec: the list of people IS the report's first card — R7.)* |
 | R7 | **Short cards, one or two drill-downs (owner, 10-Dec-2026).** The report's first card is short: the people are CHIPS, each with the name and the total (`🟡 Abdul · 22/25`), eight a page. A tap opens that person's card: the totals, and FILTER chips in words (`✅ Marked · 22` · `⏳ Not marked · 3` · `🕘 After 09:30 · 5` · `✍️ By an admin · 2` · `📋 All days · 25`). A filter shows its days IN PLACE on the same card, as plain lines, twelve at a time with `Next ▶` / `◀ Back`; the same filter tapped again closes the list. No card carries a long list. The days are NOT chips, and the filters are not a row of icons (he saw that layout and refused it). |
@@ -64,7 +64,7 @@ department: with a short or empty list the totals were short or empty.
 | A4 | The list of people is everyone in R3, then anyone else who has a mark inside the period (a person who has left, an admin who marked), named as not on the list today. | A leaver's last month can still be read for the final salary. |
 | A5 | When the Attendance sheet, the Users sheet or the settings cannot be read, no figure is shown: the card says so and offers 🔁 Refresh. | An unreadable sheet is never "0 days". |
 | A6 | Nothing is cut in silence, and nothing is folded into "…and N more". People: eight chips a page. A person's days under a filter: at most twelve lines a page, fewer when the lines are long (a page ends where the message runs out of room and the rest opens the next page); a place name over 60 characters is cut with `…`. By day: eight day chips a page; one day's people twelve lines a page. Every list has `◀ Back` / `Next ▶` and says `page 1 of 3`. | R7: a card stays short. Telegram holds 4,096 characters a message. |
-| A7 | A mark made after the deadline counts under `After 09:30` whoever made it; a mark an admin made also counts under `Marked by an admin` and carries ✍️ on its line. A mark whose time cell is empty or unreadable counts as marked, reads `time not recorded` on its line and is counted under `Time not recorded`, never under `After 09:30`. When a day holds two rows the earlier one is used, and a row with a readable time is preferred to one without. | The figures are literal. |
+| A7 | A mark made after the deadline counts under `After 09:30` whoever made it; a mark an admin made also counts under `✍️ By an admin` and carries ✍️ on its line. A mark whose time cell is empty or unreadable counts as marked, reads `time not recorded` on its line and is counted under `❔ Time not recorded`, never under `🕘 After 09:30`. (These are the filter chips of the person's card, R7.) When a day holds two rows the earlier one is used, and a row with a readable time is preferred to one without. | The figures are literal. |
 | A8 | Buttons carry the person's id and the period itself, never a position in a list. | A button on an older card cannot open another person, and still works after a restart. |
 | A9 | The `Today` block is printed only when the period includes today. | A report for last month is not about today. |
 
@@ -430,6 +430,34 @@ against the code. All ten steps held. Five small points, all closed:
 5. A closed period with no working day said `no working day counted yet`.
    "Yet" is now printed only while today may still count.
 
+### The review of the rebuilt screens (10-Dec-2026)
+
+Three readers again (the figures on the new screens, every screen and
+button through the real controller with 20 people, the tests and the
+documents), each finding attacked by a second reader. No wrong figure, no
+crash, no dead button, nobody else's data: the chips, the person cards, the
+filter lists and the day cards agreed for every person and period tried,
+before and after the cutoff and under three time zones; the layout matched
+the drawings line by line; all ten live-check steps were carried out. Five
+points confirmed, one in the code:
+
+1. With `ATTENDANCE_AUDIENCE` = `list` and an empty Required list, the
+   card's sentence printed the setting's name with a bare underscore.
+   Telegram's Markdown refuses such a card, so each tap left the old card
+   and sent a new plain one. The name is now escaped; a test draws that
+   card through a bot that refuses what Telegram refuses.
+2. R4, A7 and BUSINESS_RULES §24 quoted lines of the first build (`After
+   09:30: 3`, `Marked by an admin`): now the filter chips.
+3. Live-check steps 3, 8 and 9 quoted what an admin would not see as
+   written (All days counts a day-off mark; By day opens on the oldest day;
+   today's card says `not marked yet`).
+4. The project notes still described the first build: rewritten.
+
+Refuted: the report card being taken down by the session janitor after
+about 35 minutes without a tap (the house rule for every flow's card since
+SJ-1, as for ATT-RPT-1's card); `listPeople` kept though no screen calls
+it now (a tested service function, harmless).
+
 ## Owner: live check
 
 Checked on a working day (Monday to Saturday) before 23:30.
@@ -448,7 +476,8 @@ Checked on a working day (Monday to Saturday) before 23:30.
    30 Nov 2026`, `✅ Marked x of 25 working days (z%)`, then `Tap a filter
    to see its days.` The filter chips read `✅ Marked · n`, `⏳ Not marked ·
    n`, `🕘 After 09:30 · n`, `✍️ By an admin · n` (a chip with 0 is not
-   shown), and `📋 All days · 25` alone on its row.
+   shown), and `📋 All days · 25` alone on its row (more than 25 when the
+   person also marked on a day off: All days lists that mark too).
 4. Tap `⏳ Not marked · n`. The same message now lists the days, one a line
    (`Mon 09 Nov`), under `⏳ Not marked · n days`, and the chip reads
    `⏳ Not marked · n ✓`. With more than twelve days the list ends `page 1
@@ -463,13 +492,16 @@ Checked on a working day (Monday to Saturday) before 23:30.
    Nov 2026 — to which date? Tap a day.` → `▶` → tap a later day. You are
    back on the same person's card for that range, with All days still open,
    and no period chip is ticked.
-8. Tap `⬅ Back to report`, then `📅 By day`. The card reads `📅 By day` /
-   the period / `<n> working days`, and one chip per working day
-   (`Mon 07 Dec · 2/3`). Today's chip ends `⏳` while someone has not
-   marked yet.
-9. Tap a day. The card reads `📅 <day>` / `Marked x of y`, then `✅ <name>
-   · <place> · <time>` for each mark and `⏳ <name> · not marked` for each
-   person who did not. Tap `⬅ Back to days`: the page of chips that holds
-   that day.
+8. Tap `⬅ Back to report`, then `📅 Month`, then `📅 By day`. The card
+   reads `📅 By day` / `This month · <dates>` / `<n> working days`, and one
+   chip per working day, oldest first, eight a page (`Mon 07 Dec · 2/3`);
+   with more than eight days `Next ▶` shows the rest. Today's chip is the
+   last one and ends `⏳` while someone has not marked yet.
+9. Tap a past day. The card reads `📅 <day>` / `Marked x of y`, then
+   `✅ <name> · <place> · <time>` for each mark and `⏳ <name> · not marked`
+   for each person who did not (on today's card, before 23:30, the line
+   reads `· not marked yet` and the second line `Marked x of y · n not
+   marked yet`). Tap `⬅ Back to days`: the page of chips that holds that
+   day.
 10. On an employee's phone, 📊 Reporting does not offer 🗓 Attendance
     Report (admins only, as before).

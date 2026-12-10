@@ -204,7 +204,8 @@ function reportView(r, page) {
   text.push('');
   if (!r.people.length) {
     text.push(r.audienceMode === 'list'
-      ? 'No one is asked to mark attendance: the Required Users list is empty (Settings ATTENDANCE_AUDIENCE = list).'
+      // The key's underscore is escaped: left bare, Telegram's Markdown refuses the whole card.
+      ? `No one is asked to mark attendance: the Required Users list is empty (Settings ${esc('ATTENDANCE_AUDIENCE')} = list).`
       : 'No one is asked to mark attendance: no employee has a department and the Required Users list is empty.');
   } else {
     text.push('Tap a person.');

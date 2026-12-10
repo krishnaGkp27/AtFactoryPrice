@@ -281,7 +281,8 @@ test('the report card names why nobody is counted, by the audience setting; and 
   const list = await service.buildReport({ period: '7d', now: NOW });
   assert.deepEqual([list.audienceMode, list.people.length], ['list', 0], 'department members are not asked to mark in list mode');
   const listText = view(list).text;
-  assert.match(listText, /No one is asked to mark attendance: the Required Users list is empty \(Settings ATTENDANCE_AUDIENCE = list\)\./);
+  // The key's underscore is escaped: left bare, Telegram's Markdown refuses the card.
+  assert.ok(listText.includes('No one is asked to mark attendance: the Required Users list is empty (Settings ATTENDANCE\\_AUDIENCE = list).'), listText);
   assert.ok(!/no employee has a department/.test(listText), 'SECOND PERSON has a department');
   assert.ok(!/Tap a person/.test(listText));
 

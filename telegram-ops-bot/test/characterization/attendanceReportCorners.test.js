@@ -279,3 +279,30 @@ test('every button stays within 64 bytes with a 16-digit id and a picked range',
   assert.match(longest, new RegExp(`^atd_rpt:e:${LONG_ID}\\.[mlat]:${range.replace('.', '\\.')}:2026-11-12:dd:\\d{4}-\\d{2}-\\d{2}$`));
   assert.equal(Buffer.byteLength(longest), 62, longest);
 });
+
+test('nobody is asked to mark, in list mode: the card names the setting and Telegram accepts it in one edit', async () => {
+  const settingsRepo = S('repositories/settingsRepository');
+  const origStrict = settingsRepo.getAllStrict;
+  const origAll = settingsRepo.getAll;
+  const cells = { ATTENDANCE_AUDIENCE: 'list', ATTENDANCE_REQUIRED_USERS: '' };
+  settingsRepo.getAllStrict = async () => ({ ...cells });
+  settingsRepo.getAll = async () => ({ ...cells });
+  try {
+    const bot = await tap('atd_rpt:p:7d');
+    const drawn = screens(bot);
+    assert.equal(drawn.length, 1, 'one edit of the tapped message: no refused card, no second message');
+    assert.equal(drawn[0].method, 'editMessageText');
+    assert.equal(drawn[0].args.opts.parse_mode, 'Markdown');
+    const text = textOf(bot);
+    assert.match(text, /0 people/);
+    assert.ok(text.includes('the Required Users list is empty (Settings ATTENDANCE\\_AUDIENCE = list).'), text);
+    assert.ok(!/Tap a person\./.test(text) || buttonsOf(bot).some((b) => b.text.startsWith('🚪')), 'nobody on the list to tap');
+    // The pager and the period chips redraw the same card too.
+    const week = await tap(buttonsOf(bot).find((b) => b.text === '📅 Week').callback_data);
+    assert.equal(screens(week).length, 1);
+    assert.equal(screens(week)[0].method, 'editMessageText');
+  } finally {
+    settingsRepo.getAllStrict = origStrict;
+    settingsRepo.getAll = origAll;
+  }
+});
