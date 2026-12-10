@@ -83,6 +83,16 @@ async function getAll() {
   }
 }
 
+/**
+ * ATT-RPT-2 — every row, and a failed read THROWS. getAll answers [] on a
+ * failed read (its older callers rely on that); a report must not, or an
+ * unreadable sheet would read as "nobody marked".
+ */
+async function getAllStrict() {
+  const rows = await sheets.readRange(SHEET, 'A2:M');
+  return rows.map((r, i) => parse(r, i + 2)).filter((e) => e.date && e.telegram_id);
+}
+
 async function getByDate(date) {
   const all = await getAll();
   const want = normDay(date);
@@ -123,6 +133,7 @@ async function getRange(startDate, endDate) {
 
 module.exports = {
   getAll,
+  getAllStrict,
   getByDate,
   findByDateUser,
   append,

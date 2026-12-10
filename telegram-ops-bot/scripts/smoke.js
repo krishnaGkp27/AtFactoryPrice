@@ -4011,11 +4011,13 @@ async function runS22() {
 
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({ ...settings22 }),
+    getAllStrict: async () => ({ ...settings22 }), // ATT-RPT-2 — the report reads Settings strictly
     get: async (k) => settings22[k] || null,
     set: async (k, v) => { settings22[k] = String(v ?? ''); },
   });
   stubModule(require.resolve('../src/repositories/attendanceRepository'), {
     getAll: async () => appended22.slice(),
+    getAllStrict: async () => appended22.slice(), // ATT-RPT-2 — the report reads the sheet strictly
     getByDate: async (d) => appended22.filter((e) => e.date === d),
     findByDateUser: async (d, id) => appended22.find((e) => e.date === d && e.telegram_id === String(id)) || null,
     append: async (e) => { appended22.push({ ...e, rowIndex: appended22.length + 2 }); },
@@ -4057,18 +4059,21 @@ async function runS22() {
   const reportService = require('../src/services/attendanceReportService');
 
   // ---- S22.2: buildReport (7d) returns the expected shape ----
+  // ATT-RPT-2 (09-Dec-2026): the report's shape is `people` (one figure set
+  // per person, the audience — R3) and a Today block that splits marked /
+  // not marked yet / not marked (A2). On a day off today's mark is an extra.
   const r7 = await reportService.buildReport({ kind: '7d' });
-  if (r7.kind === '7d'
-      && r7.requiredCount === 2
+  const t7 = r7.today || {};
+  const waiting = [...(t7.pending || []), ...(t7.notMarked || [])];
+  if (r7.ok && r7.period && r7.period.token === '7d'
       && Array.isArray(r7.daily) && r7.daily.length > 0
-      && Array.isArray(r7.perEmployee) && r7.perEmployee.length === 2
-      && r7.today.date === today
-      && r7.today.present.length === 1
-      && r7.today.present[0].name === 'Mohammad Sani'
-      && r7.today.missing.length === 1
-      && r7.today.missing[0].name === 'Abdul Ahmed') {
+      && Array.isArray(r7.people) && r7.people.length === 2
+      && t7.date === today
+      && t7.marked.length === 1
+      && t7.marked[0].name === 'Mohammad Sani'
+      && (t7.working ? (waiting.length === 1 && waiting[0] === 'Abdul Ahmed') : waiting.length === 0)) {
     pass('S22.2 buildReport(7d): shape OK, today partition correct, names resolved');
-  } else fail('S22.2', JSON.stringify({ kind: r7.kind, req: r7.requiredCount, daily: r7.daily.length, emp: r7.perEmployee.length, today: r7.today }));
+  } else fail('S22.2', JSON.stringify({ ok: r7.ok, period: r7.period, daily: (r7.daily || []).length, people: (r7.people || []).length, today: r7.today }));
 
   // ---- S22.3: per-employee sorted by % desc ----
   // Mohammad logged today + yest; Abdul only yest. Mohammad should rank
@@ -4079,21 +4084,21 @@ async function runS22() {
   const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const todayName = WEEKDAY_NAMES[new Date(today + 'T12:00:00Z').getUTCDay()];
   const todayIsWorking = settings22.ATTENDANCE_WORKING_DAYS.split(',').map((s) => s.trim()).includes(todayName);
-  const sortedDesc = r7.perEmployee[0].pct >= r7.perEmployee[1].pct;
+  const sortedDesc = r7.people[0].pct >= r7.people[1].pct;
   if (todayIsWorking
-    ? (r7.perEmployee[0].name === 'Mohammad Sani' && sortedDesc)
-    : (sortedDesc && r7.perEmployee[0].pct === r7.perEmployee[1].pct)) {
-    pass('S22.3 perEmployee sorted by pct desc');
-  } else fail('S22.3', JSON.stringify(r7.perEmployee.map((e2) => ({ n: e2.name, p: e2.pct }))));
+    ? (r7.people[0].name === 'Mohammad Sani' && sortedDesc)
+    : (sortedDesc && r7.people[0].pct === r7.people[1].pct)) {
+    pass('S22.3 people sorted by pct desc');
+  } else fail('S22.3', JSON.stringify(r7.people.map((e2) => ({ n: e2.name, p: e2.pct }))));
 
   // ---- S22.4: buildReport (month) covers month-start → today ----
   const rMon = await reportService.buildReport({ kind: 'month' });
-  if (rMon.kind === 'month'
-      && rMon.startYmd.endsWith('-01')
-      && rMon.endYmd === today
-      && rMon.daily.every((d) => d.date >= rMon.startYmd && d.date <= rMon.endYmd)) {
+  if (rMon.ok && rMon.period.token === 'mo'
+      && rMon.period.from.endsWith('-01')
+      && rMon.period.to === today
+      && rMon.daily.every((d) => d.date >= rMon.period.from && d.date <= rMon.period.to)) {
     pass('S22.4 buildReport(month): window starts at month-01, ends today');
-  } else fail('S22.4', JSON.stringify({ start: rMon.startYmd, end: rMon.endYmd }));
+  } else fail('S22.4', JSON.stringify(rMon.period));
 
   // ---- S22.5: flow non-admin gated ----
   stubModule(require.resolve('../src/middlewares/auth'), {
@@ -4127,13 +4132,15 @@ async function runS22() {
   await flow.start(botR, 'c-22', 'admin-1', null);
   const card = sentR[sentR.length - 1] || '';
   const labels = (kbR && kbR.inline_keyboard || []).flat().map((b) => b.text).join(' | ');
-  if (/Attendance Report — Last 7 Days/.test(card)
-      && /Mohammad Sani/.test(card)
-      && /Abdul Ahmed/.test(card)
+  // ATT-RPT-2 R7 (10-Dec-2026): the people are chips (name + total), not text lines.
+  if (/Attendance Report\*\nLast 7 days/.test(card)
+      && /Mohammad Sani · \d+\/\d+/.test(labels)
+      && /Abdul Ahmed · \d+\/\d+/.test(labels)
+      && !/Mohammad Sani|Abdul Ahmed/.test(card)
       && !/🪪/.test(card)
       && /✅ 📅 7d/.test(labels)   // 7d tab marked active
       && /📅 Week/.test(labels) && /📅 Month/.test(labels)) {
-    pass('S22.6 flow: renders report card with names + 3 tabs (7d active)');
+    pass('S22.6 flow: renders report card with people chips (name + total) + period tabs (7d active)');
   } else fail('S22.6', JSON.stringify({ card, labels }));
 
   // ---- S22.7: tab switch to Month re-renders with Month tab active ----
@@ -4144,7 +4151,7 @@ async function runS22() {
   });
   const cardMon = sentR[sentR.length - 1] || '';
   const labelsMon = (kbR && kbR.inline_keyboard || []).flat().map((b) => b.text).join(' | ');
-  if (/Attendance Report — This Month/.test(cardMon)
+  if (/Attendance Report\*\nThis month/.test(cardMon)
       && /✅ 📅 Month/.test(labelsMon)
       && !/✅ 📅 7d/.test(labelsMon)) {
     pass('S22.7 flow: tab switch to Month re-renders with Month marked active');
@@ -4155,9 +4162,9 @@ async function runS22() {
   delete require.cache[require.resolve('../src/services/attendanceReportService')];
   const rsEmpty = require('../src/services/attendanceReportService');
   const rEmpty = await rsEmpty.buildReport({ kind: '7d' });
-  if (rEmpty.requiredCount === 0 && rEmpty.perEmployee.length === 0) {
-    pass('S22.8 buildReport: empty required-users yields requiredCount=0, perEmployee=[]');
-  } else fail('S22.8', JSON.stringify({ rc: rEmpty.requiredCount, pe: rEmpty.perEmployee.length }));
+  if (rEmpty.ok && rEmpty.people.length === 0) {
+    pass('S22.8 buildReport: no one asked to mark (no department, empty Required list) yields people=[]');
+  } else fail('S22.8', JSON.stringify({ ok: rEmpty.ok, people: (rEmpty.people || []).length }));
 }
 
 // ---------------------------------------------------------------------------

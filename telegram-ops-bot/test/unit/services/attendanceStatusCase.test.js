@@ -35,10 +35,12 @@ const ADMIN = '777';
 let settings = {};
 const settingsWrites = [];
 settingsRepository.getAll = async () => ({ ...settings });
+settingsRepository.getAllStrict = async () => ({ ...settings });
 settingsRepository.set = async (key, value) => { settingsWrites.push([key, value]); settings[key] = value; return { key, value }; };
 auditLogRepository.append = async () => {};
 attendanceRepository.getByDate = async () => [];
 attendanceRepository.getRange = async () => [];
+attendanceRepository.getAllStrict = async () => [];
 
 usersRepository.getAll = async () => [
   { user_id: '4242', name: 'Abdul', role: 'employee', status: 'Active', departments: ['Sales'] },
@@ -120,9 +122,18 @@ test('Mark on Behalf offers a required person whose row reads `Active`', async (
 });
 
 test('the attendance report counts a required person whose row reads `Active`', async () => {
+  // ATT-RPT-2 (09-Dec-2026, R3): the report counts the audience — list mode
+  // here, so the Required list alone; the departments audience is the next test.
+  settings = { ATTENDANCE_REQUIRED_USERS: '4242,7777', ATTENDANCE_AUDIENCE: 'list' };
+  const now = new Date('2026-12-09T09:00:00Z'); // Wed 10:00 Lagos, before the cutoff
+  const report = await attendanceReportService.buildReport({ kind: '7d', now });
+  assert.deepEqual(report.people.map((e) => e.id), ['4242']);
+  assert.deepEqual(report.today.pending, ['Abdul']);
+});
+
+test('ATT-RPT-2 R3: in departments mode the report counts every `Active` department member', async () => {
   settings = { ATTENDANCE_REQUIRED_USERS: '4242,7777' };
-  const report = await attendanceReportService.buildReport({ kind: '7d' });
-  assert.equal(report.requiredCount, 1);
-  assert.deepEqual(report.perEmployee.map((e) => e.id), ['4242']);
-  assert.deepEqual(report.today.missing.map((m) => m.name), ['Abdul']);
+  const now = new Date('2026-12-09T09:00:00Z');
+  const report = await attendanceReportService.buildReport({ kind: '7d', now });
+  assert.deepEqual(report.people.map((e) => e.id).sort(), ['4242', '5555', '6666', '6667']);
 });

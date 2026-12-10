@@ -1638,6 +1638,62 @@ deploy"*.
 Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`.
 
+## 24 · The attendance report counts the people asked to mark
+
+**Locked 09-Dec-2026 (owner, ATT-RPT-2).**
+
+> "Right now, admin cannot check the attendance of the employees by
+> selecting the date or the short chips, showing them the total. Can you go
+> through it and let me know how we can bring in the date selection, as we
+> have done before, if we want to check the attendance of a person from the
+> starting to the ending date?"
+
+On the layout and four recommendations: *"Go with all your
+recommendations"*.
+
+- **Who is counted: everyone asked to mark.** Every active employee with a
+  department who is not an admin, plus the Required Users list — the same
+  people the 09:00 reminder and the chase address. Not the Required Users
+  list alone. *(Before: the report's totals counted the Required list only,
+  so with an empty list they were empty.)* The report follows Settings
+  `ATTENDANCE_AUDIENCE` exactly as the reminder and the chase do: when that
+  cell says `list`, only the Required Users list is asked to mark, and only
+  it is counted.
+- **A mark after the deadline is counted and shown.** It counts as marked,
+  and the person's card says how many on its filter chip `🕘 After 09:30 · 3` (the time is Settings
+  `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the
+  card is drawn; nothing is stored. A mark exactly at the deadline is on
+  time.
+- **A working day with no mark is `Not marked`, never `Absent`.** Leave and
+  holidays are not recorded, so the bot cannot tell an absence from a day
+  off.
+- Today is counted once it is marked, or once `ATTENDANCE_CUTOFF_TIME` has
+  passed; before that it reads `not marked yet` and is outside the totals.
+  Working days before the day a person was added (Users `created_at`) are
+  not counted; when the person has a mark older than that day, the count
+  starts at that first mark instead, so no mark is ever left off a card, and
+  the card says which of the two it used. A mark on a day that is not a
+  working day is listed as a day off, outside the totals. A mark whose time
+  was not recorded counts as marked and is shown as `time not recorded`: it
+  is never counted as after the deadline.
+- The report is read-only and for admins only. A sheet that could not be
+  read shows no figure: never "0 days".
+- **Short cards, people as chips, days behind word filters (owner,
+  10-Dec-2026).** *"I want a proper navigation of one or two drill-downs,
+  showing the candidate name on the chips. Once tapped, it will drill down
+  and open the details of them. I don't want everything to be working on
+  card, since it will make it tall."* The report's first card is short: each
+  person is a chip with the name and the total (`🟡 Abdul · 22/25`), eight a
+  page. A person's chip opens that person's own card: the totals, then
+  filter chips in words (`✅ Marked · 22` · `⏳ Not marked · 3` ·
+  `🕘 After 09:30 · 5` · `✍️ By an admin · 2` · `📋 All days · 25`); a
+  filter shows its days in place, on the same card, as plain lines, twelve a
+  page, and the same chip again closes them. No card carries a long list.
+  Shown the days as chips and the filters as one row of icons, he answered:
+  *"No, this doesn't look good. Please go back to the previous layout."*
+
+Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1703,5 +1759,6 @@ Specs: `specs/CAT-E1_CATALOGUE_ENTRY.md`,
 | 04-Dec-2026 | Found while building that door, proved offline: 🗂 Manage Catalog Stock → ➕ Add Catalog Stock told the admin "Added: 5" and wrote a row with no size and zero quantity for every design + size + place that had no row yet (the tool and the sheet writer spelled the fields differently). The quantities typed there were never saved | FIX-CATSTOCK (`catalogStockRepository.toRow`; `scripts/list-unsaved-catalog-stock.js` lists the rows) |
 | 04-Dec-2026 | The independent review of that door (five reviewers, each finding attacked by a second one) proved three faults offline. (1) The door's own approval wrote in three steps and, after a failure, could count a customer's copy as saved when another catalogue request had moved the same row in between. (2) ↩️ Return Catalog, returned to another place than the catalogue was given from, moved no number at all or wrote a count below zero; a sheet that failed to read half-way closed the request part-done. (3) The admin's Add wrote a second row for the same design, size and place when the stock sheet could not be read. An approval and a return are now each ONE all-or-nothing write, and an unreadable sheet stops every catalogue writer. A second round on those corrections found the return matching its stock row by letter case alone while the entry door matched by the fuller reading (a catalogue entered against a hand-typed row `Store  One` came back as a second row), and a tap at the door that could send lines the tapped card did not show: one reading of a row for every catalogue writer, and one thing at a time at the door | §23 (CAT-E1 §11; FIX-CATRETURN: `src/services/catalogueReturn.js`, `specs/FIX-CATRETURN_CATALOGUE_RETURN.md`; `src/utils/catalogueKey.js`) |
 | 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
+| 09-Dec-2026 | An admin could not read attendance by dates or by person: 🗓 Attendance Report had three fixed periods for everyone and no single person, and its totals counted only the Required Users list while the reminder, the chase and the digest addressed every department member — with the list empty, the per-person totals were empty. Owner: *"if we want to check the attendance of a person from the starting to the ending date"*; *"Go with all your recommendations"*. Now: `📅 7d` · `Week` · `Month` · `Last month` · `📆 Pick dates` (the Sales Report's two taps) and `👤 One person` (totals and one line per working day); everyone asked to mark is counted; a mark after the deadline is counted and shown; a working day with no mark reads `Not marked`. | §24 (ATT-RPT-2, `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

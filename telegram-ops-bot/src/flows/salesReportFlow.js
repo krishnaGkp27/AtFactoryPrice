@@ -22,33 +22,13 @@
 const sessionStore = require('../utils/sessionStore');
 const menuNav = require('../utils/menuNav');
 const { editOrSend } = require('../utils/telegramUI');
-const { calendarRows, lagosISO } = require('../utils/dateCalendar');
+const { lagosISO } = require('../utils/dateCalendar');
 const { fmtQty } = require('../utils/format');
 const config = require('../config');
+const { dayLabel: day, rangeKey, parseKey, rangeLabel, rangeGridRows } = require('../utils/dateRange');
 
 const SESSION_TYPE = 'sales_report_dates';
 const MAX_DAYS_BACK = 366; // as far back as the retired Yearly chip reached
-const EPOCH = Date.UTC(2000, 0, 1);
-const dayNo = (iso) => Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - EPOCH) / 86400000);
-const isoOf = (n) => new Date(EPOCH + n * 86400000).toISOString().slice(0, 10);
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const day = (iso, withYear) => `${iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}${withYear ? ` ${iso.slice(0, 4)}` : ''}`;
-
-/** `D<from>.<to>` — the range's period key. */
-function rangeKey(from, to) { return `D${dayNo(from).toString(36)}.${dayNo(to).toString(36)}`; }
-
-/** @returns {{from:string,to:string}|{days:number}} */
-function parseKey(key) {
-  const m = /^D([0-9a-z]+)\.([0-9a-z]+)$/.exec(String(key || ''));
-  if (m) return { from: isoOf(parseInt(m[1], 36)), to: isoOf(parseInt(m[2], 36)) };
-  const days = parseInt(key, 10);
-  return { days: Number.isFinite(days) && days > 0 ? days : 30 };
-}
-
-/** The range as people read it: `12 Sep – 03 Oct 2026` (the year once, twice when they differ). */
-function rangeLabel(from, to) {
-  return `${day(from, from.slice(0, 4) !== to.slice(0, 4))} – ${day(to, true)}`;
-}
 
 /** The report's title fragment: `Last 7 Days` or the range. */
 function periodLabel(key) {
@@ -83,17 +63,10 @@ function periodCard() {
 
 /** The month grid for one step: the start pick, or the end pick with the days before the start inert. */
 function gridRows(ym, from) {
-  const rows = calendarRows('srd', ym, { maxDaysBack: MAX_DAYS_BACK, highlight: from || undefined });
-  rows.pop(); // the shared grid's "⬅ Quick dates" row — this picker has no quick chips
-  if (from) {
-    for (const row of rows) {
-      row.forEach((cell, i) => {
-        if (cell.callback_data.startsWith('srd:dd:') && cell.callback_data.slice(7) < from) row[i] = { text: '·', callback_data: 'srd:noop' };
-      });
-    }
-  }
-  rows.push([{ text: '⬅ Back', callback_data: 'srd:back' }, { text: '🏠 Menu', callback_data: 'act:__back__' }]);
-  return rows;
+  return rangeGridRows('srd', ym, from, {
+    maxDaysBack: MAX_DAYS_BACK,
+    tail: [{ text: '⬅ Back', callback_data: 'srd:back' }, { text: '🏠 Menu', callback_data: 'act:__back__' }],
+  });
 }
 
 async function showCalendar(bot, chatId, messageId, s) {

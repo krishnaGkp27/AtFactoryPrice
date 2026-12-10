@@ -44,6 +44,43 @@ function paginate(list, page, size) {
 }
 
 /**
+ * One page of a list of TEXT LINES, where a page holds at most `size` lines
+ * AND at most `budget` characters (each line counts its length plus one for
+ * the line break). A page that would run past the budget ends early and its
+ * remaining lines open the next page, so no line is ever left off every
+ * page. A single line longer than the budget still gets a page of its own.
+ *
+ * The pages are worked out from the whole list each time, so the same list
+ * and budget always give the same pages. Same result shape as
+ * {@link paginate}; `size` is the most lines a page may hold.
+ * @param {string[]} lines  the WHOLE list, in display order
+ * @param {number|string} page  zero-based page asked for (clamped)
+ * @param {number} size  most lines a page holds (at least 1)
+ * @param {number} budget  most characters a page holds
+ * @returns {{items: string[], page: number, pages: number, total: number, start: number, size: number}}
+ */
+function paginateWithin(lines, page, size, budget) {
+  const all = Array.isArray(lines) ? lines : [];
+  const per = Math.max(1, Math.floor(Number(size)) || 1);
+  const room = Math.max(1, Math.floor(Number(budget)) || 1);
+  const starts = [];
+  let count = 0;
+  let used = 0;
+  all.forEach((line, i) => {
+    const len = String(line).length + 1;
+    if (i === 0 || count >= per || used + len > room) { starts.push(i); count = 0; used = 0; }
+    count += 1;
+    used += len;
+  });
+  const pages = Math.max(1, starts.length);
+  const asked = Math.floor(Number(page));
+  const p = Math.min(Math.max(0, Number.isFinite(asked) ? asked : 0), pages - 1);
+  const start = starts.length ? starts[p] : 0;
+  const end = p + 1 < starts.length ? starts[p + 1] : all.length;
+  return { items: all.slice(start, end), page: p, pages, total: all.length, start, size: per };
+}
+
+/**
  * The nav row for a page: `[]` when everything fits one page, else
  * `◀ Back` (when a page comes before) and `Next ▶` (when one comes after).
  * @param {{page: number, pages: number}} pg  from {@link paginate}
@@ -80,4 +117,4 @@ function pageSuffix(pg, sep = ' · ') {
   return line ? `${sep}${line}` : '';
 }
 
-module.exports = { paginate, navRow, pageLine, pageSuffix, PREV_LABEL, NEXT_LABEL };
+module.exports = { paginate, paginateWithin, navRow, pageLine, pageSuffix, PREV_LABEL, NEXT_LABEL };
