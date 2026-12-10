@@ -226,9 +226,13 @@ card it returns to that person with the filter that was open
 `🔁 Refresh` (the same tap again) and `⬅ Back to menu`. The only Refresh
 button left.
 
-**A button that is out of date** (a period that is no longer one, a person
-or a day that is not there, a filter that is not one) — `This button is out
-of date. / Open the report again.` with `📊 Open the report`.
+**A button that is out of date** (a period that is no longer one, a day
+that is not a working day of the period, a filter or a page that cannot be
+read) — `This button is out of date. / Open the report again.` with `📊 Open
+the report`. A person who is on neither the Users sheet nor the Attendance
+sheet draws the same card with `No one with this id is on the Users sheet or
+the Attendance sheet.` as its first line. A page number past the end of a
+list is not out of date: it shows the list's last page.
 
 ## What does not change
 
@@ -452,6 +456,13 @@ points confirmed, one in the code:
    written (All days counts a day-off mark; By day opens on the oldest day;
    today's card says `not marked yet`).
 4. The project notes still described the first build: rewritten.
+
+A last reader then drew every screen through a bot that refuses what
+Telegram refuses (names and places full of `_ * \` [ ]`, a place of only
+underscores, each of the three failed reads on each screen) and carried out
+the ten live-check steps again: nothing refused, every step as written, no
+wrong figure. Two sentences of the documents were corrected (what an unknown
+person and a page past the end draw).
 
 Refuted: the report card being taken down by the session janitor after
 about 35 minutes without a tap (the house rule for every flow's card since
