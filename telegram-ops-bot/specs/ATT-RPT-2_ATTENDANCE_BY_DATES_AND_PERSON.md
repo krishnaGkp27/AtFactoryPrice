@@ -1,6 +1,8 @@
 # ATT-RPT-2 — attendance by dates and by person
 
-**Status:** built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report); tested offline only.
+**Status:** built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report); the
+screens redrawn 10-Dec-2026 as short cards with drill-downs (R7, at the
+owner's word); tested offline only; not deployed.
 
 ## The owner's words (09-Dec-2026)
 
@@ -12,6 +14,24 @@
 
 Shown what exists, a layout and four recommendations: **"Go with all your
 recommendations"**.
+
+### 10-Dec-2026, on the first build's cards
+
+Shown the first build (one card with a line per person and a line per day):
+
+> "I want a proper navigation of one or two drill-downs, showing the
+> candidate name on the chips. Once tapped, it will drill down and open the
+> details of them. I don't want everything to be working on card, since it
+> will make it tall."
+
+> "Did you add the filter on a single screen, which will toggle the
+> dates(marked details)in place, and when the person taps on the chips, it
+> will open the detail for it?"
+
+Shown the layout of R7 below, and then the same with the days as chips and
+the filters as one row of icons: **"No, this doesn't look good. Please go
+back to the previous layout."** So: the days are plain lines, the filters
+are word chips.
 
 ## What existed
 
@@ -30,7 +50,8 @@ department: with a short or empty list the totals were short or empty.
 | R3 | **Who is counted:** everyone who is asked to mark — every active employee with a department who is not an admin, plus the Required Users list (`attendanceService.getAudience`). Not the Required list alone. This follows Settings `ATTENDANCE_AUDIENCE`, as the reminder and the chase do: `departments` (the default) is the above; with `list` only the Required Users list is asked to mark, and only it is counted. |
 | R4 | **After the deadline** is counted and shown as `After 09:30: 3` (the time is Settings `ATTENDANCE_DEADLINE_TIME` as it is set today). It is worked out when the card is drawn; nothing is stored. |
 | R5 | A working day with no mark reads **`Not marked`**, never `Absent`: leave and holidays are not recorded. |
-| R6 | **`👤 One person`**: the list of people, then that person's card with totals and one line per working day. The period buttons stay on the card, so the dates change without choosing the person again. |
+| R6 | **`👤 One person`**: the list of people, then that person's card with totals and one line per working day. The period buttons stay on the card, so the dates change without choosing the person again. *(10-Dec: the list of people IS the report's first card — R7.)* |
+| R7 | **Short cards, one or two drill-downs (owner, 10-Dec-2026).** The report's first card is short: the people are CHIPS, each with the name and the total (`🟡 Abdul · 22/25`), eight a page. A tap opens that person's card: the totals, and FILTER chips in words (`✅ Marked · 22` · `⏳ Not marked · 3` · `🕘 After 09:30 · 5` · `✍️ By an admin · 2` · `📋 All days · 25`). A filter shows its days IN PLACE on the same card, as plain lines, twelve at a time with `Next ▶` / `◀ Back`; the same filter tapped again closes the list. No card carries a long list. The days are NOT chips, and the filters are not a row of icons (he saw that layout and refused it). |
 
 ## Decided by the agent (the owner may change any)
 
@@ -41,47 +62,172 @@ department: with a short or empty list the totals were short or empty.
 | A3 | Working days before the day a person was added (Users `created_at`) are not counted, and the card says from which day it counts. When the person has a mark older than that day, the count starts at that first mark instead (`Counted from 02 Dec 2026, their first mark.`). With no readable date the whole period counts. A person with several Users rows is read from the active row. | A new employee is not shown as missing days before they joined; a mark is never left off a card. |
 | A4 | The list of people is everyone in R3, then anyone else who has a mark inside the period (a person who has left, an admin who marked), named as not on the list today. | A leaver's last month can still be read for the final salary. |
 | A5 | When the Attendance sheet, the Users sheet or the settings cannot be read, no figure is shown: the card says so and offers 🔁 Refresh. | An unreadable sheet is never "0 days". |
-| A6 | Nothing is cut in silence. One person: at most 31 day lines a page with `◀ Back` / `Next ▶`, and fewer when the lines are long (a page ends where the message runs out of room and the rest opens the next page); a place name over 60 characters is cut with `…`. Everyone: a line per day for periods of up to 31 working days, else one line says they are left out; the per-employee lines that do not fit are counted. | Telegram holds 4,096 characters a message. |
+| A6 | Nothing is cut in silence, and nothing is folded into "…and N more". People: eight chips a page. A person's days under a filter: at most twelve lines a page, fewer when the lines are long (a page ends where the message runs out of room and the rest opens the next page); a place name over 60 characters is cut with `…`. By day: eight day chips a page; one day's people twelve lines a page. Every list has `◀ Back` / `Next ▶` and says `page 1 of 3`. | R7: a card stays short. Telegram holds 4,096 characters a message. |
 | A7 | A mark made after the deadline counts under `After 09:30` whoever made it; a mark an admin made also counts under `Marked by an admin` and carries ✍️ on its line. A mark whose time cell is empty or unreadable counts as marked, reads `time not recorded` on its line and is counted under `Time not recorded`, never under `After 09:30`. When a day holds two rows the earlier one is used, and a row with a readable time is preferred to one without. | The figures are literal. |
 | A8 | Buttons carry the person's id and the period itself, never a position in a list. | A button on an older card cannot open another person, and still works after a restart. |
 | A9 | The `Today` block is printed only when the period includes today. | A report for last month is not about today. |
 
-## The cards
+## The screens (R7, 10-Dec-2026)
 
-Wording is the builder's, in the house style. The facts each must carry:
+Two screens for the question the owner asked (report → person), and one
+side door (by day). Every screen redraws the message that was tapped.
 
-**Everyone** — title with the period (`Last 7 days`, `This week`, `This month`,
-`Last month`, or `12 Nov – 03 Dec 2026`), how many working days it has, the
-Today block (A9), the line per day (A6), then one line per person from A1
-(`🟢 Abdul — 22/26 days (85%)`), most present first. Buttons: the four period
-chips (the active one ticked), `📆 Pick dates`, `👤 One person`, `🔁 Refresh`,
-the way back.
-
-**One person** (the layout the owner was shown):
+### 1. The report — `p:<period>[:<page>]`
 
 ```
-👤 Abdul · 01 Nov – 30 Nov 2026
+📊 Attendance Report
+Last month · 01 Nov – 30 Nov 2026
+25 working days · 3 people
+
+Tap a person.
+
+[🟡 Person A · 22/25]  [🟠 Person B · 17/25]
+[🟡 Person C · 10/13]
+[📅 7d] [📅 Week] [📅 Month] [✅ 📅 Last month]
+[📆 Pick dates]  [📅 By day]
+[⬅ Back to menu]
+```
+
+- **Text.** The title (bold), the period line (`Last 7 days · 03 Dec –
+  09 Dec 2026`, or the picked range alone), `<n> working day(s) · <n>
+  people` (`1 person`; ` · page 1 of 2` when the chips run over a page).
+  When the period includes today, one line: `📅 Today · Wed 09 Dec · marked
+  1 of 3 · 2 not marked yet` (` · 1 not marked` after the cutoff; `📅 Today ·
+  Sun 06 Dec · not a working day`). No names in the text. Then `Tap a
+  person.`
+- **People chips**, two a row, eight a page, A to Z: the dot of the level
+  (🟢 95% and above · 🟡 75% · 🟠 50% · 🔴 below · ⚪ no working day counted),
+  the name, `marked/working` (`⚪ Person D · —` with no day counted). After
+  them, A to Z, anyone who marked in the period and is not on the list
+  today (A4): `🚪 Person E · 3 marked`; when such a chip exists the text
+  gains `🚪 = marked in this period, not on the list today`. A button label
+  is plain text; a long name is cut so the figure stays on the chip.
+- **`◀ Back` / `Next ▶`** directly under the chips when there are more than
+  eight.
+- **Period chips** (the open one ticked; none ticked for a picked range),
+  `📆 Pick dates`, `📅 By day`, `⬅ Back to menu`. No Refresh button: a tap
+  on a period chip redraws the card.
+- **Nobody is asked to mark:** the sentence of the setting (departments /
+  list) stands in place of `Tap a person.`; chips of people who marked
+  anyway are still offered.
+
+### 2. One person — `u:<id>:<period>[:<filter>[:<page>]]`
+
+Closed (as it opens):
+
+```
+👤 Person A · Last month · 01 Nov – 30 Nov 2026
 ✅ Marked 22 of 25 working days (88%)
-⏳ Not marked 3
-🕘 After 09:30: 3
-✍️ Marked by an admin: 2
 
-Mon 02 Nov · Lagos office · 08:42
-Tue 03 Nov · Lagos office · 09:51 🕘
-Wed 04 Nov · not marked
-…
-[📅 7d] [📅 Week] [📅 Month] [📅 Last month]
-[📆 Pick dates]  [👥 Change person]
+Tap a filter to see its days.
+
+[✅ Marked · 22]  [⏳ Not marked · 3]
+[🕘 After 09:30 · 5]  [✍️ By an admin · 2]
+[📋 All days · 25]
+[📅 7d] [📅 Week] [📅 Month] [✅ 📅 Last month]
+[📆 Pick dates]  [⬅ Back to report]
 ```
 
-A line of zero is left out (`After 09:30`, `Marked by an admin`). A day that
-is not a working day is not listed unless the person marked on it (then it is
-listed and named as an extra day, outside the totals).
+A filter open (the same message):
 
-**Pick dates** — the Sales Report's two taps: `From which date? Tap a day.`,
-then `From 12 Nov 2026 — to which date? Tap a day.` with the start day marked
-and the days before it inert. Opened from a person's card it returns to that
-person's card.
+```
+👤 Person A · Last month · 01 Nov – 30 Nov 2026
+✅ Marked 22 of 25 working days (88%)
+
+⏳ Not marked · 3 days
+Mon 09 Nov
+Tue 17 Nov
+Wed 25 Nov
+
+[✅ Marked · 22]  [⏳ Not marked · 3 ✓]
+[🕘 After 09:30 · 5]  [✍️ By an admin · 2]
+[📋 All days · 25]
+(the same two rows below)
+```
+
+- **Head.** `👤 <name> · <period line>`; `ℹ️ Not on the attendance list
+  today.` (A4); `ℹ️ Counted from <day>, the day they were added.` /
+  `…, their first mark.` (A3); `✅ Marked x of y working day(s) (z%)`, or
+  `No working day to count in this period.`; `➕ Marked on a day off: n
+  (outside the totals)`; `⏳ Today is not marked yet (outside the totals).`
+  The counts of not marked, after the deadline and by an admin are on the
+  filter chips, not repeated as lines.
+- **Filter chips**, in this order, two a row, a chip whose count is zero
+  not drawn: `✅ Marked · n` · `⏳ Not marked · n` · `🕘 After <deadline> · n`
+  · `✍️ By an admin · n` · `❔ Time not recorded · n` (A7) · then alone on
+  its row `📋 All days · n` (every day the card lists, in order: marked, not
+  marked, today not marked yet, a mark on a day off). The open filter ends
+  ` ✓`; tapping it again closes the list (`u:<id>:<period>`); tapping
+  another switches.
+- **The list** under the head: `<icon> <filter> · n day(s)`, then one plain
+  line a day — a marked day `Fri 06 Nov · Lagos office · 09:51 🕘 ✍️` (the
+  place, the time, 🕘 when after the deadline, ✍️ when an admin made it;
+  `time not recorded` in place of a time that cannot be read), a day with no
+  mark `Mon 09 Nov` (in All days: `Mon 09 Nov · not marked`, `· not marked
+  yet`, `· day off` after a mark on a day off). Twelve lines a page (A6),
+  `page 1 of 2` under them, `◀ Back` / `Next ▶` directly under the filter
+  chips.
+- **Period chips** keep the person and the open filter
+  (`u:<id>:<new period>:<filter>`); **`📆 Pick dates`** too (the calendar
+  returns to the same person with the same filter). A filter that has no
+  day in the new period opens the card closed.
+- **`⬅ Back to report`** opens screen 1 for the same period. *(The layout
+  shown to the owner also drew `👥 Change person`; it led to the same
+  screen, so there is one button.)*
+
+### 3. By day — `d:<period>[:<page>]`, then `y:<period>:<day>[:<page>]`
+
+```
+📅 By day
+Last month · 01 Nov – 30 Nov 2026
+25 working days · page 1 of 4
+
+Tap a day.
+
+[Mon 02 Nov · 2/2]  [Tue 03 Nov · 2/2]
+[Wed 04 Nov · 1/2]  [Thu 05 Nov · 2/2]
+[Fri 06 Nov · 2/2]  [Sat 07 Nov · 1/2]
+[Mon 09 Nov · 1/2]  [Tue 10 Nov · 2/2]
+[Next ▶]
+[📅 7d] [📅 Week] [📅 Month] [✅ 📅 Last month]
+[⬅ Back to report]
+```
+
+One chip a working day of the period (up to today), oldest first, two a
+row, eight a page: `marked/counted` that day (people not yet added that day
+are not counted); today before the cutoff ends ` ⏳`. A day opens:
+
+```
+📅 Wed 04 Nov 2026
+Marked 1 of 2
+
+✅ Person A · Lagos office · 08:42
+⏳ Person B · not marked
+
+[⬅ Back to days]
+```
+
+Marked first (by time), then `not marked yet`, then `not marked`, each A to
+Z; a person who marked and is not on the list today is listed after them
+with `(not on the list today)`; twelve lines a page. `⬅ Back to days` opens
+the page of chips that holds the day.
+
+### The calendar, the failed read, the old button
+
+**Pick dates** — the Sales Report's two taps, unchanged from the first
+build: `From which date? Tap a day.`, then `From 12 Nov 2026 — to which
+date? Tap a day.` with the start day marked and the days before it inert.
+Opened from the report it returns to the report; opened from a person's
+card it returns to that person with the filter that was open
+(`c:<who>:<period>`, who = `a` · `<id>` · `<id>.<filter>`).
+
+**A sheet that cannot be read** (A5) — the message of the first build, with
+`🔁 Refresh` (the same tap again) and `⬅ Back to menu`. The only Refresh
+button left.
+
+**A button that is out of date** (a period that is no longer one, a person
+or a day that is not there, a filter that is not one) — `This button is out
+of date. / Open the report again.` with `📊 Open the report`.
 
 ## What does not change
 
