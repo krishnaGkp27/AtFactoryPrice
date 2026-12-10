@@ -3,7 +3,9 @@
 **Status:** built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report); the
 screens rebuilt 10-Dec-2026 as short cards with drill-downs (R7, at the
 owner's word: the people as chips, a person's days behind word filters as
-plain lines); tested offline only; not deployed.
+plain lines); deployed 10-Dec-2026 on the owner's word ("Deploy the
+attendance report on the live bot"). Tested offline before the deploy; the
+live check is the owner's.
 
 ## The owner's words (09-Dec-2026)
 
