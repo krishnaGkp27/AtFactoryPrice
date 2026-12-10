@@ -1,8 +1,9 @@
 # ATT-RPT-2 — attendance by dates and by person
 
 **Status:** built 09-Dec-2026 on top of ATT-RPT-1 (🗓 Attendance Report); the
-screens redrawn 10-Dec-2026 as short cards with drill-downs (R7, at the
-owner's word); tested offline only; not deployed.
+screens rebuilt 10-Dec-2026 as short cards with drill-downs (R7, at the
+owner's word: the people as chips, a person's days behind word filters as
+plain lines); tested offline only; not deployed.
 
 ## The owner's words (09-Dec-2026)
 
@@ -240,70 +241,130 @@ notice, the settings. No mark is written, corrected or deleted here.
 - **The figures** — `src/services/attendanceReportService.js`:
   `personFigures` (pure: one person, a period, the rows, the settings, the
   clock — A1), `buildReport` (everyone), `personReport` (one person),
-  `listPeople` (the picker, A4), `resolvePeriod` (`7d` · `wk` · `mo` · `lm`
-  · `D<from>.<to>`). One read of Settings, Users and the Attendance sheet
-  per card, each strict (A5): `settingsRepository.getAllStrict`,
-  `usersRepository.getAll`, the new `attendanceRepository.getAllStrict`
-  (`getAll` still answers `[]` on a failed read for its older callers).
-  The audience is `attendanceService.audienceFrom(cfg, users)`, the pure
-  half of `getAudience` (R3); `attendanceService.getConfigStrict` is
-  `getConfig` over the strict Settings read.
-- **The date range** — `src/utils/dateRange.js` holds the Sales Report's
-  pure range pieces (the `D<from>.<to>` key, its parser, the range label,
-  the two-tap grid over `dateCalendar.calendarRows` with the callback
-  prefix as an argument). `salesReportFlow.js` calls it and exports what it
-  exported; its two test files are unchanged and pass.
+  `listPeople` (A4), `resolvePeriod` (`7d` · `wk` · `mo` · `lm` ·
+  `D<from>.<to>`). One read of Settings, Users and the Attendance sheet per
+  card, each strict (A5): `settingsRepository.getAllStrict`,
+  `usersRepository.getAll`, `attendanceRepository.getAllStrict`. The
+  audience is `attendanceService.audienceFrom(cfg, users)` (R3).
+- **Added for R7** (same file, nothing that existed changed what it returns):
+  - `filterDays(figures, key)` and `filterCounts(figures)` — the days a
+    filter lists and the count of every filter, both pure, both from one
+    person's figures (`FILTER_KEYS` = `m n l a t x`). A chip's count is the
+    length of its list, so the two never disagree; each working-day count
+    equals the figure of the same name (`marked`, `notMarked`, `late`,
+    `byAdmin`, `noTime`).
+  - `dayReport({ period, day, now })` — one working day, built from each
+    person's `personFigures` over the period (A1): marked (by time), not
+    marked yet, not marked (A to Z), and the people not on the list today
+    who marked. Its `Marked x of y` is the day chip's `x/y`. A person whose
+    count starts after the day is not listed. A day that is not a working
+    day of the period up to today answers `badDay`; a failed read answers
+    `{ ok:false, what }`.
+  - `buildReport().others` carries `marked` (the days of the period the
+    person marked, working days and days off): the figure on the 🚪 chip.
+    `people` keeps its order (ranked by percent, as smoke S22.3 pins); the
+    flow sorts a copy A to Z.
+- **The date range** — `src/utils/dateRange.js` (shared with the Sales
+  Report, unchanged): the `D<from>.<to>` key, the label, `dayNo` / `isoOf`
+  (a day carried on a button as a base-36 day number), the two-tap grid.
 - **The screens** — `src/flows/attendanceReportFlow.js`, namespace
-  `atd_rpt:` only (the controller already routes it; not edited). Every
-  button carries the person's id and the period (A8); the calendar keeps
-  its start day in the button, so no screen needs a session and a card
-  tapped after a restart draws the same card. Every tap re-checks admin.
-  Names and places are Markdown-escaped and never sit inside bold.
+  `atd_rpt:` only (the controller already routes it; not edited). Every tap
+  re-checks admin (`Admin only.` and nothing drawn for anyone else). No
+  screen needs a session: every button carries the person's id, the period,
+  the filter and the page itself (A8), so a card tapped after a restart
+  draws the same card. The flow sets its session only when there is none or
+  it is its own. Names and places in text are escaped (`]` left alone) and
+  never sit inside bold; a button label is plain text.
 
 | Callback | Carries |
 |---|---|
-| `atd_rpt:tab:<7d\|week\|month>` | an ATT-RPT-1 card: the everyone card |
-| `atd_rpt:p:<period>` | the everyone card (chips, Refresh) |
-| `atd_rpt:l:<page>:<period>` | the people list, page |
-| `atd_rpt:u:<id>:<period>[:<page>]` | one person's card, page of day lines |
-| `atd_rpt:c:<who>:<period>` | the start-day grid; `who` = `a` (everyone) or the person's id; `period` = the card ⬅ Back returns to |
+| `atd_rpt:p:<period>[:<page>]` | the report, a page of people chips |
+| `atd_rpt:u:<id>:<period>[:<filter>[:<page>]]` | one person; `filter` = `m` Marked · `n` Not marked · `l` After the deadline · `a` By an admin · `t` Time not recorded · `x` All days; `page` = page of its day lines |
+| `atd_rpt:d:<period>[:<page>]` | By day, a page of day chips |
+| `atd_rpt:y:<period>:<day>[:<page>]` | one day (`day` = base-36 day number since 2000-01-01), a page of its lines |
+| `atd_rpt:c:<who>:<period>` | the start-day grid; `who` = `a` (the report), `<id>` or `<id>.<filter>` (a person, with the filter that was open); `period` = the card ⬅ Back returns to |
 | `atd_rpt:s:<who>:<period>:dd:<ISO>` · `:dm:<YYYY-MM>` · `:noop` | start-grid cells |
-| `atd_rpt:e:<who>:<period>:<from>:dd:<ISO>` · `:dm:<YYYY-MM>` · `:noop` | end-grid cells (the start day rides the button) |
+| `atd_rpt:e:<who>:<period>:<from>:dd:<ISO>` · `:dm:<YYYY-MM>` · `:noop` | end-grid cells (the start day rides the button as ISO) |
+| `atd_rpt:tab:<7d\|week\|month>` | an ATT-RPT-1 card still on a phone: the report |
 
-The longest is the end grid's day cell, 57 bytes with a 13-digit id.
+The first build's `atd_rpt:l:<page>:<period>` (the people list) never went
+live and is gone: an old or unknown verb draws the out-of-date card. The
+longest button is the end grid's day cell opened from a person's card with
+a filter open: **62 bytes** with a 16-digit id and a picked range
+(`atd_rpt:e:1234567890123456.m:D7kk.7lb:2026-11-12:dd:2026-12-09`), measured
+in `attendanceReportCorners.test.js`. Every other button is shorter (a
+person's page button is 40 bytes with a 16-digit id).
+
+**Choices the contract left open, and what was decided:**
+
+- The report's `<n> people` counts the people asked to mark; the 🚪 chips
+  are not in that count. The `🚪 = …` line is printed when the page on
+  screen shows a 🚪 chip.
+- A name on a chip is cut at 22 characters with `…` so the figure stays on
+  the chip. `🚪 <name> · <n> marked` counts days marked in the period,
+  working days and days off alike.
+- The person card closed reads `Tap a filter to see its days.`; with no day
+  at all (no chip) it reads `No day to list.` The `📋 All days` chip is drawn
+  only when its count is not zero. A button that names a filter whose count
+  is zero (an old button, or a period chip that kept it) draws the card
+  closed.
+- Under a filter other than All days a day with no mark is the date alone
+  (`Mon 09 Nov`); a marked day with no place and a readable time reads
+  `Fri 06 Nov · 09:51`.
+- The day chip ends ` ⏳` while somebody counted that day has not marked yet
+  (today before the cutoff); when everyone has marked today it has no ⏳.
+- The day card: the title in bold (`📅 *Mon 23 Nov 2026*`), `Marked x of y`
+  (` · n not marked yet` on today before the cutoff); `⏳ <name> · not
+  marked yet` / `⏳ <name> · not marked` (the drawing's ⏳ for both); a 🚪
+  person reads `✅ <name> · <place> · <time> (not on the list today)`,
+  listed by time; when a line carries 🕘 or ✍️ the card ends `🕘 after
+  09:30 · ✍️ marked by an admin`. A day with nobody to list reads `Nobody
+  to list for this day.` A day button whose number no calendar holds, a day
+  outside the period, a Sunday or a day after today draws the out-of-date
+  card.
+- `⬅ Back to report` opens the report's first page for the period.
+- The end grid carries its start day as ISO, as the first build did (62
+  bytes is within the limit; a base-36 start day was not needed).
+- Smoke S22.6 checked that the people's names were in the card's TEXT. In
+  R7 they are on the chips: S22.6 now checks the chips carry the name and
+  the total and the text carries no name. `buildReport`'s shape is unchanged
+  apart from the added `others[].marked`.
+
+Tests: `test/unit/services/attendanceReportFigures.test.js` (the figures,
+`filterDays` / `filterCounts`, `dayReport`, the report and person views),
+`test/characterization/attendanceReportByDates.test.js` (the screens through
+the real controller), `test/characterization/attendanceReportCorners.test.js`
+(the corners of the review, the 64-byte measure), `scripts/smoke.js` S22.
 
 ## Not done
 
-- **No export** (the old unused `toCsv` now serialises the new shape; still
-  no button) and **no per-day evidence** (a day line does not open that
-  day's selfie or distance): the owner's word.
+- **No export** (`toCsv` exists, no button) and **no per-day evidence** (a
+  day line does not open that day's selfie or distance): the owner's word.
 - **No holiday or leave list.** A public holiday on a working weekday
   counts as `Not marked` (R5 says why the word is not `Absent`).
 - **Who was asked to mark on a past day is not recorded.** The audience is
   read as it is today: a person who changed department or left is counted
-  by today's Users sheet (a leaver appears under A4 only when they marked
-  in the period). The deadline and the cutoff are today's settings too.
-- **Only a `present` row counts as a mark** (an empty status reads present,
-  as the repository already does). Nothing writes another status today.
-- **A day line on the everyone card is left out past 31 working days**
-  (`Last month` always fits; a long picked range says so in one line).
+  by today's Users sheet (a leaver appears as a 🚪 chip only when they
+  marked in the period). The deadline and the cutoff are today's settings
+  too.
+- **Only a `present` row counts as a mark** (an empty status reads present).
 - **A person who left and was added again** keeps their old marks, so
   their count starts at the first of those marks (A3) and the working days
-  between leaving and coming back read `Not marked`. The Users sheet does
-  not record the day a person left, so the bot cannot leave that gap out:
-  the owner's word on whether such a gap should be counted.
+  between leaving and coming back read `Not marked`: the owner's word.
 - **The deadline and the cutoff are read as a whole time cell**: `09:30`,
-  `9:30`, `09:30:00`, `9:30 PM`. Anything else reads as the default (09:30,
-  23:30); the card prints the time it used (`After 09:30`). The chase reads
-  the same cells in 24-hour form only.
+  `9:30`, `09:30:00`, `9:30 PM`. Anything else reads as the default.
+- **The report has no Refresh button** (R7): a tap on the open period chip
+  redraws it. The failed-read card is the only one with `🔁 Refresh`.
+- **By day has no Pick dates button** (the contract's drawing has none):
+  pick the dates on the report, then open By day.
 - **Today's Full View, Mark on Behalf and the admin hub's Today panel still
-  count the Required Users list alone** — not touched by this change (R1).
-- **The everyone card for a period that ends today shows the Today block
-  for the audience only**; an admin's or leaver's mark today is named under
-  `Also marked, not on the list today`.
+  count the Required Users list alone** — not touched (R1).
 - **Nothing has run on a real phone or sheet.**
 
 ## Independent review (09-Dec-2026)
+
+*About the first build of 09-Dec (one tall card). The fixes it records still
+stand in the screens of R7.*
 
 Three readers (the figures, the screens and buttons, regressions and the
 documents), each finding then attacked by a second reader. Eight points
@@ -347,6 +408,8 @@ Tests: `test/unit/services/attendanceReportFigures.test.js`,
 
 ### The last check (09-Dec-2026)
 
+*About the first build of 09-Dec, as above. Its fixes still stand.*
+
 Two more readers after the fixes: one attacked each fix, one carried out the
 ten live-check steps through the real controller, button by button, and
 checked every sentence of the project notes and of BUSINESS_RULES §24
@@ -369,29 +432,44 @@ against the code. All ten steps held. Five small points, all closed:
 
 ## Owner: live check
 
+Checked on a working day (Monday to Saturday) before 23:30.
+
 1. Main menu → 📊 Reporting → 🗓 **Attendance Report**. The card reads
-   `📊 Attendance Report` / `Last 7 days · <dates>` / `<n> working days`,
-   then `📅 Today · …`, `Day by day`, `Per person`. Check that everyone
-   with a department is in `Per person`, not only the Required Users list.
-2. Tap `📅 Week`, `📅 Month`, `📅 Last month`: the title and the dates
-   change, the tapped chip shows ✅, and `Last month` has no Today block.
-3. Tap `📆 Pick dates` → `◀` to last month → tap a day → the card reads
-   `From <day> — to which date? Tap a day.`, the day is shown as `[12]` and
-   the days before it are dots → tap a later day. The card is titled with
-   the range (`12 Nov – 03 Dec 2026`) and no chip is ticked.
-4. Tap `👤 One person` → `Next ▶` if there is a second page → tap a
-   person. The card reads `👤 <name> · <period>`, `✅ Marked x of y working
-   days (z%)`, `⏳ Not marked n`, and, when not zero, `🕘 After 09:30: n`
-   and `✍️ Marked by an admin: n`; then one line per working day
-   (`Tue 03 Nov · Lagos office · 09:51 🕘`, `Wed 04 Nov · not marked`).
-5. On that card tap `📅 Last month`: the same person, last month.
-6. Tap `📆 Pick dates`, pick a start and an end day: you come back to the
-   same person's card for that range.
-7. Pick a range longer than 31 working days for one person: the day lines
-   end with `page 1 of 2`; `Next ▶` shows the rest.
-8. Tap `👥 Change person`: the list for the same period.
-9. Before 23:30 on a working day, check that a person who has not marked
-   today shows `not marked yet` on today's line and that today is not in
-   their `Not marked` total.
+   `📊 Attendance Report` / `Last 7 days · <dates>` / `<n> working days ·
+   <n> people`, then one line `📅 Today · <day> · marked x of y · …` with no
+   names, then `Tap a person.` Under it: one chip per person, A to Z, with a
+   dot and the total (`🟡 Abdul · 5/6`), two a row. With more than eight
+   people the text ends `· page 1 of 2` on the third line and `Next ▶` sits
+   under the chips. There is no `🔁 Refresh` button.
+2. Tap `📅 Last month`. The second line reads `Last month · 01 Nov – 30 Nov
+   2026`, the third `25 working days · …`, there is no `📅 Today` line, and
+   the chip reads `✅ 📅 Last month`.
+3. Tap a person's chip. The card reads `👤 <name> · Last month · 01 Nov –
+   30 Nov 2026`, `✅ Marked x of 25 working days (z%)`, then `Tap a filter
+   to see its days.` The filter chips read `✅ Marked · n`, `⏳ Not marked ·
+   n`, `🕘 After 09:30 · n`, `✍️ By an admin · n` (a chip with 0 is not
+   shown), and `📋 All days · 25` alone on its row.
+4. Tap `⏳ Not marked · n`. The same message now lists the days, one a line
+   (`Mon 09 Nov`), under `⏳ Not marked · n days`, and the chip reads
+   `⏳ Not marked · n ✓`. With more than twelve days the list ends `page 1
+   of 2` and `Next ▶` sits directly under the filter chips.
+5. Tap `✅ Marked · n`: the list switches to the marked days with place and
+   time (`Mon 02 Nov · Lagos office · 08:42`; `🕘` when after the deadline,
+   `✍️` when an admin marked). Tap `✅ Marked · n ✓` again: the list closes
+   and the card reads `Tap a filter to see its days.` again.
+6. Open `📋 All days · 25`, then tap `📅 Month`: the same person and the
+   same filter, for this month.
+7. Tap `📆 Pick dates` → `◀` to November → tap 12 → the card reads `From 12
+   Nov 2026 — to which date? Tap a day.` → `▶` → tap a later day. You are
+   back on the same person's card for that range, with All days still open,
+   and no period chip is ticked.
+8. Tap `⬅ Back to report`, then `📅 By day`. The card reads `📅 By day` /
+   the period / `<n> working days`, and one chip per working day
+   (`Mon 07 Dec · 2/3`). Today's chip ends `⏳` while someone has not
+   marked yet.
+9. Tap a day. The card reads `📅 <day>` / `Marked x of y`, then `✅ <name>
+   · <place> · <time>` for each mark and `⏳ <name> · not marked` for each
+   person who did not. Tap `⬅ Back to days`: the page of chips that holds
+   that day.
 10. On an employee's phone, 📊 Reporting does not offer 🗓 Attendance
     Report (admins only, as before).

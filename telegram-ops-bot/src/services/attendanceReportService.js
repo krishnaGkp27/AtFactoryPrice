@@ -375,6 +375,18 @@ const failed = (what) => ({ ok: false, what });
 
 // ---- the report for everyone ------------------------------------------------
 
+function workingSetOf(cfg) {
+  return new Set(((cfg && cfg.workingDays) || []).map((d) => String(d).trim().slice(0, 3).toLowerCase()));
+}
+
+/** The working days of a period, up to today, oldest first. */
+function workingDatesOf(cfg, period, today) {
+  const set = workingSetOf(cfg);
+  const end = period.to < today ? period.to : today;
+  return (period.from <= end ? enumerateDates(period.from, end) : [])
+    .filter((d) => set.has(weekdayOf(d).toLowerCase()));
+}
+
 /**
  * @param {object} [opts]
  * @param {string} [opts.period] period token (default '7d'); `kind` is the
@@ -400,10 +412,8 @@ async function buildReport(opts = {}) {
   const ranked = [...people].sort((a, b) => ((b.pct == null ? -1 : b.pct) - (a.pct == null ? -1 : a.pct))
     || (b.marked - a.marked) || a.name.localeCompare(b.name));
 
-  const workingSet = new Set(loaded.cfg.workingDays.map((d) => String(d).trim().slice(0, 3).toLowerCase()));
-  const end = period.to < today ? period.to : today;
-  const workingDates = (period.from <= end ? enumerateDates(period.from, end) : [])
-    .filter((d) => workingSet.has(weekdayOf(d).toLowerCase()));
+  const workingSet = workingSetOf(loaded.cfg);
+  const workingDates = workingDatesOf(loaded.cfg, period, today);
 
   // The line per day, from the same figures.
   const perDay = new Map(workingDates.map((d) => [d, { date: d, label: shortLabel(d), present: 0, expected: 0, pending: 0 }]));
@@ -447,7 +457,12 @@ async function buildReport(opts = {}) {
     workingDates,
     daily: [...perDay.values()],
     people: ranked,
-    others: everyone.filter((p) => !p.onList).map((p) => ({ id: p.id, name: p.name })),
+    // A4 — `marked` = the days of the period this person marked (working
+    // days and days off alike): the figure their chip carries.
+    others: everyone.filter((p) => !p.onList).map((p) => {
+      const f = personFigures({ person: p, rows: loaded.rows, cfg: loaded.cfg, from: period.from, to: period.to, now });
+      return { id: p.id, name: p.name, marked: f.marked + f.extra };
+    }),
     today: todayBlock,
   };
 }
@@ -494,6 +509,109 @@ async function listPeople(opts = {}) {
   return { ok: true, period, people: peopleFor(loaded, period).map(({ id, name, onList }) => ({ id, name, onList })) };
 }
 
+// ---- a person's days behind a filter (R7, 10-Dec-2026) ---------------------
+
+/**
+ * The filters of a person's card, in the order the chips are drawn:
+ * m Marked · n Not marked · l After the deadline · a By an admin ·
+ * t Time not recorded · x All days.
+ */
+const FILTER_KEYS = ['m', 'n', 'l', 'a', 't', 'x'];
+
+/**
+ * The days a filter lists, from one person's figures (pure). Every count on
+ * a chip is the length of this list, so a chip and its list never disagree.
+ * @param {object} figures from {@link personFigures}
+ * @param {string} key one of FILTER_KEYS
+ * @returns {Array<object>|null} the day entries in date order; null for a key that is not a filter
+ */
+function filterDays(figures, key) {
+  const days = (figures && figures.days) || [];
+  const marked = (d) => d.kind === 'marked';
+  switch (key) {
+    case 'm': return days.filter(marked);
+    case 'n': return days.filter((d) => d.kind === 'not_marked');
+    case 'l': return days.filter((d) => marked(d) && d.late);
+    case 'a': return days.filter((d) => marked(d) && d.byAdmin);
+    case 't': return days.filter((d) => marked(d) && d.timeUnknown);
+    case 'x': return days.slice();
+    default: return null;
+  }
+}
+
+/**
+ * The count of every filter (pure): `{m, n, l, a, t, x}`. For a working-day
+ * filter it equals the figure of the same name (marked, notMarked, late,
+ * byAdmin, noTime); `x` is every day the card lists.
+ */
+function filterCounts(figures) {
+  const out = {};
+  for (const k of FILTER_KEYS) out[k] = filterDays(figures, k).length;
+  return out;
+}
+
+// ---- one day ----------------------------------------------------------------
+
+/**
+ * Who marked on one working day of a period, built FROM each person's
+ * `personFigures` over the period (A1), so a day's card, its chip and every
+ * person's card agree. A person whose count starts after the day is not
+ * listed; a person not on the list today is listed only when they marked.
+ * @param {{period:string, day:string, now?:Date}} opts
+ * @returns {Promise<object>} `{ok:false, what}` · `{ok:true, invalid:true}` (a
+ *   period that is not one) · `{ok:true, badDay:true, period}` (a day that is
+ *   not a working day of the period up to today) · else the day
+ */
+async function dayReport(opts = {}) {
+  const now = opts.now || new Date(Date.now());
+  const loaded = await load();
+  if (!loaded.ok) return failed(loaded.what);
+  const tz = loaded.cfg.timezone || DEFAULT_TZ;
+  const today = ymdInTz(now, tz);
+  const period = resolvePeriod(opts.period || '7d', today);
+  if (!period) return { ok: true, invalid: true };
+  const workingDates = workingDatesOf(loaded.cfg, period, today);
+  const day = String(opts.day || '');
+  const index = workingDates.indexOf(day);
+  if (index < 0) return { ok: true, badDay: true, period };
+
+  const marked = [];
+  const pending = [];
+  const notMarked = [];
+  const others = [];
+  for (const person of peopleFor(loaded, period)) {
+    const f = personFigures({ person, rows: loaded.rows, cfg: loaded.cfg, from: period.from, to: period.to, now });
+    const d = f.days.find((x) => x.date === day);
+    if (!d) continue;
+    const entry = { id: f.id, name: f.name, ...d };
+    if (!person.onList) { if (d.kind === 'marked' || d.kind === 'extra') others.push(entry); continue; }
+    if (d.kind === 'marked') marked.push(entry);
+    else if (d.kind === 'pending') pending.push(entry);
+    else notMarked.push(entry);
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  // Marked by time; a mark whose time was not recorded after the timed ones.
+  const byTime = (a, b) => ((a.time || '99:99').localeCompare(b.time || '99:99')) || byName(a, b);
+  marked.sort(byTime);
+  pending.sort(byName);
+  notMarked.sort(byName);
+  others.sort(byTime);
+  return {
+    ok: true,
+    period,
+    day,
+    label: `${weekdayOf(day)} ${dayLabel(day, true)}`,
+    index,
+    workingDates,
+    deadline: normHm(loaded.cfg.deadlineTime, '09:30'),
+    marked,
+    pending,
+    notMarked,
+    others,
+    counted: marked.length + pending.length + notMarked.length,
+  };
+}
+
 /**
  * Report -> CSV string (one line per person, then one per day). Not wired to
  * a button (ATT-C3 decision menu).
@@ -514,6 +632,10 @@ module.exports = {
   buildReport,
   personReport,
   listPeople,
+  dayReport,
+  filterDays,
+  filterCounts,
+  FILTER_KEYS,
   personFigures,
   resolvePeriod,
   toCsv,

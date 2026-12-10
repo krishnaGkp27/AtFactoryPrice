@@ -1721,6 +1721,19 @@ recommendations"*.
   is never counted as after the deadline.
 - The report is read-only and for admins only. A sheet that could not be
   read shows no figure: never "0 days".
+- **Short cards, people as chips, days behind word filters (owner,
+  10-Dec-2026).** *"I want a proper navigation of one or two drill-downs,
+  showing the candidate name on the chips. Once tapped, it will drill down
+  and open the details of them. I don't want everything to be working on
+  card, since it will make it tall."* The report's first card is short: each
+  person is a chip with the name and the total (`🟡 Abdul · 22/25`), eight a
+  page. A person's chip opens that person's own card: the totals, then
+  filter chips in words (`✅ Marked · 22` · `⏳ Not marked · 3` ·
+  `🕘 After 09:30 · 5` · `✍️ By an admin · 2` · `📋 All days · 25`); a
+  filter shows its days in place, on the same card, as plain lines, twelve a
+  page, and the same chip again closes them. No card carries a long list.
+  Shown the days as chips and the filters as one row of icons, he answered:
+  *"No, this doesn't look good. Please go back to the previous layout."*
 
 Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 

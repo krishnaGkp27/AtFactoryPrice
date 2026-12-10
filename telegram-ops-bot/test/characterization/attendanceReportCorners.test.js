@@ -1,13 +1,15 @@
 'use strict';
 
 /**
- * ATT-RPT-2 (09-Dec-2026) — the corners the independent review found, each
- * through the REAL controller with a bot that refuses what Telegram refuses:
+ * ATT-RPT-2 (09-Dec-2026; screens R7 10-Dec-2026) — the corners the
+ * independent review found, pinned on the new screens, each through the REAL
+ * controller with a bot that refuses what Telegram refuses:
  *  - a name or a place with a square bracket prints no stray backslash;
  *  - long place names never squeeze a day off every page;
  *  - a count that starts at a first mark is not called "the day they were added";
  *  - a mark whose time was not recorded says so;
- *  - a made-up range key draws the out-of-date card.
+ *  - a made-up range key draws the out-of-date card;
+ *  - every button stays within 64 bytes with a 16-digit id and a picked range.
  *
  * The clock is frozen at Wed 09 Dec 2026 11:00 Lagos. Made-up people only.
  */
@@ -38,6 +40,7 @@ const mark = (id, date, hhmm, via = 'self', place = 'Store One') => {
 
 // 99 characters, most of them the underscore legacy Markdown trips on: each
 // one is escaped, so a line is about twice as long as the place it names.
+const LONG_ID = '1234567890123456';
 const LONG_PLACE = `LONG_PLACE_[A]_${'_'.repeat(84)}`;
 assert.equal(LONG_PLACE.length, 99);
 
@@ -49,6 +52,11 @@ const attendance = [ATT_H,
   mark('704', '2026-12-07', '08:00'),
   // 705: a mark whose time cell is empty.
   ['2026-12-08', '705', '', 'present', 'Store One', '', 'self', '', '', '', '', '', ''],
+  // A 16-digit id with a mark of every kind: on time, late, by an admin, no time.
+  mark(LONG_ID, '2026-12-01', '08:00'),
+  mark(LONG_ID, '2026-12-02', '09:45'),
+  mark(LONG_ID, '2026-12-03', '08:10', 'admin'),
+  ['2026-12-04', LONG_ID, '', 'present', 'Store One', '', 'self', '', '', '', '', '', ''],
 ];
 // 702: a late mark made by an admin, at a very long place, on every working
 // day from Mon 26 Oct to Mon 30 Nov 2026 — 31 working days, one full page by
@@ -75,6 +83,7 @@ installFakeSheets(createFakeSheets({
     // 706 was added again: the older, inactive row comes first in the sheet.
     user('706', 'OLD NAME PERSON', '2026-01-01T00:00:00.000Z', 'inactive'),
     user('706', 'NEW NAME PERSON', '2026-11-02T08:00:00.000Z'),
+    user(LONG_ID, 'SIXTEEN DIGIT PERSON'),
   ],
   Settings: [['key', 'value', 'updated_at']],
   Attendance: attendance,
@@ -125,33 +134,43 @@ async function tap(data) {
   return bot;
 }
 
+const chip = (bot, label) => {
+  const b = buttonsOf(bot).find((x) => x.text === label);
+  assert.ok(b, `a button "${label}" is offered: ${buttonsOf(bot).map((x) => x.text).join(' | ')}`);
+  return b.callback_data;
+};
+const press = (bot, label) => tap(chip(bot, label));
+
 test('a square bracket in a name or a place: the opening one is escaped, the closing one is left alone', async () => {
-  const one = await tap('atd_rpt:u:701:7d');
+  const one = await tap('atd_rpt:u:701:7d:m');
   const text = textOf(one);
   assert.match(text, /^👤 STORE \\\[X] PERSON · Last 7 days/);
-  assert.match(text, /Tue 08 Dec · Store \\\[B] · 08:10/);
+  assert.match(text, /\nTue 08 Dec · Store \\\[B] · 08:10$/);
   assert.ok(!text.includes('\\]'), 'no backslash before a closing bracket: Telegram would print it');
   const all = await tap('atd_rpt:p:7d');
-  assert.match(textOf(all), /STORE \\\[X] PERSON — 1\/5 days/);
+  assert.ok(buttonsOf(all).some((b) => b.text === '🔴 STORE [X] PERSON · 1/5'), 'a chip is plain text');
   assert.ok(!textOf(all).includes('\\]'));
+  const day = await tap(`atd_rpt:y:7d:${S('utils/dateRange').dayNo('2026-12-08').toString(36)}`);
+  assert.match(textOf(day), /\n✅ STORE \\\[X] PERSON · Store \\\[B] · 08:10\n/);
+  assert.ok(!textOf(day).includes('\\]'));
 });
 
 test('long place names: a page ends where the room runs out, and every day is on exactly one page with its time', async () => {
   const key = S('utils/dateRange').rangeKey(LONG_FROM, LONG_TO);
-  let bot = await tap(`atd_rpt:u:702:${key}`);
+  const card = await tap(`atd_rpt:u:702:${key}`);
+  assert.match(textOf(card), /^👤 LONG PLACE PERSON · 26 Oct – 30 Nov 2026\n✅ Marked 31 of 31 working days \(100%\)\n/);
+  let bot = await press(card, '✅ Marked · 31');
   const first = textOf(bot);
-  assert.match(first, /^👤 LONG PLACE PERSON · 26 Oct – 30 Nov 2026/);
-  assert.match(first, /✅ Marked 31 of 31 working days \(100%\)/);
-  assert.match(first, /\npage 1 of (\d+)$/, '31 lines is one page by the count; these do not fit the message');
+  assert.match(first, /\npage 1 of (\d+)$/);
   const pages = Number(/page 1 of (\d+)$/.exec(first)[1]);
-  assert.ok(pages >= 2);
+  assert.ok(pages >= 3, 'twelve a page at most: 31 lines take at least three pages');
   const seen = [];
   for (let p = 0; p < pages; p += 1) {
     const text = textOf(bot);
     assert.ok(!/…and \d+ more/.test(text), 'no day is folded into a "more" line');
     assert.ok(text.length <= 4096);
     const lines = text.split('\n').filter((l) => /^\w{3} \d{2} (Oct|Nov) · /.test(l));
-    assert.ok(lines.length >= 1 && lines.length <= 31);
+    assert.ok(lines.length >= 1 && lines.length <= 12);
     for (const l of lines) {
       assert.match(l, / · 09:51 🕘 ✍️$/, 'the time and the marks of the day are printed');
       assert.ok(l.includes('LONG\\_PLACE\\_\\[A]\\_'), 'the place is printed');
@@ -159,9 +178,7 @@ test('long place names: a page ends where the room runs out, and every day is on
     }
     seen.push(...lines.map((l) => l.slice(4, 10)));
     if (p + 1 < pages) {
-      const next = buttonsOf(bot).find((b) => b.text === 'Next ▶');
-      assert.ok(next, `page ${p + 1} offers Next`);
-      bot = await tap(next.callback_data);
+      bot = await press(bot, 'Next ▶');
       assert.match(textOf(bot), new RegExp(`\\npage ${p + 2} of ${pages}$`));
     } else {
       assert.ok(!buttonsOf(bot).some((b) => b.text === 'Next ▶'), 'the last page has no Next');
@@ -180,35 +197,85 @@ test('where the count starts is named truthfully: the day they were added, or th
   const added = textOf(await tap('atd_rpt:u:704:mo'));
   assert.match(added, /ℹ️ Counted from 04 Dec 2026, the day they were added\./);
   assert.match(added, /✅ Marked 1 of 4 working days/, '04, 05, 07, 08 Dec');
+
+  const days = await tap(`atd_rpt:y:mo:${S('utils/dateRange').dayNo('2026-12-03').toString(36)}`);
+  assert.ok(!/NEW PERSON/.test(textOf(days)), 'a person not yet added on the day is not listed on its card');
+  assert.match(textOf(days), /\n⏳ EARLY MARK PERSON · not marked\n/, 'counted from the first mark: listed');
 });
 
-test('a mark with no recorded time says so, on the day line, in the totals and on the everyone card', async () => {
-  const text = textOf(await tap('atd_rpt:u:705:7d'));
-  assert.match(text, /Tue 08 Dec · Store One · time not recorded/);
-  assert.match(text, /❔ Time not recorded: 1 \(not counted as after 09:30\)/);
-  assert.ok(!/🕘 After/.test(text));
+test('a mark with no recorded time says so: its own filter, on the day line, never under After', async () => {
+  const card = await tap('atd_rpt:u:705:7d');
+  assert.ok(!buttonsOf(card).some((b) => b.text.startsWith('🕘')), 'not counted as late');
+  const open = await press(card, '❔ Time not recorded · 1');
+  assert.match(textOf(open), /\n\n❔ Time not recorded · 1 day\nTue 08 Dec · Store One · time not recorded$/);
 });
 
-test('a person added again: the card and the calendar opened from it both carry the active row\'s name', async () => {
+test('a person added again: the card, the calendar opened from it and the report chip carry the active row\'s name', async () => {
   const card = await tap('atd_rpt:u:706:7d');
   assert.match(textOf(card), /^👤 NEW NAME PERSON · Last 7 days/);
-  const pick = buttonsOf(card).find((b) => b.text === '📆 Pick dates');
-  const grid = await tap(pick.callback_data);
+  const grid = await press(card, '📆 Pick dates');
   assert.match(textOf(grid), /^👤 NEW NAME PERSON\n\nFrom which date\? Tap a day\./);
   assert.ok(!/OLD NAME/.test(textOf(grid)));
-  const list = await tap('atd_rpt:l:0:7d');
-  assert.ok(buttonsOf(list).some((b) => b.text === '👤 NEW NAME PERSON'));
-  assert.ok(!buttonsOf(list).some((b) => /OLD NAME/.test(b.text)), 'one chip per person');
+  const report = await tap('atd_rpt:p:7d');
+  const names = buttonsOf(report).map((b) => b.text);
+  const more = buttonsOf(report).find((b) => b.text === 'Next ▶');
+  if (more) names.push(...buttonsOf(await tap(more.callback_data)).map((b) => b.text));
+  assert.ok(names.some((t) => / NEW NAME PERSON · /.test(t)));
+  assert.ok(!names.some((t) => /OLD NAME/.test(t)), 'one chip per person');
 });
 
-test('a made-up range key draws the out-of-date card, for everyone and for one person', async () => {
-  for (const data of ['atd_rpt:p:Dzzzzzz.zzzzzz', 'atd_rpt:u:701:Dzzzzzz.zzzzzz', 'atd_rpt:l:0:Dzzzzzz.1', 'atd_rpt:c:a:Dzzzzzz.zzzzzz']) {
+test('a made-up range key draws the out-of-date card on every screen; the calendar still opens', async () => {
+  for (const data of ['atd_rpt:p:Dzzzzzz.zzzzzz', 'atd_rpt:u:701:Dzzzzzz.zzzzzz', 'atd_rpt:u:701:Dzzzzzz.1:m',
+    'atd_rpt:d:Dzzzzzz.zzzzzz', 'atd_rpt:y:Dzzzzzz.zzzzzz:7l6', 'atd_rpt:c:a:Dzzzzzz.zzzzzz']) {
     const bot = await tap(data);
     if (data.startsWith('atd_rpt:c:')) {
       // The calendar only carries the key as its way back: the grid still opens.
       assert.match(textOf(bot), /From which date\? Tap a day\./);
     } else {
-      assert.match(textOf(bot), /This button is out of date\.\nOpen the report again\./, data);
+      assert.equal(textOf(bot), 'This button is out of date.\nOpen the report again.', data);
     }
   }
+});
+
+test('every button stays within 64 bytes with a 16-digit id and a picked range', async () => {
+  const seen = new Set();
+  let longest = '';
+  const note = (bot) => {
+    for (const b of buttonsOf(bot)) {
+      seen.add(b.callback_data);
+      if (Buffer.byteLength(b.callback_data) > Buffer.byteLength(longest)) longest = b.callback_data;
+    }
+  };
+  const range = S('utils/dateRange').rangeKey('2026-11-12', '2026-12-09');
+  const card = await tap(`atd_rpt:u:${LONG_ID}:${range}`);
+  note(card);
+  for (const f of ['✅ Marked · 4', '🕘 After 09:30 · 1', '✍️ By an admin · 1', '❔ Time not recorded · 1']) {
+    const open = await press(card, f);
+    note(open);
+    const cal = await press(open, '📆 Pick dates');
+    note(cal);
+    const prev = await press(cal, '◀');
+    note(prev);
+    const end = await press(prev, '12');
+    note(end);
+    const fwd = await press(end, '▶');
+    note(fwd);
+    const back = await press(fwd, '9');
+    note(back);
+    assert.match(textOf(back), /^👤 SIXTEEN DIGIT PERSON · 12 Nov – 09 Dec 2026\n/);
+  }
+  const report = await tap(`atd_rpt:p:${range}`);
+  note(report);
+  let page = report;
+  while (buttonsOf(page).some((b) => b.text === 'Next ▶')) { page = await press(page, 'Next ▶'); note(page); }
+  assert.ok(buttonsOf(page).some((b) => / SIXTEEN DIGIT PERSON · 4\/\d+$/.test(b.text)), 'the 16-digit person has a chip');
+  const days = await press(report, '📅 By day');
+  note(days);
+  const day = await tap(buttonsOf(days)[0].callback_data);
+  note(day);
+  assert.ok(seen.size > 100);
+  assert.ok(Buffer.byteLength(longest) <= 64, longest);
+  // The end grid's day cell, with the filter on the person's id: 62 bytes.
+  assert.match(longest, new RegExp(`^atd_rpt:e:${LONG_ID}\\.[mlat]:${range.replace('.', '\\.')}:2026-11-12:dd:\\d{4}-\\d{2}-\\d{2}$`));
+  assert.equal(Buffer.byteLength(longest), 62, longest);
 });

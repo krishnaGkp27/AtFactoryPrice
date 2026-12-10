@@ -4132,13 +4132,15 @@ async function runS22() {
   await flow.start(botR, 'c-22', 'admin-1', null);
   const card = sentR[sentR.length - 1] || '';
   const labels = (kbR && kbR.inline_keyboard || []).flat().map((b) => b.text).join(' | ');
+  // ATT-RPT-2 R7 (10-Dec-2026): the people are chips (name + total), not text lines.
   if (/Attendance Report\*\nLast 7 days/.test(card)
-      && /Mohammad Sani/.test(card)
-      && /Abdul Ahmed/.test(card)
+      && /Mohammad Sani · \d+\/\d+/.test(labels)
+      && /Abdul Ahmed · \d+\/\d+/.test(labels)
+      && !/Mohammad Sani|Abdul Ahmed/.test(card)
       && !/🪪/.test(card)
       && /✅ 📅 7d/.test(labels)   // 7d tab marked active
       && /📅 Week/.test(labels) && /📅 Month/.test(labels)) {
-    pass('S22.6 flow: renders report card with names + 3 tabs (7d active)');
+    pass('S22.6 flow: renders report card with people chips (name + total) + period tabs (7d active)');
   } else fail('S22.6', JSON.stringify({ card, labels }));
 
   // ---- S22.7: tab switch to Month re-renders with Month tab active ----

@@ -271,34 +271,40 @@ test('R3 — the audience is counted, not the Required list alone: a department 
   assert.deepEqual(listOnly.others.map((o) => o.name), ['SECOND PERSON'], 'a marker outside the audience is named apart');
 });
 
-test('the card names why nobody is counted, by the audience setting; and never says "yet" of a closed period', async () => {
+test('the report card names why nobody is counted, by the audience setting; and never says "yet" of a closed period', async () => {
   const flow = require(path.join(SRC, 'flows/attendanceReportFlow'));
   const dateRange = require(path.join(SRC, 'utils/dateRange'));
+  const view = (r) => flow._internals.reportView(r, 0);
+  const labels = (v) => v.rows.flat().map((b) => b.text);
 
   settings = { ATTENDANCE_AUDIENCE: 'list', ATTENDANCE_REQUIRED_USERS: '' };
   const list = await service.buildReport({ period: '7d', now: NOW });
   assert.deepEqual([list.audienceMode, list.people.length], ['list', 0], 'department members are not asked to mark in list mode');
-  const listText = flow._internals.everyoneText(list);
+  const listText = view(list).text;
   assert.match(listText, /No one is asked to mark attendance: the Required Users list is empty \(Settings ATTENDANCE_AUDIENCE = list\)\./);
   assert.ok(!/no employee has a department/.test(listText), 'SECOND PERSON has a department');
+  assert.ok(!/Tap a person/.test(listText));
 
   settings = {};
   users = users.map((u) => ({ ...u, departments: [] }));
   const dept = await service.buildReport({ period: '7d', now: NOW });
   assert.equal(dept.audienceMode, 'departments');
-  assert.match(flow._internals.everyoneText(dept), /No one is asked to mark attendance: no employee has a department and the Required Users list is empty\./);
+  assert.match(view(dept).text, /No one is asked to mark attendance: no employee has a department and the Required Users list is empty\./);
 
   // A past Sunday: a closed period with no working day.
   settings = { ATTENDANCE_REQUIRED_USERS: '501' };
   const sunday = await service.buildReport({ period: dateRange.rangeKey('2026-12-06', '2026-12-06'), now: NOW });
-  const sundayText = flow._internals.everyoneText(sunday);
-  assert.match(sundayText, /No working day in this period\./);
-  assert.match(sundayText, /⚪ EXAMPLE PERSON — no working day to count/);
-  assert.ok(!/yet/.test(sundayText), 'nothing is still to come in a closed period');
+  const sundayView = view(sunday);
+  assert.match(sundayView.text, /^📊 \*Attendance Report\*\n06 Dec – 06 Dec 2026\n0 working days · 1 person\n\nTap a person\.$/);
+  assert.ok(labels(sundayView).includes('⚪ EXAMPLE PERSON · —'), 'no working day counted: the chip says so');
+  assert.ok(!/yet/.test(sundayView.text), 'nothing is still to come in a closed period');
 
-  // Today alone, before the cutoff: the one day may still count.
+  // Today alone, before the cutoff: the one Today line, no names.
   const today = await service.buildReport({ period: dateRange.rangeKey('2026-12-09', '2026-12-09'), now: NOW });
-  assert.match(flow._internals.everyoneText(today), /⚪ EXAMPLE PERSON — no working day counted yet/);
+  const todayView = view(today);
+  assert.match(todayView.text, /\n📅 Today · Wed 09 Dec · marked 0 of 1 · 1 not marked yet\n/);
+  assert.ok(!/EXAMPLE PERSON/.test(todayView.text), 'no name in the text');
+  assert.ok(labels(todayView).includes('⚪ EXAMPLE PERSON · —'));
 });
 
 test('A9 — the Today block is not printed for a period that does not include today', async () => {
@@ -354,4 +360,98 @@ test('the strict reader throws where getAll answers []', async () => {
     sheets.readRange = orig;
     require.cache[require.resolve(path.join(SRC, 'repositories/attendanceRepository'))].exports = realStrict;
   }
+});
+
+// ---- R7 (10-Dec-2026): the filters of a person's card and one day ----------
+
+test('filterDays / filterCounts: each filter lists its own days, and its count is the figure of the same name', () => {
+  const rows = [
+    mark('501', '2026-12-01', '08:42'),
+    mark('501', '2026-12-02', '09:51'),
+    mark('501', '2026-12-04', '10:00', 'admin', 'Store Two'),
+    { date: '2026-12-05', telegram_id: '501', status: 'present', location: 'Store One', logged_at: '', logged_via: 'admin' },
+    mark('501', '2026-12-06', '08:00'), // a Sunday: a day off
+  ];
+  const f = fig(rows, '2026-12-01', '2026-12-09', '2026-12-09T10:00:00Z');
+  const c = service.filterCounts(f);
+  assert.deepEqual(c, { m: 4, n: 3, l: 2, a: 2, t: 1, x: 9 });
+  assert.deepEqual([c.m, c.n, c.l, c.a, c.t], [f.marked, f.notMarked, f.late, f.byAdmin, f.noTime]);
+  const dates = (k) => service.filterDays(f, k).map((d) => d.date.slice(8));
+  assert.deepEqual(dates('m'), ['01', '02', '04', '05']);
+  assert.deepEqual(dates('n'), ['03', '07', '08']);
+  assert.deepEqual(dates('l'), ['02', '04']);
+  assert.deepEqual(dates('a'), ['04', '05']);
+  assert.deepEqual(dates('t'), ['05']);
+  assert.deepEqual(dates('x'), ['01', '02', '03', '04', '05', '06', '07', '08', '09'], 'every day the card lists, in date order: today pending and the day off too');
+  assert.deepEqual(service.filterDays(f, 'x').map((d) => d.kind), ['marked', 'marked', 'not_marked', 'marked', 'marked', 'extra', 'not_marked', 'not_marked', 'pending']);
+  assert.equal(service.filterDays(f, 'z'), null, 'a key that is not a filter');
+  assert.deepEqual(service.FILTER_KEYS, ['m', 'n', 'l', 'a', 't', 'x']);
+});
+
+test('the person card: closed, a filter open in place, the tick, zero-count chips not drawn, the filter kept on the period chips', async () => {
+  const flow = require(path.join(SRC, 'flows/attendanceReportFlow'));
+  rows = [mark('501', '2026-12-01', '08:42'), mark('501', '2026-12-02', '09:51')];
+  const r = await service.personReport({ id: '501', period: 'mo', now: NOW });
+  const closed = flow._internals.personView(r.period, r.figures, null, 0);
+  assert.match(closed.text, /^👤 EXAMPLE PERSON · This month · 01 Dec – 09 Dec 2026\n✅ Marked 2 of 7 working days \(29%\)\n⏳ Today is not marked yet \(outside the totals\)\.\n\nTap a filter to see its days\.$/);
+  assert.deepEqual(closed.rows.map((row) => row.map((b) => b.text)), [
+    ['✅ Marked · 2', '⏳ Not marked · 5'],
+    ['🕘 After 09:30 · 1'],
+    ['📋 All days · 8'],
+    ['📅 7d', '📅 Week', '✅ 📅 Month', '📅 Last month'],
+    ['📆 Pick dates', '⬅ Back to report'],
+  ]);
+  const open = flow._internals.personView(r.period, r.figures, 'n', 0);
+  assert.match(open.text, /\n\n⏳ Not marked · 5 days\nThu 03 Dec\nFri 04 Dec\nSat 05 Dec\nMon 07 Dec\nTue 08 Dec$/);
+  const chips = open.rows.flat();
+  assert.equal(chips.find((b) => b.text === '⏳ Not marked · 5 ✓').callback_data, 'atd_rpt:u:501:mo', 'the open chip closes');
+  assert.equal(chips.find((b) => b.text === '✅ Marked · 2').callback_data, 'atd_rpt:u:501:mo:m', 'another chip switches');
+  assert.equal(chips.find((b) => b.text === '📅 Week').callback_data, 'atd_rpt:u:501:wk:n', 'the period chip keeps the filter');
+  assert.equal(chips.find((b) => b.text === '📆 Pick dates').callback_data, 'atd_rpt:c:501.n:mo');
+  const zero = flow._internals.personView(r.period, r.figures, 'a', 0);
+  assert.match(zero.text, /Tap a filter to see its days\.$/, 'a filter with no day opens the card closed');
+});
+
+test('dayReport: one working day built from each person\'s figures; the chip and the card agree; a bad day is refused', async () => {
+  settings = { ATTENDANCE_REQUIRED_USERS: '501' };
+  rows = [
+    mark('502', '2026-12-08', '09:45'),
+    mark('501', '2026-12-08', '08:30', 'admin', 'Store Two'),
+    mark('503', '2026-12-08', '07:00'),
+  ];
+  const r = await service.buildReport({ period: '7d', now: NOW });
+  const chip = r.daily.find((d) => d.date === '2026-12-08');
+  const d = await service.dayReport({ period: '7d', day: '2026-12-08', now: NOW });
+  assert.equal(d.ok, true);
+  assert.equal(d.label, 'Tue 08 Dec 2026');
+  assert.deepEqual([d.marked.length, d.counted], [chip.present, chip.expected]);
+  assert.deepEqual(d.marked.map((m) => `${m.name} ${m.time}`), ['EXAMPLE PERSON 08:30', 'SECOND PERSON 09:45'], 'by time');
+  assert.equal(d.marked[0].byAdmin, true);
+  assert.deepEqual(d.others.map((m) => m.name), ['LEFT PERSON'], 'a marker not on the list today is listed apart');
+  assert.equal(d.index, r.workingDates.indexOf('2026-12-08'));
+
+  const td = await service.dayReport({ period: '7d', day: '2026-12-09', now: NOW });
+  assert.deepEqual([td.marked.length, td.pending.length, td.notMarked.length], [0, 2, 0], 'today before the cutoff is not marked yet');
+  const before = await service.dayReport({ period: '7d', day: '2026-12-07', now: NOW });
+  assert.deepEqual(before.notMarked.map((m) => m.name).sort(), ['EXAMPLE PERSON', 'SECOND PERSON']);
+
+  for (const day of ['2026-12-06', '2026-12-01', '2026-12-10', 'junk']) {
+    const bad = await service.dayReport({ period: '7d', day, now: NOW });
+    assert.equal(bad.badDay, true, `${day}: a Sunday, outside the period, in the future, or not a day`);
+  }
+  assert.equal((await service.dayReport({ period: 'Dzzzzzz.zzzzzz', day: '2026-12-08', now: NOW })).invalid, true);
+
+  // A person added after the day is not listed for it.
+  users = users.map((u) => (u.user_id === '502' ? { ...u, created_at: '2026-12-08T12:00:00Z' } : u));
+  const added = await service.dayReport({ period: '7d', day: '2026-12-07', now: NOW });
+  assert.deepEqual(added.notMarked.map((m) => m.name), ['EXAMPLE PERSON']);
+
+  failAttendance = true;
+  assert.deepEqual(await service.dayReport({ period: '7d', day: '2026-12-08', now: NOW }), { ok: false, what: 'Attendance sheet' });
+});
+
+test('buildReport: a person not on the list carries the number of days they marked (their chip)', async () => {
+  rows = [mark('503', '2026-12-02', '08:00'), mark('503', '2026-12-06', '08:00')];
+  const r = await service.buildReport({ period: 'mo', now: NOW });
+  assert.deepEqual(r.others, [{ id: '503', name: 'LEFT PERSON', marked: 2 }], 'a working day and a day off');
 });
