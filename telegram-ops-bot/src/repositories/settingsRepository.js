@@ -119,6 +119,8 @@ const DEFAULTS = {
   PHOTO_WORK_FROM_HOUR: 8,
   PHOTO_WORK_TO_HOUR: 18,
   PHOTO_WORK_DAYS: 'Mon,Tue,Wed,Thu,Fri,Sat',
+  // DRV-1 — the Drive folder (id or link) 📥 Photos from Drive reads; blank = not set yet.
+  CATALOG_PHOTO_DRIVE_FOLDER: '',
   // APX-2 — minutes within which two IDENTICAL requests from the same person
   // are treated as one double-tapped Submit rather than two real requests.
   // Only ever flags a card, never rejects. Widen it if submissions are slow
