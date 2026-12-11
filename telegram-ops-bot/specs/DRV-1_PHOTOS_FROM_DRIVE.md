@@ -1,0 +1,298 @@
+# DRV-1 — 📥 Photos from Drive
+
+Status: BUILD CONTRACT, 11-Dec-2026. Not deployed.
+
+## 1. The owner's words
+
+11-Dec-2026, with a Drive folder of seven catalogue pictures (four designs of the December container):
+
+> "I want you to build code within the system of a Telegram bot where I can push to the Telegram bot that will
+> retrieve the file from the drive. It has a specific location, as mentioned here, and will go through the same
+> channel which already exists, asking for approval from the admin. The Telegram bot will keep on giving me the
+> picture, the numbers, and the colour name, as we have it today in code, and I will keep on approving as the
+> first admin finalizing both number and name of shade."
+
+> "The person like me who is approving it will be the first admin. After making sure that all the sheets are
+> mapped correctly and designs are mapped correctly with the proper container associated with the image, once I
+> submit it, it goes to the second admin."
+
+> "Connect the reader to the claude, which needs an Anthropic key on Railway."
+
+> "For the folder, I ask you to copy it and derive it in a second place, which can be accessible to you."
+
+> "Yes, you can test the main controller to make this new feature, but not disturb the existing one."
+
+## 2. What it is
+
+A second way INTO the existing catalogue-photo approval, never a second approval.
+
+- 📷 Upload Product Photo (the existing door): a person sends a photo in the chat.
+- 📥 Photos from Drive (this door): an admin taps, the bot fetches the pictures of one Drive folder, and hands
+  them over one at a time with the design, the container and the shade numbers and colour names it could work
+  out. The admin corrects them and taps ✅ Send for approval.
+
+From ✅ Send onward everything is the existing path: a `pending` DesignAssets row, one `design_asset_upload`
+request raised through `approvalGate.raise`, the photo and the card sent to the other admins, one admin approves
+(never the person who sent it), the existing executor activates the photo. **No new action code, no sheet
+column, no change to `risk/evaluate.js`, `approvalEvents.js`, the executor or the existing upload door.**
+
+BUSINESS_RULES §3 holds link by link: goods → image (the Drive picture) → operator (the first admin, on the
+card) → approval (the second admin). The reader only proposes; nothing it reads is written until a person sent
+the card.
+
+## 3. Decisions
+
+| # | Decision | Source |
+|---|---|---|
+| D1 | The door is for admins (Railway `ADMIN_IDS` / `auth.isAdmin`). Every tap and typed line re-checks. | owner: "the person like me … will be the first admin" |
+| D2 | The first admin's ✅ Send is the SUBMIT. The existing rule then applies unchanged: one admin approves, never the sender. | owner, 11-Dec |
+| D3 | The Drive location is ONE folder, kept in Settings `CATALOG_PHOTO_DRIVE_FOLDER` (id or link; blank by default). An admin sets or changes it from inside the door by sending the folder's link. | owner: "It has a specific location"; agent: in-bot set, so no sheet edit and no deploy for the next container |
+| D4 | The bot reads the folder with its own Google account, read-only (`drive.readonly`). The folder must be shared with that account, view only. The owner's original folder stays private; a copy was made for the bot. | owner: "copy it … in a second place" |
+| D5 | Design and page come from the FILE NAME, checked against the designs in stock. Nothing is guessed: a name that matches no design leaves the design empty and the admin types it. | agent; §3 "must ask a human, never guess" |
+| D6 | The container is the one that holds the design in stock. Several → the admin picks. None → the admin picks (every container, or Generic). | owner: "the proper container associated with the image" |
+| D7 | Shade numbers and colour names are proposed by the picture reader: Claude when `ANTHROPIC_API_KEY` is set, else OpenAI when its key is set, else nothing. The reader is the bot's ONE shade reader (`ai/colorDetector`), so the existing upload door gets the same proposal. | owner: "Connect the reader to the claude" |
+| D8 | The picture given to the reader is a resized copy with no metadata. The original bytes (which carry the phone's GPS position) never leave Drive and the bot's memory. | agent |
+| D9 | A picture already sent (its Drive file id is on a DesignAssets row that is pending, active or replaced) is not offered again. A rejected one is offered again. | owner: "un-uploaded" |
+| D10 | With no photo live for the design + container, every picture is sent as a page (`catalogMode: 'add_page'`), so two pages of one design may be approved in either order. With a photo already live, the admin chooses: add a page (default) or replace. | agent |
+| D11 | A typed design must be a design in stock. A photo under a code the stock sheet does not hold would never be shown. | agent; owner: "designs are mapped correctly" |
+
+## 4. Screens
+
+All text plain or escaped: a design code, file name or colour name with `_ * [ \`` must never make Telegram
+refuse a card. Photo captions stay under 1,024 characters (`utils/textBudget`), other texts under 4,096.
+
+### 4.1 Home (`act:drive_photos`, `dpi:home`)
+
+```
+📥 Photos from Drive
+📁 Catalogue photos for the bot
+7 pictures · 2 already sent · 5 to do
+🤖 Reader: Claude
+
+[▶ Start (5)]
+[📁 Change folder]
+[❌ Close]
+```
+
+- `🤖 Reader: Claude` · `🤖 Reader: OpenAI` · `🤖 Reader: not connected — you type each list`.
+- Nothing to do: `✅ Every picture in this folder was already sent.` and no Start button.
+- Files that are not a readable picture (HEIC, PDF, over 25 MB) are counted on one line:
+  `⚠️ 2 files cannot be used: IMG_1.heic, list.pdf`. Subfolders are ignored and counted: `ℹ️ 1 subfolder ignored`.
+- No folder set:
+
+```
+📥 Photos from Drive
+No Drive folder is set yet.
+Send the folder's link here.
+
+The folder must be shared, view only, with:
+<the bot's Google account>
+
+[❌ Close]
+```
+
+- Folder not readable: `⚠️ The bot cannot open this folder.` + the reason in plain words (not shared with the
+  bot's account · not found · Google did not answer) + the same share line + `[🔄 Try again] [📁 Change folder]
+  [❌ Close]`.
+- The DesignAssets sheet or the stock sheet could not be read: `⚠️ The records could not be read right now.
+  Nothing is shown rather than a wrong list.` + `[🔄 Try again] [❌ Close]`. Never "0 already sent".
+
+### 4.2 One picture
+
+The message is the PHOTO with the design number stamped top right (the existing stamp), captioned:
+
+```
+📷 9121 · page 1 · picture 2 of 5
+📄 9121-1.jpg
+🚢 Container: Dec26
+🤖 Read by Claude — check every number and name
+Shades (12):
+1. Black • 2. Navy • 3. Grey • 4. Brown …
+```
+
+Buttons:
+
+```
+[✅ Send for approval]
+[✏️ Fix some shades] [📝 Type the whole list]
+[🚢 Change container] [🔢 Change design]
+[⏭ Skip] [❌ Stop]
+```
+
+Lines that depend on the state:
+
+- Source of the list: `🤖 Read by Claude — check every number and name` · `🤖 Read by OpenAI — check …` ·
+  `📋 From the earlier photo of 9121 — check` · `✍️ Typed by you` · `⚠️ No shades yet — tap 📝 Type the whole list`.
+  A reader confidence under 0.5 adds `⚠️ The reader was not sure.`
+- `🚢 Container: Dec26` · `🚢 Container: 🌐 Generic (all containers)` · `⚠️ Choose the container` (then the
+  container chips are drawn on the card itself, one per container that holds the design).
+- Design not found from the file name: first line `📷 Design not set · picture 2 of 5` and
+  `⚠️ The file name matches no design in stock — tap 🔢 Change design`. The photo is then shown without a stamp.
+- A photo is already live for this design + container: `📑 9121 has 2 pages live for Dec26 — this adds page 3`
+  with the button row `[➕ Add as page 3 ✓] [♻️ Replace them]`; after Replace is chosen:
+  `♻️ Replaces the 2 live pages of 9121 (Dec26) when approved` and, when other pictures of the same design are
+  still to do or waiting, `Have this one approved before the other pages of 9121.`
+- **✅ Send for approval is drawn only when design, container and at least one shade are set.**
+
+Only the newest card is live. A tap on an older card answers `This card is out of date.` and removes its buttons.
+
+### 4.3 Typed steps
+
+Each is a short prompt with `[⬅ Back to the picture]`; typed `cancel` does the same. The prompt and the typed
+message are removed afterwards where Telegram allows. A wrong line is refused with the reason and the step stays.
+
+- **✏️ Fix some shades** — only what changes: `3:Navy, 7:Dark Green` sets or adds those numbers, `-5` removes
+  shade 5. Commas or new lines between entries. Every entry must carry its number.
+- **📝 Type the whole list** — replaces the list: `1:Black, 2:Navy, 3:Grey`, or plain names in order
+  (`Black, Navy, Grey` → 1, 2, 3). Commas or new lines. Numbered and plain entries are not mixed. The prompt
+  shows the current list as one tap-to-copy line.
+- **🔢 Change design** — the design number as the stock sheet writes it (letter case and spaces do not matter).
+  Not in stock → refused. The card is drawn again with the new stamp, the container worked out again.
+- **📁 Change folder** — the folder's link or id. The bot checks it can list the folder BEFORE saving it.
+
+Shade rules (`utils/shadeList.js`): number a whole number 1–999; name 1–30 characters after trimming; no number
+twice in one message; at most 60 shades on a picture; result sorted by number.
+
+### 4.4 Container picker (`🚢 Change container`)
+
+The same card, buttons replaced: one chip per container that holds the design, then `📋 All containers` (every
+arrival batch), `🌐 Generic (all containers)`, `⬅ Back to the picture`.
+
+### 4.5 Send
+
+1. Re-check: admin · the card is the live one · design, container, shades set · the Drive file is not already on
+   a pending / active / replaced row (strict read; unreadable → nothing sent, the card says so).
+2. `designAssetsService.stageUpload` (stamped and plain copies archived as today) with
+   `notes: 'drive:<fileId> · <file name>'`.
+3. `persistPending` with the Telegram file id of the card's photo and the container.
+4. `approvalGate.raise` with the SAME call shape as the existing door (`fresh`, `guard: false`, its audit line),
+   `actionJSON` = the existing fields + `source: 'drive'`, `driveFileId`, `driveFileName`.
+   A raise that fails after the row was written sets that row `inactive` and tells the admin nothing was sent.
+5. `approvalEvents.notifyAdminsApprovalRequest` — the photo + the card to every other admin. Summary line:
+   `Product photo: 9121 · Dec26 · page 1 · 12 shades — from Drive (9121-1.jpg)`.
+6. The card loses its buttons and gains `✅ Sent for approval · R-XXXX — waiting for the second admin`.
+7. The next picture is fetched and shown by itself. After the last one:
+   `📥 Done · 5 sent · 1 skipped` + `[📥 Photos from Drive] [❌ Close]`.
+
+A second tap of ✅ Send while the first is being handled answers `Already being sent.` and writes nothing.
+
+`⏭ Skip` leaves the picture for the next run. `❌ Stop` ends the run and says how many were sent.
+
+## 5. How each value is worked out
+
+**Design and page from the file name** (`services/drivePhotos.parseFileName(name, designsInStock)`):
+
+1. Drop the extension, trim.
+2. The whole name is a design in stock (letter case and inner spaces ignored) → that design, no page number.
+3. Else the name ends in a page mark — `-2`, `_2`, ` 2`, `(2)`, one or two digits — and the part before it is a
+   design in stock → that design, that page. (`90253-A.jpg` is design `90253-A`; `9121-2.jpg` is design `9121`
+   page 2; `9059-C-2.jpg` is design `9059-C` page 2.)
+4. Else the design is not set.
+
+The design is written as the stock sheet spells it.
+
+**Order**: by name with numbers compared as numbers, so `9121-1`, `9121-2`, `9121-10`.
+
+**Container** (`drivePhotos.containersFor(design, inventoryRows)`): the distinct arrival batches of the rows of
+that design, any status. One → set. Otherwise not set.
+
+**Shades**: the reader on a copy at most 1,568 px on its long side, JPEG, no metadata → else, for a picture with
+no page number or page 1, the list of the newest live photo of the same design → else none.
+
+**Page mode**: no live photo for design + container → `add_page`, nothing asked. Live photo → `add_page` by
+default, `replace` when the admin chose it.
+
+## 6. The reader on Claude
+
+`src/ai/colorDetector.js` keeps its one export `detectShadesFromPhoto(buffer, mime)` and its contract (an object
+or `null`, never a throw). Inside:
+
+1. `ANTHROPIC_API_KEY` set → Claude through the SDK the bot already uses for labels
+   (`@anthropic-ai/sdk`, `client.messages.create`, model `config.ocr.anthropicModel`, adaptive thinking, the
+   picture as a base64 image block before the text). Answer = the text blocks, parsed as the same JSON
+   (`{shades:[{number,name}], confidence}`), a code fence tolerated.
+2. Claude not set, failed or unparseable → the OpenAI call as it is today, when its key is set.
+3. Else `null`.
+
+The result gains `source: 'claude' | 'openai'`. New export `readerName()` → `'Claude' | 'OpenAI' | null`.
+A test seam injects fake clients; no test touches the network. The sanitising of the list is unchanged.
+
+## 7. Files
+
+New:
+
+- `src/flows/drivePhotosFlow.js` — session `drive_photos_flow`, callbacks `dpi:`, `start`, `handleCallback`,
+  `handleText`.
+- `src/services/drivePhotos.js` — pure: file name → design + page, order, containers, already-sent, caption and
+  keyboard builders, summary line.
+- `src/utils/shadeList.js` — the shade entry rules (`parseWhole`, `applyFix`, `format`).
+- `src/repositories/driveReadClient.js` — read-only Drive: `parseFolderRef`, `folderInfo`, `listFolder`,
+  `download` (size cap), `accountEmail`; errors named `not_configured` · `no_access` · `not_found` · `other`;
+  a test seam for the Google client.
+
+Changed, each as small as it can be:
+
+- `src/ai/colorDetector.js` — §6.
+- `src/services/activityRegistry.js` — one tile `drive_photos` · `📥 Photos from Drive` · hub `designs`,
+  admins only.
+- `src/controllers/telegramController.js` — owner approved 11-Dec ("not disturb the existing one"): one
+  `act:drive_photos` case, one `dpi:` route, one typed-text hand-off for the session `drive_photos_flow`.
+  Nothing else in that file.
+- `src/repositories/settingsRepository.js` — `CATALOG_PHOTO_DRIVE_FOLDER: ''`.
+- `src/repositories/designAssetsRepository.js` — only if it has no read that throws on failure: add one.
+
+Callbacks (`dpi:`, all session-bound, every one re-checks admin, all under 64 bytes): `home` · `go` · `send` ·
+`fix` · `whole` · `dz` · `ct` · `ct:<i>` · `ct:all` · `ct:g` · `md:a` · `md:r` · `skip` · `stop` · `fold` ·
+`retry` · `back` · `close` · `noop`.
+
+Settings: `CATALOG_PHOTO_DRIVE_FOLDER` — blank; the folder id or link. Written by the door (`📁 Change folder`),
+audit `drive_photos_folder_set`.
+
+## 8. Tests (zero credentials, no network — `test/helpers/noNetwork` first in every new file)
+
+Unit: file name → design + page (the cases of §5, a design with a letter suffix, a name matching nothing, page
+marks); name order; containers; already-sent by status; shade rules (whole list, fix, removals, every refusal);
+caption under 1,024 with 60 shades; the reader (Claude answer parsed, fenced JSON, garbage → OpenAI fallback,
+no key → null, a throw → null, `readerName`); the Drive client (link forms, paging, a refused folder, the size
+cap).
+
+Characterization through the REAL controller with a bot that refuses what Telegram refuses (text of a button not
+a string, callback data over 64 bytes, a caption over 1,024, unbalanced Markdown):
+
+- the tile is on an admin's menu and on nobody else's; a non-admin's `act:` and `dpi:` taps are refused;
+- no folder → the link is typed → saved → the home card; an unreadable folder saves nothing;
+- home counts; start; the card of a one-page design; ✅ Send → one pending DesignAssets row with the note
+  `drive:<id>`, one ApprovalQueue row `design_asset_upload` by the sender, the other admin sent the photo and
+  the card, the sender not; the row's fields are the ones the existing door writes;
+- two pages of one design → both `add_page`; a design with a live photo → the page row, Replace → `replace`;
+- several containers → no Send until one is picked; Change container; Generic;
+- a file name matching no design → no Send until a design in stock is typed; a design not in stock refused;
+- Fix some shades, Type the whole list, each refusal, Back;
+- Skip, Stop, the Done card; an older card's tap; a double Send; a picture already sent is not offered;
+- a failed stock / DesignAssets read shows the failed-read card; a failed Drive download skips nothing silently
+  (the card says the picture could not be fetched, with Try again and Skip);
+- the existing 📷 Upload Product Photo tests pass unchanged, and its reader path with no Anthropic key behaves
+  exactly as before.
+
+## 9. Not done
+
+- The copy of an approval under 🛂 Approvals still shows no photo and no shade list for a photo request (as
+  today); the message each admin is sent does.
+- Subfolders, HEIC pictures, PDFs.
+- Reading the container from a folder name.
+- A picture sent with ♻️ Replace while other pages of the same design wait depends on the order of approval; the
+  card says so.
+- Two admins running the door on one folder at the same moment are protected only by the re-check at Send.
+- The reader is not told the design or the earlier shade names.
+
+## 10. Owner's steps and live check
+
+1. Railway → the bot's service → Variables: `ANTHROPIC_API_KEY` must be there. Without it the door works and
+   the home card says `Reader: not connected`.
+2. After the deploy: 📦 Inventory → 🎨 Designs → 📥 Photos from Drive → send the link of the folder
+   "Catalogue photos for the bot" → the home card shows 7 pictures.
+3. ▶ Start → 77032: check design, container, the two shades → ✅ Send for approval → the second admin's phone
+   gets the picture and the card → ✅ Approve → 📦 Supply Request → 77032 shows the picture.
+4. 9121 page 1 and page 2: fix a name with ✏️ Fix some shades, send both, have them approved in either order →
+   the design shows two pages.
+5. Open the door again: the sent pictures are not offered.
