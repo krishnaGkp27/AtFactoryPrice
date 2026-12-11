@@ -1737,6 +1737,55 @@ recommendations"*.
 
 Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 
+## 25 · A catalogue picture from Drive is checked by the first admin, approved by the second
+
+**Locked 11-Dec-2026 (owner, DRV-1).**
+
+> "I want you to build code within the system of a Telegram bot where I can
+> push to the Telegram bot that will retrieve the file from the drive. It has
+> a specific location … and will go through the same channel which already
+> exists, asking for approval from the admin. The Telegram bot will keep on
+> giving me the picture, the numbers, and the colour name, as we have it
+> today in code, and I will keep on approving as the first admin finalizing
+> both number and name of shade."
+
+> "The person like me who is approving it will be the first admin. After
+> making sure that all the sheets are mapped correctly and designs are
+> mapped correctly with the proper container associated with the image,
+> once I submit it, it goes to the second admin."
+
+- **A second way in, never a second approval.** 📥 Photos from Drive ends in
+  the same `design_asset_upload` request as 📷 Upload Product Photo: one
+  admin approves, never the person who sent it. Rule 3 holds link by link:
+  the goods, the picture in Drive, the first admin on the card, the second
+  admin's approval.
+- **The door is for admins**: an id in Railway `ADMIN_IDS`, in their own
+  private chat with the bot. A role typed into the Users sheet does not
+  open it.
+- **Nothing the bot reads is written until a person sent the card.** The
+  design and page come from the file name and must be a design in stock;
+  the container is the one that holds the design; the shade numbers and
+  colour names are the picture reader's proposal. Each is shown on the
+  card, each can be changed, and ✅ Send is offered only when design,
+  container and at least one shade are set. A file name that fits two
+  designs sets none: the admin types it.
+- **The picture reader is Claude** when `ANTHROPIC_API_KEY` is set (then
+  OpenAI, then nothing). It is the bot's one shade reader, so 📷 Upload
+  Product Photo gets the same proposal. The reader is given a resized copy
+  with no metadata: the original, which carries the phone's position,
+  never leaves Drive and the bot's memory.
+- **One Drive folder**, kept in Settings `CATALOG_PHOTO_DRIVE_FOLDER` and
+  set by sending the folder's link inside the door. The bot reads it with
+  its own Google account, read-only; the folder is shared with that
+  account, view only. The owner's own folders stay private: a copy is made
+  for the bot.
+- **A picture is sent once.** One whose Drive file is on a photo row that is
+  waiting, live or replaced is not offered again; a rejected one is.
+- **Pages are shown in the order they were sent.** With no photo live for
+  the design and container every picture is sent as a page, so two pages
+  may be approved in either order; with a photo already live the admin
+  chooses between adding a page and replacing.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1804,5 +1853,6 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 | 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
 | 05-Dec-2026 | A catalogue entry replaced the number with us (a count), so a sheet of catalogues that had just come in would have overwritten what was already on the shelf, and old and new catalogues of one design could not be told apart. Owner: *"You just give me the minimal data which I need to collect from my staff, Abdul."* · *"since it acts as an inbound of catalogues, definitely it will add to it rather than replacing it with the first one. Make sure that you can differentiate between the new catalogue and the old catalogue [which] have same design number, attached to the time it is loaded or recorded, so there will not be any conflict."* · *"the load means the sheet which gives the quantity of the design … the approval date is the load's date."* · *"Yes, go ahead with Build A and for others you can go ahead with the rest of your recommendation."* Every approved entry is one load (Load column I / Q, empty = earlier stock); a hand-out asks Which load?; a return goes back to its load; the admin's tool changes the row that was tapped | §23 (CAT-L1, `specs/CAT-L1_CATALOGUE_LOADS.md`) |
 | 09-Dec-2026 | An admin could not read attendance by dates or by person: 🗓 Attendance Report had three fixed periods for everyone and no single person, and its totals counted only the Required Users list while the reminder, the chase and the digest addressed every department member — with the list empty, the per-person totals were empty. Owner: *"if we want to check the attendance of a person from the starting to the ending date"*; *"Go with all your recommendations"*. Now: `📅 7d` · `Week` · `Month` · `Last month` · `📆 Pick dates` (the Sales Report's two taps) and `👤 One person` (totals and one line per working day); everyone asked to mark is counted; a mark after the deadline is counted and shown; a working day with no mark reads `Not marked`. | §24 (ATT-RPT-2, `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`) |
+| 11-Dec-2026 | Seven catalogue pictures of four December designs sat in a Drive folder; the only ways in were a person sending each photo in the chat and typing every shade, or a one-off script run by hand with a hand-written shade list that skipped the stamp and wrote the approval queue directly. The picture reader ran on an OpenAI key that had stopped answering. | Rule 25 (DRV-1): 📥 Photos from Drive fetches the folder, proposes design, container and shades, the first admin corrects and sends, the second admin approves through the existing request; the one shade reader asks Claude first. No new approval type, no sheet column, the existing upload door untouched. An independent review (four readers, each finding attacked by a second) found four serious faults, all in rare failure cases (two admins sending one picture at the same moment; a queue write that landed and then reported an error; a design change whose new card Telegram refused; a slow read coming back over another flow), each closed with a test. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
