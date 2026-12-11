@@ -100,6 +100,9 @@ const ACTIVITIES = [
 
   // ── Inventory › Designs (photo catalog; NAV-3: moved whole from Sales & Marketing) ──
   { code: 'upload_design_photo',   label: 'Upload Product Photo',      icon: '📷', callback: 'act:upload_design_photo',  hub: 'designs' },
+  // DRV-1 — catalogue pictures fetched from one Drive folder, checked by the first admin and
+  // sent into the same photo approval. ADMINS ONLY (adminOnly): never drawn from a department.
+  { code: 'drive_photos',          label: 'Photos from Drive',         icon: '📥', callback: 'act:drive_photos',         hub: 'designs', adminOnly: true },
   // PWK-1 — designs on the shelf with no photo, given to a person and reminded.
   // Admins; a department listing photo_work OR upload_design_photo (filterByCodes).
   { code: 'photo_work',            label: 'Photo Work',                icon: '📷', callback: 'act:photo_work',           hub: 'designs' },
@@ -390,8 +393,10 @@ const DEPRECATED_CUSTOMER_READS = new Set([
 
 function filterByCodes(codes) {
   if (!codes || !codes.length) return [];
-  if (codes.includes('__all__')) return ACTIVITIES;
-  const resolved = codes.map((c) => byCode.get(c)).filter(Boolean);
+  // DRV-1 — an `adminOnly` tile is never drawn from a department list (an
+  // admin's menu takes every tile through getAll()).
+  if (codes.includes('__all__')) return ACTIVITIES.filter((a) => !a.adminOnly);
+  const resolved = codes.map((c) => byCode.get(c)).filter((a) => a && !a.adminOnly);
   const hasLegacyRead = codes.some((c) => DEPRECATED_CUSTOMER_READS.has(c));
   const hasNewEntry = codes.includes('customer_details');
   if (hasLegacyRead && !hasNewEntry) {

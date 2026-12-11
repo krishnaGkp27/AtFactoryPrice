@@ -4006,6 +4006,11 @@ async function handleMessage(bot, msg) {
       const handled = await require('../flows/catalogueEntryFlow').handleText(bot, msg);
       if (handled) return;
     }
+    // DRV-1 — a typed step of 📥 Photos from Drive (shades, design, folder link).
+    if (brSession && brSession.type === 'drive_photos_flow') {
+      const handled = await require('../flows/drivePhotosFlow').handleText(bot, msg);
+      if (handled) return;
+    }
     // DSP-1 — the snap flow no longer takes typed input: the dispatcher
     // picks no customer, so there is nothing to type. Customer entry (and
     // ➕ New customer) live on the admin's approval chain now.
@@ -7792,6 +7797,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['dap:', 'dam:'], handle: (bot, cq) => handleDesignAssetCallback(bot, cq) },
   // PWK-1 — 📷 Photo Work (designs without a photo, assigned and reminded).
   { prefixes: ['pwk:'], handle: (bot, cq) => require('../flows/photoWorkFlow').handleCallback(bot, cq) },
+  // DRV-1 — 📥 Photos from Drive.
+  { prefixes: ['dpi:'], handle: (bot, cq) => require('../flows/drivePhotosFlow').handleCallback(bot, cq) },
   // CAT-E1 — 📥 Catalogue Entry.
   { prefixes: ['cen:'], handle: (bot, cq) => require('../flows/catalogueEntryFlow').handleCallback(bot, cq) },
   { prefixes: ['dav:'], handle: (bot, cq) => handleDesignAssetViewCallback(bot, cq) },
@@ -10871,6 +10878,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       case 'photo_work':
         // PWK-1 — 📷 Photo Work: the admins' list and assignments, or the employee's own card.
         await require('../flows/photoWorkFlow').start(bot, chatId, uid, messageId);
+        break;
+      case 'drive_photos':
+        // DRV-1 — 📥 Photos from Drive (admins; the flow re-checks).
+        await require('../flows/drivePhotosFlow').start(bot, chatId, uid, messageId);
         break;
       case 'manage_design_photos':
         await startManageDesignPhotos(bot, chatId, uid, messageId);

@@ -31,7 +31,8 @@ test('the three groups moved whole: same ids, same tiles, new parents; Inventory
   assert.deepEqual(tilesOf('orders'), ['create_order', 'my_orders', 'mark_order_delivered']);
   // CAT-E1 (04-Dec-2026) — 📥 Catalogue Entry joined the group, beside the tracker.
   assert.deepEqual(tilesOf('marketers'), ['register_marketer', 'supply_catalog', 'loan_catalog', 'return_catalog', 'catalog_tracker', 'catalog_entry', 'manage_catalog_stock', 'allocate_marketer']);
-  assert.deepEqual(tilesOf('designs'), ['upload_design_photo', 'photo_work', 'manage_design_photos', 'shade_photos', 'browse_catalog', 'search_design_photo', 'catalog_stats', 'set_design_category']);
+  // DRV-1 (11-Dec-2026) — 📥 Photos from Drive (admins only) sits right after the upload door.
+  assert.deepEqual(tilesOf('designs'), ['upload_design_photo', 'drive_photos', 'photo_work', 'manage_design_photos', 'shade_photos', 'browse_catalog', 'search_design_photo', 'catalog_stats', 'set_design_category']);
   assert.deepEqual(reg.getChildHubs('inventory').map((h) => h.id), ['stock_add', 'stock_move', 'warehouses', 'designs']);
   assert.deepEqual(reg.getChildHubs('crm').map((h) => h.id), ['marketers']);
   assert.deepEqual(reg.getChildHubs('planning').map((h) => h.id), ['orders']);
