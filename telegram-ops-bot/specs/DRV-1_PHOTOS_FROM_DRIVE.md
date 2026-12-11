@@ -1,6 +1,6 @@
 # DRV-1 — 📥 Photos from Drive
 
-Status: BUILT and reviewed, 11-Dec-2026, on the session branch. Not deployed.
+Status: SHIPPED 11-Dec-2026 (deployed on the owner's word: "go ahead with the deployment"). Not yet run on live Google Drive, Claude or Telegram: the owner's first run is the live check (section 10).
 
 ## 1. The owner's words
 
