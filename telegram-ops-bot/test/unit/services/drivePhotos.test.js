@@ -17,8 +17,8 @@ const STOCK = ['9121', '90253-A', '9059-C', '77032', '9006 B'];
 
 test('parseFileName: the contract cases', () => {
   assert.deepEqual(D.parseFileName('90253-A.jpg', STOCK), { design: '90253-A', page: null, base: '90253-A' });
-  assert.deepEqual(D.parseFileName('9121-2.jpg', STOCK), { design: '9121', page: 2, base: '9121-2' });
-  assert.deepEqual(D.parseFileName('9059-C-2.jpg', STOCK), { design: '9059-C', page: 2, base: '9059-C-2' });
+  assert.deepEqual(D.parseFileName('9121-2.jpg', STOCK), { design: '9121', page: 2, base: '9121-2', mark: { before: '9121', page: 2 } });
+  assert.deepEqual(D.parseFileName('9059-C-2.jpg', STOCK), { design: '9059-C', page: 2, base: '9059-C-2', mark: { before: '9059-C', page: 2 } });
   assert.deepEqual(D.parseFileName('77032.JPG', STOCK), { design: '77032', page: null, base: '77032' });
 });
 
@@ -123,4 +123,34 @@ test('summaryLine', () => {
     D.summaryLine({ design: '77032', container: '', page: null, shadeCount: 1, fileName: '77032.jpg' }),
     'Product photo: 77032 · all containers · 1 shade — from Drive (77032.jpg)',
   );
+});
+
+test('parseFileName (review D9): a page mark may have spaces around its dash', () => {
+  for (const name of ['9121 - 2.jpg', '9121 -2.jpg', '9121- 2.JPG', '9059-C - 3.png']) {
+    const r = D.parseFileName(name, STOCK);
+    assert.ok(r.design, name);
+    assert.ok(r.page >= 2, name);
+  }
+  assert.deepEqual(D.parseFileName('9121 - 2.jpg', STOCK), { design: '9121', page: 2, base: '9121 - 2', mark: { before: '9121', page: 2 } });
+});
+
+test('parseFileName (review D9): a name that fits two designs in stock sets no design and names both', () => {
+  const stock = ['9121', '91212'];
+  const r = D.parseFileName('9121 2.jpg', stock);
+  assert.equal(r.design, '');
+  assert.equal(r.page, null);
+  assert.deepEqual(r.both, { whole: '91212', before: '9121', page: 2 });
+  assert.deepEqual(r.mark, { before: '9121', page: 2 });
+  // Only one reading in stock: that one.
+  assert.equal(D.parseFileName('9121 2.jpg', ['91212']).design, '91212');
+  assert.deepEqual(D.parseFileName('9121 2.jpg', ['9121']), { design: '9121', page: 2, base: '9121 2', mark: { before: '9121', page: 2 } });
+  assert.equal(D.parseFileName('77032.jpg', STOCK).mark, undefined, 'no mark, no mark field');
+});
+
+test('pageForDesign (review D9): the typed design takes the page only when it is the part before the mark', () => {
+  const r = D.parseFileName('9121 2.jpg', ['9121', '91212']);
+  assert.equal(D.pageForDesign(r.mark, '9121'), 2);
+  assert.equal(D.pageForDesign(r.mark, ' 9 121 '), 2);
+  assert.equal(D.pageForDesign(r.mark, '91212'), null);
+  assert.equal(D.pageForDesign(undefined, '9121'), null);
 });

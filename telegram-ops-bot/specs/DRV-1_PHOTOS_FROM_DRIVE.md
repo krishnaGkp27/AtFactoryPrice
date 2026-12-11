@@ -44,7 +44,7 @@ the card.
 
 | # | Decision | Source |
 |---|---|---|
-| D1 | The door is for admins (Railway `ADMIN_IDS` / `auth.isAdmin`). Every tap and typed line re-checks. | owner: "the person like me … will be the first admin" |
+| D1 | The door is for admins: an id in Railway `ADMIN_IDS`, the same rule that decides the tile. An admin by the Users sheet only is refused like anyone else. It opens only in the person's private chat with the bot (chat id = user id): the tile and a tap anywhere else are refused with one plain line (`📥 Photos from Drive opens in your private chat with the bot.`), nothing is stripped or deleted there, and a typed line in another chat is not taken. Every tap and typed line re-checks. | owner: "the person like me … will be the first admin"; review 11-Dec |
 | D2 | The first admin's ✅ Send is the SUBMIT. The existing rule then applies unchanged: one admin approves, never the sender. | owner, 11-Dec |
 | D3 | The Drive location is ONE folder, kept in Settings `CATALOG_PHOTO_DRIVE_FOLDER` (id or link; blank by default). An admin sets or changes it from inside the door by sending the folder's link. | owner: "It has a specific location"; agent: in-bot set, so no sheet edit and no deploy for the next container |
 | D4 | The bot reads the folder with its own Google account, read-only (`drive.readonly`). The folder must be shared with that account, view only. The owner's original folder stays private; a copy was made for the bot. | owner: "copy it … in a second place" |
@@ -132,7 +132,14 @@ Lines that depend on the state:
   with the button row `[➕ Add as page 3 ✓] [♻️ Replace them]`; after Replace is chosen:
   `♻️ Replaces the 2 live pages of 9121 (Dec26) when approved` and, when other pictures of the same design are
   still to do or waiting, `Have this one approved before the other pages of 9121.`
-- **✅ Send for approval is drawn only when design, container and at least one shade are set.**
+- Page order (pages are shown in the order they are SENT; a warning, never a refusal): a page sent while a
+  lower-numbered page of the same design in this folder is still not sent adds
+  `⚠️ 9121-1.jpg is not sent yet: pages are shown in the order they are sent.`; a page sent while a
+  higher-numbered page of the same design and container is already waiting or live (its number read back from the
+  file name kept in the row's note) adds `⚠️ Page 3 of 9121 is already waiting or live for Dec26: this page will
+  be shown after it.`
+- **✅ Send for approval is drawn only when design, container and at least one shade are set**, and the photo on
+  the card carries the stamp of that design.
 
 Only the newest card is live. A tap on an older card answers `This card is out of date.` and removes its buttons.
 
@@ -140,6 +147,16 @@ Only the newest card is live. A tap on an older card answers `This card is out o
 
 Each is a short prompt with `[⬅ Back to the picture]`; typed `cancel` does the same. The prompt and the typed
 message are removed afterwards where Telegram allows. A wrong line is refused with the reason and the step stays.
+
+A typed step takes only its own lines; anything else is left to the rest of the bot:
+
+- the folder step takes only text that parses as a folder reference or clearly is a link;
+- ✏️ Fix, 📝 Whole and 🔢 Design are live for 10 minutes from their prompt; after that the step is closed and the
+  line is not taken;
+- in those three steps a line that is one of the bot's own typed script lines (its first word, standing on its
+  own, is a verb of the typed script — `Stock`, `Sell`, `Return`, `Transfer`, `Balance`, `Help`, `Menu` … — or it
+  starts with `/`) is not taken;
+- while a picture is being fetched no typed step waits.
 
 - **✏️ Fix some shades** — only what changes: `3:Navy, 7:Dark Green` sets or adds those numbers, `-5` removes
   shade 5. Commas or new lines between entries. Every entry must carry its number.
@@ -169,7 +186,9 @@ arrival batch), `🌐 Generic (all containers)`, `⬅ Back to the picture`.
    `actionJSON` = the existing fields + `source: 'drive'`, `driveFileId`, `driveFileName`.
    A raise that fails after the row was written sets that row `inactive` and tells the admin nothing was sent.
 5. `approvalEvents.notifyAdminsApprovalRequest` — the photo + the card to every other admin. Summary line:
-   `Product photo: 9121 · Dec26 · page 1 · 12 shades — from Drive (9121-1.jpg)`.
+   `Product photo: 9121 · Dec26 · page 1 · 12 shades — from Drive (9121-1.jpg)`. When a page is already live for
+   the design + container it ends ` — NEW PAGE, keeps the existing photo` (add a page) or
+   ` — REPLACES the live photo` (replace); with no page live there is no suffix.
 6. The card loses its buttons and gains `✅ Sent for approval · R-XXXX — waiting for the second admin`.
 7. The next picture is fetched and shown by itself. After the last one:
    `📥 Done · 5 sent · 1 skipped` + `[📥 Photos from Drive] [❌ Close]`.
@@ -183,11 +202,17 @@ A second tap of ✅ Send while the first is being handled answers `Already being
 **Design and page from the file name** (`services/drivePhotos.parseFileName(name, designsInStock)`):
 
 1. Drop the extension, trim.
-2. The whole name is a design in stock (letter case and inner spaces ignored) → that design, no page number.
-3. Else the name ends in a page mark — `-2`, `_2`, ` 2`, `(2)`, one or two digits — and the part before it is a
-   design in stock → that design, that page. (`90253-A.jpg` is design `90253-A`; `9121-2.jpg` is design `9121`
-   page 2; `9059-C-2.jpg` is design `9059-C` page 2.)
-4. Else the design is not set.
+2. A page mark is one or two digits at the end: `-2`, `_2`, ` - 2` (spaces around the dash), ` 2`, `(2)`.
+3. When BOTH readings are designs in stock — the whole name (letter case and inner spaces ignored) and the part
+   before a page mark — the design is NOT set and the card says `⚠️ The file name fits two designs in stock:
+   91212 and 9121 page 2 — tap 🔢 Change design`.
+4. Else the whole name is a design in stock → that design, no page number.
+5. Else the part before the page mark is a design in stock → that design, that page. (`90253-A.jpg` is design
+   `90253-A`; `9121-2.jpg` and `9121 - 2.jpg` are design `9121` page 2; `9059-C-2.jpg` is design `9059-C` page 2.)
+6. Else the design is not set.
+
+When the admin types the design (🔢 Change design), the page number is the file name's mark only when the typed
+design is the part before the mark; otherwise the picture has no page number.
 
 The design is written as the stock sheet spells it.
 
@@ -227,7 +252,8 @@ New:
   keyboard builders, summary line.
 - `src/utils/shadeList.js` — the shade entry rules (`parseWhole`, `applyFix`, `format`).
 - `src/repositories/driveReadClient.js` — read-only Drive: `parseFolderRef`, `folderInfo`, `listFolder`,
-  `download` (size cap), `accountEmail`; errors named `not_configured` · `no_access` · `not_found` · `other`;
+  `download` (size cap), `accountEmail`; errors named `not_configured` · `no_access` · `not_found` · `not_folder` ·
+  `too_large` · `other`;
   a test seam for the Google client.
 
 Changed, each as small as it can be:
@@ -296,3 +322,51 @@ a string, callback data over 64 bytes, a caption over 1,024, unbalanced Markdown
 4. 9121 page 1 and page 2: fix a name with ✏️ Fix some shades, send both, have them approved in either order →
    the design shows two pages.
 5. Open the door again: the sent pictures are not offered.
+
+## 11. Review, 11-Dec-2026
+
+An independent review of the build (edda34b7) and a second reviewer per finding; R7 was refuted. One line each.
+
+- **DRV-W1** — a raise that threw: the queue is read by request id first; row there → treated as raised (audit,
+  admins told, the sent card); row absent → the picture row set inactive, "nothing was sent"; the read itself
+  failing → nothing deactivated, the card says the request may have been raised and to look in 🛂 Approvals, the
+  picture stays counted as sent.
+- **DRV-W2** — a DesignAssets write that threw: the cache is dropped and any row under the request id is set
+  inactive, so a row that landed does not hide the picture for ever.
+- **DRV-W3** — the notice's result is read: when nobody was messaged (or it threw) the sent card says `No admin
+  could be messaged: it is waiting in 🛂 Approvals.`
+- **DRV-W4 · D5 · D6** — the typed-step rules of §4.3: the folder step takes only a link; fix / whole / design
+  close 10 minutes after their prompt and never take one of the bot's script lines; no typed step waits while a
+  picture is fetched.
+- **DRV-W5** — the two page-order warnings of §4.2.
+- **DRV-W6 · D4** — D1: `ADMIN_IDS` only; the private chat only.
+- **D1 (two admins)** — ✅ Send's re-check, archive, row and raise run under one lock per Drive file, on a fresh
+  read: the second admin is told the picture was already sent and nothing is written twice.
+- **D1 (doc)** — the summary-line suffix is in §4.5. The `dpi:` line of the callback registry in CLAUDE.md is not
+  written (that file is outside this change).
+- **D2** — the card remembers which design its photo is stamped with; ✅ Send is drawn and accepted only when that
+  is the current design; a redraw Telegram refuses says so and offers 🔄 Try again.
+- **D3 · B1** — ❌ Close or 📥 on a card that is not the session's live card retires that card only.
+- **D7 · B4 · R3** — one picture's failure is worded as the picture (`This picture is no longer in the folder, or
+  the bot cannot open it.`); a 403 on the media download is a quota or rate limit (`other`); a stream object is
+  never printed as a message.
+- **D8 · R4** — the flow prepares the Drive original (EXIF rotation, transparency onto white, a high-quality JPEG
+  with no metadata) before normalising: a portrait phone picture keeps the normal size, a transparent PNG is not
+  black; `imageOverlay` is unchanged.
+- **D9** — §5: ` - 2` is a page mark; a name that fits two designs sets none; the typed design decides the page.
+- **R1** — one token per run on the session; after every slow step (records, download, reader, archive, the
+  folder check, the design read) a person who left the run gets nothing sent and nothing saved.
+- **R2** — the Claude call: 60 s, one retry; every Drive call: 60 s; ❌ Stop and ❌ Close are answered and end
+  the run while a picture is being fetched. The OpenAI call is unchanged.
+- **R5** — the first balanced JSON object with a `shades` array is taken; the stop reason is logged when nothing
+  parses.
+- **R6** — a folder link with punctuation after it or words around it is read; a typed bare id is at least 20
+  characters.
+- **R7** — refuted; nothing done.
+- **B2** — after ✏️ Fix the source line keeps saying where the list came from; `Typed by you` only after 📝 Type
+  the whole list, or when there was no list.
+- **B3** — a list the card cannot hold ends `(see 📝 Type the whole list)`.
+- **T1–T6** — tests added: the already-sent re-check at Send and at the fetch, the REPLACES / NEW PAGE suffix and
+  its absence, the strict reads, the earlier-photo source, the copy the OpenAI reader is given, typed cancel, the
+  admin check on a typed line, the folder listing before saving, the 0.5 boundary, Send refused on a card that is
+  not sendable (`test/characterization/drivePhotosCorners.test.js` and the unit files).

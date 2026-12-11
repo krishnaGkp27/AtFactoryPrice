@@ -34,6 +34,8 @@ const openai = config.openai.apiKey ? new OpenAI({ apiKey: config.openai.apiKey 
 const READER_MAX_SIDE = 1568;
 /** Room for adaptive thinking plus a 60-shade JSON list. */
 const CLAUDE_MAX_TOKENS = 8000;
+/** The Claude call is bounded (review R2): 60 s a try, one retry. */
+const CLAUDE_REQUEST_OPTIONS = Object.freeze({ timeout: 60 * 1000, maxRetries: 1 });
 
 let _anthropic = null;
 /** TEST SEAM — injected clients; `undefined` = build from the keys. */
@@ -107,19 +109,53 @@ Reply with ONLY a JSON object (no markdown, no code fence) of this exact shape:
 
 const USER_PROMPT = 'Detect the fabric shades visible on this bale card. Return shades in reading order with the printed tab numbers and short color names.';
 
-/** Pull the JSON object out of a model answer: bare, fenced, or with a sentence around it. */
+/** Is this the answer's shape (an object with a `shades` array)? */
+const hasShades = (o) => Boolean(o && typeof o === 'object' && Array.isArray(o.shades));
+
+/** Every balanced `{…}` of a text, in order (braces inside JSON strings are skipped). */
+function* balancedObjects(s) {
+  for (let start = s.indexOf('{'); start >= 0; start = s.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    for (let i = start; i < s.length; i += 1) {
+      const ch = s[i];
+      if (inStr) {
+        if (ch === '\\') i += 1;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { yield s.slice(start, i + 1); break; }
+      }
+    }
+  }
+}
+
+/**
+ * Pull the JSON object out of a model answer: bare, fenced, or with a
+ * sentence around it. Review R5: the FIRST balanced object that parses and
+ * has a `shades` array is taken, so a brace in the prose before it, or a
+ * second object after it, does not defeat it. null when there is none.
+ */
 function parseAnswer(text) {
   let s = String(text || '').trim();
   if (!s) return null;
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) s = fence[1].trim();
-  try { return JSON.parse(s); } catch (_) { /* fall through */ }
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    try { return JSON.parse(s.slice(start, end + 1)); } catch (_) { /* fall through */ }
+  if (fence) {
+    try { const o = JSON.parse(fence[1].trim()); if (hasShades(o)) return o; } catch (_) { /* fall through */ }
   }
-  return null;
+  try { const o = JSON.parse(s); if (o && typeof o === 'object') return o; } catch (_) { /* fall through */ }
+  let first = null;
+  for (const chunk of balancedObjects(s)) {
+    let o;
+    try { o = JSON.parse(chunk); } catch (_) { continue; }
+    if (hasShades(o)) return o;
+    if (first === null && o && typeof o === 'object') first = o;
+  }
+  return first;
 }
 
 /**
@@ -187,7 +223,7 @@ async function detectWithClaude(client, photoBuffer) {
           { type: 'text', text: USER_PROMPT },
         ],
       }],
-    });
+    }, { ...CLAUDE_REQUEST_OPTIONS });
   } catch (e) {
     logger.warn(`colorDetector: Claude call failed — ${e.message}`);
     return null;
@@ -198,7 +234,7 @@ async function detectWithClaude(client, photoBuffer) {
     .join('\n');
   const parsed = parseAnswer(text);
   if (!parsed) {
-    logger.warn('colorDetector: Claude answer could not be read as JSON');
+    logger.warn(`colorDetector: Claude answer could not be read as JSON (stop reason: ${(resp && resp.stop_reason) || 'not given'})`);
     return null;
   }
   return sanitize(parsed, 'claude');

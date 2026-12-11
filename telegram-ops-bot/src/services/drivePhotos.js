@@ -49,38 +49,57 @@ function designIndex(designsInStock) {
   return idx;
 }
 
-// `-2`, `_2`, ` 2`, `(2)` / ` (2)` — one or two digits at the end of the name.
-const PAGE_MARK = /^(.*?)(?:\s*\((\d{1,2})\)|[-_ ](\d{1,2}))$/;
+// `-2`, `_2`, ` - 2`, ` 2`, `(2)` / ` (2)` — one or two digits at the end of the name.
+const PAGE_MARK = /^(.*?)(?:\s*\((\d{1,2})\)|\s*[-_]\s*(\d{1,2})|\s+(\d{1,2}))$/;
 
 /**
  * Design and page from a Drive file name (§5).
  *
  * 1. Drop the extension, trim.
- * 2. The whole name is a design in stock → that design, no page.
- * 3. Else the name ends in a page mark (`-2`, `_2`, ` 2`, `(2)`) and the part
- *    before it is a design in stock → that design, that page.
- * 4. Else the design is not set.
+ * 2. The name ends in a page mark (`-2`, `_2`, ` - 2`, ` 2`, `(2)`): the part
+ *    before it and the page are kept as `mark` (whatever is in stock).
+ * 3. The whole name is a design in stock (letter case and inner spaces
+ *    ignored) AND the part before the mark is a design in stock too → the
+ *    name fits two designs: the design is NOT set; `both` names them.
+ * 4. Else the whole name is a design in stock → that design, no page.
+ * 5. Else the part before the mark is a design in stock → that design, that page.
+ * 6. Else the design is not set.
  *
  * `90253-A.jpg` → 90253-A · `9121-2.jpg` → 9121 page 2 · `9059-C-2.jpg` →
- * 9059-C page 2.
+ * 9059-C page 2 · `9121 - 2.jpg` → 9121 page 2 · `9121 2.jpg` with 9121 AND
+ * 91212 in stock → not set (both named).
  *
  * @param {string} name                the Drive file name
  * @param {Iterable<string>} designsInStock  design codes as the stock sheet writes them
- * @returns {{design: string, page: number|null, base: string}}
+ * @returns {{design: string, page: number|null, base: string,
+ *   mark?: {before: string, page: number}, both?: {whole: string, before: string, page: number}}}
  *   design '' when not found; page null when the name carries none
  */
 function parseFileName(name, designsInStock) {
   const base = String(name == null ? '' : name).trim().replace(/\.[A-Za-z0-9]{1,5}$/, '').trim();
   const idx = designIndex(designsInStock);
-  const whole = idx.get(designKey(base));
-  if (whole) return { design: whole, page: null, base };
   const m = base.match(PAGE_MARK);
-  if (m) {
-    const page = Number(m[2] || m[3]);
-    const before = idx.get(designKey(m[1]));
-    if (before && page >= 1) return { design: before, page, base };
-  }
-  return { design: '', page: null, base };
+  const markPage = m ? Number(m[2] || m[3] || m[4]) : 0;
+  const mark = m && markPage >= 1 ? { before: m[1].trim(), page: markPage } : null;
+  const withMark = (r) => (mark ? { ...r, mark } : r);
+  const whole = idx.get(designKey(base));
+  const before = mark ? idx.get(designKey(mark.before)) : '';
+  if (whole && before) return { design: '', page: null, base, mark, both: { whole, before, page: mark.page } };
+  if (whole) return withMark({ design: whole, page: null, base });
+  if (before) return { design: before, page: mark.page, base, mark };
+  return withMark({ design: '', page: null, base });
+}
+
+/**
+ * The page a typed design takes from the file name's mark (review D9): the
+ * mark's page only when the typed design IS the part before the mark.
+ * @param {{before: string, page: number}|undefined} mark
+ * @param {string} design
+ * @returns {number|null}
+ */
+function pageForDesign(mark, design) {
+  if (!mark || !designKey(design)) return null;
+  return designKey(mark.before) === designKey(design) ? mark.page : null;
 }
 
 /** Name comparison with the numbers compared as numbers (`9121-2` before `9121-10`). */
@@ -333,10 +352,15 @@ function containerLabel(container) {
   return container ? String(container) : 'all containers';
 }
 
-/** Send is drawn only when design, container and at least one shade are set (§4.2). */
+/**
+ * Send is drawn only when design, container and at least one shade are set
+ * (§4.2), and the card's photo carries the stamp of that design (review D2:
+ * `photoOk` false = the photo on screen is stamped with another design).
+ */
 function sendable(card) {
   return Boolean(card && card.design && card.container !== null && card.container !== undefined
-    && Array.isArray(card.shades) && card.shades.length && !card.alreadySent && !card.sentRef);
+    && Array.isArray(card.shades) && card.shades.length && !card.alreadySent && !card.sentRef
+    && card.photoOk !== false);
 }
 
 function sourceLine(card) {
@@ -350,6 +374,11 @@ function sourceLine(card) {
     default: return '⚠️ Check every number and name';
   }
 }
+
+/** Where the whole list is seen when the card cannot hold it (review B3). */
+const MORE_WHERE = ' (see 📝 Type the whole list)';
+/** Room kept for " … +NN more" and {@link MORE_WHERE}. */
+const MORE_ROOM = 24 + MORE_WHERE.length;
 
 /**
  * The caption of one picture (§4.2), always within 1,024 characters: the
@@ -365,7 +394,9 @@ function cardCaption(card) {
     ? `📷 ${design}${card.page ? ` · page ${card.page}` : ''} · picture ${card.index} of ${card.total}`
     : `📷 Design not set · picture ${card.index} of ${card.total}`;
   const lines = [head, `📄 ${cut(card.fileName, 150)}`];
-  if (!design) lines.push('⚠️ The file name matches no design in stock — tap 🔢 Change design');
+  if (!design && card.both) {
+    lines.push(`⚠️ The file name fits two designs in stock: ${cut(card.both.whole, 40)} and ${cut(card.both.before, 40)} page ${card.both.page} — tap 🔢 Change design`);
+  } else if (!design) lines.push('⚠️ The file name matches no design in stock — tap 🔢 Change design');
   if (card.container === null || card.container === undefined) lines.push('⚠️ Choose the container');
   else if (card.container === '') lines.push('🚢 Container: 🌐 Generic (all containers)');
   else lines.push(`🚢 Container: ${cut(card.container, 40)}`);
@@ -378,6 +409,7 @@ function cardCaption(card) {
       lines.push(`📑 ${design} has ${plural(live, 'page', 'pages')} live for ${containerLabel(cut(card.container, 40))} — this adds page ${live + 1}`);
     }
   }
+  for (const note of Array.isArray(card.orderNotes) ? card.orderNotes : []) lines.push(cut(note, 200));
   lines.push(sourceLine(card));
   const shades = Array.isArray(card.shades) ? card.shades : [];
   const fromReader = card.source === 'claude' || card.source === 'openai';
@@ -386,14 +418,18 @@ function cardCaption(card) {
   }
   const tail = [];
   if (card.notice) tail.push(cut(card.notice, 300));
-  if (card.sentRef) tail.push(`✅ Sent for approval · ${card.sentRef} — waiting for the second admin`);
+  if (card.sentRef) {
+    tail.push(card.unnotified
+      ? `✅ Sent for approval · ${card.sentRef} — No admin could be messaged: it is waiting in 🛂 Approvals.`
+      : `✅ Sent for approval · ${card.sentRef} — waiting for the second admin`);
+  }
   if (shades.length) {
     lines.push(`Shades (${shades.length}):`);
     const fixed = [...lines, ...tail].join('\n').length + 1 + (tail.length ? 1 : 0);
     const items = shades.map((s) => `${s.number}. ${s.name}`);
-    const room = CAPTION_MAX - fixed - 24; // 24 = room for " … +NN more"
+    const room = CAPTION_MAX - fixed - MORE_ROOM;
     const n = countWithin(items, Math.max(0, room), ' • ');
-    lines.push(n === items.length ? items.join(' • ') : `${items.slice(0, n).join(' • ')} … +${items.length - n} more`);
+    lines.push(n === items.length ? items.join(' • ') : `${items.slice(0, n).join(' • ')} … +${items.length - n} more${MORE_WHERE}`);
   }
   let text = [...lines, ...tail].join('\n');
   if (text.length > CAPTION_MAX) text = `${text.slice(0, CAPTION_MAX - 1)}…`; // a last guard; never reached by design
@@ -425,6 +461,7 @@ function cardKeyboard(card) {
   }
   const rows = [];
   if (sendable(card)) rows.push([{ text: '✅ Send for approval', callback_data: `${NS}:send` }]);
+  if (card.photoOk === false) rows.push([{ text: '🔄 Try again', callback_data: `${NS}:retry` }]);
   rows.push([
     { text: '✏️ Fix some shades', callback_data: `${NS}:fix` },
     { text: '📝 Type the whole list', callback_data: `${NS}:whole` },
@@ -524,6 +561,7 @@ module.exports = {
   SENT_STATUSES,
   designKey,
   parseFileName,
+  pageForDesign,
   sortFiles,
   splitListing,
   containersFor,

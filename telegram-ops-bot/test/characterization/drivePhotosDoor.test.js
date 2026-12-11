@@ -36,7 +36,7 @@ const INV_H = ['PackageNo', 'Indent', 'CSNo', 'Design', 'Shade', 'ThanNo', 'Yard
 const inv = (pkg, design, batch, status = 'available') => [pkg, 'IND1', '', design, '', 1, 30, status, 'Lagos', 0, '2026-12-01', '', '', '', '', '', 'fabric', `BAL-${pkg}-1`, '2026-12-01', '', '', batch, ''];
 const assetsRepo = S('repositories/designAssetsRepository');
 const FOLDER = 'FOLDERexample0001';
-const UNSHARED = 'FOLDERunshared0002';
+const UNSHARED = 'FOLDERunsharedexample0002';
 const F = {
   a1111: { id: 'FILEexample1111', name: '1111.jpg' },
   a4444: { id: 'FILEexample4444', name: '4444.jpg' },
@@ -243,7 +243,10 @@ test('no folder → the link is typed → checked before it is saved → the hom
   assert.match(textsOf(open), /No Drive folder is set yet\.\nSend the folder's link here\./);
   assert.equal(session().step, 'folder');
 
-  const junk = await type('not a link at all');
+  const words = await type('not a link at all');
+  assert.ok(!/Drive folder link/.test(textsOf(words)), 'plain words are not the door\'s: they go to the bot');
+  assert.equal(session().step, 'folder');
+  const junk = await type('https://example.com/not-a-folder');
   assert.match(textsOf(junk), /That is not a Drive folder link/);
   const refused = await type(`https://drive.google.com/drive/folders/${UNSHARED}?usp=sharing`);
   assert.match(textsOf(refused), /not found, or it is not shared with the bot's Google account\. Nothing was saved\./);
@@ -338,7 +341,9 @@ test('Start → the card of a one-page design; the reader got a shrunk copy; ✅
   // The other admin got the photo and the card; the sender did not.
   assert.equal(photos(sent, '778').length, 1);
   assert.match(photos(sent, '778')[0].args.opts.caption, /1111 — preview from Drive/);
-  assert.ok(sent.some((c) => c.method === 'sendMessage' && String(c.args.chatId) === '778' && /Product photo: 1111 · Dec26 · 2 shades — from Drive \(1111\.jpg\)/.test(c.args.text.replace(/\\/g, ''))));
+  const to778 = sent.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === '778').map((c) => c.args.text.replace(/\\/g, '')).join('\n');
+  assert.match(to778, /Product photo: 1111 · Dec26 · 2 shades — from Drive \(1111\.jpg\)/);
+  assert.ok(!/from Drive \(1111\.jpg\) —/.test(to778), 'no REPLACES / NEW PAGE suffix when no page is live');
   assert.ok(!sent.some((c) => String(c.args.chatId) === '777' && c.method === 'sendMessage' && /Approval required/.test(c.args.text || '')));
 
   // The card says where it went and lost its buttons; the next picture is shown by itself.
@@ -362,7 +367,9 @@ test('a design with a live photo → the page row; ♻️ Replace → replace', 
   const after = lastCaption();
   assert.match(after.text, /♻️ Replaces the 1 live page of 4444 \(Dec26\) when approved/);
   assert.ok(kbTexts(after.kb).includes('♻️ Replace them ✓'));
-  await tap('dpi:send', live());
+  const sent = await tap('dpi:send', live());
+  const to778 = sent.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === '778').map((c) => c.args.text.replace(/\\/g, '')).join('\n');
+  assert.match(to778, /Product photo: 4444 · Dec26 · 2 shades — from Drive \(4444\.jpg\) — REPLACES the live photo/, 'the second admin reads what it replaces');
   const r = queueRows().find((x) => x.aj.design === '4444');
   assert.equal(r.aj.catalogMode, 'replace');
 });
@@ -422,8 +429,10 @@ test('✏️ Fix some shades and 📝 Type the whole list, each refusal, Back; a
   await tap('dpi:whole', live());
   const mixed = await type('1:Black, Navy');
   assert.match(textsOf(mixed), /⚠️/);
+  const beforeCancel = JSON.stringify(session().cur.shades);
   await type('cancel');
   assert.equal(session().step, 'card', 'cancel = back to the picture');
+  assert.equal(JSON.stringify(session().cur.shades), beforeCancel, 'cancel changes nothing');
   await tap('dpi:whole', live());
   const prompt = session().promptId;
   const back = await tap('dpi:back', prompt);

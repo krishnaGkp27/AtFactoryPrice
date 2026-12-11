@@ -223,3 +223,31 @@ test('download: a refused file and a broken stream are named errors', async () =
   } } });
   await assert.rejects(drive.download(FILE), (e) => e.kind === 'other');
 });
+
+test('parseFolderRef (review R6): trailing punctuation, a link inside a sentence, a bare word is not an id', () => {
+  const link = `https://drive.google.com/drive/folders/${FOLDER}`;
+  for (const t of [`${link}.`, `${link}),`, `Folder: ${link}`, `${link} please`, `here it is ${link}!`]) {
+    assert.equal(drive.parseFolderRef(t), FOLDER, t);
+  }
+  for (const t of ['my-folder-name', 'abcdefghij0123456789'.slice(0, 19), 'Stock 1111', 'please use the folder']) {
+    assert.equal(drive.parseFolderRef(t), null, t);
+  }
+  assert.equal(drive.parseFolderRef('abcdefghij0123456789'), 'abcdefghij0123456789', 'twenty characters is an id');
+});
+
+test('download (review R3 / D7 / R2): a 403 on the media call is "other"; the file wording; the timeouts', async () => {
+  const opts = [];
+  drive._setDriveForTest({ files: { async get(p, o) {
+    opts.push(o);
+    if (p.alt !== 'media') return { data: { id: FILE } };
+    const e = new Error('x');
+    e.message = { readable: true };
+    e.status = 403;
+    throw e;
+  } } });
+  await assert.rejects(drive.download(FILE), (e) => e.kind === 'other' && typeof e.message === 'string' && !/object Object/.test(e.message));
+  assert.ok(opts.every((o) => o && o.timeout === 60000), JSON.stringify(opts));
+  assert.match(drive.explain({ kind: 'not_found' }, { file: true }), /This picture is no longer in the folder, or the bot cannot open it\./);
+  assert.match(drive.explain({ kind: 'no_access' }, { file: true }), /This picture is no longer in the folder/);
+  assert.match(drive.explain({ kind: 'other' }, { file: true }), /Google did not answer/);
+});

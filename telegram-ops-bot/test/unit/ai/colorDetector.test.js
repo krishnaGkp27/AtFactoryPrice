@@ -184,3 +184,27 @@ test('shrinkForReader: honours the EXIF rotation and never enlarges', async () =
   assert.equal(small.height, 48);
   await assert.rejects(cd.shrinkForReader(Buffer.from('nope')));
 });
+
+test('review R5: prose with a brace before the JSON, or a second object after it, still reads', async () => {
+  for (const text of [`I looked at {the tabs} first.\n${GOOD}`, `${GOOD}\n{"note": "done"}`, `Answer: {"x": 1} then ${GOOD}`]) {
+    cd._setClientsForTest({ anthropic: fakeClaude(text), openai: null });
+    const r = await cd.detectShadesFromPhoto(photo);
+    assert.ok(r, text);
+    assert.equal(r.source, 'claude', text);
+    assert.equal(r.shades.length, 2, text);
+  }
+});
+
+test('review R2 / R5: the Claude call is bounded (60 s, one retry); nothing readable logs the stop reason', async () => {
+  const logger = require('../../../src/utils/logger');
+  const seen = [];
+  const realWarn = logger.warn;
+  logger.warn = (...a) => { seen.push(a.join(' ')); };
+  try {
+    const calls = [];
+    cd._setClientsForTest({ anthropic: { messages: { async create(p, o) { calls.push(o); return { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"shades": [{"number": 1' }] }; } } }, openai: null });
+    assert.equal(await cd.detectShadesFromPhoto(photo), null);
+    assert.deepEqual(calls[0], { timeout: 60000, maxRetries: 1 });
+    assert.ok(seen.some((l) => /max_tokens/.test(l)), seen.join('\n'));
+  } finally { logger.warn = realWarn; }
+});

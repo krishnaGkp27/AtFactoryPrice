@@ -17,7 +17,18 @@
  * through approvalGate.raise, the photo and the card to every other admin.
  *
  * Rules kept here:
- *   - admins only (D1): every tap and every typed line re-checks;
+ *   - admins only (D1): an id in Railway ADMIN_IDS — the same rule that
+ *     decides the tile; a Users-sheet admin is refused like anyone else.
+ *     Every tap and every typed line re-checks;
+ *   - the private chat only (D1): the door is never opened, tapped or typed
+ *     in a group, so nobody else's card is ever stripped or deleted;
+ *   - one run = one token on the session: anything slow (a Drive read, the
+ *     reader, the archive upload) checks afterwards that the person is still
+ *     in THIS run of this door, else its result is dropped and nothing is
+ *     sent or saved (review R1);
+ *   - a typed step takes only its own lines: the folder step a link, the
+ *     other steps nothing that is one of the bot's own typed script lines,
+ *     and nothing 10 minutes after their prompt (review DRV-W4);
  *   - one live card: a tap on an older card is answered "out of date" and
  *     loses its buttons;
  *   - one thing at a time per person ({@link inTurn}); a second ✅ Send while
@@ -34,12 +45,14 @@
  */
 
 const crypto = require('crypto');
+const sharp = require('sharp');
+const config = require('../config');
+const typedRouter = require('../utils/typedRouter');
 const sessionStore = require('../utils/sessionStore');
 const mutex = require('../utils/asyncMutex');
 const logger = require('../utils/logger');
 const navGuard = require('../utils/navGuard');
 const { editOrSend, isNotModified } = require('../utils/telegramUI');
-const auth = require('../middlewares/auth');
 const shadeList = require('../utils/shadeList');
 const imageOverlay = require('../utils/imageOverlay');
 const dp = require('../services/drivePhotos');
@@ -58,8 +71,15 @@ const TTL_MS = 60 * 60 * 1000;
 const TYPED_STEPS = new Set(['fix', 'whole', 'design', 'folder']);
 const RISK_REASON = 'Product-photo asset must be approved before it appears to consumers.';
 const OUT_OF_DATE = 'This card is out of date.';
+const PRIVATE_ONLY = '📥 Photos from Drive opens in your private chat with the bot.';
+/** A typed step (fix · whole · design) is live for 10 minutes from its prompt. */
+const STEP_TTL_MS = 10 * 60 * 1000;
+const CANCEL_RE = /^\/?cancel[.!]*$/i;
+/** What a slow step returns when the person left this run meanwhile. */
+const GONE = Symbol('gone');
 
-const isAdmin = (userId) => auth.isAdmin(String(userId));
+/** D1: an id in Railway ADMIN_IDS — the rule that decides the tile. */
+const isAdmin = (userId) => (config.access.adminIds || []).map(String).includes(String(userId));
 /** One thing at a time per person: a tap or a typed line is finished before the next begins. */
 const inTurn = (userId, fn) => mutex.runExclusive(`dpi:${userId}`, fn);
 
@@ -79,11 +99,25 @@ function save(userId, s) {
 
 function newSession(chatId, liveId) {
   return {
-    type: SESSION_TYPE, step: 'home', ttlMs: TTL_MS, chatId: String(chatId),
+    type: SESSION_TYPE, step: 'home', ttlMs: TTL_MS, chatId: String(chatId), token: crypto.randomUUID(),
     liveId: liveId || null, liveKind: 'text', promptId: null,
     folderId: '', folderName: '', queue: [], index: 0, sent: 0, skipped: 0,
-    run: false, cur: null, buf: null, sending: false,
+    run: false, cur: null, buf: null, sending: false, fetching: false, statusId: null,
   };
+}
+
+/**
+ * Is the person still in THIS run of this door? sessionStore.set stores a
+ * copy, so the run is told by its token, not by object identity (review R1).
+ */
+function isCurrent(userId, s) {
+  const now = mine(userId);
+  return Boolean(now && s && now.token === s.token);
+}
+
+/** Does the session own this message (its live card, its prompt, its fetching line)? */
+function owns(s, messageId) {
+  return Boolean(s && messageId && [s.liveId, s.promptId, s.statusId].some((m) => m && Number(m) === Number(messageId)));
 }
 
 function endSession(userId, outcome = 'cancelled') {
@@ -137,6 +171,7 @@ async function statusLine(bot, chatId, messageId, text) {
 
 /** Stock and DesignAssets, both strict (a failed read throws, never an empty list). */
 async function loadRecords() {
+  designAssetsRepo.invalidateCache();
   const [inv, assets] = await Promise.all([inventoryRepository.getAll(), designAssetsRepo.getAllStrict()]);
   const seen = new Set();
   const designs = [];
@@ -162,7 +197,58 @@ function stockSpelling(designs, typed) {
 function slimAssets(assets) {
   return assets
     .filter((r) => r && (r.status === 'active' || r.status === 'pending'))
-    .map((r) => ({ design: r.design, arrivalBatch: r.arrivalBatch || '', status: r.status, uploadedAt: r.uploadedAt || '', shades: r.shades || [] }));
+    .map((r) => ({
+      design: r.design, arrivalBatch: r.arrivalBatch || '', status: r.status, uploadedAt: r.uploadedAt || '', shades: r.shades || [],
+      fileName: driveNameOf(r.notes),
+    }));
+}
+
+/** The Drive file name kept in a Notes cell (`drive:<id> · <name>`), or ''. */
+function driveNameOf(notes) {
+  const m = String(notes == null ? '' : notes).match(/(?:^|\s)drive:[A-Za-z0-9_-]+ · (.+)$/);
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * Review DRV-W5 — pages are shown in the order they are SENT, so the card
+ * warns (never refuses): (1) a lower page of the same design in this folder
+ * is not sent yet; (2) a higher page of the same design + container is
+ * already waiting or live.
+ */
+function orderNotes(s) {
+  const c = s.cur;
+  const out = [];
+  if (!c || !c.design || !c.page) return out;
+  const d = dp.designKey(c.design);
+  const designs = s.designs || [];
+  const sent = new Set(s.sentIds || []);
+  const lower = (s.queue || [])
+    .filter((f) => f.id !== c.fileId && !sent.has(f.id))
+    .map((f) => ({ f, p: dp.parseFileName(f.name, designs) }))
+    .filter(({ p }) => dp.designKey(p.design) === d && p.page && p.page < c.page)
+    .sort((a, b) => a.p.page - b.p.page);
+  if (lower.length) {
+    const more = lower.length > 1 ? ` (and ${lower.length - 1} more)` : '';
+    out.push(`⚠️ ${dp.cut(lower[0].f.name, 80)}${more} ${lower.length > 1 ? 'are' : 'is'} not sent yet: pages are shown in the order they are sent.`);
+  }
+  if (c.container !== null && c.container !== undefined) {
+    const b = String(c.container || '').toUpperCase();
+    const higher = (s.liveRows || [])
+      .filter((r) => dp.designKey(r.design) === d && String(r.arrivalBatch || '').toUpperCase() === b && r.fileName)
+      .map((r) => dp.parseFileName(r.fileName, designs))
+      .filter((p) => dp.designKey(p.design) === d && p.page && p.page > c.page)
+      .map((p) => p.page)
+      .sort((x, y) => x - y);
+    if (higher.length) {
+      out.push(`⚠️ Page ${higher[0]} of ${dp.cut(c.design, 40)} is already waiting or live for ${c.container ? dp.cut(c.container, 40) : 'all containers'}: this page will be shown after it.`);
+    }
+  }
+  return out;
+}
+
+/** Is the card's photo stamped with the design on the card (review D2)? */
+function photoOk(c) {
+  return Boolean(c && c.photoFileId && dp.designKey(c.photoDesign) === dp.designKey(c.design));
 }
 
 /** How many pages are live for design + container ('' = Generic). */
@@ -201,7 +287,7 @@ async function homeCardFor(s) {
   const cell = String((settings && settings[SETTING]) == null ? '' : settings[SETTING]).trim();
   const email = driveRead.accountEmail();
   if (!cell) return { card: dp.noFolderCard(email), step: 'folder' };
-  const folderId = driveRead.parseFolderRef(cell);
+  const folderId = driveRead.parseFolderRef(cell, { stored: true });
   if (!folderId) {
     return { card: dp.folderFailedCard('The folder setting is not a Drive folder link or id.', email), step: 'home' };
   }
@@ -238,14 +324,16 @@ async function homeCardFor(s) {
 async function showHome(bot, chatId, userId, messageId, { fresh = true } = {}) {
   let s = mine(userId);
   if (fresh || !s) s = newSession(chatId, messageId);
-  s.run = false; s.cur = null; s.buf = null; s.index = 0; s.sent = 0; s.skipped = 0;
+  s.run = false; s.cur = null; s.buf = null; s.index = 0; s.sent = 0; s.skipped = 0; s.fetching = false; s.statusId = null;
+  save(userId, s); // the run exists before the slow reads, so they can tell when it ended (R1)
   const { card, step } = await homeCardFor(s);
+  if (!isCurrent(userId, s)) return; // the person left meanwhile: nothing drawn, nothing saved
   s.step = step;
   await drawText(bot, chatId, userId, s, messageId, card);
 }
 
 /**
- * The tile (`act:drive_photos`). Admins only.
+ * The tile (`act:drive_photos`). Admins only (ADMIN_IDS), in the private chat only.
  * @param {object} bot
  * @param {number|string} chatId
  * @param {number|string} userId
@@ -255,6 +343,10 @@ async function start(bot, chatId, userId, messageId) {
   const id = String(userId);
   if (!isAdmin(id)) {
     await bot.sendMessage(chatId, '📥 Photos from Drive is for admins.');
+    return;
+  }
+  if (String(chatId) !== id) {
+    await bot.sendMessage(chatId, PRIVATE_ONLY);
     return;
   }
   await inTurn(id, async () => {
@@ -277,6 +369,7 @@ function cardState(s) {
     container: c.container, shades: c.shades, source: c.source, confidence: c.confidence,
     livePages: c.livePages, mode: c.mode, otherPagesWaiting: c.otherPagesWaiting,
     picking: c.picking, pickList: c.pickList, notice: c.notice, alreadySent: c.alreadySent, sentRef: c.sentRef,
+    photoOk: photoOk(c), both: c.both || null, orderNotes: c.orderNotes || [], unnotified: Boolean(c.unnotified),
   };
 }
 
@@ -286,6 +379,7 @@ function settle(s) {
   c.livePages = livePagesOf(s, c.design, c.container);
   if (!c.livePages) c.mode = 'add_page';
   c.otherPagesWaiting = otherPagesWaiting(s, c.design);
+  c.orderNotes = orderNotes(s);
   if (c.design && (c.container === null || c.container === undefined) && !c.picking) c.pickList = c.containers.slice();
 }
 
@@ -310,11 +404,16 @@ async function pictureFor(buf, design) {
   }
 }
 
-/** Send the photo card of the current picture; the old live card is retired. Returns true when shown. */
+/**
+ * Send the photo card of the current picture; the old live card is retired.
+ * Returns true when shown, false when Telegram refused it, null when the
+ * person left this run meanwhile (nothing kept, nothing saved).
+ */
 async function sendCard(bot, chatId, userId, s) {
   settle(s);
-  const st = cardState(s);
+  const st = { ...cardState(s), photoOk: true }; // the photo sent now is stamped with this design
   const photo = await pictureFor(s.buf, s.cur.design);
+  if (!isCurrent(userId, s)) return null;
   const old = s.liveId;
   let sent;
   try {
@@ -323,13 +422,25 @@ async function sendCard(bot, chatId, userId, s) {
     logger.warn(`drivePhotosFlow: the picture card was refused: ${e.message}`);
     return false;
   }
+  if (!isCurrent(userId, s)) { await retire(bot, chatId, sent && sent.message_id); return null; }
   const sizes = (sent && sent.photo) || [];
   s.cur.photoFileId = sizes.length ? sizes[sizes.length - 1].file_id : '';
+  s.cur.photoDesign = s.cur.design;
   s.liveId = sent && sent.message_id;
   s.liveKind = 'photo';
   if (old && Number(old) !== Number(s.liveId)) await retire(bot, chatId, old);
   save(userId, s);
   return true;
+}
+
+/**
+ * The Drive original made safe to show (review D8 / R4): turned upright from
+ * its EXIF orientation, any transparency flattened onto white, re-encoded as
+ * a high-quality JPEG with NO metadata (no GPS). imageOverlay.normalizePhoto
+ * then sizes it as for the existing door.
+ */
+async function prepareOriginal(buf) {
+  return sharp(buf).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 95 }).toBuffer();
 }
 
 /**
@@ -339,19 +450,34 @@ async function sendCard(bot, chatId, userId, s) {
 async function showPicture(bot, chatId, userId, s, statusId) {
   s.step = 'card';
   for (;;) {
-    if (s.index >= s.queue.length) { await finish(bot, chatId, userId, s, false, statusId); return; }
+    if (s.index >= s.queue.length) { s.fetching = false; await finish(bot, chatId, userId, s, false, statusId); return; }
     const file = s.queue[s.index];
     const index = s.index + 1;
     const total = s.queue.length;
     const line = await statusLine(bot, chatId, statusId, dp.fetchingLine(index, total));
     statusId = line;
     if (line && s.liveKind === 'text' && Number(line) === Number(s.liveId)) s.liveId = null;
+    // R1: after every slow step, the result is dropped when the person left this run.
+    const gone = async () => {
+      if (isCurrent(userId, s)) return false;
+      await retire(bot, chatId, line);
+      return true;
+    };
+    if (await gone()) return;
+    // Not a typed step while the picture is fetched (D5); ❌ Stop is answered meanwhile (R2).
+    s.step = 'card';
+    s.fetching = true;
+    s.statusId = line || null;
+    save(userId, s);
+    const failed = async (card) => { s.fetching = false; s.statusId = null; await failOn(bot, chatId, userId, s, line, card); };
     let rec;
     try { rec = await loadRecords(); } catch (e) {
       logger.warn(`drivePhotosFlow: the records could not be read: ${e.message}`);
-      await failOn(bot, chatId, userId, s, line, dp.recordsFailedCard({ inRun: true }));
+      if (await gone()) return;
+      await failed(dp.recordsFailedCard({ inRun: true }));
       return;
     }
+    if (await gone()) return;
     if (dp.sentFileIds(rec.assets).has(file.id)) { s.index += 1; continue; } // sent meanwhile (another admin)
     let original;
     let buf;
@@ -359,19 +485,24 @@ async function showPicture(bot, chatId, userId, s, statusId) {
       original = await driveRead.download(file.id, { maxBytes: dp.MAX_BYTES });
     } catch (e) {
       logger.warn(`drivePhotosFlow: download of ${file.id} failed: ${e.message}`);
-      await failPicture(bot, chatId, userId, s, line, { index, total, fileName: file.name, reason: driveRead.explain(e), retry: e.kind !== 'too_large' });
+      if (await gone()) return;
+      await failed(dp.pictureFailedCard({ index, total, fileName: file.name, reason: driveRead.explain(e, { file: true }), retry: e.kind !== 'too_large' }));
       return;
     }
+    if (await gone()) return;
     try {
+      original = await prepareOriginal(original);
       buf = await imageOverlay.normalizePhoto(original);
     } catch (e) {
       logger.warn(`drivePhotosFlow: ${file.id} is not a readable picture: ${e.message}`);
-      await failPicture(bot, chatId, userId, s, line, { index, total, fileName: file.name, reason: 'It is not a picture the bot can read.', retry: false });
+      if (await gone()) return;
+      await failed(dp.pictureFailedCard({ index, total, fileName: file.name, reason: 'It is not a picture the bot can read.', retry: false }));
       return;
     }
     s.designs = rec.designs;
     s.batches = rec.batches;
     s.liveRows = slimAssets(rec.assets);
+    s.sentIds = [...dp.sentFileIds(rec.assets)];
     const parsed = dp.parseFileName(file.name, rec.designs);
     const containers = parsed.design ? dp.containersFor(parsed.design, rec.inv) : [];
     let shades = [];
@@ -390,20 +521,25 @@ async function showPicture(bot, chatId, userId, s, statusId) {
         logger.warn(`drivePhotosFlow: the reader could not read ${file.id}: ${e.message}`);
       }
     }
-    // The original bytes (with the phone's position) are not kept: only `buf`, normalised, goes on the session.
+    // Only `buf`, normalised and without metadata, goes on the session; `original` is not kept.
+    if (await gone()) return;
     if (!shades.length && parsed.design && (parsed.page === null || parsed.page === 1)) {
       shades = earlierShades(rec.assets, parsed.design);
       if (shades.length) source = 'earlier';
     }
+    s.fetching = false;
+    s.statusId = null;
     s.buf = buf;
     s.cur = {
       fileId: file.id, fileName: file.name, design: parsed.design, page: parsed.page,
+      mark: parsed.mark || null, both: parsed.both || null,
       containers, container: containers.length === 1 ? containers[0] : null,
       shades, source, confidence, mode: 'add_page', livePages: 0, otherPagesWaiting: false,
-      picking: false, pickList: [], notice: '', alreadySent: false, sentRef: '', photoFileId: '',
+      picking: false, pickList: [], notice: '', alreadySent: false, sentRef: '', photoFileId: '', photoDesign: '',
     };
     s.step = 'card';
     const shown = await sendCard(bot, chatId, userId, s);
+    if (shown === null) { await retire(bot, chatId, line); return; }
     if (!shown) {
       await failPicture(bot, chatId, userId, s, line, { index, total, fileName: file.name, reason: 'Telegram did not take the picture.', retry: true });
       return;
@@ -416,6 +552,8 @@ async function showPicture(bot, chatId, userId, s, statusId) {
 /** A read or a fetch failed during the run: its card is drawn on the status line and becomes the live card. */
 async function failOn(bot, chatId, userId, s, line, card) {
   s.step = 'failed';
+  s.fetching = false;
+  s.statusId = null;
   s.cur = null;
   s.buf = null;
   const old = s.liveId;
@@ -447,6 +585,7 @@ async function next(bot, chatId, userId, s) {
   s.cur = null;
   s.buf = null;
   if (s.liveKind === 'photo') s.liveId = null; // the sent card stays as the record; a skipped one was retired
+  s.step = 'card'; // never a typed step while the next picture is fetched (D5)
   save(userId, s);
   const status = s.index < s.queue.length ? await statusLine(bot, chatId, null, dp.fetchingLine(s.index + 1, s.queue.length)) : null;
   await showPicture(bot, chatId, userId, s, status);
@@ -459,119 +598,153 @@ async function sendForApproval(bot, chatId, userId, s) {
   if (!dp.sendable(cardState(s))) { await redraw(bot, chatId, userId, s); return; }
   s.sending = true;
   save(userId, s);
-  const fail = async (notice) => {
+  const fail = async (notice, { counted = false } = {}) => {
+    if (counted) c.alreadySent = true; // the picture stays counted as sent: no ✅ Send on this card
     const now = mine(userId);
-    if (now && now.cur === c) { now.sending = false; c.notice = notice; await redraw(bot, chatId, userId, now); }
+    if (now && now.token === s.token && now.cur === c) { now.sending = false; c.notice = notice; await redraw(bot, chatId, userId, now); }
   };
   try {
-    // 1. Not already on a pending / active / replaced row (strict read).
-    let assets;
-    try { assets = await designAssetsRepo.getAllStrict(); } catch (e) {
-      logger.warn(`drivePhotosFlow: DesignAssets could not be read at Send: ${e.message}`);
-      await fail('⚠️ The records could not be read right now, so nothing was sent. Tap ✅ Send for approval again in a minute.');
-      return;
-    }
-    if (dp.sentFileIds(assets).has(c.fileId)) {
-      c.alreadySent = true;
-      await fail('⚠️ This picture was already sent (it is waiting or live). Nothing was sent.');
-      return;
-    }
-    const file = { id: c.fileId, name: c.fileName };
-    const notes = dp.sourceNote(file);
-    const container = c.container || '';
-    const mode = c.mode === 'replace' ? 'replace' : 'add_page';
-    // 2. The stamped and plain copies archived, as the existing door does.
-    let staged;
-    try {
-      staged = await designAssetsService.stageUpload({ design: c.design, rawBuffer: s.buf, shades: c.shades, uploadedBy: userId, notes });
-    } catch (e) {
-      logger.error(`drivePhotosFlow: stageUpload failed: ${e.message}`);
-      await fail(`⚠️ Nothing was sent: the photo could not be prepared (${e.message}).`);
-      return;
-    }
-    // 3. The pending row, with the file id of the photo the admin saw.
-    const requestId = crypto.randomUUID();
-    try {
-      await designAssetsService.persistPending({
-        design: staged.design, productType: staged.productType, shadeCount: staged.shadeCount,
-        shades: staged.shades, shadeNames: staged.shadeNames,
-        rawDriveFileId: staged.rawDriveFileId, rawDriveUrl: staged.rawDriveUrl,
-        labeledDriveFileId: staged.labeledDriveFileId, labeledDriveUrl: staged.labeledDriveUrl,
-        telegramFileId: c.photoFileId || '', uploadedBy: staged.uploadedBy, uploadedAt: staged.uploadedAt,
-        notes, arrivalBatch: container,
-      }, requestId);
-    } catch (e) {
-      logger.error(`drivePhotosFlow: persistPending failed: ${e.message}`);
-      await fail(`⚠️ Nothing was sent: the photo could not be saved (${e.message}).`);
-      return;
-    }
-    // 4. The request, the same call shape as the existing door (guard: false —
-    // the pending row is written under THIS id, so a tap must stay its own request).
-    let raised;
-    try {
-      raised = await require('../services/approvalGate').raise({
-        requestId, fresh: true, audit: false, guard: false,
-        userId,
-        actionJSON: {
-          action: 'design_asset_upload',
-          design: staged.design,
-          productType: staged.productType,
-          shadeCount: staged.shadeCount,
-          shades: staged.shades,
-          shadeNames: staged.shadeNames,
-          labeledDriveUrl: staged.labeledDriveUrl,
-          uploaderUserId: userId,
-          arrivalBatch: container,
-          catalogMode: mode,
-          source: 'drive',
-          driveFileId: c.fileId,
-          driveFileName: c.fileName,
-        },
-        riskReason: RISK_REASON,
-      });
-    } catch (e) {
-      raised = { ok: false, error: e };
-    }
-    if (!raised || !raised.ok) {
-      logger.error(`drivePhotosFlow: raise failed for ${requestId}: ${raised && raised.error ? raised.error.message : 'refused'}`);
-      try { await designAssetsService.rejectByApprovalRequestId(requestId, userId); } catch (e) {
-        logger.error(`drivePhotosFlow: the pending row of ${requestId} could not be set inactive: ${e.message}`);
-      }
-      await fail('⚠️ Nothing was sent: the approval request could not be raised. Tap ✅ Send for approval again.');
-      return;
-    }
-    const realId = raised.requestId || requestId;
+    // Steps 1–4 under ONE lock per Drive file (review D1): two admins sending
+    // the same picture at the same moment write it once; the second re-reads
+    // the first one's row and is told it was already sent.
+    const w = await mutex.runExclusive(`dpi:file:${c.fileId}`, () => writeRequest(userId, s, c));
+    if (w.gone) return; // the person left the door before anything was written
+    if (w.notice) { await fail(w.notice, { counted: w.counted }); return; }
+    const { realId, staged, container, mode } = w;
     try {
       await auditLogRepository.append('approval_queued', { requestId: realId, action: 'design_asset_upload', design: staged.design, source: 'drive', driveFileId: c.fileId }, userId);
     } catch (e) { logger.warn(`drivePhotosFlow: audit failed: ${e.message}`); }
     // 5. The photo and the card to every other admin.
+    let unnotified = false;
     try {
       const approvalCards = require('../services/approvalCards');
       const label = await approvalCards.resolveUserLabel(userId, bot);
       let summary = dp.summaryLine({ design: staged.design, container, page: c.page, shadeCount: staged.shadeCount, fileName: c.fileName });
       if (c.livePages) summary += mode === 'replace' ? ' — REPLACES the live photo' : ' — NEW PAGE, keeps the existing photo';
-      await require('../events/approvalEvents').notifyAdminsApprovalRequest(
+      const res = await require('../events/approvalEvents').notifyAdminsApprovalRequest(
         bot, realId, label, summary, RISK_REASON, userId,
         c.photoFileId ? { previewPhoto: c.photoFileId, previewCaption: dp.previewCaption({ design: staged.design, container, page: c.page, shades: staged.shades }) } : {},
       );
+      unnotified = !(res && Number(res.sent) > 0);
+      if (unnotified) logger.error(`drivePhotosFlow: ${realId} is queued, no admin could be messaged`);
     } catch (e) {
+      unnotified = true;
       logger.error(`drivePhotosFlow: ${realId} is queued, the admins were not messaged: ${e.message}`);
     }
     // 6. The card loses its buttons and says where it went.
-    const now = mine(userId) || s;
+    const here = isCurrent(userId, s);
+    const now = here ? mine(userId) : s;
     c.sentRef = require('../services/approvalCards').shortRequestRef(realId);
+    c.unnotified = unnotified;
     c.notice = '';
     now.sending = false;
-    now.sent += 1;
+    if (here) now.sent += 1;
     try {
       await bot.editMessageCaption(dp.cardCaption(cardState(now)), { chat_id: chatId, message_id: now.liveId, reply_markup: { inline_keyboard: [] } });
     } catch (e) { logger.warn(`drivePhotosFlow: the sent card could not be redrawn: ${e.message}`); await stripButtons(bot, chatId, now.liveId); }
-    // 7. The next picture.
-    await next(bot, chatId, userId, now);
+    // 7. The next picture — only while the person is still in this run (R1).
+    if (here) await next(bot, chatId, userId, now);
   } catch (e) {
     logger.error(`drivePhotosFlow: send failed: ${e.message}`);
     await fail('⚠️ Something went wrong; nothing more was done. Check 🛂 Approvals before sending again.');
   }
+}
+
+/**
+ * Steps 1–4 of ✅ Send (§4.5), run under the Drive file's lock. Returns
+ * `{ realId, staged, container, mode }` when the request exists, `{ notice,
+ * counted? }` when it does not (or may not), `{ gone: true }` when the person
+ * left this run before anything was written.
+ */
+async function writeRequest(userId, s, c) {
+  // 1. Not already on a pending / active / replaced row (a fresh, strict read).
+  designAssetsRepo.invalidateCache();
+  let assets;
+  try { assets = await designAssetsRepo.getAllStrict(); } catch (e) {
+    logger.warn(`drivePhotosFlow: DesignAssets could not be read at Send: ${e.message}`);
+    return { notice: '⚠️ The records could not be read right now, so nothing was sent. Tap ✅ Send for approval again in a minute.' };
+  }
+  if (dp.sentFileIds(assets).has(c.fileId)) {
+    return { notice: '⚠️ This picture was already sent (it is waiting or live). Nothing was sent.', counted: true };
+  }
+  if (!isCurrent(userId, s)) return { gone: true };
+  const file = { id: c.fileId, name: c.fileName };
+  const notes = dp.sourceNote(file);
+  const container = c.container || '';
+  const mode = c.mode === 'replace' ? 'replace' : 'add_page';
+  // 2. The stamped and plain copies archived, as the existing door does.
+  let staged;
+  try {
+    staged = await designAssetsService.stageUpload({ design: c.design, rawBuffer: s.buf, shades: c.shades, uploadedBy: userId, notes });
+  } catch (e) {
+    logger.error(`drivePhotosFlow: stageUpload failed: ${e.message}`);
+    return { notice: `⚠️ Nothing was sent: the photo could not be prepared (${e.message}).` };
+  }
+  if (!isCurrent(userId, s)) return { gone: true };
+  // 3. The pending row, with the file id of the photo the admin saw.
+  const requestId = crypto.randomUUID();
+  try {
+    await designAssetsService.persistPending({
+      design: staged.design, productType: staged.productType, shadeCount: staged.shadeCount,
+      shades: staged.shades, shadeNames: staged.shadeNames,
+      rawDriveFileId: staged.rawDriveFileId, rawDriveUrl: staged.rawDriveUrl,
+      labeledDriveFileId: staged.labeledDriveFileId, labeledDriveUrl: staged.labeledDriveUrl,
+      telegramFileId: c.photoFileId || '', uploadedBy: staged.uploadedBy, uploadedAt: staged.uploadedAt,
+      notes, arrivalBatch: container,
+    }, requestId);
+  } catch (e) {
+    logger.error(`drivePhotosFlow: persistPending failed: ${e.message}`);
+    // A row that landed before the error must not hide the picture for ever (review DRV-W2).
+    designAssetsRepo.invalidateCache();
+    try { await designAssetsService.rejectByApprovalRequestId(requestId, userId); } catch (e2) {
+      logger.error(`drivePhotosFlow: a possible row of ${requestId} could not be set inactive: ${e2.message}`);
+    }
+    return { notice: `⚠️ Nothing was sent: the photo could not be saved (${e.message}).` };
+  }
+  // 4. The request, the same call shape as the existing door (guard: false —
+  // the pending row is written under THIS id, so a tap must stay its own request).
+  let raised;
+  try {
+    raised = await require('../services/approvalGate').raise({
+      requestId, fresh: true, audit: false, guard: false,
+      userId,
+      actionJSON: {
+        action: 'design_asset_upload',
+        design: staged.design,
+        productType: staged.productType,
+        shadeCount: staged.shadeCount,
+        shades: staged.shades,
+        shadeNames: staged.shadeNames,
+        labeledDriveUrl: staged.labeledDriveUrl,
+        uploaderUserId: userId,
+        arrivalBatch: container,
+        catalogMode: mode,
+        source: 'drive',
+        driveFileId: c.fileId,
+        driveFileName: c.fileName,
+      },
+      riskReason: RISK_REASON,
+    });
+  } catch (e) {
+    raised = { ok: false, error: e };
+  }
+  if (!raised || !raised.ok) {
+    logger.error(`drivePhotosFlow: raise failed for ${requestId}: ${raised && raised.error ? raised.error.message : 'refused'}`);
+    // Review DRV-W1: the queue row may have landed before the error. Look first.
+    let row;
+    try { row = await require('../repositories/approvalQueueRepository').getByRequestId(requestId); } catch (e) {
+      logger.error(`drivePhotosFlow: the queue could not be read after the raise of ${requestId} failed: ${e.message}`);
+      return { notice: '⚠️ The approval request may have been raised: look in 🛂 Approvals before sending this picture again.', counted: true };
+    }
+    if (!row) {
+      try { await designAssetsService.rejectByApprovalRequestId(requestId, userId); } catch (e) {
+        logger.error(`drivePhotosFlow: the pending row of ${requestId} could not be set inactive: ${e.message}`);
+      }
+      return { notice: '⚠️ Nothing was sent: the approval request could not be raised. Tap ✅ Send for approval again.' };
+    }
+    raised = { ok: true, requestId };
+  }
+  return { realId: raised.requestId || requestId, staged, container, mode };
 }
 
 /* ── typed steps ───────────────────────────────────────────────────── */
@@ -581,6 +754,7 @@ async function showPrompt(bot, chatId, userId, s, kind, refusal) {
   const opts = { reply_markup: p.keyboard };
   if (p.parseMode) opts.parse_mode = p.parseMode;
   s.step = kind;
+  s.stepAt = Date.now(); // a typed step is live for STEP_TTL_MS from its prompt
   if (kind === 'folder' && !s.run) {
     // From the home card: the card itself becomes the prompt.
     await dropPrompt(bot, chatId, s);
@@ -626,6 +800,7 @@ async function typedFolder(bot, chatId, userId, s, text) {
   } catch (e) {
     return `${driveRead.explain(e)} Nothing was saved.`;
   }
+  if (!isCurrent(userId, s)) return GONE; // left the door during the Drive reads: nothing saved
   try {
     await settingsRepository.set(SETTING, id);
   } catch (e) {
@@ -638,11 +813,13 @@ async function typedFolder(bot, chatId, userId, s, text) {
   return '';
 }
 
-async function typedDesign(s, text) {
+async function typedDesign(userId, s, text) {
   let rec;
   try { rec = await loadRecords(); } catch (_) {
+    if (!isCurrent(userId, s)) return GONE;
     return 'The stock sheet could not be read just now. Type the design again in a minute.';
   }
+  if (!isCurrent(userId, s)) return GONE;
   const spelled = stockSpelling(rec.designs, text);
   if (!spelled) return `“${dp.cut(text, 40)}” is not a design in stock. Type the design number as the stock sheet writes it.`;
   const c = s.cur;
@@ -650,6 +827,9 @@ async function typedDesign(s, text) {
   s.batches = rec.batches;
   s.liveRows = slimAssets(rec.assets);
   c.design = spelled;
+  // Review D9: the file name's page mark counts only for the design written before it.
+  c.page = dp.pageForDesign(c.mark, spelled);
+  c.both = null;
   c.containers = dp.containersFor(spelled, rec.inv);
   c.container = c.containers.length === 1 ? c.containers[0] : null;
   c.mode = 'add_page';
@@ -663,10 +843,37 @@ async function typedDesign(s, text) {
   return '';
 }
 
+/** Does a typed line look like a Drive folder reference or a link? (review D6) */
+function looksLikeFolderText(text) {
+  return Boolean(driveRead.parseFolderRef(text))
+    || /(?:^|\s)(?:https?:\/\/|www\.)\S/i.test(text)
+    || /\b(?:drive|docs)\.google\.com\b/i.test(text);
+}
+
+/**
+ * Is a typed line one of the bot's own script lines (`Stock 1111`, `Help`,
+ * `/menu` …)? Its first word, standing on its own, is a verb of the typed
+ * script (typedRouter.VERBS), or the line starts with a slash. A shade list
+ * like `Check, Stripe` (a comma after the word) is not one.
+ */
+function isScriptLine(text) {
+  const t = String(text || '').trim();
+  if (t.startsWith('/')) return true;
+  const m = t.match(/^(?:(?:please|pls|kindly)\s+)?([A-Za-z]+)(?=\s|$)/i);
+  return Boolean(m && Object.prototype.hasOwnProperty.call(typedRouter.VERBS, m[1].toLowerCase()));
+}
+
+/** Has a typed step (fix · whole · design) outlived STEP_TTL_MS? */
+function stepExpired(s) {
+  return Boolean(s && s.step !== 'folder' && s.stepAt && Date.now() - s.stepAt > STEP_TTL_MS);
+}
+
 /**
  * A typed message. Returns true when the door took it: only while one of its
- * typed steps waits, in the door's own chat. Anything else is left to the
- * controller (false).
+ * typed steps waits, in the door's own chat, and only a line that belongs to
+ * that step (review DRV-W4 / D6): the folder step takes a link; the other
+ * steps take nothing 10 minutes after their prompt and none of the bot's own
+ * script lines. Anything else is left to the controller (false).
  */
 async function handleText(bot, msg) {
   const userId = String(msg && msg.from && msg.from.id);
@@ -675,6 +882,21 @@ async function handleText(bot, msg) {
   if (!live || String(chatId) !== String(live.chatId) || !TYPED_STEPS.has(live.step)) return false;
   const text = String(msg.text || '').trim();
   if (!text) return false;
+  if (!CANCEL_RE.test(text)) {
+    if (live.step === 'folder' && !looksLikeFolderText(text)) return false;
+    if (stepExpired(live)) {
+      await inTurn(userId, async () => {
+        const s = mine(userId);
+        if (s && s.token === live.token && TYPED_STEPS.has(s.step) && stepExpired(s)) {
+          await dropPrompt(bot, chatId, s);
+          s.step = 'card';
+          save(userId, s);
+        }
+      });
+      return false;
+    }
+    if (live.step !== 'folder' && isScriptLine(text)) return false;
+  }
   await inTurn(userId, async () => {
     const s = mine(userId);
     if (!s || !TYPED_STEPS.has(s.step)) {
@@ -688,7 +910,7 @@ async function handleText(bot, msg) {
       return;
     }
     const removeTyped = async () => { try { await bot.deleteMessage(chatId, msg.message_id); } catch (_) { /* not allowed */ } };
-    if (/^\/?cancel[.!]*$/i.test(text)) {
+    if (CANCEL_RE.test(text)) {
       await removeTyped();
       await backToCard(bot, chatId, userId, s);
       return;
@@ -696,6 +918,7 @@ async function handleText(bot, msg) {
     const step = s.step;
     if (step === 'folder') {
       const refusal = await typedFolder(bot, chatId, userId, s, text);
+      if (refusal === GONE) return;
       if (refusal) { await showPrompt(bot, chatId, userId, s, 'folder', refusal); return; }
       await removeTyped();
       await dropPrompt(bot, chatId, s);
@@ -711,31 +934,45 @@ async function handleText(bot, msg) {
       const res = step === 'fix' ? shadeList.applyFix(s.cur.shades, text) : shadeList.parseWhole(text);
       if (!res.ok) { await showPrompt(bot, chatId, userId, s, step, res.reason); return; }
       s.cur.shades = res.shades;
-      if (step === 'whole' || s.cur.source === 'none' || s.cur.source === 'earlier') s.cur.source = 'typed';
+      // Review B2: a fix keeps the list's source ("— check" stays) until the whole list is typed.
+      if (step === 'whole' || s.cur.source === 'none') s.cur.source = 'typed';
       s.cur.notice = '';
       await removeTyped();
       await backToCard(bot, chatId, userId, s);
       return;
     }
     if (step === 'design') {
-      const before = s.cur.design;
-      const refusal = await typedDesign(s, text);
+      const refusal = await typedDesign(userId, s, text);
+      if (refusal === GONE) return;
       if (refusal) { await showPrompt(bot, chatId, userId, s, 'design', refusal); return; }
       await removeTyped();
       await dropPrompt(bot, chatId, s);
       s.step = 'card';
-      if (dp.designKey(before) === dp.designKey(s.cur.design)) { await redraw(bot, chatId, userId, s); return; }
+      // The photo on screen already carries this design's stamp: only the caption changes.
+      if (photoOk(s.cur)) { await redraw(bot, chatId, userId, s); return; }
       // A new design = a new stamp: a new photo card, the old one retired.
-      if (!(await sendCard(bot, chatId, userId, s))) {
-        s.cur.notice = '⚠️ The picture could not be drawn again. Try 🔢 Change design once more.';
-        await redraw(bot, chatId, userId, s);
-      }
+      await redrawPhoto(bot, chatId, userId, s);
     }
   }).catch(async (e) => {
     logger.error(`drivePhotosFlow.handleText failed for ${userId}: ${e.message}`);
     try { await bot.sendMessage(chatId, '⚠️ That could not be handled just now. Nothing was sent.'); } catch (_) { /* ignore */ }
   });
   return true;
+}
+
+/**
+ * Send the card again with the stamp of the current design (review D2).
+ * When Telegram refuses it, the card says the picture could not be redrawn
+ * and offers 🔄 Try again; ✅ Send stays off until the stamp matches.
+ */
+async function redrawPhoto(bot, chatId, userId, s) {
+  s.cur.notice = '';
+  const shown = await sendCard(bot, chatId, userId, s);
+  if (shown === null) return;
+  if (!shown) {
+    s.cur.notice = `⚠️ The picture could not be redrawn with design ${dp.cut(s.cur.design, 40)}. Tap 🔄 Try again.`;
+    await redraw(bot, chatId, userId, s);
+  }
 }
 
 /* ── taps ──────────────────────────────────────────────────────────── */
@@ -798,6 +1035,9 @@ async function handleCallback(bot, query) {
     try { await bot.answerCallbackQuery(query.id, text ? { text, ...(alert ? { show_alert: true } : {}) } : undefined); } catch (_) { /* stale */ }
   };
   if (op === 'noop') { await answer(); return true; }
+  // D1: the private chat only. A tap in a group is refused before anything is
+  // stripped or deleted, so nobody else's card is ever touched.
+  if (String(chatId) !== userId) { await answer(PRIVATE_ONLY, true); return true; }
   if (!isAdmin(userId)) {
     await answer('Admins only.', true);
     endSession(userId, 'cancelled');
@@ -807,8 +1047,29 @@ async function handleCallback(bot, query) {
   // A second ✅ Send while the first is being handled: nothing is written.
   const pre = mine(userId);
   if (op === 'send' && pre && pre.sending) { await answer('Already being sent.'); return true; }
+  // R2: Stop and Close (dpi:stop, dpi:close) are answered and end the run even while a picture
+  // is being fetched (not inside the person's turn, which the fetch holds);
+  // the picture that arrives late is then dropped (R1). A send is never cut.
+  if ((op === 'stop' || op === 'close') && pre && pre.fetching && !pre.sending && String(pre.chatId) === String(chatId)) {
+    if (!owns(pre, tapped)) {
+      if (op === 'close') { await answer(); await retire(bot, chatId, tapped); } else { await answer(OUT_OF_DATE); await stripButtons(bot, chatId, tapped); }
+      return true;
+    }
+    await answer();
+    if (op === 'stop') { await finish(bot, chatId, userId, pre, true, null); return true; }
+    await dropPrompt(bot, chatId, pre);
+    endSession(userId, 'cancelled');
+    await retire(bot, chatId, tapped);
+    return true;
+  }
   try {
     await inTurn(userId, async () => {
+      if (op === 'home' || op === 'close') {
+        const cur = mine(userId);
+        // D3: a card that is not this session's live card, prompt or fetching
+        // line is retired by itself; the session and its live card are left alone.
+        if (cur && !owns(cur, tapped)) { await answer(); await retire(bot, chatId, tapped); return; }
+      }
       if (op === 'home') {
         await answer();
         const old = mine(userId);
@@ -856,6 +1117,7 @@ async function handleCallback(bot, query) {
       }
       if (op === 'retry') {
         if (!s.run) { await showHome(bot, chatId, userId, s.liveId, { fresh: false }); return; }
+        if (s.step === 'card' && s.cur && !s.cur.sentRef && !photoOk(s.cur)) { await redrawPhoto(bot, chatId, userId, s); return; }
         if (s.step === 'failed') {
           const status = await statusLine(bot, chatId, s.liveId, dp.fetchingLine(s.index + 1, s.queue.length));
           if (Number(status) === Number(s.liveId)) s.liveId = null;

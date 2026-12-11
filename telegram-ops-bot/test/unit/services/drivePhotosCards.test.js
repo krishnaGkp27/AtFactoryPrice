@@ -39,7 +39,7 @@ test('caption: 60 shades of 30 characters and a very long file name stay under 1
   const c = D.cardCaption(base({ shades: long, fileName: `${'a_very*long[name`'.repeat(40)}.jpg`, livePages: 2, mode: 'replace', otherPagesWaiting: true, notice: '⚠️ something' }));
   assert.ok(c.length <= 1024, `length ${c.length}`);
   assert.match(c, /Shades \(60\):/);
-  assert.match(c, /… \+\d+ more$/m);
+  assert.match(c, /… \+\d+ more \(see 📝 Type the whole list\)$/m);
   assert.ok(!/X{27}\d{0,2}$/m.test(c.split('\n').find((l) => l.includes('…')).split(' … ')[0]), 'no entry is cut in the middle');
   // Also when sent: the sent line is kept.
   const sent = D.cardCaption(base({ shades: long, sentRef: 'R-AB12' }));
@@ -127,4 +127,27 @@ test('previewCaption: legacy-Markdown safe and within 1,024', () => {
   assert.ok(big.length <= 1024);
   assert.match(big, /🚢 all containers/);
   assert.match(big, /… \+\d+ more$/);
+});
+
+test('caption (review B3): a list cut short says where the whole list can be seen; still within 1,024', () => {
+  const many = shades(50, (i) => `Ordinary name ${i}`);
+  const c = D.cardCaption(base({ shades: many, livePages: 2, mode: 'replace', otherPagesWaiting: true }));
+  assert.ok(c.length <= 1024, `length ${c.length}`);
+  assert.match(c, /… \+\d+ more \(see 📝 Type the whole list\)$/);
+});
+
+test('caption (review T6): the reader-not-sure line at 0.49, none at 0.5', () => {
+  assert.match(D.cardCaption(base({ confidence: 0.49 })), /not sure/);
+  assert.ok(!/not sure/.test(D.cardCaption(base({ confidence: 0.5 }))));
+});
+
+test('caption (review DRV-W5 / DRV-W3 / D2): page-order notes, a request nobody was told about, a picture that could not be redrawn', () => {
+  const c = D.cardCaption(base({ orderNotes: ['⚠️ 9121-1.jpg is not sent yet: pages are shown in the order they are sent.'] }));
+  assert.match(c, /9121-1\.jpg is not sent yet/);
+  const s = D.cardCaption(base({ sentRef: 'R-AB12', unnotified: true }));
+  assert.match(s, /✅ Sent for approval · R-AB12 — No admin could be messaged: it is waiting in 🛂 Approvals\.$/);
+  const st = base({ photoOk: false });
+  assert.equal(D.sendable(st), false, 'no Send on a photo stamped with another design');
+  assert.ok(D.cardKeyboard(st).inline_keyboard.flat().some((b) => b.callback_data === 'dpi:retry'));
+  assert.equal(D.sendable(base({ photoOk: true })), true);
 });

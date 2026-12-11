@@ -36,6 +36,14 @@ const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
 
 /** A Drive id: letters, digits, `-` and `_`. Also guards the list query. */
 const ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
+/**
+ * A bare id TYPED on its own (review R6): at least 20 characters, so a word
+ * such as `my-folder-name` is not sent to Google as an id. (Drive folder ids
+ * are 25 characters and more; an id inside a link keeps ID_RE.)
+ */
+const BARE_ID_RE = /^[A-Za-z0-9_-]{20,200}$/;
+/** Every Drive call is bounded (review R2): a call that does not answer ends. */
+const CALL_TIMEOUT_MS = 60 * 1000;
 
 let _drive = null;
 let _testDrive = null;
@@ -95,7 +103,9 @@ function classify(err, what) {
   const errs = (err && err.errors) || (err && err.response && err.response.data && err.response.data.error && err.response.data.error.errors) || [];
   for (const x of Array.isArray(errs) ? errs : []) if (x && x.reason) reasons.push(String(x.reason));
   const rateLimited = reasons.some((r) => /rateLimit|quota/i.test(r));
-  const msg = (err && err.message) || 'unknown error';
+  const raw = err && err.message;
+  // A failed STREAM request hands over the stream object as its message (review R3).
+  const msg = typeof raw === 'string' && raw ? raw : 'unknown error';
   if (status === 404) return driveError('not_found', `${what}: not found (${msg})`, err);
   if (status === 403 && !rateLimited) return driveError('no_access', `${what}: access refused (${msg})`, err);
   if (status === 401) return driveError('no_access', `${what}: the bot's Google account was refused (${msg})`, err);
@@ -107,14 +117,28 @@ function classify(err, what) {
  * usual links: `…/drive/folders/<id>`, `…/drive/u/0/folders/<id>`,
  * `…/open?id=<id>`, `…?id=<id>&…`, with or without a query string or
  * `https://`. A link to a file (`/file/d/…`), another site or anything else
- * is refused.
+ * is refused. A typed bare id must be at least 20 characters; `stored: true`
+ * (the Settings cell the door itself wrote) takes any Drive id.
  * @param {string} text
+ * @param {{stored?: boolean}} [opts]
  * @returns {string|null}
  */
-function parseFolderRef(text) {
-  const raw = String(text == null ? '' : text).trim().replace(/^<|>$/g, '').trim();
-  if (!raw || /\s/.test(raw)) return null;
-  if (ID_RE.test(raw)) return raw;
+function parseFolderRef(text, { stored = false } = {}) {
+  const raw = String(text == null ? '' : text).trim();
+  if (!raw) return null;
+  // A link at the end of a sentence, in brackets or with a word around it (review R6).
+  const tokens = raw.split(/\s+/).map((t) => t.replace(/^[<(["']+/, '').replace(/[>.,;:!?)"'\]]+$/, '')).filter(Boolean);
+  if (tokens.length === 1 && (stored ? ID_RE : BARE_ID_RE).test(tokens[0])) return tokens[0];
+  for (const t of tokens) {
+    const id = folderIdOfLink(t);
+    if (id) return id;
+  }
+  return null;
+}
+
+/** The folder id of ONE link token, or null (a bare id is not a link). */
+function folderIdOfLink(raw) {
+  if (!/[./]/.test(raw)) return null;
   let url;
   try {
     url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
@@ -146,7 +170,7 @@ async function folderInfo(folderId) {
   const d = getDrive();
   let res;
   try {
-    res = await d.files.get({ fileId: folderId, fields: 'id, name, mimeType, trashed', supportsAllDrives: true });
+    res = await d.files.get({ fileId: folderId, fields: 'id, name, mimeType, trashed', supportsAllDrives: true }, { timeout: CALL_TIMEOUT_MS });
   } catch (e) {
     throw classify(e, 'folder');
   }
@@ -182,7 +206,7 @@ async function listFolder(folderId) {
         pageToken,
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,
-      });
+      }, { timeout: CALL_TIMEOUT_MS });
     } catch (e) {
       throw classify(e, 'folder listing');
     }
@@ -254,7 +278,7 @@ async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
   const d = getDrive();
   let meta;
   try {
-    meta = await d.files.get({ fileId, fields: 'id, size, mimeType', supportsAllDrives: true });
+    meta = await d.files.get({ fileId, fields: 'id, size, mimeType', supportsAllDrives: true }, { timeout: CALL_TIMEOUT_MS });
   } catch (e) {
     throw classify(e, 'file');
   }
@@ -266,9 +290,15 @@ async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
   try {
     res = await d.files.get(
       { fileId, alt: 'media', supportsAllDrives: true },
-      { responseType: 'stream' },
+      { responseType: 'stream', timeout: CALL_TIMEOUT_MS },
     );
   } catch (e) {
+    // The media call runs only after the metadata read of the SAME file
+    // succeeded, so a 403 here is a quota or rate limit (Google's JSON body
+    // cannot be read from a stream answer), never "not shared" (review R3).
+    if (Number((e && (e.status || e.code)) || (e && e.response && e.response.status)) === 403) {
+      throw driveError('other', 'download: refused by Google (quota or rate limit)', e);
+    }
     throw classify(e, 'download');
   }
   const buf = await collect(res && res.data, maxBytes, fileId);
@@ -278,16 +308,20 @@ async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
 
 /**
  * One plain sentence for an admin, from a Drive error. The sharing advice
- * (with accountEmail()) is the caller's next line.
+ * (with accountEmail()) is the caller's next line. `{ file: true }`: the
+ * error is about ONE picture of a folder that opened, so it is never worded
+ * as a folder problem (review D7 / B4).
  * @param {Error} err
+ * @param {{file?: boolean}} [opts]
  * @returns {string}
  */
-function explain(err) {
+function explain(err, { file = false } = {}) {
   switch (err && err.kind) {
     case 'not_configured':
       return 'The bot has no Google account set up (GOOGLE_CREDENTIALS_JSON is missing on Railway).';
     case 'no_access':
     case 'not_found':
+      if (file) return 'This picture is no longer in the folder, or the bot cannot open it.';
       return 'The folder was not found, or it is not shared with the bot\'s Google account.';
     case 'not_folder':
       return 'That link is a file, not a folder. Send the link of the folder.';
@@ -312,6 +346,7 @@ module.exports = {
   FOLDER_MIME,
   MAX_FILES,
   DEFAULT_MAX_BYTES,
+  CALL_TIMEOUT_MS,
   parseFolderRef,
   accountEmail,
   folderInfo,
