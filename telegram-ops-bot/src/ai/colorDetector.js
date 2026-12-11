@@ -112,9 +112,18 @@ const USER_PROMPT = 'Detect the fabric shades visible on this bale card. Return 
 /** Is this the answer's shape (an object with a `shades` array)? */
 const hasShades = (o) => Boolean(o && typeof o === 'object' && Array.isArray(o.shades));
 
-/** Every balanced `{…}` of a text, in order (braces inside JSON strings are skipped). */
+/** The most `{` a text is scanned from (last check P7: the scan stays bounded). */
+const MAX_STARTS = 50;
+
+/**
+ * Every balanced `{…}` of a text, in order (braces inside JSON strings are
+ * skipped). Bounded (last check P7): at most MAX_STARTS candidate starts, and
+ * the scan ends as soon as one start runs to the end of the text unclosed.
+ */
 function* balancedObjects(s) {
-  for (let start = s.indexOf('{'); start >= 0; start = s.indexOf('{', start + 1)) {
+  let starts = 0;
+  for (let start = s.indexOf('{'); start >= 0 && starts < MAX_STARTS; start = s.indexOf('{', start + 1)) {
+    starts += 1;
     let depth = 0;
     let inStr = false;
     for (let i = start; i < s.length; i += 1) {
@@ -131,6 +140,8 @@ function* balancedObjects(s) {
         if (depth === 0) { yield s.slice(start, i + 1); break; }
       }
     }
+    // A start that never closes (a stray brace in the prose) is passed over: the
+    // answer may still follow it. MAX_STARTS alone bounds the work (narrow check).
   }
 }
 
@@ -240,14 +251,18 @@ async function detectWithClaude(client, photoBuffer) {
   return sanitize(parsed, 'claude');
 }
 
-/** OpenAI's proposal — the call exactly as it was before DRV-1. */
-async function detectWithOpenAI(client, photoBuffer, mimeType) {
+/**
+ * OpenAI's proposal — the call exactly as it was before DRV-1. With
+ * `timeoutMs` (last check P11) the call is bounded: that timeout, one retry;
+ * without it the request is the only argument, as before.
+ */
+async function detectWithOpenAI(client, photoBuffer, mimeType, timeoutMs) {
   const base64 = photoBuffer.toString('base64');
   const dataUrl = `data:${mimeType};base64,${base64}`;
 
   let resp;
   try {
-    resp = await client.chat.completions.create({
+    const request = {
       model: config.openai.model || 'gpt-4o-mini',
       temperature: 0,
       max_tokens: 600,
@@ -262,7 +277,10 @@ async function detectWithOpenAI(client, photoBuffer, mimeType) {
           ],
         },
       ],
-    });
+    };
+    resp = timeoutMs
+      ? await client.chat.completions.create(request, { timeout: timeoutMs, maxRetries: 1 })
+      : await client.chat.completions.create(request);
   } catch (e) {
     logger.warn(`colorDetector: API call failed — ${e.message}`);
     return null;
@@ -290,10 +308,12 @@ async function detectWithOpenAI(client, photoBuffer, mimeType) {
  *
  * @param {Buffer} photoBuffer  raw image bytes (jpeg/png/webp)
  * @param {string} [mimeType='image/jpeg']
+ * @param {{timeoutMs?: number}} [opts]  bounds the OpenAI call (that timeout,
+ *   one retry); left out, the OpenAI call is the one made before DRV-1
  * @returns {Promise<{shades: Array<{number:number,name:string}>, confidence:number, source:'claude'|'openai'} | null>}
  *   `null` when detection isn't possible (no API key, API error, parse error, no shades). Never throws.
  */
-async function detectShadesFromPhoto(photoBuffer, mimeType = 'image/jpeg') {
+async function detectShadesFromPhoto(photoBuffer, mimeType = 'image/jpeg', opts = {}) {
   try {
     const claude = getAnthropic();
     const oa = getOpenAI();
@@ -310,7 +330,8 @@ async function detectShadesFromPhoto(photoBuffer, mimeType = 'image/jpeg') {
       if (out) return out;
       if (oa) logger.info('colorDetector: falling back to OpenAI');
     }
-    if (oa) return await detectWithOpenAI(oa, photoBuffer, mimeType);
+    const timeoutMs = opts && Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+    if (oa) return await detectWithOpenAI(oa, photoBuffer, mimeType, timeoutMs);
     return null;
   } catch (e) {
     logger.warn(`colorDetector: unexpected failure — ${e.message}`);

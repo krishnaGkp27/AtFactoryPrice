@@ -89,6 +89,7 @@ const claude = { calls: [], messages: { create: async (req, opts) => {
 } } };
 
 const driveCalls = [];
+const listCalls = [];
 driveRead._setDriveForTest({
   files: {
     async get(params, opts) {
@@ -111,7 +112,8 @@ driveRead._setDriveForTest({
       }
       return { data: { id, size: String((W.bytes[id] || W.bytes.default).length), mimeType: f.mimeType || 'image/jpeg' } };
     },
-    async list() {
+    async list(params, opts) {
+      listCalls.push({ params, opts });
       if (W.listThrows) { const e = new Error('listing refused'); e.code = 403; throw e; }
       return { data: { files: FILES.map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType || 'image/jpeg', size: String((W.bytes[f.id] || W.bytes.default).length) })) } };
     },
@@ -230,6 +232,7 @@ function reset({ files = [F.a1111, F.a4444], assets = [], inventory = null } = {
   uploads.length = 0;
   claude.calls.length = 0;
   driveCalls.length = 0;
+  listCalls.length = 0;
   logs.length = 0;
   uploadGate = null;
   failPhotos = 0;
@@ -343,14 +346,19 @@ test('D1: two admins send the same picture at the same moment → one request; t
   const first = tap('dpi:send', live('777'), '777');
   await until(() => session('777') && session('777').sending);
   const second = tap('dpi:send', live('778'), '778');
-  await until(() => session('778') && session('778').sending);
+  await settled(() => /Another admin is sending this picture right now/.test((lastCaption('778') || {}).text || ''));
+  const inFlight = (lastCaption('778') || {}).text || '';
   release();
   uploadGate = null;
   await first;
   await second;
   assert.equal(queueRows().filter((r) => r.aj.driveFileId === F.a1111.id).length, 1, 'one request');
   assert.equal(assetRows().filter((r) => String(r[14]).startsWith(`drive:${F.a1111.id}`)).length, 1, 'one row');
+  // Last check P8: the second admin was told at once; once the first is done the ordinary re-check answers.
+  assert.match(inFlight, /Another admin is sending this picture right now\. Nothing was sent\./);
+  await tap('dpi:send', live('778'), '778');
   assert.match(lastCaption('778').text, /This picture was already sent/);
+  assert.equal(queueRows().filter((r) => r.aj.driveFileId === F.a1111.id).length, 1);
 });
 
 /* ── D2 · the card photo must carry the design being sent ─────────── */
@@ -426,6 +434,9 @@ test('R2: the reader call has a 60 s timeout and one retry; both Drive calls hav
   const fileCalls = driveCalls.filter((c) => c.params.fileId === F.a1111.id);
   assert.equal(fileCalls.length, 2);
   for (const c of fileCalls) assert.ok(c.opts && c.opts.timeout === 60000, JSON.stringify(c.opts));
+  // Last check P10: the folder listing is bounded too.
+  assert.ok(listCalls.length >= 1);
+  for (const c of listCalls) assert.ok(c.opts && c.opts.timeout === 60000, JSON.stringify(c.opts));
 });
 
 test('R2: ❌ Stop during a fetch is answered at once and ends the run; the late picture is dropped', async () => {
@@ -761,6 +772,264 @@ test('T6: ✅ Send on a card that is not sendable (no shade, no container) write
   await tap('dpi:send', live());
   assert.equal(queueRows().length, 0);
   assert.equal(assetRows().length, 0);
+});
+
+/* ── Last check, 11-Dec-2026 (P2 to P11) ──────────────────────────── */
+
+const callsSince = (from) => bot.calls.slice(from);
+/** Poll for a condition (a Send runs sharp and the archive: longer than `until`'s immediates). */
+const settled = async (cond) => { for (let i = 0; i < 1000 && !cond(); i += 1) await new Promise((r) => setTimeout(r, 2)); };
+const fetchLineKb = (calls, id) => {
+  const c = calls.filter((x) => (x.method === 'sendMessage' || x.method === 'editMessageText') && /Fetching picture/.test(x.args.text)
+    && (x.method === 'editMessageText' ? Number(x.args.opts.message_id) === Number(id) : true)).pop();
+  return c ? (c.args.opts.reply_markup || {}).inline_keyboard || [] : null;
+};
+
+test('P2: the fetching line carries ❌ Stop; Stop on it ends the run, the late picture is dropped, the Stopped card counts the sent', async () => {
+  reset();
+  await startRun();
+  const { gate, release } = hold();
+  W.gate = gate;
+  const from = bot.calls.length;
+  const send = tap('dpi:send', live());
+  await settled(() => W.pending > 0);
+  const statusId = session().statusId;
+  assert.ok(statusId);
+  const kb = fetchLineKb(callsSince(from), statusId);
+  assert.deepEqual(kb.flat().map((b) => [b.text, b.callback_data]), [['❌ Stop', 'dpi:stop']]);
+  let answered = false;
+  const stop = tap('dpi:stop', statusId).then((c) => { answered = true; return c; });
+  await until(() => answered);
+  assert.ok(answered, 'answered while the picture is still being fetched');
+  const stopped = await stop;
+  assert.match(textsOf(stopped), /❌ Stopped · 1 sent · 0 skipped/);
+  assert.equal(session(), null);
+  const after = bot.calls.length;
+  release();
+  W.gate = null;
+  await send;
+  assert.equal(photos(callsSince(after)).length, 0, 'the late picture is not shown');
+  assert.equal(session(), null);
+});
+
+test('P3: Stop while the could-not-be-fetched card is being drawn → the session does not come back, the card is retired', async () => {
+  reset();
+  W.gone.add(F.a1111.id);
+  await openDoor();
+  const { gate, release } = hold();
+  let failedId = null;
+  const realEdit = bot.editMessageText;
+  patch(bot, 'editMessageText', async (text, opts) => {
+    if (/could not be fetched/.test(text)) { failedId = opts.message_id; await gate; }
+    return realEdit(text, opts);
+  });
+  const go = tap('dpi:go', live());
+  await settled(() => failedId !== null);
+  assert.ok(session() && session().fetching, 'the stored session is still fetching while the card is drawn');
+  await tap('dpi:stop', session().statusId);
+  assert.equal(session(), null);
+  const from = bot.calls.length;
+  release();
+  await go;
+  assert.equal(session(), null, 'the session is not brought back');
+  assert.ok(callsSince(from).some((c) => c.method === 'deleteMessage' && Number(c.args.messageId) === Number(failedId)), 'the drawn card is retired');
+});
+
+test('P4: a plain shade list starting with a command word is the step\'s; a lone command line is still the bot\'s', async () => {
+  reset();
+  await startRun();
+  await tap('dpi:whole', live());
+  await type('Check Blue, Navy');
+  assert.equal(session().step, 'card');
+  assert.deepEqual(session().cur.shades, [{ number: 1, name: 'Check Blue' }, { number: 2, name: 'Navy' }]);
+  await tap('dpi:whole', live());
+  await type('Order Red\nNavy');
+  assert.deepEqual(session().cur.shades.map((x) => x.name), ['Order Red', 'Navy']);
+  // Fix: an entry with a number makes the line the step's (here refused, one entry has no number).
+  await tap('dpi:fix', live());
+  const r = await type('Order Red, 3:Teal');
+  assert.match(textsOf(r), /“Order Red” has no shade number/);
+  assert.equal(session().step, 'fix');
+  await tap('dpi:back', session().promptId);
+  // Lone command lines still go to the bot.
+  const before = JSON.stringify(session().cur.shades);
+  for (const [op, line] of [['whole', 'Check 1111'], ['fix', 'Order Red'], ['dz', 'Check 1111'], ['fix', '/menu']]) {
+    await tap(`dpi:${op}`, live());
+    await type(line);
+    assert.equal(JSON.stringify(session().cur.shades), before, line);
+    assert.equal(session().step, op === 'dz' ? 'design' : op, `${line}: the step stays open, the line was not its`);
+    await tap('dpi:back', session().promptId);
+  }
+});
+
+test('P5: the admin leaves while the archive copies upload → the Send is finished, the admin is told in one message, the session stays gone', async () => {
+  reset();
+  await startRun();
+  const { gate, release } = hold();
+  uploadGate = gate;
+  const card = live();
+  const send = tap('dpi:send', card);
+  await settled(() => uploads.length > 0);
+  await tap('act:__back__', card);
+  assert.equal(session(), null);
+  const from = bot.calls.length;
+  release();
+  uploadGate = null;
+  await send;
+  const reqs = queueRows().filter((r) => r.aj.driveFileId === F.a1111.id);
+  assert.equal(reqs.length, 1, 'the request is raised');
+  const row = assetRows().find((r) => r[12] === reqs[0].id);
+  assert.equal(row[9], 'pending');
+  const later = callsSince(from);
+  assert.equal(photos(later, '778').length, 1, 'the other admin got the photo');
+  const told = later.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === '777');
+  assert.equal(told.length, 1, textsOf(later));
+  assert.match(told[0].args.text, /1111\.jpg/);
+  assert.match(told[0].args.text, /sent for approval/);
+  assert.match(told[0].args.text, /R-[0-9A-F]+/i);
+  assert.equal(session(), null, 'no session brought back');
+  assert.equal(photos(later).length, 0, 'no next picture');
+  assert.ok(!driveCalls.some((c) => c.params.fileId === F.a4444.id), 'the next picture is not fetched');
+});
+
+for (const op of ['stop', 'close']) {
+  test(`P6: ${op} during a Send is answered at once; the run ends with the Stopped card after the Send`, async () => {
+    reset();
+    await startRun();
+    const { gate, release } = hold();
+    uploadGate = gate;
+    const card = live();
+    const send = tap('dpi:send', card);
+    await settled(() => uploads.length > 0);
+    let answered = false;
+    const t = tap(`dpi:${op}`, card).then((c) => { answered = true; return c; });
+    await until(() => answered);
+    assert.ok(answered, 'answered while the Send is still running');
+    assert.match(toasts(await t)[0], /stops after this picture is sent/);
+    const from = bot.calls.length;
+    release();
+    uploadGate = null;
+    await send;
+    assert.equal(queueRows().filter((r) => r.aj.driveFileId === F.a1111.id).length, 1, 'the picture is sent');
+    const later = callsSince(from);
+    assert.match(textsOf(later), /❌ Stopped · 1 sent · 0 skipped/);
+    assert.equal(photos(later).length, 0, 'no next picture');
+    assert.ok(!driveCalls.some((c) => c.params.fileId === F.a4444.id), 'the next picture is not fetched');
+    assert.equal(session(), null);
+  });
+}
+
+test('P8: a second admin sending a picture that is in flight is answered at once and writes nothing', async () => {
+  reset();
+  await startRun('777');
+  await startRun('778');
+  const { gate, release } = hold();
+  uploadGate = gate;
+  const first = tap('dpi:send', live('777'), '777');
+  await settled(() => uploads.length > 0);
+  const n = uploads.length;
+  const second = await tap('dpi:send', live('778'), '778'); // returns while the first is still held
+  assert.match(lastCaption('778').text, /Another admin is sending this picture right now\. Nothing was sent\./);
+  assert.ok(toasts(second).length >= 1);
+  assert.equal(uploads.length, n, 'the second wrote nothing');
+  assert.equal(queueRows().length, 0);
+  assert.equal(session('778').sending, false);
+  release();
+  uploadGate = null;
+  await first;
+  assert.equal(queueRows().length, 1);
+});
+
+test('P10: next() stores step `card` before the fetching line is sent', async () => {
+  reset();
+  await startRun();
+  await tap('dpi:fix', live());
+  const { gate, release } = hold();
+  let stepWhileSending = null;
+  const realSend = bot.sendMessage;
+  patch(bot, 'sendMessage', async (chat, text, opts) => {
+    if (/Fetching picture/.test(text) && stepWhileSending === null) { stepWhileSending = (session() || {}).step; await gate; }
+    return realSend(chat, text, opts);
+  });
+  const skip = tap('dpi:skip', live());
+  await settled(() => stepWhileSending !== null);
+  assert.equal(stepWhileSending, 'card', 'not the typed step while the next picture is fetched');
+  release();
+  await skip;
+});
+
+test('narrow check: ❌ Stop tapped while the fetching line itself is being drawn (▶ Start) is answered at once', async () => {
+  reset();
+  await openDoor();
+  const home = live();
+  const { gate, release } = hold();
+  let drawing = false;
+  const realEdit = bot.editMessageText;
+  patch(bot, 'editMessageText', async (text, opts) => {
+    if (/Fetching picture/.test(text) && !drawing) { drawing = true; await gate; }
+    return realEdit(text, opts);
+  });
+  const sentIds = [];
+  const realSend = bot.sendMessage;
+  patch(bot, 'sendMessage', async (chat, text, opts) => { const m = await realSend(chat, text, opts); sentIds.push({ text, id: m.message_id }); return m; });
+  const go = tap('dpi:go', home);
+  await settled(() => drawing);
+  assert.ok(session().fetching, 'the fetch is marked before its line can be tapped');
+  let answered = false;
+  const from = bot.calls.length;
+  const stop = tap('dpi:stop', home).then((c) => { answered = true; return c; });
+  await until(() => answered);
+  assert.ok(answered, 'answered while the line is still being drawn');
+  assert.match(textsOf(await stop), /❌ Stopped · 0 sent · 0 skipped/);
+  assert.equal(session(), null);
+  release();
+  await go;
+  assert.equal(photos(callsSince(from)).length, 0, 'no picture is shown after Stop');
+  assert.equal(session(), null);
+  const stoppedCard = sentIds.find((m) => /❌ Stopped/.test(m.text));
+  assert.ok(stoppedCard && stoppedCard.id, 'the Stopped card is a message of its own');
+  const deleted = callsSince(from).filter((c) => c.method === 'deleteMessage').map((c) => Number(c.args.messageId));
+  assert.ok(deleted.includes(Number(home)), 'the fetching line (the old home card) is taken down');
+  assert.ok(!deleted.includes(Number(stoppedCard.id)), 'and the Stopped card is not taken down with it');
+});
+
+test('narrow check: ❌ Stop on the next picture\'s fetching line before its id is known (after ⏭ Skip) ends the run', async () => {
+  reset();
+  await startRun();
+  const { gate, release } = hold();
+  let lineId = null;
+  const realSend = bot.sendMessage;
+  patch(bot, 'sendMessage', async (chat, text, opts) => {
+    const m = await realSend(chat, text, opts);
+    if (/Fetching picture/.test(text) && lineId === null) { lineId = m.message_id; await gate; }
+    return m;
+  });
+  const from = bot.calls.length;
+  const skip = tap('dpi:skip', live());
+  await settled(() => lineId !== null);
+  assert.ok(session().fetching && !session().statusId, 'marked, the line id not stored yet');
+  let answered = false;
+  const stop = tap('dpi:stop', lineId).then((c) => { answered = true; return c; });
+  await until(() => answered);
+  assert.ok(answered);
+  assert.match(textsOf(await stop), /❌ Stopped · 0 sent · 1 skipped/);
+  assert.equal(session(), null);
+  release();
+  await skip;
+  assert.equal(photos(callsSince(from)).length, 0, 'the second picture is not shown');
+  assert.equal(session(), null);
+});
+
+test('P11: the Drive door bounds the OpenAI fallback (60 s, one retry)', async () => {
+  reset();
+  const seen = [];
+  colorDetector._setClientsForTest({
+    anthropic: { messages: { create: async () => { throw new Error('overloaded'); } } },
+    openai: { chat: { completions: { create: async (...args) => { seen.push(args); return { choices: [{ message: { content: JSON.stringify(W.readerAnswer) } }] }; } } } },
+  });
+  await startRun();
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0][1], { timeout: 60000, maxRetries: 1 });
 });
 
 test.after(() => {

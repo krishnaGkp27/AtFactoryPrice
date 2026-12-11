@@ -157,3 +157,8 @@ test('format and copyLine; copyLine reads back through parseWhole unchanged', ()
   assert.equal(L.format([]), '');
   assert.deepEqual(L.parseWhole(L.copyLine(shades)).shades, shades);
 });
+
+test('hasFixEntry (last check P4): an entry shaped 3:Navy, 3=Navy or -3 anywhere in the message', () => {
+  for (const t of ['3:Navy', 'Order Red, 3:Teal', '7 = Dark Green', '-5', 'Stock 1111\n- 2']) assert.equal(L.hasFixEntry(t), true, t);
+  for (const t of ['Order Red', 'Stock 1111', 'Check Blue, Navy', '', '/menu', 'Balance Abba']) assert.equal(L.hasFixEntry(t), false, t);
+});

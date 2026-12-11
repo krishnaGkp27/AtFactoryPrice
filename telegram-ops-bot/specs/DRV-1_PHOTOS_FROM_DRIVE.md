@@ -1,6 +1,6 @@
 # DRV-1 — 📥 Photos from Drive
 
-Status: BUILD CONTRACT, 11-Dec-2026. Not deployed.
+Status: BUILT and reviewed, 11-Dec-2026, on the session branch. Not deployed.
 
 ## 1. The owner's words
 
@@ -184,7 +184,10 @@ arrival batch), `🌐 Generic (all containers)`, `⬅ Back to the picture`.
 3. `persistPending` with the Telegram file id of the card's photo and the container.
 4. `approvalGate.raise` with the SAME call shape as the existing door (`fresh`, `guard: false`, its audit line),
    `actionJSON` = the existing fields + `source: 'drive'`, `driveFileId`, `driveFileName`.
-   A raise that fails after the row was written sets that row `inactive` and tells the admin nothing was sent.
+   A raise that fails (throws or is refused) after the row was written: the queue is read by the request id.
+   Row found → treated as raised (audit, admins told, the sent card). Row absent → the picture row is set
+   `inactive` and the card says nothing was sent. The queue unreadable → nothing is deactivated, the card says the
+   request may have been raised and to look in 🛂 Approvals, and the picture stays counted as sent (no ✅ Send).
 5. `approvalEvents.notifyAdminsApprovalRequest` — the photo + the card to every other admin. Summary line:
    `Product photo: 9121 · Dec26 · page 1 · 12 shades — from Drive (9121-1.jpg)`. When a page is already live for
    the design + container it ends ` — NEW PAGE, keeps the existing photo` (add a page) or
@@ -356,8 +359,9 @@ An independent review of the build (edda34b7) and a second reviewer per finding;
 - **D9** — §5: ` - 2` is a page mark; a name that fits two designs sets none; the typed design decides the page.
 - **R1** — one token per run on the session; after every slow step (records, download, reader, archive, the
   folder check, the design read) a person who left the run gets nothing sent and nothing saved.
-- **R2** — the Claude call: 60 s, one retry; every Drive call: 60 s; ❌ Stop and ❌ Close are answered and end
-  the run while a picture is being fetched. The OpenAI call is unchanged.
+- **R2** — the Claude call: 60 s, one retry; every Drive call: 60 s for Google's answer to start (the body of a
+  download was NOT bounded until last check P1); ❌ Stop and ❌ Close are answered and end the run while a picture
+  is being fetched. The OpenAI call was unchanged (bounded from this door since last check P11).
 - **R5** — the first balanced JSON object with a `shades` array is taken; the stop reason is logged when nothing
   parses.
 - **R6** — a folder link with punctuation after it or words around it is read; a typed bare id is at least 20
@@ -370,3 +374,43 @@ An independent review of the build (edda34b7) and a second reviewer per finding;
   its absence, the strict reads, the earlier-photo source, the copy the OpenAI reader is given, typed cancel, the
   admin check on a typed line, the folder listing before saving, the 0.5 boundary, Send refused on a card that is
   not sendable (`test/characterization/drivePhotosCorners.test.js` and the unit files).
+
+### Last check, 11-Dec-2026
+
+An independent last check of e202ff46. One line each.
+
+- **P1** — a download body that stops is ended: no bytes for 60 s, or not finished after 180 s, destroys the
+  stream (kind `other`, "Google stopped sending the picture"); the lengths are options of `download`.
+- **P2** — the `Fetching picture n of m` line carries one ❌ Stop; the late picture is dropped, the Stopped card
+  counts what was sent, the line goes at once.
+- **P3** — a card drawn during a run (the could-not-be-fetched card, a redraw, a prompt) checks the run is still
+  current after each await; when it is gone the card is retired and nothing is saved.
+- **P4** — a typed line goes to the rest of the bot only when it cannot answer the step: whole — one entry with a
+  command first word, or a slash; fix — no `3:Navy` / `3=Navy` / `-3` entry, and a command first word or a slash;
+  design — a command first word or a slash. `Check Blue, Navy` is a shade list.
+- **P5** — a ✅ Send that passed its checks is finished whatever the admin does next; an admin who left gets one
+  plain message (file name, R-XXXX), no session is touched and no next picture is fetched.
+- **P6** — ❌ Stop or ❌ Close during a ✅ Send is answered at once (`It stops after this picture is sent.`); the
+  Send finishes and the run ends with the Stopped card. A Send that fails keeps its card and drops the Stop.
+- **P7** — the reader's JSON scan stops after 50 candidate starts. (The first cut also stopped at the first
+  unclosed start; that defeated a stray brace in the prose before the answer, review R5, and was taken out.)
+- **P8** — the per-file lock is replaced by an in-flight register: a second Send of a file another admin is
+  sending right now is answered at once and writes nothing; afterwards the already-sent re-read answers.
+- **P9** — §4.5 step 4 states the three branches built; R2 above no longer overstates the Drive timeouts.
+- **P10** — the folder listing's timeout is asserted; `next()` storing step `card` before the fetching line is
+  sent has its own test (the save stays: the step reaches the store through the stored object, and the save also
+  refreshes the janitor's list of messages).
+- **P11** — `detectShadesFromPhoto(buffer, mime, { timeoutMs })`: only with it is the OpenAI call bounded (that
+  timeout, one retry); the Drive door passes 60 s; the existing upload door passes nothing and its call is
+  unchanged.
+
+### Narrow check of that pass, 11-Dec-2026
+
+An independent reader checked the eleven points above (all hold) and raised two more, both closed with a test:
+
+- the early stop in the JSON scan (P7 above);
+- ❌ Stop on the fetching line could be tapped before the fetch was marked on the stored session, and then waited
+  for the whole fetch: the fetch is now marked before its line is drawn (▶ Start, 🔄 Try again, the next picture),
+  a Stop that arrives before the line's id is known is this run's, and the Stopped card is a message of its own
+  so the line can be taken down without it.
+

@@ -208,3 +208,39 @@ test('review R2 / R5: the Claude call is bounded (60 s, one retry); nothing read
     assert.ok(seen.some((l) => /max_tokens/.test(l)), seen.join('\n'));
   } finally { logger.warn = realWarn; }
 });
+
+test('last check P7: a long run of unmatched braces is read quickly (bounded scan), and still null', async () => {
+  for (const text of ['{'.repeat(30000), `${'{'.repeat(8000)}${GOOD}`, `x {${' {'.repeat(20000)}`]) {
+    cd._setClientsForTest({ anthropic: fakeClaude(text), openai: null });
+    const t0 = Date.now();
+    const r = await cd.detectShadesFromPhoto(photo);
+    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    assert.equal(r, null);
+  }
+  // Fifty-one closed objects with no shades before the answer: past the 50-start bound.
+  const many = `${'{"x":1} '.repeat(60)}${GOOD}`;
+  cd._setClientsForTest({ anthropic: fakeClaude(many), openai: null });
+  assert.equal(await cd.detectShadesFromPhoto(photo), null, 'the scan stops after 50 starts');
+  const few = `${'{"x":1} '.repeat(10)}${GOOD}`;
+  cd._setClientsForTest({ anthropic: fakeClaude(few), openai: null });
+  assert.equal((await cd.detectShadesFromPhoto(photo)).source, 'claude');
+});
+
+test('narrow check: a stray unclosed brace in the prose before the answer does not defeat it', async () => {
+  for (const text of [`Here { is what I read: ${GOOD}`, `note {a, b { then the list\n${GOOD}\nthanks`]) {
+    cd._setClientsForTest({ anthropic: fakeClaude(text), openai: null });
+    const r = await cd.detectShadesFromPhoto(photo);
+    assert.ok(r && r.source === 'claude', `read: ${text.slice(0, 30)}`);
+  }
+});
+
+test('last check P11: with { timeoutMs } the OpenAI call is bounded; without it the call is unchanged', async () => {
+  const seen = [];
+  const oa = { chat: { completions: { async create(...args) { seen.push(args); return { choices: [{ message: { content: GOOD } }] }; } } } };
+  cd._setClientsForTest({ anthropic: fakeClaude(new Error('overloaded')), openai: oa });
+  assert.equal((await cd.detectShadesFromPhoto(photo, 'image/jpeg', { timeoutMs: 60000 })).source, 'openai');
+  assert.equal(seen[0].length, 2);
+  assert.deepEqual(seen[0][1], { timeout: 60000, maxRetries: 1 });
+  assert.equal(await cd.detectShadesFromPhoto(photo, 'image/jpeg').then((r) => r.source), 'openai');
+  assert.equal(seen[1].length, 1, 'no request options at all: byte for byte as before');
+});

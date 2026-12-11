@@ -44,6 +44,13 @@ const ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
 const BARE_ID_RE = /^[A-Za-z0-9_-]{20,200}$/;
 /** Every Drive call is bounded (review R2): a call that does not answer ends. */
 const CALL_TIMEOUT_MS = 60 * 1000;
+/**
+ * The timeout above bounds the wait for Google's answer to START. The body of
+ * a download is bounded too (last check P1): no bytes for BODY_IDLE_MS, or
+ * not finished after BODY_TOTAL_MS, ends it.
+ */
+const BODY_IDLE_MS = 60 * 1000;
+const BODY_TOTAL_MS = 180 * 1000;
 
 let _drive = null;
 let _testDrive = null;
@@ -233,28 +240,44 @@ async function listFolder(folderId) {
   return { files, subfolders, truncated };
 }
 
-/** Read a media answer (stream, Buffer or ArrayBuffer) into a Buffer, stopping past the cap. */
-async function collect(data, maxBytes, fileId) {
+/**
+ * Read a media answer (stream, Buffer or ArrayBuffer) into a Buffer, stopping
+ * past the cap. A stream that sends nothing for `idleMs`, or has not ended
+ * after `totalMs`, is destroyed and rejected (kind `other`).
+ */
+async function collect(data, maxBytes, fileId, { idleMs = BODY_IDLE_MS, totalMs = BODY_TOTAL_MS } = {}) {
   const tooLarge = () => driveError('too_large', `file ${fileId}: larger than ${maxBytes} bytes`);
   if (data && typeof data.on === 'function' && typeof data.pipe === 'function') {
     return new Promise((resolve, reject) => {
       const chunks = [];
       let total = 0;
       let done = false;
+      let idle = null;
+      const stop = (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(idle);
+        clearTimeout(overall);
+        if (err && typeof data.destroy === 'function') data.destroy();
+        if (err) reject(err);
+      };
+      const stalled = () => stop(driveError('other', `file ${fileId}: Google stopped sending the picture`));
+      const overall = setTimeout(stalled, totalMs);
+      const armIdle = () => { clearTimeout(idle); idle = setTimeout(stalled, idleMs); };
+      armIdle();
       data.on('data', (chunk) => {
         if (done) return;
+        armIdle();
         const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         total += b.length;
         if (total > maxBytes) {
-          done = true;
-          if (typeof data.destroy === 'function') data.destroy();
-          reject(tooLarge());
+          stop(tooLarge());
           return;
         }
         chunks.push(b);
       });
-      data.on('error', (e) => { if (!done) { done = true; reject(classify(e, 'download')); } });
-      data.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks)); } });
+      data.on('error', (e) => { if (!done) { done = true; clearTimeout(idle); clearTimeout(overall); reject(classify(e, 'download')); } });
+      data.on('end', () => { if (!done) { done = true; clearTimeout(idle); clearTimeout(overall); resolve(Buffer.concat(chunks)); } });
     });
   }
   let buf;
@@ -270,10 +293,11 @@ async function collect(data, maxBytes, fileId) {
  * The bytes of one Drive file. Refuses BEFORE downloading when Drive states a
  * size over the cap, and stops when the bytes received pass it.
  * @param {string} fileId
- * @param {{maxBytes?: number}} [opts]  default 25 MB
+ * @param {{maxBytes?: number, idleMs?: number, totalMs?: number}} [opts]  default 25 MB,
+ *   the body ended after 60 s with no bytes or 180 s in all
  * @returns {Promise<Buffer>}
  */
-async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
+async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES, idleMs = BODY_IDLE_MS, totalMs = BODY_TOTAL_MS } = {}) {
   checkId(fileId, 'file');
   const d = getDrive();
   let meta;
@@ -301,7 +325,7 @@ async function download(fileId, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
     }
     throw classify(e, 'download');
   }
-  const buf = await collect(res && res.data, maxBytes, fileId);
+  const buf = await collect(res && res.data, maxBytes, fileId, { idleMs, totalMs });
   logger.info(`driveReadClient: downloaded ${fileId} (${buf.length} bytes)`);
   return buf;
 }
@@ -347,6 +371,8 @@ module.exports = {
   MAX_FILES,
   DEFAULT_MAX_BYTES,
   CALL_TIMEOUT_MS,
+  BODY_IDLE_MS,
+  BODY_TOTAL_MS,
   parseFolderRef,
   accountEmail,
   folderInfo,

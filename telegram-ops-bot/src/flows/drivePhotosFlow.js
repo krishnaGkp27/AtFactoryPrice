@@ -33,6 +33,9 @@
  *     loses its buttons;
  *   - one thing at a time per person ({@link inTurn}); a second ✅ Send while
  *     the first is being handled answers "Already being sent." (busy flag);
+ *     a Send of a file another admin is sending right now is answered at
+ *     once (in-flight register); a Send that passed its checks is finished
+ *     even when the admin leaves or taps ❌ Stop meanwhile (last check P5/P6);
  *   - a failed read (Settings, stock, DesignAssets, Drive) is never an empty
  *     result: it draws a card with 🔄 Try again;
  *   - the reader is given a shrunk copy with no metadata (D8); the session
@@ -77,6 +80,16 @@ const STEP_TTL_MS = 10 * 60 * 1000;
 const CANCEL_RE = /^\/?cancel[.!]*$/i;
 /** What a slow step returns when the person left this run meanwhile. */
 const GONE = Symbol('gone');
+/** The reader's waits in this door (last check P11): 60 s a try, one retry, for either reader. */
+const READER_TIMEOUT_MS = 60 * 1000;
+/**
+ * Drive files whose ✅ Send is in flight in this process (last check P8).
+ * Checked and added synchronously before the first await, removed in a
+ * finally: a second Send of the same file is answered at once.
+ */
+const sendingFiles = new Set();
+const IN_FLIGHT = '⚠️ Another admin is sending this picture right now. Nothing was sent.';
+const STOPS_AFTER_SEND = 'It stops after this picture is sent.';
 
 /** D1: an id in Railway ADMIN_IDS — the rule that decides the tile. */
 const isAdmin = (userId) => (config.access.adminIds || []).map(String).includes(String(userId));
@@ -149,22 +162,54 @@ async function dropPrompt(bot, chatId, s) {
 async function drawText(bot, chatId, userId, s, messageId, card) {
   const sent = await editOrSend(bot, chatId, messageId, card.text, { reply_markup: card.keyboard });
   const id = sent && typeof sent === 'object' && sent.message_id ? sent.message_id : messageId;
+  // Last check P3: the person left this run while the card was drawn → retire it, save nothing.
+  if (!isCurrent(userId, s)) { await retire(bot, chatId, id); return null; }
   if (messageId && id && Number(id) !== Number(messageId)) await retire(bot, chatId, messageId);
+  if (!isCurrent(userId, s)) { await retire(bot, chatId, id); return null; }
   s.liveId = id || null;
   s.liveKind = 'text';
   save(userId, s);
   return id;
 }
 
-/** A transient status line (never a flow screen: no menu footer). */
+/**
+ * The transient "Fetching picture n of m" line (never a flow screen: no menu
+ * footer). It carries one ❌ Stop (last check P2), answered at once while
+ * the picture is fetched.
+ */
 async function statusLine(bot, chatId, messageId, text) {
   const raw = navGuard.unwrap(bot);
+  const reply_markup = { inline_keyboard: [[{ text: '❌ Stop', callback_data: `${NS}:stop` }]] };
   if (messageId) {
-    try { await raw.editMessageText(text, { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }); return messageId; } catch (e) {
+    try { await raw.editMessageText(text, { chat_id: chatId, message_id: messageId, reply_markup }); return messageId; } catch (e) {
       if (isNotModified(e)) return messageId;
     }
   }
-  try { const m = await raw.sendMessage(chatId, text); return m && m.message_id; } catch (_) { return null; }
+  try { const m = await raw.sendMessage(chatId, text, { reply_markup }); return m && m.message_id; } catch (_) { return null; }
+}
+
+/**
+ * Turn the live text card (the home card, a could-not-be-fetched card) into
+ * the fetching line, with the fetch MARKED on the stored session before the
+ * line and its ❌ Stop can be tapped (narrow check, 11-Dec-2026): a Stop that
+ * arrives while the line is still being drawn is then answered at once. The
+ * Stopped card is always a new message, so the line can be taken down
+ * without taking that card with it.
+ * @returns {Promise<number|null|symbol>} the line's message id, or GONE when
+ *   the person stopped or left meanwhile (the line is then taken down).
+ */
+async function markedStatusLine(bot, chatId, userId, s, text) {
+  const prev = s.liveId || null;
+  s.fetching = true;
+  s.statusId = prev;
+  s.liveId = null;
+  save(userId, s);
+  const status = await statusLine(bot, chatId, prev, text);
+  if (!isCurrent(userId, s)) { if (status) await retire(bot, chatId, status); return GONE; }
+  if (prev && Number(status) !== Number(prev)) await retire(bot, chatId, prev);
+  s.statusId = status || null;
+  save(userId, s);
+  return status;
 }
 
 /* ── reading the records ───────────────────────────────────────────── */
@@ -392,6 +437,7 @@ async function redraw(bot, chatId, userId, s) {
   } catch (e) {
     if (!isNotModified(e)) logger.warn(`drivePhotosFlow: card redraw refused: ${e.message}`);
   }
+  if (!isCurrent(userId, s)) return; // left meanwhile (last check P3): nothing saved
   save(userId, s);
 }
 
@@ -511,7 +557,7 @@ async function showPicture(bot, chatId, userId, s, statusId) {
     if (colorDetector.readerName()) {
       try {
         const small = await colorDetector.shrinkForReader(original);
-        const got = await colorDetector.detectShadesFromPhoto(small, 'image/jpeg');
+        const got = await colorDetector.detectShadesFromPhoto(small, 'image/jpeg', { timeoutMs: READER_TIMEOUT_MS });
         if (got && Array.isArray(got.shades) && got.shades.length) {
           shades = shadeList.clean(got.shades);
           source = got.source === 'openai' ? 'openai' : 'claude';
@@ -559,7 +605,7 @@ async function failOn(bot, chatId, userId, s, line, card) {
   const old = s.liveId;
   if (old && Number(old) !== Number(line)) await retire(bot, chatId, old);
   s.liveId = null;
-  await drawText(bot, chatId, userId, s, line, card);
+  await drawText(bot, chatId, userId, s, line, card); // saves nothing when the run is gone (P3)
 }
 
 async function failPicture(bot, chatId, userId, s, line, p) {
@@ -581,13 +627,20 @@ async function finish(bot, chatId, userId, s, stopped, statusId) {
 /** Move on to the next picture. */
 async function next(bot, chatId, userId, s) {
   await dropPrompt(bot, chatId, s);
+  if (!isCurrent(userId, s)) return; // left meanwhile (last check P3): nothing saved, nothing fetched
   s.index += 1;
   s.cur = null;
   s.buf = null;
   if (s.liveKind === 'photo') s.liveId = null; // the sent card stays as the record; a skipped one was retired
   s.step = 'card'; // never a typed step while the next picture is fetched (D5)
+  const more = s.index < s.queue.length;
+  // The fetch is marked before its line (and its Stop) can be tapped (narrow check);
+  // the line's id is not known until it is sent.
+  s.fetching = more; s.statusId = null;
   save(userId, s);
-  const status = s.index < s.queue.length ? await statusLine(bot, chatId, null, dp.fetchingLine(s.index + 1, s.queue.length)) : null;
+  const status = more ? await statusLine(bot, chatId, null, dp.fetchingLine(s.index + 1, s.queue.length)) : null;
+  if (!isCurrent(userId, s)) { if (status) await retire(bot, chatId, status); return; } // stopped or left meanwhile
+  if (status) { s.statusId = status; save(userId, s); }
   await showPicture(bot, chatId, userId, s, status);
 }
 
@@ -596,19 +649,24 @@ async function next(bot, chatId, userId, s) {
 async function sendForApproval(bot, chatId, userId, s) {
   const c = s.cur;
   if (!dp.sendable(cardState(s))) { await redraw(bot, chatId, userId, s); return; }
+  // Last check P8: a Send of this file already in flight in this process (another
+  // admin) is answered at once; nothing is written. Checked and added before any await.
+  if (sendingFiles.has(c.fileId)) { c.notice = IN_FLIGHT; await redraw(bot, chatId, userId, s); return; }
+  sendingFiles.add(c.fileId);
   s.sending = true;
   save(userId, s);
   const fail = async (notice, { counted = false } = {}) => {
     if (counted) c.alreadySent = true; // the picture stays counted as sent: no ✅ Send on this card
     const now = mine(userId);
-    if (now && now.token === s.token && now.cur === c) { now.sending = false; c.notice = notice; await redraw(bot, chatId, userId, now); }
+    // A Stop remembered during this Send (P6) is dropped: the picture was not sent, the card stays with its notice.
+    if (now && now.token === s.token && now.cur === c) { now.sending = false; now.stopAfterSend = false; c.notice = notice; await redraw(bot, chatId, userId, now); }
   };
   try {
-    // Steps 1–4 under ONE lock per Drive file (review D1): two admins sending
-    // the same picture at the same moment write it once; the second re-reads
-    // the first one's row and is told it was already sent.
-    const w = await mutex.runExclusive(`dpi:file:${c.fileId}`, () => writeRequest(userId, s, c));
-    if (w.gone) return; // the person left the door before anything was written
+    // Steps 1–4 (§4.5). Once its checks pass, a Send is FINISHED whatever the
+    // admin does next (last check P5); the in-flight register keeps a second
+    // Send of the same file out until then, the already-sent re-read after.
+    let w;
+    try { w = await writeRequest(userId, s, c); } finally { sendingFiles.delete(c.fileId); }
     if (w.notice) { await fail(w.notice, { counted: w.counted }); return; }
     const { realId, staged, container, mode } = w;
     try {
@@ -632,18 +690,31 @@ async function sendForApproval(bot, chatId, userId, s) {
       logger.error(`drivePhotosFlow: ${realId} is queued, the admins were not messaged: ${e.message}`);
     }
     // 6. The card loses its buttons and says where it went.
-    const here = isCurrent(userId, s);
-    const now = here ? mine(userId) : s;
     c.sentRef = require('../services/approvalCards').shortRequestRef(realId);
     c.unnotified = unnotified;
     c.notice = '';
+    if (!isCurrent(userId, s)) {
+      // The admin left this run while it was sent (last check P5): no session is
+      // touched and no next picture is fetched; one plain message says where it went.
+      const lines = [`✅ ${dp.cut(c.fileName, 150)} was sent for approval · ${c.sentRef}.`];
+      if (unnotified) lines.push('⚠️ No admin could be messaged: look in 🛂 Approvals.');
+      try { await navGuard.unwrap(bot).sendMessage(chatId, lines.join('\n')); } catch (e) {
+        logger.warn(`drivePhotosFlow: ${realId} was sent, the admin could not be told: ${e.message}`);
+      }
+      return;
+    }
+    const now = mine(userId);
     now.sending = false;
-    if (here) now.sent += 1;
+    now.sent += 1;
     try {
       await bot.editMessageCaption(dp.cardCaption(cardState(now)), { chat_id: chatId, message_id: now.liveId, reply_markup: { inline_keyboard: [] } });
     } catch (e) { logger.warn(`drivePhotosFlow: the sent card could not be redrawn: ${e.message}`); await stripButtons(bot, chatId, now.liveId); }
-    // 7. The next picture — only while the person is still in this run (R1).
-    if (here) await next(bot, chatId, userId, now);
+    // 7. The next picture — only while the person is still in this run (R1) —
+    // or, when Stop or Close was tapped during the Send (P6), the Stopped card.
+    const after = mine(userId);
+    if (!after || after.token !== s.token) return;
+    if (after.stopAfterSend) { await finish(bot, chatId, userId, after, true, null); return; }
+    await next(bot, chatId, userId, after);
   } catch (e) {
     logger.error(`drivePhotosFlow: send failed: ${e.message}`);
     await fail('⚠️ Something went wrong; nothing more was done. Check 🛂 Approvals before sending again.');
@@ -651,10 +722,11 @@ async function sendForApproval(bot, chatId, userId, s) {
 }
 
 /**
- * Steps 1–4 of ✅ Send (§4.5), run under the Drive file's lock. Returns
- * `{ realId, staged, container, mode }` when the request exists, `{ notice,
- * counted? }` when it does not (or may not), `{ gone: true }` when the person
- * left this run before anything was written.
+ * Steps 1–4 of ✅ Send (§4.5), while the Drive file is in the in-flight
+ * register. Returns `{ realId, staged, container, mode }` when the request
+ * exists, `{ notice, counted? }` when it does not (or may not). Once the
+ * already-sent check passes it runs to the end even when the admin leaves
+ * (last check P5).
  */
 async function writeRequest(userId, s, c) {
   // 1. Not already on a pending / active / replaced row (a fresh, strict read).
@@ -667,7 +739,7 @@ async function writeRequest(userId, s, c) {
   if (dp.sentFileIds(assets).has(c.fileId)) {
     return { notice: '⚠️ This picture was already sent (it is waiting or live). Nothing was sent.', counted: true };
   }
-  if (!isCurrent(userId, s)) return { gone: true };
+  // From here the Send is finished whatever the admin does next (last check P5).
   const file = { id: c.fileId, name: c.fileName };
   const notes = dp.sourceNote(file);
   const container = c.container || '';
@@ -680,7 +752,6 @@ async function writeRequest(userId, s, c) {
     logger.error(`drivePhotosFlow: stageUpload failed: ${e.message}`);
     return { notice: `⚠️ Nothing was sent: the photo could not be prepared (${e.message}).` };
   }
-  if (!isCurrent(userId, s)) return { gone: true };
   // 3. The pending row, with the file id of the photo the admin saw.
   const requestId = crypto.randomUUID();
   try {
@@ -760,6 +831,7 @@ async function showPrompt(bot, chatId, userId, s, kind, refusal) {
     await dropPrompt(bot, chatId, s);
     const sent = await editOrSend(bot, chatId, s.liveId, p.text, opts);
     if (sent && sent.message_id && Number(sent.message_id) !== Number(s.liveId)) { await retire(bot, chatId, s.liveId); s.liveId = sent.message_id; }
+    if (!isCurrent(userId, s)) { await retire(bot, chatId, s.liveId); return; } // last check P3
     s.liveKind = 'text';
     save(userId, s);
     return;
@@ -767,14 +839,15 @@ async function showPrompt(bot, chatId, userId, s, kind, refusal) {
   if (s.promptId) {
     try {
       await bot.editMessageText(p.text, { chat_id: chatId, message_id: s.promptId, ...opts });
-      save(userId, s);
+      if (isCurrent(userId, s)) save(userId, s); // last check P3
       return;
     } catch (e) {
-      if (isNotModified(e)) { save(userId, s); return; }
+      if (isNotModified(e)) { if (isCurrent(userId, s)) save(userId, s); return; }
       await dropPrompt(bot, chatId, s);
     }
   }
   const m = await bot.sendMessage(chatId, p.text, opts);
+  if (!isCurrent(userId, s)) { await retire(bot, chatId, m && m.message_id); return; } // last check P3
   s.promptId = m && m.message_id;
   save(userId, s);
 }
@@ -850,17 +923,28 @@ function looksLikeFolderText(text) {
     || /\b(?:drive|docs)\.google\.com\b/i.test(text);
 }
 
-/**
- * Is a typed line one of the bot's own script lines (`Stock 1111`, `Help`,
- * `/menu` …)? Its first word, standing on its own, is a verb of the typed
- * script (typedRouter.VERBS), or the line starts with a slash. A shade list
- * like `Check, Stripe` (a comma after the word) is not one.
- */
-function isScriptLine(text) {
-  const t = String(text || '').trim();
-  if (t.startsWith('/')) return true;
+/** Is the first word of a line, standing on its own, a verb of the typed script (typedRouter.VERBS)? */
+function startsWithCommand(t) {
   const m = t.match(/^(?:(?:please|pls|kindly)\s+)?([A-Za-z]+)(?=\s|$)/i);
   return Boolean(m && Object.prototype.hasOwnProperty.call(typedRouter.VERBS, m[1].toLowerCase()));
+}
+
+/**
+ * Is a typed line released to the rest of the bot instead of the open step
+ * (last check P4)? Only when it cannot be an answer to that step:
+ *   whole  — a single entry (no comma, no new line) whose first word is a
+ *            command word (`Stock 1111`), or a line starting with a slash;
+ *   fix    — no entry has the `3:Navy` / `3=Navy` / `-3` shape, and the first
+ *            word is a command word or the line starts with a slash;
+ *   design — the first word is a command word, or a slash.
+ * `Check Blue, Navy` (a list) stays the whole step's.
+ */
+function isScriptLine(step, text) {
+  const t = String(text || '').trim();
+  const slash = t.startsWith('/');
+  if (step === 'whole') return slash || (!/[,\n\r]/.test(t) && startsWithCommand(t));
+  if (step === 'fix') return !shadeList.hasFixEntry(t) && (slash || startsWithCommand(t));
+  return slash || startsWithCommand(t);
 }
 
 /** Has a typed step (fix · whole · design) outlived STEP_TTL_MS? */
@@ -895,7 +979,7 @@ async function handleText(bot, msg) {
       });
       return false;
     }
-    if (live.step !== 'folder' && isScriptLine(text)) return false;
+    if (live.step !== 'folder' && isScriptLine(live.step, text)) return false;
   }
   await inTurn(userId, async () => {
     const s = mine(userId);
@@ -1047,19 +1131,35 @@ async function handleCallback(bot, query) {
   // A second ✅ Send while the first is being handled: nothing is written.
   const pre = mine(userId);
   if (op === 'send' && pre && pre.sending) { await answer('Already being sent.'); return true; }
+  // Last check P6: Stop or Close while a ✅ Send is in flight is answered at once and
+  // remembered for this run; the Send finishes, then the run ends with the Stopped card.
+  if ((op === 'stop' || op === 'close') && pre && pre.sending && String(pre.chatId) === String(chatId) && owns(pre, tapped)) {
+    pre.stopAfterSend = true;
+    sessionStore.set(userId, pre);
+    await answer(STOPS_AFTER_SEND);
+    return true;
+  }
   // R2: Stop and Close (dpi:stop, dpi:close) are answered and end the run even while a picture
   // is being fetched (not inside the person's turn, which the fetch holds);
   // the picture that arrives late is then dropped (R1). A send is never cut.
   if ((op === 'stop' || op === 'close') && pre && pre.fetching && !pre.sending && String(pre.chatId) === String(chatId)) {
-    if (!owns(pre, tapped)) {
+    // While the fetching line is being sent its id is not known yet: a Stop then is this run's.
+    if (!owns(pre, tapped) && !(op === 'stop' && !pre.statusId)) {
       if (op === 'close') { await answer(); await retire(bot, chatId, tapped); } else { await answer(OUT_OF_DATE); await stripButtons(bot, chatId, tapped); }
       return true;
     }
     await answer();
-    if (op === 'stop') { await finish(bot, chatId, userId, pre, true, null); return true; }
+    const fetchLine = pre.statusId || (op === 'stop' && !owns(pre, tapped) ? tapped : null);
+    if (op === 'stop') {
+      await finish(bot, chatId, userId, pre, true, null);
+      // The fetching line (and its ❌ Stop) goes now, not when the late picture arrives (P2).
+      if (fetchLine) await retire(bot, chatId, fetchLine);
+      return true;
+    }
     await dropPrompt(bot, chatId, pre);
     endSession(userId, 'cancelled');
     await retire(bot, chatId, tapped);
+    if (fetchLine && Number(fetchLine) !== Number(tapped)) await retire(bot, chatId, fetchLine);
     return true;
   }
   try {
@@ -1109,9 +1209,8 @@ async function handleCallback(bot, query) {
       if (op === 'go' && !s.run && s.step === 'home' && s.queue.length) {
         s.run = true;
         s.index = 0; s.sent = 0; s.skipped = 0;
-        const status = await statusLine(bot, chatId, s.liveId, dp.fetchingLine(1, s.queue.length));
-        if (Number(status) === Number(s.liveId)) s.liveId = null;
-        save(userId, s);
+        const status = await markedStatusLine(bot, chatId, userId, s, dp.fetchingLine(1, s.queue.length));
+        if (status === GONE) return;
         await showPicture(bot, chatId, userId, s, status);
         return;
       }
@@ -1119,9 +1218,9 @@ async function handleCallback(bot, query) {
         if (!s.run) { await showHome(bot, chatId, userId, s.liveId, { fresh: false }); return; }
         if (s.step === 'card' && s.cur && !s.cur.sentRef && !photoOk(s.cur)) { await redrawPhoto(bot, chatId, userId, s); return; }
         if (s.step === 'failed') {
-          const status = await statusLine(bot, chatId, s.liveId, dp.fetchingLine(s.index + 1, s.queue.length));
-          if (Number(status) === Number(s.liveId)) s.liveId = null;
-          save(userId, s);
+          s.step = 'card';
+          const status = await markedStatusLine(bot, chatId, userId, s, dp.fetchingLine(s.index + 1, s.queue.length));
+          if (status === GONE) return;
           await showPicture(bot, chatId, userId, s, status);
           return;
         }

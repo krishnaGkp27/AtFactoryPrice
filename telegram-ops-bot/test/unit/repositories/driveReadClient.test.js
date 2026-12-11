@@ -251,3 +251,43 @@ test('download (review R3 / D7 / R2): a 403 on the media call is "other"; the fi
   assert.match(drive.explain({ kind: 'no_access' }, { file: true }), /This picture is no longer in the folder/);
   assert.match(drive.explain({ kind: 'other' }, { file: true }), /Google did not answer/);
 });
+
+test('download (last check P1): a body that stops sending is ended — idle and overall timers, the stream destroyed', async () => {
+  // A body that sends a few bytes and then nothing.
+  let destroyed = 0;
+  drive._setDriveForTest({ files: { async get(p) {
+    if (p.alt !== 'media') return { data: { id: FILE } };
+    const s = new Readable({ read() {} });
+    const realDestroy = s.destroy.bind(s);
+    s.destroy = (...a) => { destroyed += 1; return realDestroy(...a); };
+    setImmediate(() => s.push(Buffer.alloc(4)));
+    return { data: s };
+  } } });
+  await assert.rejects(drive.download(FILE, { idleMs: 30, totalMs: 5000 }),
+    (e) => e.kind === 'other' && /Google stopped sending the picture/.test(e.message));
+  assert.equal(destroyed, 1, 'the stalled stream is destroyed');
+
+  // A body that keeps dribbling (never idle) but never ends.
+  let timer = null;
+  drive._setDriveForTest({ files: { async get(p) {
+    if (p.alt !== 'media') return { data: { id: FILE } };
+    const s = new Readable({ read() {} });
+    const realDestroy = s.destroy.bind(s);
+    s.destroy = (...a) => { destroyed += 1; clearInterval(timer); return realDestroy(...a); };
+    timer = setInterval(() => s.push(Buffer.alloc(1)), 5);
+    return { data: s };
+  } } });
+  await assert.rejects(drive.download(FILE, { idleMs: 1000, totalMs: 60 }),
+    (e) => e.kind === 'other' && /Google stopped sending the picture/.test(e.message));
+  clearInterval(timer);
+  assert.equal(destroyed, 2);
+  assert.match(drive.explain({ kind: 'other' }, { file: true }), /Google did not answer/);
+
+  // A body that ends in time is not affected by the timers.
+  drive._setDriveForTest({ files: { async get(p) {
+    return p.alt === 'media' ? { data: Readable.from([Buffer.from('abc')]) } : { data: { id: FILE } };
+  } } });
+  assert.deepEqual(await drive.download(FILE, { idleMs: 50, totalMs: 100 }), Buffer.from('abc'));
+  assert.equal(drive.BODY_IDLE_MS, 60 * 1000);
+  assert.equal(drive.BODY_TOTAL_MS, 180 * 1000);
+});

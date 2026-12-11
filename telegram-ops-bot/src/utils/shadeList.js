@@ -197,6 +197,17 @@ function clean(list) {
 }
 
 /**
+ * Does any entry of a typed message have the shape of a fix entry (`3:Navy`,
+ * `3=Navy`, `-3`)? Read by 📥 Photos from Drive to tell a fix from one of the
+ * bot's own typed lines (last check P4).
+ * @param {string} text
+ * @returns {boolean}
+ */
+function hasFixEntry(text) {
+  return entriesOf(text).some((e) => NUMBERED.test(e) || REMOVAL.test(e));
+}
+
+/**
  * The list as one line for a card: `1. Black • 2. Navy`.
  * @param {Array<{number:number,name:string}>} shades
  * @param {string} [sep=' • ']
@@ -213,4 +224,4 @@ function copyLine(shades) {
   return (Array.isArray(shades) ? shades : []).map((s) => `${s.number}:${s.name}`).join(', ');
 }
 
-module.exports = { LIMITS, parseWhole, applyFix, clean, format, copyLine };
+module.exports = { LIMITS, parseWhole, applyFix, clean, format, copyLine, hasFixEntry };
