@@ -2,6 +2,14 @@
 
 **PROPOSAL ONLY (10-Dec-2026). Nothing is built. No file of the bot was changed.**
 
+**PARKED by the owner on 11-Dec-2026:** "Document the above analysis to work on
+it later." This file is that record. Nothing here is to be built, and its eight
+questions (§6) are not to be asked again, until he comes back to it. When he
+does, start from §3 (the proposal), §5 (what a build touches) and §6 (his
+answers); the page with every card side by side is
+https://claude.ai/artifact/Sd51yJAK5nn8ykETCKfnqi. The line numbers in §5 were
+read on 10-Dec-2026 and must be read again before a build.
+
 Owner, 10-Dec-2026, on a phone screenshot of the admins' sale message R-2BCF
 (Kano office, 1B + 8t, design 9059):
 
