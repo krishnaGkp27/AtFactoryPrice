@@ -32,7 +32,7 @@ offline.
 | You asked for | In place | What the bot does today |
 |---|---|---|
 | A transfer request from one warehouse to another | Yes | 🚚 Transfer Stock (📦 Inventory, Move Stock). One request, action `transfer_stock`. It reserves nothing. The dispatcher logs the bales and sends a photo. When the dispatcher is not an admin, an admin approves the load. The receiver reports the arrival with a photo, and an admin confirms the receipt (`transferService.js` 185-259, rule 8). |
-| Raised by company employees | Yes | The tile opens for any active user who has it (`transferFlow.start`, 2926-2938). So does the typed line `Transfer 832, 1186 to kano`. The requester is not limited to his own store. |
+| Raised by company employees | Yes | The tile opens for any active user who has it (`transferFlow.start`, 2926-2938). So does the typed line `Transfer 832, 1186 to kano`. The requester is not limited to their own store. |
 | The quantity of each design and shade | Partly | The tile takes ONE design and ONE shade per request (`showDest`, 231-235). Its quantity chips are 1, 2, 5, 10 and All: 3 or 7 bales cannot be asked (`QTY_CHIPS`, 83). Bales only. Several lines in one request exist only for admins (the 🚚 Transfer button on the Supply Request cart, controller 7229-7233 and 11466-11491, and Snap Sale's transfer door) and for anyone who types bale numbers. |
 | The reason | No | A transfer carries no reason, note or purpose. |
 | The customer | No | Nothing on a transfer names a customer. No field joins a transfer to an order or a supply request. |
@@ -50,7 +50,7 @@ Two neighbours carry part of what you asked:
 - **📦 Supply Request.** Store, then designs, shades and quantities in a cart,
   then the customer, who sold it, who will supply it, the payment and "Select
   supply date" (Today, Tomorrow, Mon, Fri, calendar). It asks one store to
-  supply a customer. An employee may raise it only at the store(s) on his own
+  supply a customer. An employee may raise it only at the store(s) on their own
   Users row (controller 6109-6131). It moves nothing between warehouses and
   has no reason.
 - **📝 Quick Order Entry.** A customer, one design, a quantity and a scheduled
@@ -74,7 +74,7 @@ The same tile and the same request type. Five changes:
 4. **One new screen, the expected supply date**, asked when the transfer is for
    a customer.
 5. **The facts travel with the transfer**: two lines on every card it already
-   sends, the requester's own view of his transfer, a late mark and one late
+   sends, the requester's own view of the transfer, a late mark and one late
    notice, the words "on time" or "late" when it closes, and a proper row in
    📨 My Requests.
 
@@ -222,17 +222,17 @@ Kano office customers · 🆕 not bought yet
   bought, last. Eight a page, two a row, as the customer step of the Supply
   Request.
 - **Picking stays inside rule 19.** An employee sees that list only when the
-  destination is in his own area; his `🌐 All customers` is his area. An
+  destination is in their own area; their `🌐 All customers` is that area. An
   admin sees the destination's customers, and everyone behind `🌐 All
   customers`.
-- **His own area** (the region of rule 19) is the stores on his Users row,
+- **An employee's own area** (the region of rule 19) is the stores on their Users row,
   and every store the Locations register puts in the same city as one of
   them. Stores of one city count as one area only once that register is
   filled (`scripts/seed-locations.js`, your open step of CRM-R1). Until
-  then an employee's area is his own stores, and a Lagos employee raising a
-  transfer to IDUMOTA gets the screen below. An employee with no store on his
+  then an employee's area is their own stores, and a Lagos employee raising a
+  transfer to IDUMOTA gets the screen below. An employee with no store on the
   Users row sees no customer list.
-- **A customer the employee may not see.** He taps `📨 Name later`. The
+- **A customer the employee may not see.** The employee taps `📨 Name later`. The
   customer is then named by a person on the transfer whose own area holds the
   destination (the receiver, as a rule), or by an admin (section 4).
 - The request stores the customer's id and name. Nothing is typed.
@@ -243,7 +243,7 @@ Kano office customers · 🆕 not bought yet
   again, as today's ⬅ Back from the confirm card does.
 
 The same step for an employee whose area does not hold the destination. The
-second line names the receiver only when he may name the customer; otherwise
+second line names the receiver only when the receiver may name the customer; otherwise
 it reads "An admin names the customer":
 
 ```
@@ -291,7 +291,7 @@ The goods must be at Kano office by this day.
 ```
 
 - A transfer for store stock asks no date. Its confirm card (below) carries
-  `📅 Add a date`, which opens this screen. ⬅ Back from it returns to the
+  `📅 Add needed-by date`, which opens this screen. ⬅ Back from it returns to the
   confirm card:
 
 ```
@@ -305,7 +305,7 @@ The goods must be at Kano office by this day.
 [⬅ Back] [❌ Cancel]
 ```
 
-- Once a date is set, the button on the confirm card reads `📅 Change date`
+- Once a date is set, the button on the confirm card reads `📅 Change needed-by date`
   and this screen also carries `🗑 No date`:
 
 ```
@@ -425,7 +425,7 @@ Receiver: Tunde
 
 This sends an ORDER — Bello logs the actual bales when dispatching; nothing is locked until then.
 [✅ Send]
-[📅 Add a date]
+[📅 Add needed-by date]
 [⬅ Back] [❌ Cancel]
 ```
 
@@ -446,7 +446,7 @@ Receiver: Tunde
 
 This sends an ORDER — Bello logs the actual bales when dispatching; nothing is locked until then.
 [✅ Send]
-[📅 Change date]
+[📅 Change needed-by date]
 [⬅ Back] [❌ Cancel]
 ```
 
@@ -478,7 +478,7 @@ to the date, the date to the customers. The customer step has ❌ Cancel only.
 
 The one ➕ Add Contact door opens from inside the transfer, on the short
 🆕 Add Prospect path (name, phone, business card, store): the transfer needs to
-know who the customer is, not his credit terms. The door carries one line of
+know who the customer is, not the customer's credit terms. The door carries one line of
 its own:
 
 ```
@@ -486,7 +486,7 @@ its own:
 ✓ Type: 🛒 Customer · no sale yet
 🚚 Your transfer continues as soon as you submit this customer.
 
-Enter the full name (reply in chat):
+Enter the name of the shop or the person (reply in chat):
 [⬅️ Back to transfer] [❌ Cancel]
 ```
 
@@ -575,7 +575,7 @@ Dispatcher: Bello · Receiver: Tunde
 🧵 44200 · Senator
  • Mixed ×2
 [👤 Name the customer]
-[📅 Change date]
+[📅 Change needed-by date]
 [◀ Less]
 ```
 
@@ -607,7 +607,7 @@ in their own area (step 7). So a customer of the destination's area can be
 named by the store's own people. Any other customer is named by an admin. The
 dispatcher cannot name.
 
-They are asked at Send. The requester on his receipt:
+They are asked at Send. The requester, on the receipt:
 
 ```
 ✅ Transfer 11Dec·01 sent
@@ -627,7 +627,7 @@ Lagos → Kano office · 7 bale(s)
 ```
 
 A requester whose area does not hold the destination gets the same receipt
-without the button. Its last line names the receiver only when he may name
+without the button. Its last line names the receiver only when the receiver may name
 the customer; otherwise it reads "An admin names the customer":
 
 ```
@@ -650,7 +650,7 @@ Tunde at Kano office or an admin names the customer.
 Every line that carries `👤 Name the customer` shows the button only to a
 reader who may name. The dispatcher's copy has none.
 
-Every admin on the notice they get, and the receiver on his (section 5):
+Every admin on the notice they get, and the receiver on the receiver's own notice (section 5):
 
 ```
 🚚 11Dec·01 requested ⏳ — awaiting dispatch — 7 bale(s) · Lagos → Kano office
@@ -669,7 +669,9 @@ It cannot be changed afterwards.
 [⬅ Back]
 ```
 
-Then everyone on the transfer gets one line:
+Then everyone on the transfer gets one line. "Everyone on the transfer" is
+the person who raised it, the dispatcher, the receiver and every admin; the
+person who made the change is not told again (section 16):
 
 ```
 👤 11Dec·01 is for Sample Buyer Ltd · named by Tunde
@@ -707,7 +709,7 @@ Dispatcher: Bello · Receiver: Tunde
 🧵 44200 · Senator
  • Mixed ×2
 [👤 Name the customer]
-[📅 Change date]
+[📅 Change needed-by date]
 [◀ Less]
 ```
 
@@ -788,15 +790,15 @@ Stock for the store:
 [🔍 View details]
 ```
 
-**The requester.** Today his receipt has one button, 🏠 Back to menu. Who can
+**The requester.** Today the requester's receipt has one button, 🏠 Back to menu. Who can
 open a transfer's card from 📋 Transfers depends on the stage: while it waits
 for dispatch, the dispatcher and the admins; on the road, the receiver and
 the admins. Anyone else is answered "This card is for the assigned person
 only" (`transferFlow.js` 2821-2825). While an admin reviews a dispatch the
 list opens a status card for anyone. A settled transfer leaves the list; a
 button on an older list message still opens its card for anyone. So the
-requester cannot open his own transfer while it waits for dispatch or is on
-the road. He gets `🔍 View details` only on the notices that reach him after
+requester cannot open their own transfer while it waits for dispatch or is on
+the road. The requester gets `🔍 View details` only on the notices that arrive after
 a dispatch or a decline. Proposed, the two lines and one button from the
 start:
 
@@ -818,7 +820,7 @@ Lagos → Kano office · 7 bale(s)
 
 `🔍 View details` opens the transfer's own view, the card the admins open
 today. The requester reaches the same view from 📨 My Requests at every stage,
-and from his own row in 📋 Transfers while the transfer is open. He acts on
+and from their own row in 📋 Transfers while the transfer is open. The requester acts on
 nothing there, with two exceptions: the date, and a customer that is still to
 be named (section 4).
 
@@ -835,11 +837,11 @@ Dispatcher: Bello · Receiver: Tunde
  • Shade 5 ×2
 🧵 44200 · Senator
  • Mixed ×2
-[📅 Change date]
+[📅 Change needed-by date]
 [◀ Less]
 ```
 
-`📅 Change date` opens the date screen of step 8 while the transfer is open:
+`📅 Change needed-by date` opens the date screen of step 8 while the transfer is open:
 for the requester until the day has passed, for an admin at any time. Everyone
 on the transfer gets one line:
 
@@ -850,20 +852,21 @@ on the transfer gets one line:
 
 **The receiver (new).** Today the receiving store hears nothing until the
 goods are dispatched. When a transfer is for a customer, named or still to be
-named, and the receiver is not the requester, he gets one notice at Send:
+named, and the receiver is not the requester, the receiver gets one notice at Send:
 
 ```
 🚚 11Dec·01 is coming to Kano office — 7 bale(s) from Lagos
 👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
 ⏳ With Bello to dispatch · raised by Amina · today
 
-Nothing to do yet. Your card with ✅ Received comes when the dispatch is recorded.
+Nothing to do yet. Your card with ✅ Received comes when the goods are on the road.
 [🔍 View details]
 ```
 
-**Later cards.** The admins' dispatch-review card, the receiver's card, the
-receipt-review card and every notice carry the same lines. Each of these
-builds its own text, so each is its own edit (section 12).
+**Later cards.** The admins' dispatch-review card, the receiver's card and the
+receipt-review card carry the two lines, and every notice carries one short
+line (section 16, point 3). Each of these builds its own text, so each is its
+own edit (section 12). They are drawn in section 16.
 
 **📋 Transfers and My Tasks.** The chips do not change (your ruling of
 22-Sep-2026). The waiting line that is already under each row gains a customer
@@ -894,21 +897,25 @@ Proposed:
 **📨 My Requests.** Today every transfer reads the same:
 
 ```
-📨 My Requests · ⏳ Waiting
+📨 My requests · ⏳ Waiting
 
 1. Transfer stock
     R-TR20 · 3h · ⏳ with the dispatcher
+[⏳ Waiting · 1 ✓] [✅ Approved · 0] [❌ Rejected · 0]
 [1]
+[🏠 Menu]
 ```
 
 Proposed:
 
 ```
-📨 My Requests · ⏳ Waiting
+📨 My requests · ⏳ Waiting
 
 1. Transfer · LAG▸KAN · 7B · Sample Buyer Ltd
     11Dec·01 · 3h · ⏳ with the dispatcher
+[⏳ Waiting · 1 ✓] [✅ Approved · 0] [❌ Rejected · 0]
 [1]
+[🏠 Menu]
 ```
 
 Its number opens the transfer's own view. The status card that says "Waiting
@@ -921,23 +928,32 @@ View details. The requester's notice does not say it:
 
 ```
 🚚 11Dec·01 approved & dispatched 🚚 — 2 bale(s) · Lagos → Kano office
-🚚 With Tunde to confirm arrival · today
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · today
 [🔍 View details]
 ```
 
-Proposed, so that he knows whom to tell:
+Proposed, so that the requester knows whom to tell:
 
 ```
 🚚 11Dec·01 approved & dispatched 🚚 — 2 bale(s) · Lagos → Kano office
 👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
 ⚠️ 2 of 3 bales sent · 1 not sent
-🚚 With Tunde to confirm arrival · today
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · today
 [🔍 View details]
 ```
 
-**When the goods arrive.** The notice goes to the people who are told today,
-and to the receiver. It names the customer, says whether the goods were on
-time, and says that nothing is held. Today:
+The same line is on the admins' notices. The admins' approval card of the
+logged dispatch, which today lists the bales and does not say that one is
+missing, gains `⚠️ 2 of 3 bales logged · 1 short`. The dispatcher's and the
+receiver's own messages already say "Partially dispatched" today and get no
+short-load line of their own (section 16, point 6).
+
+**When the goods arrive.** The notice goes to the people who are told today.
+It names the customer, says whether the goods were on time, and says that
+nothing is held. With the receipt gate on, the dispatcher and the receiver are
+told today by a message of their own ("receipt 1 confirmed by ..."), which
+gains the same line and sentence. With the gate off the receiver made the move,
+and the receiver's own closing card stays as today (section 16). Today:
 
 ```
 🚚 11Dec·01 received ✅ — 7 bale(s) · Lagos → Kano office
@@ -1004,10 +1020,10 @@ waited for: it shows as short (section 5).
 ```
 ⏰ Reminder — this transfer is still waiting
 🚚 Transfer 11Dec·01 — please dispatch
-⏳ With Bello to dispatch · raised by Amina · 5d waiting
+⏳ With Bello to dispatch · raised by Amina · 4d waiting
 Lagos → Kano office · 7 bale(s)
 👤 For customer Sample Buyer Ltd
-📅 Needed by 14-Dec-2026 · ⚠️ 2d late
+📅 Needed by 14-Dec-2026 · ⚠️ 1d late
 🧣 9006 · Cashmere
  • Shade 3 ×3
  • Shade 5 ×2
@@ -1020,15 +1036,17 @@ Accepting logs the actual bales you send. A load photo/PDF is required to comple
 ```
 
 - **One notice, once per transfer**, at the first hourly check after the day
-  has passed. It goes to the requester and to every admin, whatever the stage,
+  has passed. In the example that is just after midnight on 15 December, so
+  the notice reads "3d waiting"; the reminder card above is drawn later that
+  morning and reads "4d waiting". It goes to the requester and to every admin, whatever the stage,
   also while the transfer waits on an admin. The check runs every hour by
   itself; it does not depend on the reminder setting, and it looks at every
   open transfer, not only the ten oldest.
 
 ```
 ⚠️ 11Dec·01 · 🔴 LAG▸KAN · 7B is late
-👤 Sample Buyer Ltd · 📅 14-Dec · ⚠️ 2d late
-⏳ With Bello to dispatch · raised by Amina · 5d waiting
+👤 Sample Buyer Ltd · 📅 14-Dec · ⚠️ 1d late
+⏳ With Bello to dispatch · raised by Amina · 3d waiting
 [🔍 View details]
 ```
 
@@ -1037,8 +1055,8 @@ Accepting logs the actual bales you send. A load photo/PDF is required to comple
 
 ```
 ⚠️ 11Dec·01 · 🔴 LAG▸KAN · 7B is late
-👤 customer to be named · 📅 14-Dec · ⚠️ 2d late
-⏳ With Bello to dispatch · raised by Amina · 5d waiting
+👤 customer to be named · 📅 14-Dec · ⚠️ 1d late
+⏳ With Bello to dispatch · raised by Amina · 3d waiting
 [👤 Name the customer]
 [🔍 View details]
 ```
@@ -1091,7 +1109,7 @@ Sending again would create a second order for the same load. Ask Amina or an adm
   admin".
 - **The name on this card.** The people on the open transfer and the admins
   see it, as on every card. So does a person who picked that same customer
-  himself, as here. Anyone else reads `👤 For another customer`:
+  for their own order, as here. Anyone else reads `👤 For another customer`:
 
 ```
 ⚠️ This load is already open — 11Dec·01
@@ -1135,18 +1153,18 @@ Its customer is not named yet. Ask Amina or an admin.
 
 With customers on transfers this case becomes ordinary: two customers of one
 store ask for 5 bales of the same design in the same week. The second employee
-is refused, and he will be tempted to change the quantity to get through.
+is refused, and will be tempted to change the quantity to get through.
 
-- **(a) As today.** He asks an admin, who raises the order himself and taps
+- **(a) As today.** The employee asks an admin, who raises the order and taps
   Send anyway.
-- **(b) Recommended.** The employee may send the second order himself when
-  his order names a customer on the list, every open order of those goods
-  names a customer on the list, and none of them is his customer. It is
+- **(b) Recommended.** The employee may send the second order without an admin when
+  that order names a customer on the list, every open order of those goods
+  names a customer on the list, and none of them is for the same customer. It is
   marked ⧉ as an admin's is today, the dispatcher's card says so, and every
   admin is told. "On the list" means an active customer of the Customers
   sheet at the moment of Send.
 
-What (b) does not check: the customer he taps. An employee who is refused can
+What (b) does not check: the customer the employee taps. An employee who is refused can
 tap another customer and get through. The order then carries that customer's
 name and the ⧉ mark in front of every admin. (b) is never open against stock
 for the store, a transfer with no reason on it, a customer who is not named
@@ -1171,7 +1189,7 @@ Yours is for Arewa Stores. A second order is marked ⧉ and the admins are told.
 [⬅ Back] [❌ Cancel]
 ```
 
-His receipt, and the dispatcher's card of that second order:
+That employee's receipt, and the dispatcher's card of that second order:
 
 ```
 ✅ Transfer 11Dec·02 sent
@@ -1269,7 +1287,7 @@ loads) is a ruling of the same kind and is still open.
 
 ## 8. What does not change
 
-- A request reserves nothing. The dispatcher ticks every bale himself. The
+- A request reserves nothing. The dispatcher ticks every bale by hand. The
   photos. The admin's approval of a non-admin's dispatch. Receipts in several
   deliveries. The receipt gate. The cancel of a receipt.
 - Who may raise a transfer, and between which warehouses.
@@ -1280,7 +1298,9 @@ loads) is a ruling of the same kind and is still open.
   second order changes, and only with decision 2 (b).
 - Transfers already open show no new line and finish as they are. A line is
   printed only when the request carries the fact.
-- A decline and a reject are shown and told as today.
+- A decline and a reject are shown and told as today, with two additions:
+  their notices carry the one short line that every notice carries, and the
+  receiver who got the notice at Send is told of a decline (section 16).
 - Snap Sale's admins-only "this is a transfer" door, which creates and
   dispatches at once from a bill: nothing is asked there.
 
@@ -1291,7 +1311,8 @@ rule on.
 
 1. **Store stock asks no date.** It can carry one.
 2. **The late notice goes out once**, not at every reminder round.
-3. **The receiver is told at Send** when the transfer is for a customer.
+3. **The receiver is told at Send** when the transfer is for a customer, and
+   is then also told of a decline (section 16, point 5).
 4. **Nothing is typed**: no typed reason, no typed customer search, no typed
    quantity.
 5. **Two reasons to start with**: a customer asked, and stock for the store.
@@ -1305,13 +1326,15 @@ rule on.
 7. **Who names a customer later**: every admin, and the requester and the
    receiver when the destination is in their own area. One confirm, because
    it cannot be changed. Nobody is chased.
-8. **The requester can open his own transfer** at every stage. Today he
-   cannot while it waits for dispatch or is on the road.
+8. **The requester can open their own transfer** at every stage. Today that
+   is not possible while it waits for dispatch or is on the road.
 9. **Nothing checks "store stock".** An employee can choose it to pass the
    customer step. The admins' notice shows `🏬 Stock for the store`.
-10. **A short dispatch is told to the requester too.** Today it is not.
+10. **A short dispatch says so** on the notices of the requester and the
+    admins and on the admins' approval card (section 16, point 6). Today those
+    do not say it.
 11. **The store of a customer added from a transfer** follows the door's own
-    rule: a one-store employee's own store, otherwise the store he picks. Say
+    rule: a one-store employee's own store, otherwise the store the person picks. Say
     if it should always be the transfer's destination (that changes rule 19).
 12. **A valve.** Settings `TRANSFER_PURPOSE_STEPS` = 0 puts the tile back to
     today's steps. Transfers that already carry a customer or a date keep
@@ -1325,10 +1348,10 @@ rule on.
    is sent first and the customer is named on it afterwards.
 2. **The same goods for another customer.** (a) as today: the employee is
    refused and an admin sends the second order. (b) the employee may send it
-   himself, marked ⧉, when his order and every open order of those goods
-   each name a customer on the list, and none of them is his customer.
+   without an admin, marked ⧉, when that order and every open order of those goods
+   each name a customer on the list, and none of them is for the same customer.
    Recommended: (b). It changes your rule of 22-Sep-2026, and it does not
-   check the customer he taps (section 7).
+   check the customer the employee taps (section 7).
 3. **Five defaults. Say if any is wrong.**
    - (a) **The date** is the day the customer expects the goods. The transfer
      is on time when every bale that was sent has reached the destination
@@ -1348,11 +1371,14 @@ rule on.
      another area sees only `👤 For a customer`.
 4. **Your go** to build it as described.
 
+The layout by role (section 16) was put to you for the same sign-off: every
+screen and message of this proposal, person by person.
+
 ## 11. What a build touches
 
 | File | Change | Your word |
 |---|---|---|
-| `src/flows/transferFlow.js` | The cart on step 5, the quantity chips, steps 7 and 8, the confirm card, the lines on every card, the receiver's notice, the requester's view of his own transfer, `👤 Name the customer`, `📅 Change date`, the short mark on the requester's notice, the list's waiting line, the card that refuses a second order, the Back map | free |
+| `src/flows/transferFlow.js` | The cart on step 5, the quantity chips, steps 7 and 8, the confirm card, the lines on every card, the receiver's notice, the requester's view of their own transfer, `👤 Name the customer`, `📅 Change needed-by date`, the short mark on the requester's and the admins' notices and on the admins' approval card, the receiver's decline notice, the list's waiting line, the card that refuses a second order, the Back map | free |
 | `src/services/transferService.js` | The request keeps the new facts; one function that names the customer or moves the date. With decision 2 (b): the Send guard reads every open order of the same goods and decides who may send a second one | free |
 | `src/services/transferGhosts.js` | Only with decision 2 (b): a marked second order never makes another order a ghost. The script that declines ghosts is not edited, but it then leaves such an original alone | free |
 | `src/services/transferReminder.js` | The late notice, once, in its own hourly pass over every open transfer | free |
@@ -1392,7 +1418,7 @@ From the code map and the reviews (section 15).
 
 - **Escape every name.** The cards are legacy Markdown. A customer name or a
   reason with `_` or `*` makes Telegram refuse the card, and the dispatcher's
-  card is sent best-effort: the order would never reach him. One helper prints
+  card is sent best-effort: the order would never reach the dispatcher. One helper prints
   the lines everywhere, with a test that uses such a name.
 - **The name is printed for the requester, the dispatcher, the receiver and
   the admins**, and on the card that refuses a second order also for a person
@@ -1408,14 +1434,14 @@ From the code map and the reviews (section 15).
   the transfer's own row.
 - **Who may tap what is checked at the tap.** `🔍 View details` has no check
   today: it opens for whoever holds the button. `👤 Name the customer` and
-  `📅 Change date` check the person on every tap, and the customer list they
+  `📅 Change needed-by date` check the person on every tap, and the customer list they
   open follows rule 19 for that person. A person who was offered as receiver
   only because nobody is attached to the store may have another area: the
-  button is drawn by his area, not by his seat.
+  button is drawn by that person's area, not by the seat.
 - **An area needs the Locations register.** A store with no city there is in
   no region (`customerRegion.regionMap`). For such a store the Supply
   Request's `🌐 All customers` falls back to the store itself today
-  (controller 11556-11568), and that store is one of his own. This step falls
+  (controller 11556-11568), and that store is one of the employee's own. This step falls
   back in the same spirit: to the stores on the person's own Users row.
 - **The second order (decision 2 b).** The service decides, over every open
   transfer of the same goods, inside the same exclusive section. The flow
@@ -1467,7 +1493,7 @@ Older than this proposal. None of it is changed here unless you say so.
    minutes. When the admin takes longer, or the bot restarts, nothing resumes
    (`sessionStore.js` 17; controller 8768-8777; `approvalEvents.js`
    3078-3085). Read from the code, not seen live.
-2. **The requester cannot open his own transfer while it waits for dispatch
+2. **The requester cannot open their own transfer while it waits for dispatch
    or is on the road.** At those two stages only the person whose move it is
    and the admins can open a transfer's card (`transferFlow.js` 2821-2825).
    So `📋 Open` on the card that refuses a second order (the button at 380,
@@ -1481,7 +1507,7 @@ Older than this proposal. None of it is changed here unless you say so.
    it. Reproduced on the real function on 11-Dec-2026 with two made-up rows.
    Read the dry-run list before `--commit` (your step 2 of TRF-20). It is
    fixed with decision 2 (b); say the word and it is fixed on its own.
-4. **The requester is not told when a load is dispatched short.** His notice
+4. **The requester is not told when a load is dispatched short.** The requester's notice
    reads "approved & dispatched" with the number sent and no mark
    (`transferFlow.js` 919). Section 5 fixes this as part of the build.
 5. **📨 My Requests shows every transfer the same**: `Transfer stock` and the
@@ -1499,6 +1525,19 @@ Older than this proposal. None of it is changed here unless you say so.
    draw (`scripts/build-transfer-request-guide.py`, the card of "Way B").
 9. **The Supply Request's Mon and Fri date chips** never mean today: on a
    Monday, Mon is next week's Monday. The chip prints the date.
+10. **Seen while recording the layout by role** (section 16). When the
+    receiver rejects a load, the dispatcher is not told, although the bales
+    are back on the sending store's books (`transferFlow.js` 1550-1551:
+    the admins and the requester are told); when an admin declines or
+    rejects in another person's place, that person is not told either. A
+    received transfer names the admin who approved the dispatch, and the
+    admin who confirmed the receipt is not named (📨 My Requests, ✅❌
+    Decided); a rejected load names that admin together with the receiver.
+    Three sentences do not fit what happens: after ✅ Received the receiver
+    reads that stock goes live when the photo arrives, although an admin
+    must confirm first; a decline before dispatch says "bales back at
+    Lagos" although nothing left; after a delivery in parts the dispatcher
+    gets the receiver's sentence "Your card is updated".
 
 ## 14. Considered and not proposed
 
@@ -1514,7 +1553,7 @@ Older than this proposal. None of it is changed here unless you say so.
 - **The date chips as Send buttons.** One tap fewer. A wrong tap would send
   the order, and the confirm card could not show the date before sending.
 - **The destination preset** to a one-store employee's own store. One tap
-  fewer. The bot would choose for him.
+  fewer. The bot would choose for the employee.
 - **A stepper** for the quantity (−1, +1, +5). More taps for the small
   numbers that are asked most.
 - **The customer or the date on the row chip.** Against your ruling of
@@ -1554,7 +1593,7 @@ Older than this proposal. None of it is changed here unless you say so.
   taps and left out your own several-shade case (section 2). It asked the
   reason on its own screen (section 14). It told admins "once" on the card and
   "every round" in the text (section 6). It told the requester to raise a
-  supply he often cannot raise (section 5).
+  supply that the requester often cannot raise (section 5).
 - **A second check of the corrected proposal**, by three reviewers, each
   finding again tried by a second one. Are the first-round points closed: 36
   closed, 14 partly, 1 dropped on purpose. Is every statement about the bot
@@ -1576,7 +1615,7 @@ Older than this proposal. None of it is changed here unless you say so.
   looks at every open order (section 7). A second order sent knowingly turns
   the first into a "ghost" in today's bot (section 13). Showing the name
   across regions is now called what it is, an exception to rule 19 (decision
-  3e). The receiver names a customer only inside his own region (section 4).
+  3e). The receiver names a customer only inside the receiver's own region (section 4).
   The requester is told of a short dispatch (section 5). The main screens
   that were described and not drawn are drawn.
 - **A fourth check of those corrections**, again by two reviewers and a
@@ -1601,3 +1640,757 @@ Older than this proposal. None of it is changed here unless you say so.
   4 were refuted. Every major and minor point that stood is closed in this
   text or stated in it as a limit. A few small points about how long a line
   is on a phone were left as they are.
+- **The layout by role** (section 16) was added afterwards, at your word, and
+  checked on its own three times. Those checks are described at the end of
+  section 16.
+
+## 16. The layout by role (for the sign-off)
+
+Owner, 11-Dec-2026, on the proposal:
+
+> Give me comprehensive layout of how it will look on telegram from
+> user(employee:office_staff) and the the admin and other if any in each row
+> of representation. I will give final sign-off before implementation
+
+Shown to the owner as a page: https://claude.ai/artifact/DA8QKZRv9ZAJVkgP4ycBNj
+
+Every row of that page is one moment in the life of a transfer. Every column
+is one person's Telegram chat at that moment: the office employee who raises
+the transfer (Amina), the admins (Ngozi, Kemi), the dispatcher at the sending
+store (Bello), the receiver at the receiving store (Tunde), and where it
+matters an employee who is not on the transfer (Chidi). All names are made up.
+The customer gets no message from the bot at any point.
+
+How it was made: a whole transfer was driven through the bot's real code
+offline, with made-up stock and people, on a fixed calendar (raised 11
+December, dispatched the same day, received 13 December). Every message each
+chat received was recorded. The proposal's lines were then added by the rules
+below, and the new screens come from the prototype of sections 3 to 7. Nothing
+has run on a phone or on the live sheet.
+
+### The rows of the page
+
+| Row | Moment | Tag |
+|---|---|---|
+| A1 | Steps 1 to 3: from which warehouse, which design, which shade | As today |
+| A2 | Step 4: how many bales | Changed |
+| A3 | Step 5: the goods so far, and where they go | Changed |
+| A4 | Step 6: who dispatches, who receives | As today |
+| A5 | Step 7: who is it for? | New |
+| A6 | Step 8: the expected supply date | New |
+| A7 | Step 9: confirm and send | Changed |
+| A8 | The other reason: stock for the store, no customer | New |
+| A9 | The other doors into a transfer | Changed |
+| B1 | Send | Changed |
+| B2 | While it waits for dispatch: what each person can open | Changed |
+| B3 | The dispatcher accepts, picks the bales and sends the load photo | Changed |
+| B4 | An admin approves the dispatch: the goods are on the road | Changed |
+| B5 | On the road: what each person can open | Changed |
+| B6 | The receiver reports the goods, with a document | Changed |
+| B7 | An admin confirms the receipt: the transfer closes | Changed |
+| B8 | After it is closed | Changed |
+| C1 | The needed-by date is moved | New |
+| C2 | The load is dispatched short | Changed |
+| C3 | Only some bales arrive | Changed |
+| C4 | An admin cancels a receipt | Changed |
+| C5 | The dispatcher declines | Changed |
+| C6 | An admin sends the dispatch back | Changed |
+| C7 | The receiver rejects the load | Changed |
+| C8 | The receiver rejects the rest after part of the load was received | Changed |
+| C9 | The day passes and the goods have not arrived: late | New |
+| D1 | ❔ Not listed: the two ways | New, Decision 1 |
+| D2 | ➕ New customer: the Add Contact door, inside the transfer | New, Decision 1 |
+| D3 | An admin decides the customer before the transfer is sent | New, Decision 1 |
+| D4 | The transfer is sent while the customer waits for approval | New, Decision 1 |
+| D5 | After Send, an admin approves the customer, or does not | New, Decision 1 |
+| D6 | 📨 Name later: the transfer is sent, the customer is named afterwards | New |
+| D7 | Someone names the customer | New |
+| D8 | The customer is still not named when the transfer is late or arrives | New |
+| E1 | A second employee sends the same goods: refused | Changed |
+| E2 | For another customer, a marked second order may be sent | New, Decision 2 (b) |
+| E3 | An admin sends it anyway | Changed |
+| F1 | 📋 Transfers | Changed |
+| F2 | 📋 My Tasks | Changed |
+| F3 | 🛂 Approvals, 🚚 Transfers | As today |
+| F4 | 📨 My Requests | Changed |
+
+"Decision 1" and "Decision 2 (b)" mark the rows that exist only with that
+decision (section 10).
+
+### One transfer, four seats
+
+The short form of the usual path and its common turns. The table does not cover every moment: the rest, and the full cards, follow below.
+
+| Moment | Office staff | Admin | Dispatcher | Receiver |
+|---|---|---|---|---|
+| Send | Receipt, now with 🔍 View details | Notice: for whom, by when | The dispatch card: Accept, Decline | A heads-up (new), when it is for a customer |
+| Dispatch is logged | The load photo | Approval card: Approve dispatch, Send back | Own screens, as today | Nothing |
+| Dispatch is approved | Notice: approved and dispatched | Notice | One line: in transit | The receive card: Received, Reject, Only some arrived |
+| Goods are reported | The receipt document | Card: Confirm Receipt, Cancel Receipt | The receipt document | Own screens, as today |
+| Receipt is confirmed | Notice: received, on time or late | Notice | Notice | Notice |
+| Date is moved | Moves it, or one line | Moves it, or one line | One line | One line |
+| Sent short | Told how many were not sent (new) | Approval card and notices say so (new) | Told, as today | Card says so, as today |
+| Only some arrive | Notice: partly received | Card to confirm that delivery; notice | Notice | Ticks the bales; card for the rest |
+| Receipt is cancelled | Not told | Cancels with a reason; notice | Not told | The receive card comes back |
+| Declined | Notice | Notice | Declines | Notice (new), when the heads-up was sent |
+| Dispatch is sent back | Not told | Sends it back; notice | Notice, and the dispatch card again | Nothing |
+| Load is rejected | Notice | Notice | Not told | Rejects |
+| Late | One late notice (new) | One late notice (new); today's warning also comes while it waits on the dispatcher or the receiver | Mark on the reminder | Mark on the reminder, once on the road |
+| New customer is decided after Send | One line | Decides; the other admins get one line | One line | One line |
+| Customer named later | One line | One line | One line | Names the customer, or one line |
+| Same goods again | Not told | Notice of a marked second order, when one is sent | The dispatch card of the second order | A heads-up for the second order |
+
+### Decided while drawing the layout
+
+Putting every chat side by side showed six things the first proposal left open. Each is decided here as shown. Say if you want one different.
+
+1. The new date button is named 📅 Change needed-by date. On a store-stock transfer it starts as 📅 Add needed-by date. The first proposal called it "Change date". The dispatcher already has a button 📅 Change date for the day the goods left the store (row B3), and an admin would have met two buttons with one name.
+2. Two dates on one card. Once a dispatch is logged, a card shows the day the goods left (📅 Left the store on the admins' approval card, 📅 Left Lagos on the later cards) and 📅 Needed by. Both keep the 📅 sign; the words tell them apart (rows B3, B4, B6).
+3. Where the two lines sit. Directly under the line that names the route, on: every card that asks someone to act, also when a reminder brings it again; the transfer's own view; the two status cards a list button opens; and the confirm card and receipt of the person who raises the transfer. Every notice gets one short line directly under its first line, also a decline, a send-back and a reject. These stay as today: every working screen a person passes through to finish a tap (the bale picker and review, the photo prompts, the tick screen, an admin's or a receiver's confirm and reason screens); the card that replaces one's own card after the tap ("sent for admin approval", "receipt reported", "approved by you", "cancelled by you", declined, sent back, rejected); and today's warning to the admins for a transfer that has waited three days or more.
+4. "Everyone on the transfer" means the person who raised it, the dispatcher, the receiver and every admin. The person who made the change is not told again.
+5. The receiver is told when a transfer is declined (row C5), when the receiver got the heads-up at Send. The same chat that was told the goods were coming is told when they are not.
+6. A load sent short says so to everyone. The first proposal added the line to the notice of the person who raised the transfer. Here it is also on the admins' notices, and on the admins' approval card, which today lists the bales that were logged and does not say that one is missing (row C2). The dispatcher's and the receiver's own messages already say "Partially dispatched" today and get no short-load line of their own.
+
+Points 1, 3, 4, 5 and 6 replace or extend what sections 3 to 11 said before
+this layout: the button was called "Change date" there, every notice was said
+to carry "the same lines" as the cards, "everyone on the transfer" was not
+defined, a decline was told as today, and a short dispatch was told to the
+person who raised the transfer only. Those sections are amended to match.
+
+### The cards the earlier sections named and did not draw
+
+The admins' approval card of a logged dispatch (every admin):
+
+```
+🛂 Transfer 11Dec·01 — awaiting your approval
+📅 Left the store: 11-Dec-2026
+🙋 Logged by Bello
+
+📦 11Dec·01 — 7 bales
+Lagos → Kano office
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · in 3d
+
+🧵 9006 · Cashmere
+ • Shade 3 ×3B (801, 802, 803)
+ • Shade 5 ×2B (821, 822)
+
+🧵 44200 · Senator
+ • Mixed ×2B (901, 902)
+
+[✅ Approve dispatch] [↩️ Send back]
+[📄 Dispatch doc]
+[🧮 Reconcile dispatch doc]
+```
+
+The notices when the dispatch is approved. The person who raised the
+transfer, and every admin but the one who approved:
+
+```
+🚚 11Dec·01 approved & dispatched 🚚 — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · today
+[🔍 View details]
+```
+
+The dispatcher:
+
+```
+✅ 11Dec·01 approved — the goods are now in transit to Kano office.
+👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
+```
+
+The receiver's card:
+
+```
+📦 Transfer 11Dec·01 incoming
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · today
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · in 3d
+📅 Left Lagos: 11-Dec-2026
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801, 802, 803)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+
+Confirm when the goods arrive and match — a photo/PDF of the received goods is required:
+[✅ Received] [⚠️ Reject]
+[📦 Only some arrived — tick them]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+```
+
+The admins' card of a reported receipt (every admin):
+
+```
+📥 Receipt 1 to confirm
+🚚 11Dec·01 · Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · tomorrow
+🛂 Receipt 1 with the admins to confirm · reported by Tunde · today
+📅 Left Lagos: 11-Dec-2026 · dispatched by Bello
+🟡 0 of 7 received · 🚚 7 still on the road
+
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801 🛂, 802 🛂, 803 🛂)
+ • Shade 5 ×2 (821 🛂, 822 🛂)
+🧵 44200 · Senator
+ • Mixed ×2 (901 🛂, 902 🛂)
+
+📎 Receipt 1 · Tunde · 13-Dec-2026 · 801, 802, 803, 821, 822, 901, 902 · 🛂 awaiting an admin
+[🛂 Confirm Receipt 1]
+[✖ Cancel Receipt 1]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1]
+[🔎 View details]
+```
+
+The closing notices. The person who raised the transfer:
+
+```
+🚚 11Dec·01 received ✅ — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · ✅ on time
+✅ Received by Tunde · 13-Dec-2026
+
+Nothing is held: the supply can be raised at Kano office now.
+[🔍 View details]
+```
+
+Every admin but the one who confirmed:
+
+```
+🚚 11Dec·01 received ✅ · receipt 1 confirmed by Kemi — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · ✅ on time
+✅ Received by Tunde · 13-Dec-2026
+
+Nothing is held: the supply can be raised at Kano office now.
+[🔍 View details]
+```
+
+The dispatcher and the receiver:
+
+```
+✅ 11Dec·01 — receipt 1 confirmed by Kemi
+👤 Sample Buyer Ltd · 📅 14-Dec · ✅ on time
+801, 802, 803, 821, 822, 901, 902 now live at Kano office. Every bale is received — the transfer is closed.
+
+Nothing is held: the supply can be raised at Kano office now.
+[🔍 View details]
+```
+
+The confirming admin's card becomes the closed card, which anyone on the
+transfer can open afterwards:
+
+```
+🚚 11Dec·01
+✅ Received by Tunde · 13-Dec-2026
+7 bale(s) · 9006 Cashmere, 44200 Senator · Lagos → Kano office
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · ✅ on time
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1]
+[📋 Transfers] [🏠 Menu]
+```
+
+The transfer's own view on the road, as the person who raised it opens it:
+
+```
+🚚 TR-20261211-001 — in transit 🚚
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · 1d waiting
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · in 2d
+📅 Left Lagos: 11-Dec-2026
+Dispatcher: Bello · Receiver: Tunde
+
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801, 802, 803)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+📸 Dispatch photo
+[📅 Change needed-by date]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[◀ Less]
+```
+
+The same button opens this screen, shown here as opened on 11 December. The
+person who raised the transfer may use it until the day has passed, an admin
+at any time:
+
+```
+📅 Expected supply date · Sample Buyer Ltd
+The goods must be at Kano office by this day.
+Now: 14-Dec-2026
+[📅 Today (11-Dec-2026)]
+[📅 Tomorrow (12-Dec-2026)]
+[📅 In 3 days (Mon 14-Dec-2026)]
+[📅 In 1 week (Fri 18-Dec-2026)]
+[🗓 Pick from calendar]
+[⬅ Back]
+```
+
+Someone who is not on the transfer, opening the two cards a list button opens
+for anyone. While an admin reviews the dispatch:
+
+```
+🛂 11Dec·01 — awaiting admin approval
+🛂 With the admins to approve · logged by Bello · today
+7 bale(s) · 9006 Cashmere, 44200 Senator · Lagos → Kano office
+👤 For a customer
+📅 Needed by 14-Dec-2026 · in 3d
+Nothing moves until an admin approves. You will be told if it is sent back.
+[📦 7 bales — view all]
+[⬅ Back] [📋 Transfers] [🏠 Menu]
+```
+
+After the transfer is closed:
+
+```
+🚚 11Dec·01
+✅ Received by Tunde · 13-Dec-2026
+7 bale(s) · 9006 Cashmere, 44200 Senator · Lagos → Kano office
+👤 For a customer
+📅 Needed by 14-Dec-2026 · ✅ on time
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1]
+[⬅ Back] [📋 Transfers] [🏠 Menu]
+```
+
+A load dispatched short, when the dispatch is approved and when the goods
+arrive (the person who raised the transfer):
+
+```
+🚚 11Dec·01 approved & dispatched 🚚 — 6 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
+⚠️ 6 of 7 bales sent · 1 not sent
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · today
+[🔍 View details]
+```
+
+```
+🚚 11Dec·01 received ✅ — 6 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · ✅ on time
+⚠️ 6 of 7 bales sent · 1 not sent
+✅ Received by Tunde · 13-Dec-2026
+
+Nothing is held: the supply can be raised at Kano office now.
+[🔍 View details]
+```
+
+The admins' approval card of a dispatch that was logged short:
+
+```
+🛂 Transfer 11Dec·01 — awaiting your approval
+📅 Left the store: 11-Dec-2026
+🙋 Logged by Bello
+
+📦 11Dec·01 — 6 bales
+Lagos → Kano office
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · in 3d
+⚠️ 6 of 7 bales logged · 1 short
+
+🧵 9006 · Cashmere
+ • Shade 3 ×2B (801, 802)
+ • Shade 5 ×2B (821, 822)
+
+🧵 44200 · Senator
+ • Mixed ×2B (901, 902)
+
+[✅ Approve dispatch] [↩️ Send back]
+[📄 Dispatch doc]
+[🧮 Reconcile dispatch doc]
+```
+
+Only some bales arrive and an admin confirms that delivery. The receiver's
+notice carries the card for the rest:
+
+```
+✅ 11Dec·01 — receipt 1 confirmed by Kemi
+801, 802, 803 now live at Kano office · 4 still on the road (821, 822, 901, 902).
+Your card is updated — use it for the next delivery.
+
+📦 Transfer 11Dec·01 incoming
+🚚 With Tunde to confirm the rest · 3 of 7 received · left 11-Dec-2026 · today
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · tomorrow
+📅 Left Lagos: 11-Dec-2026
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801 ✅, 802 ✅, 803 ✅)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+✅ 3 of 7 received · 🚚 4 still on the road (821, 822, 901, 902)
+
+✅ Received confirms the remaining 4 — a photo/PDF of the goods is required:
+[✅ Received] [⚠️ Reject]
+[📦 Only some arrived — tick them]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1]
+```
+
+The dispatcher declines. The person who raised the transfer, every admin, and
+(new) the receiver who got the notice at Send:
+
+```
+🚚 11Dec·01 declined ❌ — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec
+❌ Closed by Bello · bales back at Lagos · 11-Dec-2026
+[🔍 View details]
+```
+
+An admin sends a logged dispatch back. The dispatcher:
+
+```
+↩️ 11Dec·01 sent back by admin — nothing moved. Open the transfer and log the bales again.
+👤 Sample Buyer Ltd · 📅 14-Dec · in 3d
+[🚚 Open transfer]
+```
+
+The receiver rejects the load. The person who raised the transfer and every
+admin:
+
+```
+🚚 11Dec·01 rejected ❌ — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec
+❌ Closed by Ngozi + Tunde · bales back at Lagos · 13-Dec-2026
+[🔍 View details]
+```
+
+The receiver rejects the rest after part of the load was received. The person
+who raised the transfer and every admin:
+
+```
+🚚 11Dec·01 rejected ❌ — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec
+❌ Closed by Ngozi + Tunde · 4 bale(s) back at Lagos · 3 kept at Kano office · 14-Dec-2026
+[🔍 View details]
+```
+
+After the day has passed. The late notice goes out just after midnight on 15
+December; the cards below are drawn later that morning. The transfer's own
+view of the person who raised it, without the date button:
+
+```
+🚚 TR-20261211-001 — awaiting dispatch ⏳
+⏳ With Bello to dispatch · raised by Amina · 4d waiting
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · ⚠️ 1d late
+Dispatcher: Bello · Receiver: Tunde
+
+🧣 9006 · Cashmere
+ • Shade 3 ×3
+ • Shade 5 ×2
+🧵 44200 · Senator
+ • Mixed ×2
+[◀ Less]
+```
+
+The warning every admin gets today for a transfer that has waited three days
+or more also comes, unchanged, while it waits on the dispatcher or the
+receiver:
+
+```
+⚠️ 11Dec·01 · 🔴 LAG▸KAN · 7B has waited 4d on Bello to dispatch.
+[📋 Open 11Dec·01]
+```
+
+A dispatch that waits for an admin comes again on the reminder round, with the
+late mark:
+
+```
+🛂 Transfer 11Dec·01 — awaiting your approval
+📅 Left the store: 11-Dec-2026
+🙋 Logged by Bello
+
+📦 11Dec·01 — 7 bales
+Lagos → Kano office
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · ⚠️ 1d late
+
+🧵 9006 · Cashmere
+ • Shade 3 ×3B (801, 802, 803)
+ • Shade 5 ×2B (821, 822)
+
+🧵 44200 · Senator
+ • Mixed ×2B (901, 902)
+
+[✅ Approve dispatch] [↩️ Send back]
+[📄 Dispatch doc]
+[🧮 Reconcile dispatch doc]
+```
+
+The receiver's own reminder once the goods are on the road, and the receive
+card with part of the load received:
+
+```
+⏰ Reminder — this transfer is still waiting
+📦 Transfer 11Dec·01 incoming
+🚚 With Tunde to confirm arrival · left 11-Dec-2026 · 4d waiting
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · ⚠️ 1d late
+📅 Left Lagos: 11-Dec-2026
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801, 802, 803)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+
+Confirm when the goods arrive and match — a photo/PDF of the received goods is required:
+[✅ Received] [⚠️ Reject]
+[📦 Only some arrived — tick them]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+```
+
+```
+📦 Transfer 11Dec·01 incoming
+🚚 With Tunde to confirm the rest · 3 of 7 received · left 11-Dec-2026 · 3d waiting
+Lagos → Kano office · 7 bale(s)
+👤 For customer Sample Buyer Ltd
+📅 Needed by 14-Dec-2026 · 4 of 7 still to come · ⚠️ 2d late
+📅 Left Lagos: 11-Dec-2026
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801 ✅, 802 ✅, 803 ✅)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+✅ 3 of 7 received · 🚚 4 still on the road (821, 822, 901, 902)
+
+✖ Receipt 2 was cancelled — Report all the bales you have received in one receipt.
+
+✅ Received confirms the remaining 4 — a photo/PDF of the goods is required:
+[✅ Received] [⚠️ Reject]
+[📦 Only some arrived — tick them]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1] [📎 Receipt 2]
+[📋 Transfers] [🏠 Menu]
+```
+
+The closing notice when the goods arrive two days after the day:
+
+```
+🚚 11Dec·01 received ✅ — 7 bale(s) · Lagos → Kano office
+👤 Sample Buyer Ltd · 📅 14-Dec · ⚠️ 2d late
+✅ Received by Tunde · 16-Dec-2026
+
+Nothing is held: the supply can be raised at Kano office now.
+[🔍 View details]
+```
+
+📋 Transfers after the day has passed:
+
+```
+🚚 Open transfers
+
+11Dec·01 7 bale(s) · 9006 Cashmere, 44200 Senator · Lagos → Kano office — ⏳ awaiting dispatch
+   waiting on Bello · 4d waiting · 👤 ⚠️ 1d late
+[11Dec·01 · 🔴 LAG▸KAN · 7B]
+[🏠 Back to menu]
+```
+
+A store-stock transfer with a date, when the goods arrive:
+
+```
+🚚 11Dec·01 received ✅ — 7 bale(s) · Lagos → Kano office
+🏬 Stock for the store · 📅 18-Dec · ✅ on time
+✅ Received by Tunde · 13-Dec-2026
+[🔍 View details]
+```
+
+The admin had already refused the new customer when the transfer was sent
+(decision 1). The receipt:
+
+```
+✅ Transfer 11Dec·01 sent
+Lagos → Kano office · 7 bale(s)
+👤 For New Trader Ltd
+⚠️ Not approved as a customer
+📅 Needed by 14-Dec-2026 · in 3d
+🧣 9006 · Cashmere
+ • Shade 3 ×3
+ • Shade 5 ×2
+🧵 44200 · Senator
+ • Mixed ×2
+
+⏳ Waiting for Bello to dispatch.
+[👤 Name the customer]
+[🔍 View details]
+[🏠 Back to menu]
+```
+
+The customer is still to be named after the goods have arrived. The
+transfer's own view keeps the button:
+
+```
+🚚 TR-20261211-001 — received ✅
+✅ Received by Tunde · 13-Dec-2026
+Lagos → Kano office · 7 bale(s)
+👤 For a customer · to be named
+📅 Needed by 14-Dec-2026 · ✅ on time
+📅 Left Lagos: 11-Dec-2026
+Dispatcher: Bello · Receiver: Tunde
+
+🧣 9006 · Cashmere
+ • Shade 3 ×3 (801, 802, 803)
+ • Shade 5 ×2 (821, 822)
+🧵 44200 · Senator
+ • Mixed ×2 (901, 902)
+📸 Dispatch photo
+📸 Receipt photo
+[👤 Name the customer]
+[📦 7 bales — view all]
+[📄 Dispatch doc]
+[📎 Receipt 1]
+[◀ Less]
+```
+
+An admin sends the same goods anyway. With decision 2 (a) the other admins'
+notice keeps today's words:
+
+```
+🚚 11Dec·02 requested ⏳ — awaiting dispatch · ⧉ sent anyway, duplicate of 11Dec·01 — 7 bale(s) · Lagos → Kano office
+👤 Arewa Stores · 📅 15-Dec · in 4d
+⏳ With Bello to dispatch · raised by Ngozi · today
+[🔍 View details]
+```
+
+The admins' card for a new customer raised from inside a transfer (decision
+1): the door's own card, with one line of its own:
+
+```
+🔔 Approval required · R-4F72
+From: Amina
+
+Add contact: New Trader Ltd (customer)
+Phone: 0803 555 0142
+Address: —
+Category: Retail
+Credit limit: 0
+Payment terms: COD
+Notes: —
+Store: Kano office (provisional)
+🆕 Prospect · no sale yet
+🚚 Raised while preparing a transfer
+[✅ Approve] [❌ Reject]
+```
+
+📋 My Tasks, for the dispatcher, the receiver and an admin:
+
+```
+🚚 Transfers waiting on you
+   11Dec·01 7 bale(s) · Lagos → Kano office
+     ⏳ waiting for you to dispatch · 👤 by 14-Dec
+
+📋 My Tasks — 0 open
+Tap a task to open it.
+
+Nothing open right now.
+[🚚 Dispatch · 11Dec·01 · LAG▸KAN · 7B]
+[⬅ Back to Tasks] [🏠 Menu]
+```
+
+```
+🚚 Transfers waiting on you
+   11Dec·01 7 bale(s) · Lagos → Kano office
+     🚚 in transit — confirm receipt · 👤 by 14-Dec
+
+📋 My Tasks — 0 open
+Tap a task to open it.
+
+Nothing open right now.
+[📦 Receive · 11Dec·01 · LAG▸KAN · 7B]
+[⬅ Back to Tasks] [🏠 Menu]
+```
+
+```
+🚚 Transfers waiting on you
+   11Dec·01 7 bale(s) · Lagos → Kano office
+     🛂 parked — waiting for your approval · 👤 by 14-Dec
+
+📋 My Tasks — 0 open
+Tap a task to open it.
+
+Nothing open right now.
+[🛂 Approve · 11Dec·01 · LAG▸KAN · 7B]
+[⬅ Back to Tasks] [🏠 Menu]
+```
+
+📨 My Requests after the transfer is closed:
+
+```
+📨 My requests · ✅ Approved
+Decided in the last 7 days.
+
+1. Transfer · LAG▸KAN · 7B · Sample Buyer Ltd
+    11Dec·01 · ✅ received 13-Dec 18:00 · Ngozi
+[⏳ Waiting · 0] [✅ Approved · 1 ✓] [❌ Rejected · 0]
+[1]
+[🏠 Menu]
+```
+
+### Found while recording, not changed
+
+- Someone is not told. When the receiver rejects a load, the dispatcher is not told, although the bales are back on the sending store's books (rows C7, C8). When an admin declines or rejects in another person's place, that person is not told either.
+- Who is named on a closed transfer. A received transfer names the admin who approved the dispatch; the admin who confirmed the receipt is not named (📨 My Requests in row B8, and ✅❌ Decided). A rejected load names that admin together with the receiver ("Closed by Ngozi + Tunde", row C7).
+- Three sentences that do not fit. After ✅ Received the receiver reads that stock goes live when the photo arrives, although an admin must confirm first (row B6). A decline before dispatch says "bales back at Lagos" although nothing left (row C5). After a delivery in parts the dispatcher gets the receiver's sentence "Your card is updated" (row C3).
+
+### How the layout was checked
+
+- **How the cards were made.** The cards that do not change are the bot's
+  real messages, recorded offline as described at the top of this section.
+  The proposal's lines were added by one set of rules. Seven cards were drawn
+  both ways (the recording plus the rules, and the prototype of sections 3 to
+  7) and came out identical.
+- **A first check** by four reviewers, each with one question. Is every card
+  called "as today" really what the bot sends? Does every new line follow the
+  proposal? Is a person or a moment missing? Can you and your staff read it?
+  A second reviewer tried to refute each finding. 51 findings: 50 confirmed
+  (1 major, 23 minor, 26 small) and 1 refuted, and 5 further points from the
+  second reviewers.
+- **The major one.** The table "One transfer, four seats" said the admins'
+  approval card shows a short dispatch. It does not today. The line is now
+  proposed on that card and listed as point 6.
+- **What else changed because of the first check.** Words about waiting time
+  that did not fit the calendar. The late notice was drawn a day late.
+  Moments were missing: the reminders, the stale warning, a reject after part
+  of the load arrived, the typed line, the admins' My Tasks, an admin who
+  decides a new customer before Send, a customer still not named when the
+  goods are late or arrive, store stock with a date, the receipt gate off,
+  one person in two seats. Some rows carried the wrong tag.
+- **A second check** of the corrected layout. Of the 55 points of the first
+  check, 47 were closed, 3 were closed in another way and 5 were closed in
+  part (all small). It raised 26 further findings: 24 confirmed, 1 plausible,
+  1 refuted. Of the 25 that stood, 7 were minor and 18 small, none major. 2
+  more points came from the second reviewers.
+- **What changed because of the second check.** The short-load line was
+  printed twice on the dispatcher's notice, which already says "Partially
+  dispatched" today. The late cases are labelled as separate cases. The notes
+  on the receipt gate and on one person in two seats say exactly who is told.
+  A wholly new message is marked as new in every form of the layout.
+- **A third, narrow check** of those corrections alone. Of 27 points, 25 were
+  closed; the other 2 waited only for the page address and for this
+  paragraph, which are now filled in. It raised 6 further findings, 1 minor
+  and 5 small, all confirmed. They are applied, a sentence each. Those last
+  corrections were not checked again.
+- **In all**, the three checks raised 83 findings and 7 further points. 1 was
+  major and 2 were refuted. Every point that stood is applied.
+- **What was not checked.** Nothing has run on a phone or on the live sheet.
+  The finished page was opened at desktop, tablet and phone width: no
+  sideways overflow, no cut-off box, no script error. After the checks the
+  wording of this file and of the first page was changed in about forty
+  places to say "the requester" or "the employee" where it said "he" or
+  "his". No statement was changed. That rewording was not checked by another
+  reviewer.
