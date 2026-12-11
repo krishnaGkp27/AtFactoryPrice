@@ -314,6 +314,13 @@ a string, callback data over 64 bytes, a caption over 1,024, unbalanced Markdown
 - Two admins running the door on one folder at the same moment are protected only by the re-check at Send.
 - The reader is not told the design or the earlier shade names.
 
+- **Picture quality (parked by the owner, 11-Dec-2026: "Leave it for now. We'll do it later.").** A Drive original of
+  5,100 to 6,000 px is stored and shown at 1,280 px (about 5 to 6% of its pixels): the door reuses the existing
+  1,280 px, JPEG 88 rule, and Telegram recompresses a photo again. The originals stay in Drive and each row's note
+  keeps its Drive file id, so a picture can be upgraded later. Proposed, not built: store and send at 2,560 px, and a
+  `🔍 Full quality` button that sends the stamped picture as a file at the original resolution (one new last column
+  on DesignAssets for its Telegram id; small additions to the controller and `approvalEvents.js`).
+
 ## 10. Owner's steps and live check
 
 1. Railway → the bot's service → Variables: `ANTHROPIC_API_KEY` must be there. Without it the door works and
