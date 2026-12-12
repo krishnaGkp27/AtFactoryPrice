@@ -310,6 +310,20 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
   return { requestId: made.requestId, aj: made.aj };
 }
 
+/**
+ * TRF-25 — the open transfer a confirm card raised, by the identity that
+ * card was given when it was drawn. For a Send whose answer was an error:
+ * did the row land? Throws when the queue cannot be read ("not found" must
+ * never be a failed read).
+ * @returns {Promise<object|null>}
+ */
+async function findOpenByIdemKey(idemKey) {
+  const key = String(idemKey || '').trim();
+  if (!key) return null;
+  const rows = await approvalQueueRepository.getAllPending();
+  return rows.find((r) => r && r.actionJSON && r.actionJSON.action === ACTION && String(r.actionJSON.idemKey || '') === key) || null;
+}
+
 /* ── TRF-25: the customer and the date, after the request exists ───────── */
 
 /** How far ahead a needed-by day may lie (Settings TRANSFER_EXPECTED_MAX_DAYS, default 60). */
@@ -1423,6 +1437,7 @@ module.exports = {
   findTransfer,
   createTransferRequest,
   nameCustomer,
+  findOpenByIdemKey,
   setExpected,
   applyCustomerDecision,
   noteCustomerDeciding,

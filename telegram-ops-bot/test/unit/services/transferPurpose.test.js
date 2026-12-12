@@ -364,3 +364,14 @@ test('who is on a transfer', () => {
   assert.equal(tp.isOnTransfer(r, 'x9'), false);
   assert.equal(tp.isOnTransfer(r, ''), false);
 });
+
+test('plain(): a Markdown card as plain words, for the copy that goes out when Telegram refuses the card', () => {
+  const md = '🚚 *TR-1* — _awaiting dispatch_\n*With Ab_dul to dispatch* · raised by K\\`v\n'
+    + 'Dispatcher: Ab\\_dul · Receiver: Mu\\*sa\n[📸 Dispatch photo](https://drive.example/d/a_b_c/view)\n_Nothing is held for the customer._';
+  assert.equal(tp.plain(md),
+    '🚚 TR-1 — awaiting dispatch\nWith Ab_dul to dispatch · raised by K`v\n'
+    + 'Dispatcher: Ab_dul · Receiver: Mu*sa\n📸 Dispatch photo: https://drive.example/d/a_b_c/view\nNothing is held for the customer.');
+  assert.equal(tp.plain(''), '');
+  assert.equal(tp.plain(null), '');
+  assert.equal(tp.plain('a_b c_d'), 'a_b c_d', 'an underscore inside a word stays');
+});

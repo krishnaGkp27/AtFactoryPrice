@@ -44,7 +44,7 @@ const P = 'trf:u';
 const PER_PAGE = 8;
 const CHIP_MAX = 40;
 const FACT_KEYS = ['purpose', 'customer', 'customerId', 'customerRequestId', 'customerPending', 'expectedOn'];
-const VIEW_KEYS = ['_custIds', '_custPage', '_custAll', '_reasons', '_dateFrom', '_mayAdd'];
+const VIEW_KEYS = ['_custIds', '_custPage', '_custAll', '_reasons', '_dateFrom', '_mayAdd', '_mayKeep'];
 const { bold, italic, md } = transferPurpose;
 
 const cut = (s, n = CHIP_MAX) => { const t = String(s == null ? '' : s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -99,15 +99,16 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
   }
 
   /**
-   * A NEW customer this transfer already sent for approval (the door's
-   * Submit), when the person came back to step 7: the request is with the
-   * admins whatever is picked now, so the card says so and offers to carry on
-   * with that customer.
+   * A NEW customer this wizard already sent for approval (the door's
+   * Submit), when the person comes back to step 7, by one ⬅ Back or over the
+   * goods: the request is with the admins whatever is picked now, so the
+   * card says so and offers to carry on with that customer.
    * @returns {{line:string, row:Array}|null}
    */
   function sentForApproval(session) {
-    if (transferPurpose.customerState(session) !== 'waiting' || !session.customerRequestId) return null;
-    const name = session.customerPending.name;
+    const sent = session._sentCustomer;
+    if (!sent || !sent.name || !sent.requestId) return null;
+    const name = sent.name;
     return {
       line: `🆕 ${bold(name)} is waiting for the admins' approval.\n${italic('Pick someone else and that request still stays with the admins.')}`,
       row: [{ text: cut(`🆕 ${name} · continue`, 60), callback_data: `${P}:keep` }],
@@ -130,9 +131,8 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     // store in the person's own area, with the door wired, while adding
     // customers is not paused (Settings CUSTOMER_CREATION_ENABLED).
     session._mayAdd = false;
-    const sent = sentForApproval(session);
-    const head = `🚚 ${headOf(session)}\n\nWho is it for?${sent ? `\n${sent.line}` : ''}`;
-    const sentRows = sent ? [sent.row] : [];
+    session._mayKeep = false;
+    const plainHead = `🚚 ${headOf(session)}\n\nWho is it for?`;
 
     let offer;
     try {
@@ -142,9 +142,8 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       logger.warn(`transferFlow: the customer list could not be read for ${userId}: ${e.message}`);
       sessionStore.set(userId, session);
       await render(bot, chatId, userId,
-        `${head}\n⚠️ The customer list could not be read right now. Nothing is lost.`,
-        [...sentRows,
-          [{ text: '🔄 Try again', callback_data: `${P}:retry` }],
+        `${plainHead}\n⚠️ The customer list could not be read right now. Nothing is lost.`,
+        [[{ text: '🔄 Try again', callback_data: `${P}:retry` }],
           [{ text: '📨 Name later', callback_data: `${P}:later` }],
           ...tailRows(session, reasons),
           // A sheet that will not read may not read for a while: the way out
@@ -165,10 +164,16 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
         : 'An admin names the customer.';
       sessionStore.set(userId, session);
       await render(bot, chatId, userId,
-        `${head}\n${italic(`${session.to} is outside your area: its customers are not shown. ${who}`)}`,
-        [...sentRows, [{ text: '📨 Name later', callback_data: `${P}:later` }], ...tailRows(session, reasons)]);
+        `${plainHead}\n${italic(`${session.to} is outside your area: its customers are not shown. ${who}`)}`,
+        [[{ text: '📨 Name later', callback_data: `${P}:later` }], ...tailRows(session, reasons)]);
       return;
     }
+    // In the person's own area: a new customer this wizard sent for approval
+    // can be carried on with.
+    session._mayKeep = true;
+    const sent = sentForApproval(session);
+    const head = `${plainHead}${sent ? `\n${sent.line}` : ''}`;
+    const sentRows = sent ? [sent.row] : [];
 
     const all = !!session._custAll;
     const list = (all ? offer.all : offer.list).filter((c) => c && c.customer_id && c.name);
@@ -339,8 +344,15 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       return true;
     }
     if (rest === 'keep') {
-      // Carry on with the new customer this transfer already sent for approval.
-      if (step !== 'who' || transferPurpose.customerState(session) !== 'waiting' || !session.customerRequestId) return true;
+      // Carry on with the new customer this wizard already sent for approval.
+      const sent = session._sentCustomer;
+      if (step !== 'who' || !session._mayKeep || !sent || !sent.name || !sent.requestId) return true;
+      setFacts(session, {
+        purpose: { code: transferPurpose.CUSTOMER },
+        customerPending: { name: sent.name, state: 'waiting' },
+        customerRequestId: sent.requestId,
+      });
+      save();
       await showDate(bot, chatId, userId);
       return true;
     }

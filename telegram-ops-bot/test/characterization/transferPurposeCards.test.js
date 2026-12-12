@@ -726,47 +726,117 @@ test('a view Telegram refuses is sent again without the bold marks: the person i
   assert.equal(sentTo(same, '4242').length, 0);
 });
 
-test('the bale numbers of a very large transfer never push a card past one Telegram message; an ordinary one prints every number', async () => {
-  const I = transferFlow._internals;
-  const build = (linesN, each) => {
-    const lines = []; const dispatched = []; const bales = [];
-    let n = 10000;
-    for (let i = 0; i < linesN; i += 1) {
-      const design = `${9000 + Math.floor(i / 4)}`;
-      const shade = String((i % 4) + 1);
-      const mine = Array.from({ length: each }, () => String(n++)); // eslint-disable-line no-plusplus
-      lines.push({ design, shade, qty: each });
-      dispatched.push({ design, shade, requested: each, sent: each, bales: mine });
-      bales.push(...mine);
-    }
-    return {
-      action: 'transfer_stock', from: 'Lagos', to: 'Kano office', lines, dispatched, bales, dispatcher: 'abdul', receiver: 'musa',
-      stage: 'in_transit', dispatchedOn: dates.lagosDayPlus(0), ...CUSTOMER,
-    };
+/** A transfer on the road with `linesN` lines of `each` bales, numbered from 10000. */
+function bigLoad(linesN, each, extra = {}) {
+  const lines = []; const dispatched = []; const bales = [];
+  let n = 10000;
+  for (let i = 0; i < linesN; i += 1) {
+    const design = `${9000 + Math.floor(i / 4)}`;
+    const shade = String((i % 4) + 1);
+    const mine = Array.from({ length: each }, () => { n += 1; return String(n - 1); });
+    lines.push({ design, shade, qty: each });
+    dispatched.push({ design, shade, requested: each, sent: each, bales: mine });
+    bales.push(...mine);
+  }
+  return {
+    action: 'transfer_stock', from: 'Lagos', to: 'Kano office', lines, dispatched, bales, dispatcher: 'abdul', receiver: 'musa',
+    stage: 'in_transit', dispatchedOn: dates.lagosDayPlus(0), ...CUSTOMER, ...extra,
   };
-  const len = (t) => [...telegramMarkdown.parse(t).text].length;
+}
+const seen = (t) => [...telegramMarkdown.parse(t).text].length;
 
-  // 40 lines of 10 bales: 400 numbers. Every line is still there; the numbers are cut and the card says where they all are.
-  const big = build(40, 10);
+test('a card that lists bale numbers prints every one while it fits one Telegram message, and never more than fits', async () => {
+  const I = transferFlow._internals;
   const id = 'TR-20261212-009';
-  const row = { requestId: id, user: '4242', status: 'pending', createdAt: new Date().toISOString(), actionJSON: big };
-  const block = I.dispatchedBlock(big);
-  assert.ok(block.length <= 2400, `the block keeps to its share of a card (${block.length})`);
-  assert.equal(block.split('\n').filter((l) => l.startsWith(' • ')).length, 40, 'no line is dropped');
-  assert.ok(block.endsWith('\n_Not every bale number is printed here: 📦 view all lists them._'));
-  assert.match(block, / • Shade 1 ×10 \(10000, 10001, 10002 … \+7\)/);
-  const receiver = I.receiverCard(id, big, I.waitingLine(row, { abdul: 'Abdul', musa: 'Musa', 4242: 'Amina' }), { row });
-  assert.ok(len(receiver.text) <= 4096, `the receiver's card fits (${len(receiver.text)})`);
-  assert.ok(receiver.kb.inline_keyboard.flat().some((b) => b.callback_data === `trf:bn:${id}`), 'and the 📦 chip that lists them all is on it');
-  assert.ok(len(await I.detailCard(row)) <= 4096, 'the transfer\'s own view fits');
-  // Marks after a delivery in parts do not push it over either.
-  const marked = { ...big, receivedBales: big.bales.slice(0, 200) };
-  assert.ok(len(I.receiverCard(id, marked, 'status', { row: { ...row, actionJSON: marked } }).text) <= 4096);
+  const rowOf = (aj) => ({ requestId: id, user: '4242', status: 'pending', createdAt: new Date().toISOString(), actionJSON: aj });
+  const names = { abdul: 'Abdul', musa: 'Musa', 4242: 'Amina' };
 
   // An ordinary transfer is printed exactly as before: every number, no note.
-  const small = build(3, 4);
+  const small = bigLoad(3, 4);
   assert.equal(I.dispatchedBlock(small),
     '🧵 *9000*\n • Shade 1 ×4 (10000, 10001, 10002, 10003)\n • Shade 2 ×4 (10004, 10005, 10006, 10007)\n • Shade 3 ×4 (10008, 10009, 10010, 10011)');
+
+  // A whole container in ONE line (450 bales) fitted one message before and still prints every number.
+  const one = bigLoad(1, 450);
+  const oneCard = I.receiverCard(id, one, I.waitingLine(rowOf(one), names), { row: rowOf(one) });
+  assert.ok(oneCard.text.includes('10449)'), 'the last number is printed');
+  assert.ok(!/Not every bale number/.test(oneCard.text));
+  assert.ok(seen(oneCard.text) <= 4096);
+
+  // 40 lines of 13 bales (520 numbers) cannot fit: every line stays, each shows what fits, and the card says where the rest is.
+  const big = bigLoad(40, 13);
+  const row = rowOf(big);
+  const receiver = I.receiverCard(id, big, I.waitingLine(row, names), { row });
+  assert.ok(seen(receiver.text) <= 4096, `the receiver's card fits (${seen(receiver.text)})`);
+  assert.equal(receiver.text.split('\n').filter((l) => l.startsWith(' • ')).length, 40, 'no line is dropped');
+  assert.match(receiver.text, / • Shade 1 ×13 \(10000, 10001, .+ … \+\d+\)/);
+  assert.ok(receiver.text.includes('\n_Not every bale number is printed here: 📦 view all lists them._'));
+  assert.ok(receiver.kb.inline_keyboard.flat().some((b) => b.callback_data === `trf:bn:${id}`), 'the 📦 chip that lists them all is on it');
+  const own = await I.detailCard(row);
+  assert.ok(seen(own) <= 4096, 'the transfer\'s own view fits');
+  // Marks after a delivery in parts, and ten deliveries with their photo links, do not push it over.
+  const receipts = Array.from({ length: 10 }, (_, i) => ({ by: 'musa', on: dates.lagosDayPlus(0), bales: big.bales.slice(i * 20, i * 20 + 20), doc: { url: `https://drive.example/file/d/abc_def_${i}/view` } }));
+  const marked = { ...big, receivedBales: big.bales.slice(0, 200), receipts };
+  assert.ok(seen(I.receiverCard(id, marked, 'status', { row: rowOf(marked) }).text) <= 4096);
+  assert.ok(seen(await I.detailCard(rowOf(marked))) <= 4096, 'the own view with ten deliveries fits');
+
+  // A card with no 📦 button of its own points at the transfer's card.
+  const res = { ok: true, received: big.bales, delivery: 1, deliveries: 1 };
+  assert.ok(res.ok);
+  const blockNoChip = I.dispatchedBlock(big, { cap: 3, chip: false });
+  assert.ok(blockNoChip.endsWith("\n_Not every bale number is printed here: 📦 view all on the transfer's card lists them._"));
+});
+
+test('the admins\' approval card of a very large dispatch is delivered, with the 📦 chip; 📦 view all sends every number, over several messages', async () => {
+  const I = transferFlow._internals;
+  const id = 'TR-20261212-010';
+  const big = bigLoad(40, 13);
+  // The inventory rows the breakdown reads the designs and shades from.
+  STORE.length = 0;
+  let k = 0;
+  const uids = [];
+  big.dispatched.forEach((d) => d.bales.forEach((pkg) => {
+    k += 1;
+    uids.push(`U-${pkg}`);
+    STORE.push({ rowIndex: k + 1, baleUid: `U-${pkg}`, packageNo: pkg, design: d.design, shade: d.shade, warehouse: 'Kano office', status: 'in_transit', productType: 'fabric', yards: 100, pricePerYard: 0 });
+  }));
+  const parked = {
+    ...big, stage: 'admin_review', dispatched: undefined, bales: undefined,
+    pendingDispatch: { bales: big.bales, baleUids: uids, dispatched: big.dispatched, leftOn: dates.lagosDayPlus(0), submittedAt: new Date().toISOString(), submittedBy: 'abdul' },
+  };
+  const row = { requestId: id, user: '4242', status: 'pending', createdAt: new Date().toISOString(), actionJSON: parked };
+  const card = await I.buildAdminReviewCard(id, row);
+  assert.ok(seen(card.text) <= 4096, `the approval card fits one message (${seen(card.text)})`);
+  assert.ok(card.text.includes('_Not every bale number is printed here: 📦 view all lists them._'));
+  const cbs = card.kb.inline_keyboard.flat().map((b) => b.callback_data);
+  assert.ok(cbs.some((c) => c.startsWith(`trf:adok:${id}:`)) && cbs.some((c) => c.startsWith(`trf:adrj:${id}:`)), 'Approve and Send back are on it');
+  assert.ok(cbs.includes(`trf:bn:${id}`), 'and the chip that lists every number');
+
+  // A small dispatch: the card is as it always was (every number, no chip).
+  const few = bigLoad(2, 3);
+  STORE.length = 0;
+  const fewUids = [];
+  few.dispatched.forEach((d) => d.bales.forEach((pkg, i) => {
+    fewUids.push(`U-${pkg}`);
+    STORE.push({ rowIndex: i + 2, baleUid: `U-${pkg}`, packageNo: pkg, design: d.design, shade: d.shade, warehouse: 'Kano office', status: 'in_transit', productType: 'fabric', yards: 100, pricePerYard: 0 });
+  }));
+  const fewRow = { requestId: id, user: '4242', status: 'pending', createdAt: new Date().toISOString(),
+    actionJSON: { ...few, stage: 'admin_review', dispatched: undefined, bales: undefined, pendingDispatch: { bales: few.bales, baleUids: fewUids, dispatched: few.dispatched, leftOn: dates.lagosDayPlus(0), submittedAt: new Date().toISOString(), submittedBy: 'abdul' } } };
+  const fewCard = await I.buildAdminReviewCard(id, fewRow);
+  assert.ok(fewCard.text.includes(' • Shade 1 ×3B (10000, 10001, 10002)'));
+  assert.ok(!/Not every bale number/.test(fewCard.text));
+  assert.ok(!fewCard.kb.inline_keyboard.flat().some((b) => b.callback_data === `trf:bn:${id}`));
+
+  // The pieces of a long list each fit a message, lose nothing, and leave no bold or italic open.
+  const full = (await I.buildBaleBreakdown(id, row)).text;
+  const parts = I.splitForMessages(full);
+  assert.ok(parts.length > 1, 'the whole list needs more than one message');
+  for (const part of parts) {
+    assert.ok(part.length <= 3900);
+    assert.ok(telegramMarkdown.check(part).ok, 'each piece is a message Telegram takes');
+  }
+  for (const pkg of big.bales) assert.ok(parts.some((x) => x.includes(pkg)), `${pkg} is in the list`);
+  assert.deepEqual(I.splitForMessages('one\ntwo'), ['one\ntwo'], 'a short text is one message');
 });
 
 test('👤 Name the customer tapped on a transfer that is already named: the name is shown only to someone who may see it', async () => {

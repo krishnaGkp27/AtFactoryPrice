@@ -1161,7 +1161,7 @@ test('a day that passed while the confirm card was open is not stored: nothing i
   assert.equal((await approvalQueueRepository.getAllPending()).length, 1, 'store stock goes out without a day');
 });
 
-test('a Send that fails says nothing was sent and keeps the request: 🔄 Try again is the same send', async () => {
+test('a Send whose write is refused: the card does not claim to know, 🔄 Try again is the same send, and everyone is told once', async () => {
   reset();
   const bot = newBot();
   const tap = await toWhoFor(bot, '4242', 3);
@@ -1178,18 +1178,116 @@ test('a Send that fails says nothing was sent and keeps the request: 🔄 Try ag
     await tap('trf:send');
     const s = screen(bot);
     assert.equal(textOf(s),
-      '⚠️ *Nothing was sent*\nSheets write refused (429) for row\\_1\n\n_Tap 🔄 Try again: your request is kept as it is._');
+      '⚠️ *The transfer may not have been sent*\nSheets write refused (429) for row\\_1\n\n'
+      + '_Tap 🔄 Try again. It is sent if it did not go, and never twice. Your request is kept as it is._');
     assert.deepEqual(kbRows(s).map((r) => r.map((b) => `${b.text}|${b.callback_data}`)),
-      [['🔄 Try again|trf:back:confirm'], ['❌ Cancel|trf:cancel']]);
+      [['🔄 Try again|trf:send'], ['❌ Cancel|trf:cancel']]);
     assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
-    await tap('trf:back:confirm');
-    assert.match(textOf(screen(bot)), /^🚚 \*Confirm transfer\* · 3 bale\(s\)/);
-    assert.equal(sessionStore.get('4242').idemKey, key, 'the same send: a transfer that did land would be found, never doubled');
+    assert.equal(sentTo(bot, 'abdul').length, 0, 'nobody is told about a transfer that is not on the queue');
+    // Until the answer is known the request cannot be edited (an edit would raise a second transfer).
+    for (const d of ['trf:back', 'trf:u:dt', 'trf:back:confirm']) await tap(d);
+    assert.deepEqual([sessionStore.get('4242').step, sessionStore.get('4242').idemKey], ['confirm', key]);
     await tap('trf:send');
-    assert.equal((await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock').length, 1);
+    const rows = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock');
+    assert.equal(rows.length, 1);
+    assert.match(textOf(screen(bot)), /^✅ \*Transfer .+ sent\*\n/);
+    assert.equal(sentTo(bot, 'abdul').length, 1, 'the dispatcher gets the card');
+    assert.equal(sentTo(bot, '777').length, 1);
+    assert.equal(sentTo(bot, 'musa').length, 1, 'the receiving store hears of it');
   } finally {
     approvalQueueRepository.append = real;
   }
+});
+
+test('a Send whose write landed and then answered with an error: Try again finds it, tells everyone once and never raises a second', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toWhoFor(bot, '4242', 3);
+  await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+  await tap(`trf:u:dd:${DUE}`);
+  const real = approvalQueueRepository.append;
+  let lie = 1;
+  approvalQueueRepository.append = async (...args) => {
+    const r = await real.apply(approvalQueueRepository, args);
+    if (lie) { lie -= 1; throw new Error('Sheets timeout: socket hang up'); }
+    return r;
+  };
+  try {
+    await tap('trf:send');
+    assert.match(textOf(screen(bot)), /^⚠️ \*The transfer may not have been sent\*\nSheets timeout: socket hang up\n/);
+    assert.equal((await approvalQueueRepository.getAllPending()).length, 1, 'the row is on the queue');
+    assert.equal(sentTo(bot, 'abdul').length + sentTo(bot, '777').length, 0, 'and nobody was told yet');
+    await tap('trf:send');
+    const rows = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock');
+    assert.equal(rows.length, 1, 'never a second transfer');
+    assert.match(textOf(screen(bot)), /^✅ \*Transfer .+ was already sent\*\n/);
+    assert.equal(sentTo(bot, 'abdul').length, 1, 'the dispatcher is told now');
+    assert.match(textOf(sentTo(bot, 'abdul')[0]), /please dispatch/);
+    assert.equal(sentTo(bot, '777').length, 1);
+    assert.equal(sentTo(bot, '888').length, 1);
+    assert.equal(sentTo(bot, 'musa').length, 1);
+    assert.equal(sessionStore.get('4242'), null);
+  } finally {
+    approvalQueueRepository.append = real;
+  }
+});
+
+test('❌ Cancel after a Send whose answer is unclear looks first: a transfer that went out is not called cancelled', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toWhoFor(bot, '4242', 3);
+  await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+  await tap(`trf:u:dd:${DUE}`);
+  const real = approvalQueueRepository.append;
+  let lie = 1;
+  approvalQueueRepository.append = async (...args) => {
+    const r = await real.apply(approvalQueueRepository, args);
+    if (lie) { lie -= 1; throw new Error('Sheets timeout'); }
+    return r;
+  };
+  try {
+    await tap('trf:send');
+  } finally {
+    approvalQueueRepository.append = real;
+  }
+  // The queue cannot be read: it is still not known.
+  const realPending = approvalQueueRepository.getAllPending;
+  approvalQueueRepository.getAllPending = async () => { throw new Error('Sheets read failed'); };
+  try {
+    await tap('trf:cancel');
+  } finally {
+    approvalQueueRepository.getAllPending = realPending;
+  }
+  assert.match(textOf(screen(bot)), /^⚠️ \*The transfer may not have been sent\*\nIt is not known yet whether it went out \(Sheets read failed\)\.\n/);
+  assert.ok(sessionStore.get('4242'), 'the request is kept');
+  // Now it can be read: the transfer went out, so it is not "cancelled".
+  await tap('trf:cancel');
+  const s = screen(bot);
+  assert.match(textOf(s), /^✅ \*Transfer .+ was already sent\*\n/);
+  assert.ok(textOf(s).endsWith('\n_It went out before you cancelled. To stop it, ask Abdul or an admin to decline it._'));
+  assert.equal(sentTo(bot, 'abdul').length, 1, 'and everyone is told as for any Send');
+  assert.equal(sentTo(bot, '777').length, 1);
+  assert.equal(sessionStore.get('4242'), null);
+
+  // When the write really failed, Cancel cancels.
+  reset();
+  const b2 = newBot();
+  const t2 = await toWhoFor(b2, '4242', 3);
+  await t2('trf:u:stock');
+  let refuse = 1;
+  approvalQueueRepository.append = async (...args) => {
+    if (refuse) { refuse -= 1; throw new Error('Sheets write refused'); }
+    return real.apply(approvalQueueRepository, args);
+  };
+  try {
+    await t2('trf:send');
+  } finally {
+    approvalQueueRepository.append = real;
+  }
+  await t2('trf:cancel');
+  assert.equal(textOf(screen(b2)), '🚚 Transfer cancelled — nothing was moved.');
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+  assert.equal(sessionStore.get('4242'), null);
 });
 
 test('the second-order line is on the dispatcher\'s card of a transfer the new wizard raised, and on no older or switched-off row', async () => {
@@ -1227,4 +1325,30 @@ test('the second-order line is on the dispatcher\'s card of a transfer the new w
   assert.ok(!/Second order/.test(textOf(card)), 'no new line on a row that says nothing');
   assert.match(textOf(card).split('\n')[1], /^⏳ \*With Abdul to dispatch\*/);
   assert.match(textOf(sentTo(bot, '888').pop()).split('\n')[0], /· ⧉ sent anyway, duplicate of /, 'and the admins read the words they always read');
+});
+
+test('a shade name with a Markdown character goes through the goods screen, the confirm card and the dispatcher\'s card', async () => {
+  reset();
+  for (let i = 1; i <= 3; i += 1) STORE.push(bale(970 + i, '7711', 'Sky_Blue'));
+  const bot = newBot();
+  const tap = tapper(bot, '4242');
+  await tap('act:transfer_stock');
+  await tap('trf:wh:1');
+  assert.ok(await tapChip(bot, '4242', /^7711/), 'the design is on the list');
+  // One shade only: the shade step may be passed (one option is navigation).
+  if (sessionStore.get('4242').step === 'shade') assert.ok(await tapChip(bot, '4242', /Sky_Blue/));
+  await tap('trf:qty:2');
+  let s = screen(bot);
+  assert.ok(s, 'Telegram took the goods screen');
+  assert.match(visible(s), /\n • .*Sky_Blue ×2\n/);
+  await tap('trf:dest:0');
+  await tapChip(bot, '4242', /Abdul/);
+  await tapChip(bot, '4242', /Musa/);
+  await tap('trf:u:stock');
+  s = screen(bot);
+  assert.match(visible(s), /^🚚 Confirm transfer · 2 bale\(s\)\n\n🧵 7711\n • .*Sky_Blue ×2\n/);
+  await tap('trf:send');
+  const card = sentTo(bot, 'abdul').pop();
+  assert.ok(card, 'the dispatcher\'s card was delivered');
+  assert.match(visible(card), /\n • .*Sky_Blue ×2/);
 });

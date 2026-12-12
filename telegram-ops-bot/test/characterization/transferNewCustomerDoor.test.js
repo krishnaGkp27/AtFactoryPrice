@@ -391,13 +391,38 @@ test('⬅ Back after the door\'s Submit: step 7 says the customer is with the ad
   assert.deepEqual([s.step, s.customer, s.customerRequestId, s.customerPending], ['date', 'Sample Buyer Ltd', undefined, undefined]);
   assert.equal((await contactRequests()).length, 1, 'the customer request is still with the admins');
 
-  // Step 7 again: no line and no chip once the transfer no longer waits on that request.
+  // Step 7 again: the request is still with the admins, so the line and the chip stay, and it can be taken up again.
   await tap(bot, EMP, 'trf:back');
   card = lastTo(bot, EMP);
-  assert.ok(!/waiting for the admins/.test(textOf(card)));
-  assert.ok(!kbOf(card).flat().some((b) => /trf:u:keep$/.test(b)));
+  assert.match(textOf(card), /is waiting for the admins' approval\./);
+  assert.deepEqual(kbOf(card)[0], [`🆕 ${NAME} · continue|trf:u:keep`]);
+
+  // ⬅ Back over the goods and forward again: the wizard still knows the customer it sent for approval.
+  await tap(bot, EMP, 'trf:back');
+  assert.equal(sessionStore.get(EMP).step, 'dest');
+  assert.equal(sessionStore.get(EMP).customer, undefined, 'the goods screen holds no customer');
+  await tap(bot, EMP, 'trf:dest:0');
+  for (const re of [/Abdul/, /Musa/]) {
+    const b = kbOf(lastTo(bot, EMP)).flat().find((x) => re.test(x));
+    if (b) await tap(bot, EMP, b.split('|')[1]);
+  }
+  card = lastTo(bot, EMP);
+  assert.match(textOf(card), /Who is it for\?\n🆕 \*New Trader Ltd\* is waiting for the admins' approval\./);
   await tap(bot, EMP, 'trf:u:keep');
-  assert.equal(sessionStore.get(EMP).step, 'who', 'a leftover continue tap does nothing');
+  s = sessionStore.get(EMP);
+  assert.deepEqual([s.step, s.customerPending, s.customerRequestId], ['date', { name: NAME, state: 'waiting' }, request.requestId]);
+  await tap(bot, EMP, `trf:u:dd:${DUE}`);
+  await tap(bot, EMP, 'trf:send');
+  assert.equal((await transfers()).at(-1).actionJSON.customerRequestId, request.requestId, 'the transfer waits on the request it raised');
+  assert.equal((await contactRequests()).length, 1, 'one customer request, not two');
+});
+
+test('a wizard that sent no new customer has no continue chip, and a forged tap does nothing', async () => {
+  const bot = newBot();
+  await toWhoFor(bot);
+  assert.ok(!kbOf(lastTo(bot, EMP)).flat().some((b) => /trf:u:keep$/.test(b)));
+  await tap(bot, EMP, 'trf:u:keep');
+  assert.deepEqual([sessionStore.get(EMP).step, sessionStore.get(EMP).customerRequestId], ['who', undefined]);
 });
 
 /* ── the decision, after Send ──────────────────────────────────────────── */

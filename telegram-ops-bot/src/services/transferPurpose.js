@@ -474,7 +474,33 @@ function isOnTransfer(row, userId) {
   return s.requester === u || s.dispatcher === u || s.receiver === u;
 }
 
+/**
+ * A legacy-Markdown text as plain words, for the copy that goes out when
+ * Telegram refuses the Markdown: a link becomes "text: url", the bold, italic
+ * and code marks go, and an escaped character loses its backslash. A `_`
+ * inside a word (a name, an address) stays.
+ */
+function plain(text) {
+  const src = String(text == null ? '' : text).replace(/\[([^\]\n]*)\]\(([^)\n]*)\)/g, '$1: $2');
+  let out = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    if (c === '\\' && i + 1 < src.length && '_*`['.includes(src[i + 1])) { out += src[i + 1]; i += 1; continue; }
+    if (c === '*' || c === '`') continue;
+    if (c === '_') {
+      const before = i === 0 ? ' ' : src[i - 1];
+      const after = i + 1 >= src.length ? ' ' : src[i + 1];
+      const opens = /[\s(]/.test(before) && !/\s/.test(after);
+      const closes = !/\s/.test(before) && /[\s).,:;!?]/.test(after);
+      if (opens || closes) continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 module.exports = {
+  plain,
   CUSTOMER, STOCK, OTHER, NAME_MAX,
   isDay, dayNo, addDays, dayMonth, weekday, lagosDayOf,
   reasonsFrom, reasonText, fieldsFrom, purposeCode, isForCustomer, hasFacts, customerState, canBeNamed,
