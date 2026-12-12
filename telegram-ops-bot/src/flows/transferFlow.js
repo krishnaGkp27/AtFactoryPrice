@@ -3043,7 +3043,7 @@ async function completeReceipt(bot, session, userId) {
     for (const adminId of config.access.adminIds) {
       try {
         await bot.sendMessage(adminId,
-          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive_mismatch).`,
+          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
           { parse_mode: 'Markdown' });
       } catch (_) { /* best-effort */ }
     }
@@ -3655,7 +3655,7 @@ async function handleReceiptConfirm(bot, query, requestId, n) {
     for (const adminId of config.access.adminIds) {
       try {
         await bot.sendMessage(adminId,
-          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive_mismatch).`,
+          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
           { parse_mode: 'Markdown' });
       } catch (_) { /* best-effort */ }
     }

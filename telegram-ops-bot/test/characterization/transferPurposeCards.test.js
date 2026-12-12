@@ -545,6 +545,31 @@ test('a card drawn after the day has passed carries the late mark (the reminder 
   assert.ok(v.includes(`📅 Needed by *${fmtDate(dates.lagosDayPlus(0))}* · ✅ on time`), v);
 });
 
+/* ── found on the way (older than TRF-25) ──────────────────────────────── */
+
+test('the admins\' "receive mismatch" warning is a message Telegram delivers', async () => {
+  // The receive flipped fewer rows than the dispatch logged: the sheet was
+  // touched outside the pipeline, and every admin must hear of it. The
+  // warning named the audit event with a bare underscore, which legacy
+  // Markdown reads as an italic that never closes: Telegram refused the
+  // message, the send was best-effort, and no admin was ever warned.
+  const { requestId } = await raise();
+  await logDispatch(requestId, 3);
+  await approveDispatch(requestId);
+  await reportAll(requestId);
+  // One of the bales on the road is changed by hand before the admin confirms.
+  STORE.find((r) => r.status === 'in_transit').status = 'sold';
+  const bot = await confirmReceipt(requestId);
+  const warnings = bot.callsTo('sendMessage').filter((c) => /receive mismatch/.test(c.args.text));
+  assert.deepEqual(warnings.map((c) => String(c.args.chatId)).sort(), ['777', '888']);
+  for (const w of warnings) {
+    assert.equal((w.args.opts || {}).parse_mode, 'Markdown');
+    const seen = assertMarkdownOk(w.args.text, 'the receive mismatch warning');
+    assert.match(seen, /receive mismatch — expected 3 bale\(s\), records matched 2\./);
+    assert.ok(seen.endsWith('check the AuditLog (transfer.receive_mismatch).'), seen);
+  }
+});
+
 /* ── what the independent review of the build found (12-Dec-2026) ──────── */
 
 /** The card a list tap draws for `who`: the callbacks on it, and whether the tap was refused. */
