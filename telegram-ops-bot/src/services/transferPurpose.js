@@ -370,15 +370,21 @@ function shortSentLine(aj) {
 
 /**
  * The same fact on the admins' approval card of a LOGGED dispatch, before
- * anything has moved: `⚠️ 6 of 7 bales logged · 1 short`.
- * @param {object} aj a row at stage admin_review (pendingDispatch.picks)
+ * anything has moved: `⚠️ 6 of 7 bales logged · 1 short`. Counted from the
+ * bales the dispatch actually resolved (`pendingDispatch.dispatched`), not
+ * from the ticks: a tick that no longer matched live stock was dropped.
+ * @param {object} aj a row at stage admin_review
  */
 function shortLoggedLine(aj) {
   const a = aj || {};
   const pd = a.pendingDispatch && typeof a.pendingDispatch === 'object' ? a.pendingDispatch : null;
-  if (!pd || !Array.isArray(pd.picks)) return '';
-  const asked = askedCount(a);
-  const logged = pd.picks.reduce((s, p) => s + (Array.isArray(p) ? p.length : 0), 0);
+  if (!pd) return '';
+  const ds = Array.isArray(pd.dispatched) ? pd.dispatched : null;
+  const asked = ds ? (ds.reduce((s, d) => s + (Number(d && d.requested) || 0), 0) || askedCount(a)) : askedCount(a);
+  let logged;
+  if (ds) logged = ds.reduce((s, d) => s + (Number(d && d.sent) || 0), 0);
+  else if (Array.isArray(pd.bales)) logged = pd.bales.length;
+  else return '';
   if (!(asked > logged) || logged <= 0) return '';
   return `⚠️ ${logged} of ${asked} bales logged · ${asked - logged} short`;
 }

@@ -264,12 +264,15 @@ test('a load that left short says so', () => {
   const whole = named({ stage: 'in_transit', dispatched: [{ requested: 3, sent: 3 }, { requested: 2, sent: 2 }, { requested: 2, sent: 2 }] });
   assert.equal(tp.shortSentLine(whole), '');
   assert.equal(tp.shortSentLine(named()), '');
-  const review = named({ stage: 'admin_review', pendingDispatch: { picks: [['801', '802'], ['804', '805'], ['806', '807']] } });
-  assert.equal(tp.shortLoggedLine(review), '⚠️ 6 of 7 bales logged · 1 short');
-  assert.equal(tp.shortLoggedLine(named({ stage: 'admin_review', pendingDispatch: { picks: [['801', '802', '803'], ['804', '805'], ['806', '807']] } })), '');
+  const logged = (sent) => ({ dispatched: [
+    { design: '9006', shade: '3', requested: 3, sent: sent[0] }, { design: '9006', shade: '5', requested: 2, sent: sent[1] }, { design: '44200', shade: '', requested: 2, sent: sent[2] },
+  ] });
+  const review = named({ stage: 'admin_review', pendingDispatch: { picks: [['801', '802', '899'], ['804', '805'], ['806', '807']], ...logged([2, 2, 2]) } });
+  assert.equal(tp.shortLoggedLine(review), '⚠️ 6 of 7 bales logged · 1 short', 'counted from what the dispatch resolved, not from the ticks');
+  assert.equal(tp.shortLoggedLine(named({ stage: 'admin_review', pendingDispatch: logged([3, 2, 2]) })), '');
   assert.equal(tp.shortLoggedLine(named()), '');
-  const smaller = base({ lines: [{ design: '9006', shade: '3', qty: 3 }], stage: 'admin_review', pendingDispatch: { picks: [['801', '802']] } });
-  assert.equal(tp.shortLoggedLine(smaller), '⚠️ 2 of 3 bales logged · 1 short');
+  const older = base({ lines: [{ design: '9006', shade: '3', qty: 3 }], stage: 'admin_review', pendingDispatch: { bales: ['801', '802'] } });
+  assert.equal(tp.shortLoggedLine(older), '⚠️ 2 of 3 bales logged · 1 short', 'a parked dispatch with no resolved lines is counted from its bales');
 });
 
 test('the four one-tap days of the date step, each with its date', () => {
