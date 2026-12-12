@@ -229,6 +229,14 @@ const purposeUi = require('./transferPurposeSteps').create({
   backToGoods: (...a) => backToGoods(...a),
 });
 
+// TRF-25 — what can still be done after Send (name the customer, move the
+// date) is session-free and lives in its own module too.
+const factsUi = require('./transferFactsActions').create({
+  showInfo: (...a) => showInfo(...a),
+  headOf: (aj) => headOf(aj),
+  nameMap: (...a) => nameMap(...a),
+});
+
 /* ── wizard screens ────────────────────────────────────────────────────── */
 
 async function showSource(bot, chatId, userId) {
@@ -3820,6 +3828,9 @@ async function handleCallback(bot, query) {
     }
     return showActionCard(bot, query, mRpNn[1]);
   }
+  // TRF-25 — name the customer / move the needed-by date of a transfer that
+  // is already sent. Session-free; the service checks every tap again.
+  if (/^trf:(nc|ncl|ncc|ncy|cd|cx):/.test(data)) return factsUi.handle(bot, query, data);
   const mInfo = data.match(/^trf:info:(.+)$/);
   if (mInfo) return showInfo(bot, query, mInfo[1], true);
   // TRF-22 — the receipt gate: drill-down · confirm · cancel (session-free).
@@ -4146,6 +4157,8 @@ module.exports = {
   start,
   startFromText,
   setNewCustomerDoor, // TRF-25 — the controller hands in the ➕ New customer door
+  // TRF-25 — one line to the people on a transfer whose new customer was decided
+  tellCustomerDecision: (bot, row, outcome, exceptId) => factsUi.tellCustomerDecision(bot, row, outcome, exceptId),
   showList,
   handleCallback,
   handleFile,
@@ -4168,6 +4181,6 @@ module.exports = {
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,
     sendReceiverHeadsUp, // TRF-25
-    purposeSteps, purposeUi, sentReceipt, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
+    purposeSteps, purposeUi, factsUi, sentReceipt, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
   },
 };

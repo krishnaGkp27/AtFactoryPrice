@@ -114,11 +114,15 @@ async function inOwnArea(userId, to) {
 /**
  * May this person NAME the customer of this transfer? Every admin; the
  * person who raised it and the receiver when the destination is in their own
- * area. The dispatcher's seat names nobody. Only while no customer is named.
+ * area. The dispatcher's seat names nobody. Only while no customer is named,
+ * and never on a transfer that closed without arriving.
  */
 async function mayName(row, userId) {
   const aj = (row && row.actionJSON) || {};
   if (!transferPurpose.canBeNamed(aj)) return false;
+  // A transfer that closed without arriving (declined, rejected) is for
+  // nobody any more: no customer is named on it.
+  if (str(row && row.status).toLowerCase() === 'rejected') return false;
   const u = str(userId);
   if (!u) return false;
   if (auth.isAdmin(u)) return true;

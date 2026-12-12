@@ -408,6 +408,9 @@ async function nameCustomer(requestId, byUserId, customerId) {
         ? { ok: false, named: true, message: `Already named: ${aj.customer}.` }
         : { ok: false, message: 'This transfer is not waiting for a customer.' };
     }
+    if (String(row.status || '').toLowerCase() === 'rejected') {
+      return { ok: false, message: 'This transfer closed without arriving: no customer is named on it.' };
+    }
     const audience = require('./transferAudience');
     if (!(await audience.mayName(row, byUserId))) return { ok: false, message: 'You cannot name the customer of this transfer.' };
     const offered = await audience.customersFor(byUserId, aj.to);
