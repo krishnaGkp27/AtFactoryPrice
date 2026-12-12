@@ -189,7 +189,9 @@ async function uniqueTransferId() {
  *   `customer`, `customerId`, `customerRequestId`, `customerPending` and
  *   `expectedOn` (transferPurpose.fieldsFrom keeps what a request may carry;
  *   all optional, so Snap Sale's direct call and older callers are unchanged).
- * @returns {Promise<{requestId:string, aj:object, existing?:boolean}
+ * @param {boolean} [p.retry] this Send follows one whose answer was an
+ *   error: the card's own transfer is then looked for among closed rows too
+ * @returns {Promise<{requestId:string, aj:object, existing?:boolean, closedStatus?:string}
  *   | {duplicate:object, secondAllowed:boolean, why:string}
  *   | {expectedInvalid:'missing'|'passed'|'too_far'}>} `expectedInvalid` =
  *   the needed-by day cannot be stored (nothing was written). `duplicate` =
@@ -197,7 +199,7 @@ async function uniqueTransferId() {
  *   oldest that refuses, else the oldest); nothing was written.
  *   `secondAllowed` = a second order may be asked for with `second: true`.
  */
-async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force, second, ...rest }) {
+async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force, second, retry, ...rest }) {
   const cleanLines = (lines || [])
     .map((l) => {
       // MIX-1 — a no-shade line is stored as the cell itself (''), whichever
@@ -228,13 +230,31 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
         && String(r.actionJSON.dispatcher) === String(dispatcher || '')
         && String(r.actionJSON.receiver) === String(receiver || ''));
       if (mine) return { requestId: mine.requestId, aj: mine.actionJSON, existing: true };
+      // The card's transfer may have gone out and been CLOSED since (the
+      // answer of that Send was an error, so the card offered "Try again",
+      // and somebody declined the transfer in between). On a retry it is
+      // looked for among every row, not only the open ones: it is never
+      // raised a second time.
+      const all = retry ? await approvalQueueRepository.getAllWithRowIndex() : [];
+      const gone = all.find((r) => r && r.actionJSON && r.actionJSON.action === ACTION
+        && String(r.status || '').toLowerCase() !== 'pending'
+        && r.actionJSON.idemKey === idemKey && transferGhosts.loadKey(r.actionJSON) === wanted
+        && String(r.actionJSON.dispatcher) === String(dispatcher || '')
+        && String(r.actionJSON.receiver) === String(receiver || ''));
+      if (gone) return { requestId: gone.requestId, aj: gone.actionJSON, existing: true, closedStatus: String(gone.status || '').toLowerCase() };
     }
     // TRF-25 (decision 1) — a NEW customer this transfer waits on may have
     // been decided before Send. The decision is noted on the customer's own
     // request first; it is read HERE, inside the lock the decision's writer
     // takes before it looks for waiting transfers, so a decision just before
     // or just after Send is never lost. A read that fails sends nothing.
-    if (transferPurpose.customerState(facts) === 'waiting') facts = await withCustomerDecision(facts);
+    // A decision already known at Send is said by the sender's own receipt
+    // and by every card from the first: nobody is owed a line about it later.
+    let decidedAtSend = false;
+    if (transferPurpose.customerState(facts) === 'waiting') {
+      facts = await withCustomerDecision(facts);
+      decidedAtSend = transferPurpose.customerState(facts) !== 'waiting';
+    }
     // The needed-by day is checked HERE as well as when its chip is tapped: a
     // confirm card drawn before midnight (Lagos) and sent after it would
     // store yesterday, and the transfer would be late the moment it is
@@ -270,6 +290,7 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
       receiver: String(receiver || ''),
       stage: STAGES.REQUESTED,
       ...facts,
+      ...(decidedAtSend ? { customerDecisionTold: new Date().toISOString() } : {}),
       ...(idemKey ? { idemKey: String(idemKey) } : {}),
       ...(twin ? { duplicateOf: twin.requestId } : {}),
     };
@@ -311,17 +332,19 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
 }
 
 /**
- * TRF-25 — the open transfer a confirm card raised, by the identity that
- * card was given when it was drawn. For a Send whose answer was an error:
- * did the row land? Throws when the queue cannot be read ("not found" must
- * never be a failed read).
- * @returns {Promise<object|null>}
+ * TRF-25 — the transfer a confirm card raised, by the identity that card was
+ * given when it was drawn, open or closed. For a Send whose answer was an
+ * error: did the row land? Throws when the queue cannot be read ("not found"
+ * must never be a failed read).
+ * @returns {Promise<object|null>} the queue row (its `status` says whether it is still open)
  */
-async function findOpenByIdemKey(idemKey) {
+async function findByIdemKey(idemKey) {
   const key = String(idemKey || '').trim();
   if (!key) return null;
-  const rows = await approvalQueueRepository.getAllPending();
-  return rows.find((r) => r && r.actionJSON && r.actionJSON.action === ACTION && String(r.actionJSON.idemKey || '') === key) || null;
+  const rows = await approvalQueueRepository.getAllWithRowIndex();
+  const mine = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION && String(r.actionJSON.idemKey || '') === key);
+  // An open one first: it is the one that can still be acted on.
+  return mine.find((r) => String(r.status || '').toLowerCase() === 'pending') || mine[0] || null;
 }
 
 /* ── TRF-25: the customer and the date, after the request exists ───────── */
@@ -386,6 +409,19 @@ function decidedNote(req) {
   if (state === 'approved') return note;
   if (state === 'refused' && String(req.status || '').toLowerCase() !== 'pending') return note;
   return null;
+}
+
+/**
+ * How the request of a NEW customer stands for a transfer that would carry
+ * it, read the way Send reads it (decidedNote): 'approved' as soon as the
+ * approval is noted, 'refused' once the request is closed any other way,
+ * else 'waiting'. Throws when the request cannot be read.
+ * @returns {Promise<'waiting'|'approved'|'refused'>}
+ */
+async function customerRequestState(customerRequestId) {
+  const req = await approvalQueueRepository.getByRequestId(String(customerRequestId || '').trim());
+  const state = String((decidedNote(req) || {}).state || '').toLowerCase();
+  return state === 'approved' || state === 'refused' ? state : 'waiting';
 }
 
 /**
@@ -497,39 +533,91 @@ async function customerRequestRejectable(customerRequestAj) {
 }
 
 /**
- * TRF-25 (decision 1) — a transfer that still says "waiting for approval"
- * reads the decision noted on its customer's request and takes it. The
- * decision's own write onto the transfer is the normal way; this is for the
- * transfer it could not write (a refused sheet write), healed the next time
- * somebody opens the transfer. Never throws.
- * @returns {Promise<{row:object, outcome:object}|null>} the transfer as changed, or null
+ * TRF-25 (decision 1) — does this transfer still OWE its people the one line
+ * about the request of its new customer? Yes while it waits, while it is
+ * marked "not approved", or while it carries the customer that request
+ * created, and nobody has been told yet (`customerDecisionTold`). A customer
+ * named by hand owes nothing; nor does a transfer whose decision was already
+ * known when it was sent (the sender's own receipt said it).
+ * @param {object} aj a transfer's details
+ */
+function owesDecisionNotice(aj) {
+  const a = aj || {};
+  if (!String(a.customerRequestId || '').trim() || a.customerDecisionTold) return false;
+  const state = transferPurpose.customerState(a);
+  if (state === 'waiting' || state === 'refused') return true;
+  return state === 'named' && !a.customerNamedBy;
+}
+
+/**
+ * One transfer takes the decision on its new customer's request, and the
+ * right to tell its people is taken with it: ONE write, under the transfer's
+ * own lock, on a fresh read. Whoever gets here first (the step that closes
+ * the request, the transfer being opened, the hourly reminder) writes the
+ * mark `customerDecisionTold` and tells; everybody after finds the mark and
+ * tells nobody. So the people on a transfer are told once, whichever write
+ * around the decision failed and whoever opens the transfer in between.
+ *
+ * Only once the request is CLOSED. While it is open the decision is still
+ * being written (or stopped half-way and will be finished by the admin's
+ * next tap): telling now would tell early, and then a second time.
+ *
+ * @param {string} requestId the transfer
+ * @param {object} [opts]
+ * @param {object} [opts.req] the customer request, when the caller holds it
+ * @param {boolean} [opts.tell=true] false = the caller can tell nobody (no
+ *   bot): the record is put right and the mark is NOT taken, so a later
+ *   reader tells
+ * @returns {Promise<{row:object, outcome:object, closed:boolean, told:boolean}|null>}
+ *   the transfer as it stands now, or null when nothing was owed
+ */
+async function settleOne(requestId, { req = null, tell = true } = {}) {
+  return mutex.runExclusive(requestId, async () => {
+    const row = await findTransfer(requestId);
+    const aj = row && row.actionJSON;
+    if (!aj || !owesDecisionNotice(aj)) return null;
+    const request = req || await approvalQueueRepository.getByRequestId(aj.customerRequestId);
+    if (!request || String(request.status || '').toLowerCase() === 'pending') return null;
+    const note = decidedNote(request);
+    if (!note) return null;
+    const before = transferPurpose.customerState(aj);
+    const next = applyOutcome(transferPurpose.fieldsFrom(aj), note);
+    const after = transferPurpose.customerState(next);
+    const patch = {};
+    if (after !== before) {
+      if (after === 'named') Object.assign(patch, { customer: next.customer, customerId: next.customerId, customerPending: null });
+      else Object.assign(patch, { customerPending: next.customerPending });
+    } else if (before === 'waiting') {
+      return null;
+    } else if (before === 'named'
+      && !(String(note.state || '').toLowerCase() === 'approved' && String(aj.customerId || '') === String(note.customerId || ''))) {
+      return null; // it carries a customer, but not the one this request created
+    }
+    // A transfer that closed without arriving keeps a true record and its
+    // people are told nothing; the mark stops it being looked at again.
+    const closed = closedUnarrived(row);
+    const told = !!tell && !closed;
+    if (told || closed) patch.customerDecisionTold = new Date().toISOString();
+    if (!Object.keys(patch).length) return null;
+    await approvalQueueRepository.updateActionJSON(requestId, patch);
+    if (after !== before) {
+      await mirror(requestId, after === 'named' ? 'customer_approved' : 'customer_refused', String(note.by || ''), { customerRequestId: aj.customerRequestId });
+    }
+    return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note, closed, told };
+  });
+}
+
+/**
+ * TRF-25 (decision 1) — the same step for ONE transfer somebody opened (its
+ * view, its card) or the hourly reminder met: a transfer the decision could
+ * not write takes it now, and a transfer whose people were never told (the
+ * request was closed and the closing step did not get to run) is told now.
+ * Never throws.
+ * @returns {Promise<{row:object, outcome:object, closed:boolean, told:boolean}|null>}
  */
 async function syncCustomerDecision(requestId) {
   try {
-    return await mutex.runExclusive(requestId, async () => {
-      const row = await findTransfer(requestId);
-      const aj = row && row.actionJSON;
-      const before = aj ? transferPurpose.customerState(aj) : null;
-      if (!aj || !['waiting', 'refused'].includes(before) || !aj.customerRequestId) return null;
-      const req = await approvalQueueRepository.getByRequestId(aj.customerRequestId);
-      // Only once the request is CLOSED. While it is open the decision is
-      // still being written (or was stopped half-way and will be finished by
-      // the admin's next tap): its own run writes this transfer and tells its
-      // people when the request closes. Healing here before that would tell
-      // them early, and then a second time.
-      if (!req || String(req.status || '').toLowerCase() === 'pending') return null;
-      const note = decidedNote(req);
-      const next = applyOutcome(transferPurpose.fieldsFrom(aj), note);
-      const state = transferPurpose.customerState(next);
-      if (state === before) return null;
-      const patch = state === 'named'
-        ? { customer: next.customer, customerId: next.customerId, customerPending: null }
-        : { customerPending: next.customerPending };
-      await approvalQueueRepository.updateActionJSON(requestId, patch);
-      await mirror(requestId, state === 'named' ? 'customer_approved' : 'customer_refused', String(note.by || ''), { customerRequestId: aj.customerRequestId, healed: true });
-      // `closed`: the record is put right, and nobody is told about a transfer that closed without arriving.
-      return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note, closed: closedUnarrived(row) };
-    });
+    return await settleOne(requestId);
   } catch (e) {
     logger.warn(`transferService: reading the customer decision for ${requestId} failed: ${e.message}`);
     return null;
@@ -553,7 +641,7 @@ async function syncCustomerDecision(requestId) {
  * @param {{state:'approved', customerId:string, name:string}|{state:'refused'}} outcome
  * @param {string} byUserId the admin
  * @returns {Promise<Array<{row:object, outcome:object}>>} the transfers that
- *   changed, for the one line their people are told
+ *   changed (their people are told later, when the request is closed)
  */
 async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
   const id = String(customerRequestId || '').trim();
@@ -589,7 +677,7 @@ async function noteCustomerDecision(customerRequestId, outcome, byUserId) {
  * the network, or rejected): the refusal is NOTED before the admin's own
  * write, so a note that cannot be written saves nothing. It reaches no
  * transfer yet: a transfer is marked "not approved" only once the request is
- * closed (settleCustomerRefusal), because until then the admin may still
+ * closed (settleCustomerDecision), because until then the admin may still
  * approve the same request as a customer.
  */
 async function noteCustomerRefused(customerRequestId, byUserId) {
@@ -597,29 +685,51 @@ async function noteCustomerRefused(customerRequestId, byUserId) {
 }
 
 /**
- * The refusal noted above, written onto the transfers that wait on the
- * request, AFTER the request is closed. Best-effort and never throws: the
- * request is decided either way, and a transfer this could not write is
- * healed (and its people told) the next time somebody opens it.
+ * The closing step of a decision, run AFTER the customer's request is closed
+ * (approved as a customer, filed as a contact or under the network, or
+ * rejected). Under the lock every Send takes, every transfer of that request
+ * is looked at once: one that still waits takes the decision, and each whose
+ * people have not been told is handed back for the one line (settleOne: the
+ * mark is taken in the same write). Best-effort and never throws: the request
+ * is decided either way, and a transfer this could not write is settled, and
+ * its people told, the next time somebody opens it or the reminder meets it.
+ * @param {string} customerRequestId the add_contact request
+ * @param {string} byUserId the admin
+ * @param {{tell?:boolean}} [opts] false when the caller can tell nobody
  * @returns {Promise<Array<{row:object, outcome:object}>>} the transfers to tell
  */
-async function settleCustomerRefusal(customerRequestId, byUserId) {
+async function settleCustomerDecision(customerRequestId, byUserId, { tell = true } = {}) {
   const id = String(customerRequestId || '').trim();
   if (!id) return [];
   try {
     const req = await approvalQueueRepository.getByRequestId(id);
-    const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
-    if (!note || String(note.state || '').toLowerCase() !== 'refused') return [];
-    return await writeCustomerDecision(id, note, byUserId);
+    if (!req || String(req.status || '').toLowerCase() === 'pending' || !decidedNote(req)) return [];
+    return await mutex.runExclusive('transfer-create', async () => {
+      const rows = await approvalQueueRepository.getAllWithRowIndex();
+      const mine = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
+        && String(r.actionJSON.customerRequestId || '') === id && owesDecisionNotice(r.actionJSON));
+      const out = [];
+      for (const r of mine) {
+        try {
+          const res = await settleOne(r.requestId, { req, tell });
+          if (res && res.told) out.push({ row: res.row, outcome: res.outcome });
+        } catch (e) {
+          logger.warn(`transferService: settling the customer decision on ${r.requestId} failed: ${e.message}`);
+        }
+      }
+      return out;
+    });
   } catch (e) {
-    logger.warn(`transferService: the refusal of ${id} was not written onto its transfers: ${e.message}`);
+    logger.warn(`transferService: the decision on ${id} was not settled on its transfers (by ${byUserId || '?'}): ${e.message}`);
     return [];
   }
 }
 
 /**
  * Step 2 of a decision: under the lock every Send takes, the transfers that
- * wait on the request are found and each is written.
+ * wait on the request are found and each is written. Nobody is told here:
+ * the people on a transfer are told once, after the request is closed
+ * (settleCustomerDecision).
  * @param {object} note the note as it stands on the customer request
  */
 async function writeCustomerDecision(id, note, byUserId) {
@@ -642,28 +752,12 @@ async function writeCustomerDecision(id, note, byUserId) {
       try {
         await mutex.runExclusive(r.requestId, () => approvalQueueRepository.updateActionJSON(r.requestId, patch));
         await mirror(r.requestId, state === 'approved' ? 'customer_approved' : 'customer_refused', byUserId, { customerRequestId: id });
-        // A transfer that closed without arriving keeps a true record, and
-        // its people are told nothing: it is not among the transfers returned.
+        // A transfer that closed without arriving keeps a true record; it is
+        // not among the transfers returned.
         if (!closedUnarrived(r)) out.push({ row: { ...r, actionJSON: { ...r.actionJSON, ...patch } }, outcome: note });
       } catch (e) {
         logger.warn(`transferService: writing the customer decision onto ${r.requestId} failed: ${e.message}`);
       }
-    }
-    // A transfer an EARLIER run of this same decision already wrote: that run
-    // stopped before the request was closed, and the people on a transfer are
-    // told only once it is (so nobody has been told yet: the view heals a
-    // transfer only after the request is closed). It is handed back too, and
-    // this run tells them. Never a transfer somebody named by hand.
-    const done = new Set(out.map((o) => o.row.requestId));
-    for (const r of rows) {
-      const aj = r && r.actionJSON;
-      if (!aj || aj.action !== ACTION || String(aj.customerRequestId || '') !== id) continue;
-      if (done.has(r.requestId) || closedUnarrived(r) || waiting.includes(r)) continue;
-      const cs = transferPurpose.customerState(aj);
-      const settled = state === 'approved'
-        ? cs === 'named' && String(aj.customerId || '') === note.customerId && !aj.customerNamedBy
-        : cs === 'refused';
-      if (settled) out.push({ row: r, outcome: note });
     }
     return out;
   });
@@ -1437,15 +1531,17 @@ module.exports = {
   findTransfer,
   createTransferRequest,
   nameCustomer,
-  findOpenByIdemKey,
+  findByIdemKey,
   setExpected,
   applyCustomerDecision,
   noteCustomerDeciding,
   noteCustomerRefused,
-  settleCustomerRefusal,
+  settleCustomerDecision,
+  owesDecisionNotice,
   customerDecisionNote,
   customerCreatedBy,
   customerRequestRejectable,
+  customerRequestState,
   syncCustomerDecision,
   CUSTOMER_OUTCOME,
   dispatch,

@@ -474,33 +474,82 @@ function isOnTransfer(row, userId) {
   return s.requester === u || s.dispatcher === u || s.receiver === u;
 }
 
+const MARKS = '_*`[';
+const isWordChar = (ch) => !!ch && /[\p{L}\p{N}]/u.test(ch);
+
+/**
+ * A legacy-Markdown text the way Telegram reads it: the text a person SEES.
+ * Outside an entity a backslash before _ * ` [ prints that character; inside
+ * an entity (*bold*, _italic_, `code`, [link](url)) nothing is escaped and
+ * characters are copied until the entity's own end character. An entity that
+ * never ends makes Telegram refuse the whole message.
+ *
+ * Strict (the default) is exactly that: `ok` is false, and `text` the raw
+ * text, when Telegram would refuse it. It is what a card's LENGTH is measured
+ * on: Telegram counts the text it shows, not the marks.
+ *
+ * Lenient is for the plain copy that goes out when Telegram did refuse a
+ * card: the text is read the same way, except that a `_` or `*` inside a
+ * word (a name, an address) is a character, a mark that never ends is a
+ * character too, and a link is written "text: url".
+ * @param {string} text
+ * @param {{lenient?:boolean}} [opts]
+ * @returns {{text:string, ok:boolean}}
+ */
+function shown(text, { lenient = false } = {}) {
+  const s = String(text == null ? '' : text);
+  let out = '';
+  let ok = true;
+  let i = 0;
+  const midWord = (at) => isWordChar(s[at - 1]) && isWordChar(s[at + 1]);
+  const soft = (c) => lenient && (c === '_' || c === '*');
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\' && i + 1 < s.length && MARKS.includes(s[i + 1])) { out += s[i + 1]; i += 2; continue; }
+    if (!MARKS.includes(c)) { out += c; i += 1; continue; }
+    if (soft(c) && midWord(i)) { out += c; i += 1; continue; }
+    const end = c === '[' ? ']' : c;
+    let from = i + 1;
+    let pre = false;
+    if (c === '`' && s[from] === '`' && s[from + 1] === '`') { pre = true; from += 2; }
+    let k = from;
+    const isEnd = (at) => {
+      if (s[at] !== end) return false;
+      if (pre) return s[at + 1] === '`' && s[at + 2] === '`';
+      return !(soft(c) && midWord(at));
+    };
+    while (k < s.length && !isEnd(k)) k += 1;
+    if (k >= s.length) {
+      // An entity that never ends.
+      if (!lenient) return { text: s, ok: false };
+      ok = false; out += c; i += 1;
+      continue;
+    }
+    out += s.slice(from, k);
+    i = k + (pre ? 3 : 1);
+    if (c === '[' && s[i] === '(') {
+      const close = s.indexOf(')', i);
+      if (close === -1) { out += s.slice(i); i = s.length; } else {
+        if (lenient) out += `: ${s.slice(i + 1, close)}`;
+        i = close + 1;
+      }
+    }
+  }
+  return { text: out, ok };
+}
+
 /**
  * A legacy-Markdown text as plain words, for the copy that goes out when
  * Telegram refuses the Markdown: a link becomes "text: url", the bold, italic
- * and code marks go, and an escaped character loses its backslash. A `_`
- * inside a word (a name, an address) stays.
+ * and code marks go, and an escaped character loses its backslash. A name
+ * printed inside bold keeps every character, and a `_` inside a word stays.
  */
 function plain(text) {
-  const src = String(text == null ? '' : text).replace(/\[([^\]\n]*)\]\(([^)\n]*)\)/g, '$1: $2');
-  let out = '';
-  for (let i = 0; i < src.length; i += 1) {
-    const c = src[i];
-    if (c === '\\' && i + 1 < src.length && '_*`['.includes(src[i + 1])) { out += src[i + 1]; i += 1; continue; }
-    if (c === '*' || c === '`') continue;
-    if (c === '_') {
-      const before = i === 0 ? ' ' : src[i - 1];
-      const after = i + 1 >= src.length ? ' ' : src[i + 1];
-      const opens = /[\s(]/.test(before) && !/\s/.test(after);
-      const closes = !/\s/.test(before) && /[\s).,:;!?]/.test(after);
-      if (opens || closes) continue;
-    }
-    out += c;
-  }
-  return out;
+  return shown(text, { lenient: true }).text;
 }
 
 module.exports = {
-  plain,
+  plain, shown,
   CUSTOMER, STOCK, OTHER, NAME_MAX,
   isDay, dayNo, addDays, dayMonth, weekday, lagosDayOf,
   reasonsFrom, reasonText, fieldsFrom, purposeCode, isForCustomer, hasFacts, customerState, canBeNamed,

@@ -1251,12 +1251,12 @@ test('❌ Cancel after a Send whose answer is unclear looks first: a transfer th
     approvalQueueRepository.append = real;
   }
   // The queue cannot be read: it is still not known.
-  const realPending = approvalQueueRepository.getAllPending;
-  approvalQueueRepository.getAllPending = async () => { throw new Error('Sheets read failed'); };
+  const realAll = approvalQueueRepository.getAllWithRowIndex;
+  approvalQueueRepository.getAllWithRowIndex = async () => { throw new Error('Sheets read failed'); };
   try {
     await tap('trf:cancel');
   } finally {
-    approvalQueueRepository.getAllPending = realPending;
+    approvalQueueRepository.getAllWithRowIndex = realAll;
   }
   assert.match(textOf(screen(bot)), /^⚠️ \*The transfer may not have been sent\*\nIt is not known yet whether it went out \(Sheets read failed\)\.\n/);
   assert.ok(sessionStore.get('4242'), 'the request is kept');
@@ -1288,6 +1288,73 @@ test('❌ Cancel after a Send whose answer is unclear looks first: a transfer th
   assert.equal(textOf(screen(b2)), '🚚 Transfer cancelled — nothing was moved.');
   assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
   assert.equal(sessionStore.get('4242'), null);
+});
+
+test('a Send that is tried again after its own transfer went out and was declined raises nothing a second time', async () => {
+  const transfersNow = async () => (await approvalQueueRepository.getAllWithRowIndex()).filter((r) => r.actionJSON && r.actionJSON.action === 'transfer_stock');
+  const landThenFail = async (tap) => {
+    const real = approvalQueueRepository.append;
+    let lie = 1;
+    approvalQueueRepository.append = async (...args) => {
+      const r = await real.apply(approvalQueueRepository, args);
+      if (lie) { lie -= 1; throw new Error('Sheets timeout'); }
+      return r;
+    };
+    try { await tap('trf:send'); } finally { approvalQueueRepository.append = real; }
+  };
+  for (const then of ['trf:send', 'trf:cancel']) {
+    reset();
+    const bot = newBot();
+    const tap = await toWhoFor(bot, '4242', 3);
+    await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+    await tap(`trf:u:dd:${DUE}`);
+    await landThenFail(tap);
+    assert.match(textOf(screen(bot)), /^⚠️ \*The transfer may not have been sent\*/);
+    const first = (await transfersNow())[0];
+    // Somebody who saw it on a queue declined it before the retry.
+    await approvalQueueRepository.updateStatus(first.requestId, 'rejected', new Date().toISOString(), 'Abdul');
+    const before = bot.callsTo('sendMessage').length;
+    await tap(then);
+    const all = await transfersNow();
+    assert.deepEqual(all.map((t) => `${t.requestId}:${t.status}`), [`${first.requestId}:rejected`], `${then}: one transfer, and it stays closed`);
+    const s = screen(bot);
+    assert.equal(visible(s).split('\n')[0], `🚚 Transfer ${shortTransferRef(first.requestId)} went out, and it is closed now`);
+    assert.ok(visible(s).endsWith('Your earlier tap did send it; since then it was declined or sent back. Nothing was sent again. Raise a new request if the goods are still needed.'));
+    assert.deepEqual(datas(s), [`trf:info:${first.requestId}`, 'act:__back__']);
+    assert.equal(bot.callsTo('sendMessage').length, before, 'nobody is told of a transfer that is closed');
+    assert.equal(sessionStore.get('4242'), null);
+  }
+});
+
+test('a step of the Send announcement is marked done only when its message went out, so a retry sends what failed and nothing twice', async () => {
+  reset();
+  const { announce } = transferFlow._internals;
+  const aj = {
+    action: 'transfer_stock', from: 'Lagos', to: 'Kano office', stage: 'requested', dispatcher: 'abdul', receiver: 'musa',
+    lines: [{ design: '9006', shade: '3', qty: 3 }], purpose: { code: 'customer' }, customer: 'Sample Buyer Ltd', customerId: 'CUST-0042', expectedOn: DUE,
+  };
+  const session = { type: 'transfer_flow', dispatcher: { user_id: 'abdul', name: 'Abdul' }, receiver: { user_id: 'musa', name: 'Musa' } };
+  sessionStore.set('4242', session);
+  const bot = newBot();
+  const realSend = bot.sendMessage.bind(bot);
+  let down = true;
+  // The dispatcher's and the receiver's chats refuse the first time.
+  bot.sendMessage = async (chatId, ...rest) => {
+    if (down && ['abdul', 'musa'].includes(String(chatId))) throw new Error('ETELEGRAM: 502 Bad Gateway');
+    return realSend(chatId, ...rest);
+  };
+  await announce(bot, '4242', 'TR-20261212-001', aj, session);
+  assert.deepEqual(session._told, { admins: true }, 'only the admins were reached');
+  assert.equal(sentTo(bot, 'abdul').length, 0);
+  assert.equal(sentTo(bot, '777').length, 1);
+  down = false;
+  await announce(bot, '4242', 'TR-20261212-001', aj, session);
+  assert.deepEqual(session._told, { admins: true, dispatcher: true, receiver: true });
+  assert.equal(sentTo(bot, 'abdul').length, 1, 'the dispatcher gets the card now');
+  assert.equal(sentTo(bot, 'musa').length, 1, 'and the receiving store its line');
+  assert.equal(sentTo(bot, '777').length, 1, 'the admins are not told twice');
+  await announce(bot, '4242', 'TR-20261212-001', aj, session);
+  assert.equal(sentTo(bot, 'abdul').length + sentTo(bot, 'musa').length + sentTo(bot, '777').length, 3, 'a third call sends nothing');
 });
 
 test('the second-order line is on the dispatcher\'s card of a transfer the new wizard raised, and on no older or switched-off row', async () => {

@@ -317,9 +317,14 @@ test('a transfer marked "not approved" is healed on view when its request was ap
   assert.deepEqual([healed.row.actionJSON.customer, healed.row.actionJSON.customerId, healed.closed], ['New Trader Ltd', 'CUST-0107', false]);
   assert.equal(w.store[1].actionJSON.customerPending, null);
   assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null, 'nothing more to heal');
-  // A refusal noted on the request does not heal a transfer already refused, nor one that is named.
-  world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', refused)] });
-  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null);
+  // A transfer already marked "not approved" whose people were never told
+  // (the request closed and the closing step did not run): the record is
+  // already right, so only the right to tell is taken, once.
+  const w2 = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', refused)] });
+  const owed = await transferService.syncCustomerDecision('TR-20261211-001');
+  assert.deepEqual([owed.told, owed.closed, owed.outcome.state], [true, false, 'refused']);
+  assert.deepEqual(Object.keys(w2.calls.patches[0].patch), ['customerDecisionTold']);
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null, 'told once');
 });
 
 test('the view heals a transfer only once its customer request is closed: before that the decision itself writes it and tells its people', async () => {
@@ -347,40 +352,150 @@ test('a refusal is noted first and written onto the transfers only after the req
   assert.equal(note.state, 'refused');
   assert.equal(w.store[0].actionJSON.transferOutcome.state, 'refused');
   assert.deepEqual(w.store[1].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'waiting' }, 'no transfer says "not approved" while the request is open');
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), [], 'and the closing step does nothing while the request is open');
   // The request is closed (the caller's own write), then:
   w.store[0].status = 'rejected';
-  const told = await transferService.settleCustomerRefusal('REQ-NEW', '777');
+  const told = await transferService.settleCustomerDecision('REQ-NEW', '777');
   assert.deepEqual(told.map((t) => t.row.requestId), ['TR-20261211-001']);
   assert.deepEqual(w.store[1].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' });
+  assert.ok(w.store[1].actionJSON.customerDecisionTold, 'the right to tell is taken in the same write');
+  assert.equal(w.calls.patches.filter((x) => x.id === 'TR-20261211-001').length, 1, 'one write');
   assert.deepEqual(w.store[2].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' }, 'the closed transfer takes the record, silently');
-  // No refusal noted: nothing to settle. A queue that cannot be read: nothing, and no throw.
-  world({ rows: [customerRequest(), open('TR-20261211-001', '4242', waiting)] });
-  assert.deepEqual(await transferService.settleCustomerRefusal('REQ-NEW', '777'), []);
+  // No decision noted: nothing to settle. A queue that cannot be read: nothing, and no throw.
+  world({ rows: [customerRequest(null, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), []);
   const w3 = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
   w3.calls.failRead = 'REQ-NEW';
-  assert.deepEqual(await transferService.settleCustomerRefusal('REQ-NEW', '777'), []);
-  assert.deepEqual(await transferService.settleCustomerRefusal('', '777'), []);
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), []);
+  assert.deepEqual(await transferService.settleCustomerDecision('', '777'), []);
 });
 
-test('a decision run again hands back the transfers its earlier run already wrote, so their people are told', async () => {
-  // The first run wrote the transfers and stopped before the request was
-  // closed (the people on a transfer are told only once it is closed).
+test('the people on a transfer are told once: the closing step and a reader who opens the transfer never both tell', async () => {
   const named = { purpose: { code: 'customer' }, customer: 'New Trader Ltd', customerId: 'CUST-0107', customerRequestId: 'REQ-NEW', expectedOn: d(2) };
-  const rows = [
-    customerRequest({ state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }),
+  const approvedNote = { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' };
+
+  // An approval wrote the transfers BEFORE the request was closed (nobody is
+  // told then). Once it is closed, the closing step hands each back once.
+  let w = world({ rows: [
+    customerRequest(approvedNote, 'approved'),
     open('TR-20261211-001', '4242', named),
     open('TR-20261211-002', '4242', { ...named, customerId: 'CUST-0042', customer: 'Sample Buyer Ltd', customerNamedBy: '888' }), // named by hand: not this decision's
-    { ...open('TR-20261211-003', '4242', named), status: 'rejected' },
-  ];
-  const w = world({ rows });
-  const again = await transferService.applyCustomerDecision('REQ-NEW', { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }, '777');
-  assert.deepEqual(again.map((c) => c.row.requestId), ['TR-20261211-001']);
-  assert.equal(w.calls.patches.filter((x) => x.id.startsWith('TR-')).length, 0, 'nothing is written twice');
+    { ...open('TR-20261211-003', '4242', named), status: 'rejected' },                                                             // closed without arriving
+    open('TR-20261211-004', '4242', { ...named, customerRequestId: 'REQ-OTHER' }),                                                // another request's
+  ] });
+  const first = await transferService.settleCustomerDecision('REQ-NEW', '777');
+  assert.deepEqual(first.map((c) => c.row.requestId), ['TR-20261211-001']);
+  assert.ok(w.store[1].actionJSON.customerDecisionTold);
+  assert.equal(w.store[2].actionJSON.customerDecisionTold, undefined, 'a customer named by hand owes nothing');
+  assert.ok(w.store[3].actionJSON.customerDecisionTold, 'a closed transfer is marked so it is not looked at again');
+  assert.equal(w.store[4].actionJSON.customerDecisionTold, undefined);
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), [], 'run again: nobody is told twice');
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null, 'and a reader who opens it tells nobody');
 
-  const refused = { ...waiting, customerPending: { name: 'New Trader Ltd', state: 'refused' } };
-  world({ rows: [customerRequest({ state: 'refused' }), open('TR-20261211-001', '4242', refused)] });
-  const againNo = await transferService.applyCustomerDecision('REQ-NEW', { state: 'refused' }, '777');
-  assert.deepEqual(againNo.map((c) => c.row.requestId), ['TR-20261211-001']);
+  // The other order: a reader opens the transfer after the request closed and
+  // before the closing step ran (or it never ran). The reader's step tells;
+  // the closing step then finds the mark.
+  world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
+  const byReader = await transferService.syncCustomerDecision('TR-20261211-001');
+  assert.deepEqual([byReader.told, byReader.row.actionJSON.customerPending.state], [true, 'refused']);
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), [], 'the closing step tells nobody again');
+
+  // An approval whose closing step never ran (the status write landed and
+  // answered with an error): the transfer is named, nobody was told, and the
+  // next reader tells.
+  w = world({ rows: [customerRequest(approvedNote, 'approved'), open('TR-20261211-001', '4242', named)] });
+  const late = await transferService.syncCustomerDecision('TR-20261211-001');
+  assert.deepEqual([late.told, late.outcome.state, late.row.actionJSON.customerId], [true, 'approved', 'CUST-0107']);
+  assert.deepEqual(Object.keys(w.calls.patches[0].patch), ['customerDecisionTold'], 'the record was right already: only the mark is written');
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null);
+
+  // While the request is still open nobody is told, whoever opens the transfer.
+  world({ rows: [customerRequest(approvedNote), open('TR-20261211-001', '4242', named)] });
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null);
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), []);
+
+  // A caller that can tell nobody (no bot) puts the record right and leaves
+  // the right to tell to the next reader.
+  w = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777', { tell: false }), []);
+  assert.deepEqual(w.store[1].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' });
+  assert.equal(w.store[1].actionJSON.customerDecisionTold, undefined);
+  assert.equal((await transferService.syncCustomerDecision('TR-20261211-001')).told, true);
+
+  // A mark that cannot be written tells nobody (and nothing is thrown at the caller).
+  w = world({ rows: [customerRequest(approvedNote, 'approved'), open('TR-20261211-001', '4242', named)] });
+  w.calls.failPatch = 'TR-20261211-001';
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), []);
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null);
+});
+
+test('a retried Send finds its own transfer even after it was closed; a first Send reads the whole queue no more than before', async () => {
+  const w = world();
+  const realAll = approvalQueueRepository.getAllWithRowIndex;
+  let reads = 0;
+  approvalQueueRepository.getAllWithRowIndex = async (...a) => { reads += 1; return realAll(...a); };
+  const first = await send({ ...forX, idemKey: 'card-1' });
+  const firstReads = reads;
+  assert.ok(first.requestId);
+  // The same card again while the transfer is open: the open row is found, nothing is raised.
+  assert.deepEqual([(await send({ ...forX, idemKey: 'card-1', retry: true })).existing, w.store.length], [true, 1]);
+  // Declined in between: without the retry mark the closed row is not looked for (a new card would be a new transfer)...
+  w.store[0].status = 'rejected';
+  reads = 0;
+  const again = await send({ ...forX, idemKey: 'card-1', retry: true });
+  assert.deepEqual([again.existing, again.closedStatus, again.requestId], [true, 'rejected', first.requestId]);
+  assert.equal(w.store.length, 1, 'nothing is raised a second time');
+  assert.equal(reads, 1, 'one look through the whole queue, and it stops there');
+  // Another card (another identity) for the same goods is a new transfer. A
+  // retry reads the whole queue exactly once more than a first Send does...
+  reads = 0;
+  const other = await send({ ...forX, idemKey: 'card-2', retry: true });
+  assert.equal(other.existing, undefined);
+  assert.equal(w.store.length, 2);
+  assert.equal(reads, firstReads + 1);
+  // ...and a first Send not at all more than before.
+  w.store[1].status = 'rejected';
+  reads = 0;
+  await send({ ...forX, idemKey: 'card-3' });
+  assert.equal(reads, firstReads);
+  assert.equal(w.store.length, 3);
+  // findByIdemKey: the open one first, else the closed one, else nothing.
+  assert.equal((await transferService.findByIdemKey('card-1')).status, 'rejected');
+  assert.equal((await transferService.findByIdemKey('card-3')).status, 'pending');
+  assert.equal(await transferService.findByIdemKey('card-9'), null);
+  assert.equal(await transferService.findByIdemKey(''), null);
+});
+
+test('which transfers still owe their people the line about a new customer', () => {
+  const owes = transferService.owesDecisionNotice;
+  const base = { customerRequestId: 'REQ-NEW', purpose: { code: 'customer' } };
+  assert.equal(owes({ ...base, customerPending: { name: 'N', state: 'waiting' } }), true);
+  assert.equal(owes({ ...base, customerPending: { name: 'N', state: 'refused' } }), true);
+  assert.equal(owes({ ...base, customer: 'N', customerId: 'CUST-0107' }), true, 'named by the decision, nobody told yet');
+  assert.equal(owes({ ...base, customer: 'N', customerId: 'CUST-0107', customerDecisionTold: '2026-12-12T08:00:00.000Z' }), false);
+  assert.equal(owes({ ...base, customer: 'N', customerId: 'CUST-0042', customerNamedBy: '888' }), false, 'named by hand');
+  assert.equal(owes({ purpose: { code: 'customer' }, customer: 'N', customerId: 'CUST-0042' }), false, 'no new customer was ever asked for');
+  assert.equal(owes({ purpose: { code: 'stock' } }), false);
+  assert.equal(owes(null), false);
+});
+
+test('a decision already known at Send owes no later line: the sender read it on the receipt', async () => {
+  // Rejected before Send: the transfer goes out "not approved", marked as told.
+  let w = world({ rows: [customerRequest({ state: 'refused' }, 'rejected')] });
+  let made = await send(waiting);
+  assert.deepEqual(made.aj.customerPending, { name: 'New Trader Ltd', state: 'refused' });
+  assert.ok(made.aj.customerDecisionTold);
+  assert.equal(transferService.owesDecisionNotice(w.store[1].actionJSON), false);
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), [], 'the closing step tells nobody about it');
+  // Approved before Send: named, marked as told.
+  world({ rows: [customerRequest({ state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }, 'approved')] });
+  made = await send(waiting);
+  assert.deepEqual([made.aj.customerId, !!made.aj.customerDecisionTold], ['CUST-0107', true]);
+  // Still waiting at Send: no mark, the line is owed.
+  world({ rows: [customerRequest()] });
+  made = await send(waiting);
+  assert.equal('customerDecisionTold' in made.aj, false);
+  assert.equal(transferService.owesDecisionNotice(made.aj), true);
 });
 
 test('the first note carries the id the customer will have; the customer an earlier approval created is found by that id only', async () => {

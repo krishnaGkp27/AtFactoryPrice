@@ -18,24 +18,34 @@ let boundBot = null;
 function bind(bot) { boundBot = bot || null; }
 
 /**
- * Tell the people on each transfer that the request of its new customer was
- * decided.
- * @param {Array<{row:object, outcome:object}>} results what
- *   transferService.applyCustomerDecision returned
- * @param {string} [exceptId] the admin who decided (not told again)
+ * The request of a transfer's new customer is CLOSED: every transfer of that
+ * request takes the decision, and the people on each are told the one line.
+ * Each is told once: the right to tell is taken in the same write that
+ * settles the transfer (transferService.settleCustomerDecision), so a
+ * transfer somebody opened in between, which told its people then, is not
+ * told again. With no bot bound the records are put right, nobody is told
+ * and no right is taken: the next reader of the transfer tells.
+ * @param {string} customerRequestId the add_contact request
+ * @param {string} [byUserId] the admin who decided
  * @returns {Promise<number>} transfers whose people were told
  */
-async function customerDecided(results, exceptId = '') {
-  const list = Array.isArray(results) ? results.filter((r) => r && r.row && r.row.requestId) : [];
-  if (!list.length) return 0;
-  if (!boundBot) {
-    logger.info(`transferNotice: no bot bound: ${list.length} transfer(s) not told of their customer's decision`);
+async function customerSettled(customerRequestId, byUserId = '') {
+  const bot = boundBot;
+  let list;
+  try {
+    list = await require('./transferService').settleCustomerDecision(customerRequestId, byUserId, { tell: !!bot });
+  } catch (e) {
+    logger.warn(`transferNotice: the decision on ${customerRequestId} was not settled: ${e.message}`);
+    return 0;
+  }
+  if (!bot) {
+    logger.info(`transferNotice: no bot bound: nobody was told of the decision on ${customerRequestId}`);
     return 0;
   }
   let told = 0;
   for (const r of list) {
     try {
-      const reached = await require('../flows/transferFlow').tellCustomerDecision(boundBot, r.row, r.outcome, exceptId);
+      const reached = await require('../flows/transferFlow').tellCustomerDecision(bot, r.row, r.outcome, '');
       if (reached && reached.length) told += 1;
     } catch (e) {
       logger.warn(`transferNotice: the customer decision for ${r.row.requestId} was not told: ${e.message}`);
@@ -44,4 +54,4 @@ async function customerDecided(results, exceptId = '') {
   return told;
 }
 
-module.exports = { bind, customerDecided };
+module.exports = { bind, customerSettled };

@@ -628,7 +628,8 @@ test('a transfer the decision could not write is healed when somebody opens it, 
   const { request, transfer } = await sendWithNewCustomer();
   const ref = shortTransferRef(transfer.requestId);
   const realUpdate = approvalQueueRepository.updateActionJSON;
-  let refuse = 1;
+  // Refused twice: the approval's own write, and the closing step's second try.
+  let refuse = 2;
   approvalQueueRepository.updateActionJSON = async (id, patch) => {
     if (refuse && id === transfer.requestId && patch && 'customerPending' in patch) { refuse -= 1; throw new Error('Sheets write refused'); }
     return realUpdate(id, patch);
@@ -636,6 +637,7 @@ test('a transfer the decision could not write is healed when somebody opens it, 
   try {
     await tap(newBot(), ADMIN, `approve:${request.requestId}`);
     assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved', 'the customer is approved');
+    assert.equal(refuse, 0, 'both writes were tried');
     assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting', 'but the transfer was not written');
     assert.equal(noticeBot.calls.length, 0);
 
@@ -938,6 +940,194 @@ test('on a second ✅ Approve a Contacts sheet that cannot be read stops the app
     approvalQueueRepository.updateActionJSON = realUpdate;
     contactsRepository.findByCustomerId = realFind;
   }
+});
+
+/* ── told once, whichever write around the decision fails ─────────────── */
+
+/** How often each person was sent exactly `line`, over every bot given. */
+function toldBy(bots, line) {
+  const count = {};
+  for (const b of bots) {
+    for (const c of b.callsTo('sendMessage')) {
+      if (textOf(c) === line) count[String(c.args.chatId)] = (count[String(c.args.chatId)] || 0) + 1;
+    }
+  }
+  return count;
+}
+const ONCE = (ids) => Object.fromEntries(ids.map((id) => [id, 1]));
+
+test('a transfer opened between the request closing and its closing step: its people are told once, never twice', async () => {
+  for (const decide of ['reject', 'ctg:p']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* was not approved`;
+    const realStatus = approvalQueueRepository.updateStatus;
+    const view = newBot();
+    let fired = false;
+    // The status write lands; before the closing step runs, an admin opens the transfer.
+    approvalQueueRepository.updateStatus = async (...a) => {
+      const r = await realStatus.apply(approvalQueueRepository, a);
+      if (!fired && a[0] === request.requestId) { fired = true; await tap(view, '888', `trf:info:${transfer.requestId}`); }
+      return r;
+    };
+    try {
+      await tap(newBot(), ADMIN, decide === 'reject' ? `reject:${request.requestId}` : `ctg:${request.requestId}:p`);
+    } finally { approvalQueueRepository.updateStatus = realStatus; }
+    assert.equal(fired, true, `${decide}: the transfer was opened in between`);
+    // The reader's own step told everyone but the reader (who sees the card); the closing step told nobody again.
+    assert.deepEqual(toldBy([view, noticeBot], line), ONCE([EMP, 'abdul', 'musa', ADMIN]), decide);
+    assert.equal(noticeBot.callsTo('sendMessage').length, 0, `${decide}: the closing step found the mark`);
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.equal(transferPurpose.customerState(aj), 'refused');
+    assert.ok(aj.customerDecisionTold);
+  }
+});
+
+test('an approval whose status write lands and then answers with an error: nobody was told, and the next person who opens the transfer tells everyone once', async () => {
+  for (const open of ['trf:info', 'trf:lcard', 'reminder']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* is now a customer`;
+    const realStatus = approvalQueueRepository.updateStatus;
+    let once = 1;
+    approvalQueueRepository.updateStatus = async (...a) => {
+      const r = await realStatus.apply(approvalQueueRepository, a);
+      if (once && a[0] === request.requestId) { once -= 1; throw new Error('timeout after write'); }
+      return r;
+    };
+    const adminBot = newBot();
+    try {
+      await tap(adminBot, ADMIN, `approve:${request.requestId}`).catch(() => {});
+      await tap(adminBot, ADMIN, `approve:${request.requestId}`).catch(() => {});
+    } finally { approvalQueueRepository.updateStatus = realStatus; }
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+    assert.match(textOf(lastTo(adminBot, ADMIN)), /already approved/, 'the second Approve is told it is already done');
+    assert.equal(noticeBot.callsTo('sendMessage').length, 0, `${open}: the closing step never ran, so nobody was told`);
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'named');
+
+    const reader = newBot();
+    if (open === 'reminder') {
+      // Nobody opens it: the hourly reminder settles it and tells everyone.
+      assert.equal(await S('services/transferReminder').sweepDecisions(reader), 1);
+      assert.deepEqual(toldBy([reader], line), ONCE([EMP, 'abdul', 'musa', '888', ADMIN]));
+      assert.equal(await S('services/transferReminder').sweepDecisions(newBot()), 0, 'the next hour finds nothing owed');
+    } else {
+      // The dispatcher opens the transfer (its view, or its own card from the list).
+      await tap(reader, 'abdul', `${open}:${transfer.requestId}`);
+      assert.deepEqual(toldBy([reader], line), ONCE([EMP, 'musa', '888', ADMIN]), `${open}: everyone but the reader, who sees the card`);
+      assert.match(textOf(lastTo(reader, 'abdul')), new RegExp(`\n👤 For customer \\*${NAME}\\*\n`));
+    }
+    // Whoever opens it afterwards tells nobody.
+    const later = newBot();
+    await tap(later, 'musa', `trf:info:${transfer.requestId}`);
+    await tap(later, '888', `trf:lcard:${transfer.requestId}`);
+    assert.equal(later.callsTo('sendMessage').length, 0, `${open}: told once`);
+  }
+});
+
+test('a refusal whose closing step never ran: the dispatcher\'s own card and the hourly reminder settle the transfer, not only View details', async () => {
+  for (const open of ['trf:lcard', 'trf:card', 'reminder']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* was not approved`;
+    const realSettle = transferService.settleCustomerDecision;
+    transferService.settleCustomerDecision = async () => { throw new Error('the process stopped'); };
+    try {
+      await tap(newBot(), ADMIN, `ctg:${request.requestId}:p`);
+    } finally { transferService.settleCustomerDecision = realSettle; }
+    assert.notEqual((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending', 'the request is closed');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting', 'and the transfer still says waiting');
+    assert.equal(noticeBot.callsTo('sendMessage').length, 0);
+
+    const reader = newBot();
+    if (open === 'reminder') {
+      await S('services/transferReminder').sweepDecisions(reader);
+      assert.deepEqual(toldBy([reader], line), ONCE([EMP, 'abdul', 'musa', '888', ADMIN]));
+    } else {
+      await tap(reader, 'abdul', `${open}:${transfer.requestId}`);
+      assert.deepEqual(toldBy([reader], line), ONCE([EMP, 'musa', '888', ADMIN]), open);
+      assert.match(textOf(lastTo(reader, 'abdul')), /\n⚠️ Not approved as a customer\n/, `${open}: the card is drawn from the settled transfer`);
+    }
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.deepEqual(aj.customerPending, { name: NAME, state: 'refused' });
+    const later = newBot();
+    await tap(later, 'musa', `trf:info:${transfer.requestId}`);
+    assert.equal(later.callsTo('sendMessage').length, 0, `${open}: told once`);
+  }
+});
+
+test('with no bot to tell with, the closing step puts the record right and leaves the telling to the next reader', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* was not approved`;
+  transferNotice.bind(null);
+  await tap(newBot(), ADMIN, `reject:${request.requestId}`);
+  transferNotice.bind(noticeBot);
+  const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+  assert.deepEqual([aj.customerPending.state, aj.customerDecisionTold], ['refused', undefined], 'written, and the right to tell is not taken');
+  const reader = newBot();
+  await tap(reader, EMP, `trf:info:${transfer.requestId}`);
+  assert.deepEqual(toldBy([reader], line), ONCE(['abdul', 'musa', '888', ADMIN]));
+});
+
+test('step 7 says how the new customer\'s request stands now: one that was not approved since is not offered again', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  const request = await submitDoor(bot);
+  // An admin rejects the customer while the person is still on the date.
+  await tap(newBot(), ADMIN, `reject:${request.requestId}`);
+  await tap(bot, EMP, 'trf:back');
+  let card = lastTo(bot, EMP);
+  assert.ok(textOf(card).startsWith(
+    `🚚 *Lagos* → *Kano office* · 3 bale(s)\n\nWho is it for?\n⚠️ *${NAME}* was not approved as a customer.\n_Pick another customer, or 📨 Name later._\n`), textOf(card));
+  assert.ok(!kbOf(card).flat().some((b) => /trf:u:keep$/.test(b)), 'no continue chip');
+  // A chip left on an older card carries nothing on: the request stays on "Who is it for?".
+  const before = to(bot, EMP).length;
+  await tap(bot, EMP, 'trf:u:keep');
+  assert.equal(sessionStore.get(EMP).step, 'who');
+  assert.equal(to(bot, EMP).length, before, 'and nothing is drawn');
+
+  // A chip drawn while the request waited, tapped after the rejection: the card is drawn again and says so.
+  reset();
+  const b2 = newBot();
+  await openDoor(b2);
+  const r2 = await submitDoor(b2);
+  await tap(b2, EMP, 'trf:back');
+  assert.deepEqual(kbOf(lastTo(b2, EMP))[0], [`🆕 ${NAME} · continue|trf:u:keep`]);
+  await tap(newBot(), ADMIN, `reject:${r2.requestId}`);
+  await tap(b2, EMP, 'trf:u:keep');
+  card = lastTo(b2, EMP);
+  assert.equal(sessionStore.get(EMP).step, 'who');
+  assert.match(textOf(card), /\n⚠️ \*New Trader Ltd\* was not approved as a customer\.\n/);
+
+  // Approved meanwhile: the card says so and the chip carries on; Send takes the customer.
+  reset();
+  const b3 = newBot();
+  await openDoor(b3);
+  const r3 = await submitDoor(b3);
+  await tap(newBot(), ADMIN, `approve:${r3.requestId}`);
+  await tap(b3, EMP, 'trf:back');
+  card = lastTo(b3, EMP);
+  assert.match(textOf(card), /Who is it for\?\n✅ \*New Trader Ltd\* is now a customer\.\n/);
+  assert.deepEqual(kbOf(card)[0], [`🆕 ${NAME} · continue|trf:u:keep`]);
+  await tap(b3, EMP, 'trf:u:keep');
+  await tap(b3, EMP, `trf:u:dd:${DUE}`);
+  await tap(b3, EMP, 'trf:send');
+  const sent = (await transfers()).at(-1).actionJSON;
+  assert.deepEqual([transferPurpose.customerState(sent), sent.customer, !!sent.customerDecisionTold], ['named', NAME, true]);
+
+  // The queue cannot be read: nothing is claimed about the request, and the chip stays (Send reads it again).
+  reset();
+  const b4 = newBot();
+  await openDoor(b4);
+  await submitDoor(b4);
+  const realGet = approvalQueueRepository.getByRequestId;
+  approvalQueueRepository.getByRequestId = async () => { throw new Error('Sheets read failed'); };
+  try {
+    await tap(b4, EMP, 'trf:back');
+  } finally { approvalQueueRepository.getByRequestId = realGet; }
+  card = lastTo(b4, EMP);
+  assert.match(textOf(card), /Who is it for\?\n🆕 \*New Trader Ltd\* was sent to the admins for approval\.\n/);
+  assert.deepEqual(kbOf(card)[0], [`🆕 ${NAME} · continue|trf:u:keep`]);
 });
 
 test('a transfer that was declined while its customer waited: the record takes the decision and nobody is told', async () => {

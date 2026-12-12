@@ -657,6 +657,9 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
       from: session.from, to: session.to, lines: session.lines, requestedBy: userId,
       dispatcher: session.dispatcher.user_id, receiver: session.receiver.user_id,
       idemKey: session.idemKey, force: force && auth.isAdmin(userId),
+      // A Send that follows one whose answer was an error: the service then
+      // looks for this card's own transfer among closed rows as well.
+      retry: !!session._sendTried,
       // TRF-25 — what the transfer is for, for whom and by when; and an
       // employee's marked second order for ANOTHER customer (the service
       // decides whether it may go, over every open order of those goods).
@@ -688,6 +691,14 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
       return;
     }
     const { requestId, aj } = created;
+    if (created.existing && created.closedStatus) {
+      // The card's own transfer went out on an earlier tap and was closed
+      // since (declined, most likely): it is shown, and nothing is sent again.
+      const gone = closedSinceCard(requestId, aj, created.closedStatus);
+      await render(bot, chatId, userId, gone.text, gone.rows);
+      sessionStore.clear(userId);
+      return;
+    }
     if (created.existing) {
       // TRF-20 — a retry of a send that already landed: the dispatcher and the
       // admins were told the first time; say so and stop, no second round.
@@ -746,9 +757,10 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
     sessionStore.clear(userId);
   } catch (e) {
     logger.error(`transferFlow: submit failed: ${e.message}`);
-    // Failed — re-arm Send so the user can retry.
+    // Failed — re-arm Send so the user can retry. The next Send is marked as
+    // a retry: the write may have landed before the error.
     const s = sessionStore.get(userId);
-    if (s) { s._submitting = false; sessionStore.set(userId, s); }
+    if (s) { s._submitting = false; s._sendTried = true; sessionStore.set(userId, s); }
     if (session.pSteps && s) {
       // TRF-25 — the error may have come AFTER the write landed, so the card
       // does not say that nothing was sent. 🔄 Try again is the SAME send
@@ -784,8 +796,10 @@ async function announce(bot, userId, requestId, aj, session) {
         waitingLine({ actionJSON: aj, user: userId, createdAt: new Date().toISOString() }, submitNames));
       await bot.sendMessage(session.dispatcher.user_id, card.text,
         { parse_mode: 'Markdown', reply_markup: card.kb });
+      // Marked only once it went out: a card Telegram did not take is sent
+      // again if this Send is tried again.
+      mark('dispatcher');
     } catch (e) { logger.warn(`transferFlow: dispatcher DM failed: ${e.message}`); }
-    mark('dispatcher');
   }
   if (!told.admins) {
     // TRF-8 — brief the admins at creation (creator excluded). A marked
@@ -797,9 +811,26 @@ async function announce(bot, userId, requestId, aj, session) {
   }
   if (!told.receiver) {
     // The receiving store hears of a transfer for a customer at Send.
-    await sendReceiverHeadsUp(bot, { requestId, user: String(userId), status: 'pending', createdAt: new Date().toISOString(), actionJSON: aj }, userId);
-    mark('receiver');
+    const done = await sendReceiverHeadsUp(bot, { requestId, user: String(userId), status: 'pending', createdAt: new Date().toISOString(), actionJSON: aj }, userId);
+    if (done) mark('receiver');
   }
+}
+
+/**
+ * The card for a Send that is tried again after its own transfer went out
+ * and was closed in between: what it was, that it is closed, and that
+ * nothing was sent a second time.
+ * @param {string} closedStatus the queue status ('rejected', or 'approved' = received)
+ * @returns {{text:string, rows:Array}}
+ */
+function closedSinceCard(requestId, aj, closedStatus) {
+  const how = closedStatus === 'approved' ? 'the goods were received' : 'it was declined or sent back';
+  const text = [
+    `🚚 *Transfer ${shortTransferRef(requestId)} went out, and it is closed now*`,
+    headOf(aj), linesBlock(aj.lines), '',
+    transferPurpose.italic(`Your earlier tap did send it; since then ${how}. Nothing was sent again. Raise a new request if the goods are still needed.`),
+  ].join('\n');
+  return { text, rows: [[{ text: '🔍 View details', callback_data: `trf:info:${requestId}` }], [{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]] };
 }
 
 /** The card after a Send whose answer is not known: try again (the same send), or cancel. */
@@ -950,31 +981,89 @@ function shadeText(shade) {
   return transferPurpose.md(shadeLabel(shade));
 }
 
-/** One Telegram message holds 4,096 characters: a card keeps a margin under it. */
+/**
+ * One Telegram message holds 4,096 characters OF WHAT IT SHOWS (the bold,
+ * italic and link marks are not counted), and a photo caption 1,024.
+ */
+const TG_MAX = 4096;
+const CAPTION_MAX = 1024;
+/** A list sent in several messages, and a plain copy, keep a margin (raw characters). */
 const CARD_MAX = 3900;
-/** The most bale numbers a line may show, tried from "all of them" down. */
-const BALE_CAPS = [Infinity, 150, 100, 75, 50, 40, 30, 24, 20, 16, 12, 10, 8, 6, 4, 3, 2, 1, 0];
+/**
+ * A seal (the person's own card once the photo is in) gets one more line
+ * AFTER it is built: "📸 photo attached" and the file's link. It is fitted
+ * with room for that line.
+ */
+const SEAL_MAX = TG_MAX - 260;
 const BALES_NOTE_HERE = 'Not every bale number is printed here: 📦 view all lists them.';
 const BALES_NOTE_CARD = "Not every bale number is printed here: 📦 view all on the transfer's card lists them.";
 
+/** What Telegram counts of a card: the text as it is shown; the raw text when its marks do not parse. */
+function shownLength(text) {
+  return transferPurpose.shown(text).text.length;
+}
+
 /**
- * TRF-25 — a card that lists bale numbers. A request may now hold up to 40
- * lines, and a card past Telegram's 4,096 characters reaches nobody (the
- * admins' approval card of a large load could not be delivered, so nobody
- * could approve it). Every number is printed while the WHOLE card fits one
- * message, exactly as before; past that, each line shows the most numbers
- * that still fit and how many more, and the card says where the whole list
- * is. A line is never dropped.
- * @param {(o:{cap:number})=>string} build the whole card text for that cap
- * @returns {string}
+ * TRF-25 — a message that lists bale numbers. A request may hold up to 40
+ * lines, and a message past Telegram's limit reaches nobody (the admins'
+ * approval card of a large load could not be delivered, so nobody could
+ * approve it). Every number is printed while the WHOLE message fits, exactly
+ * as before; past that, each list shows the most numbers that still fit (one
+ * cap for every list, so a short line stays whole) and how many more, and the
+ * card says where the whole list is. A line is never dropped.
+ * @param {(o:{cap:number})=>string} build the whole text for that cap; it must have no side effect
+ * @param {number} [max] what one message holds (a caption: CAPTION_MAX)
+ * @returns {{text:string, cap:number}} the text, and the cap it was built with (Infinity = every number)
  */
-function fitBales(build) {
-  let text = '';
-  for (const cap of BALE_CAPS) {
-    text = build({ cap });
-    if (text.length <= CARD_MAX) break;
+function fitBalesAt(build, max = TG_MAX) {
+  const fits = (t) => shownLength(t) <= max;
+  const whole = build({ cap: Infinity });
+  if (fits(whole)) return { text: whole, cap: Infinity };
+  let best = { text: build({ cap: 0 }), cap: 0 };
+  // Too long even without one number: nothing here can help, the caller's text is what it is.
+  if (!fits(best.text)) return best;
+  // The largest cap that fits: double until it does not, then halve the gap.
+  let lo = 0;
+  let hi = 1;
+  for (;;) {
+    const t = build({ cap: hi });
+    if (!fits(t)) break;
+    best = { text: t, cap: hi };
+    lo = hi;
+    if (hi >= 8192) break; // more numbers than a message has characters: cannot be
+    hi *= 2;
   }
-  return text;
+  let a = lo + 1;
+  let b = hi - 1;
+  while (a <= b) {
+    const m = Math.floor((a + b) / 2);
+    const t = build({ cap: m });
+    if (fits(t)) { best = { text: t, cap: m }; a = m + 1; } else b = m - 1;
+  }
+  return best;
+}
+
+/** The text of fitBalesAt. */
+function fitBales(build, max) {
+  return fitBalesAt(build, max).text;
+}
+
+/** `801, 802, 803 … (+7)`: a list of bale numbers in a sentence, at most `cap` of them. */
+function balesWithin(list, cap = Infinity) {
+  const arr = (list || []).map(String);
+  if (arr.length <= cap) return arr.join(', ');
+  if (cap <= 0) return `${arr.length} bale(s)`;
+  return `${arr.slice(0, cap).join(', ')} … (+${arr.length - cap})`;
+}
+
+/**
+ * The part of a photo caption that lists bale numbers: every number while the
+ * caption stays within Telegram's 1,024, else the most that fit (room is
+ * kept for the words in front of it: "📸 Receipt photo — <reference>").
+ * @param {(cap:number)=>string} build
+ */
+function captionBales(build) {
+  return fitBales((o) => build(o.cap), CAPTION_MAX - 80);
 }
 
 /** `(801, 802, 803 … +7)`: the numbers of one line, at most `cap` of them. */
@@ -1306,28 +1395,48 @@ async function buildBaleBreakdown(requestId, row, opts = {}) {
 }
 
 /**
- * A text too long for one Telegram message, in pieces that each fit. Cut
- * between lines; a single line longer than a message (one shade of several
- * hundred bales) is cut after a comma. Every line of a bale list closes its
- * own bold and italic, so no piece is left with an open mark.
+ * A bale list too long for one Telegram message, in pieces that each fit.
+ * Cut between lines; a single line longer than a message (one shade of
+ * several hundred bales) is cut after a comma, and what is left of the
+ * current piece is filled first. A piece that starts inside a design says
+ * which design it continues, and the rest of a cut line says which line.
+ * Every line of a bale list closes its own bold and italic, so no piece is
+ * left with an open mark.
  * @returns {string[]}
  */
 function splitForMessages(text, max = CARD_MAX) {
   const out = [];
   let cur = '';
+  let header = ''; // the design line the current lines belong to
+  const push = () => { if (cur.trim()) out.push(cur); cur = ''; };
+  const add = (line) => {
+    // A new piece that starts inside a design names the design first.
+    if (!cur && header && line !== header && !/^🧵 /.test(line) && line.trim()) cur = `${header} (continued)`;
+    cur = cur ? `${cur}\n${line}` : line;
+  };
+  const roomFor = () => max - (cur ? cur.length + 1 : (header ? header.length + 13 : 0));
   for (const line of String(text).split('\n')) {
+    if (/^🧵 /.test(line)) header = line;
     let rest = line;
-    while (rest.length > max) {
-      let at = rest.lastIndexOf(', ', max - 1);
-      if (at <= 0) at = max - 1;
-      if (cur) { out.push(cur); cur = ''; }
-      out.push(rest.slice(0, at + 1));
-      rest = `   ${rest.slice(at + 1).replace(/^ /, '')}`;
+    for (;;) {
+      if (rest.length <= roomFor()) { add(rest); break; }
+      // A line that fits a message of its own moves to the next piece whole.
+      if (rest.length + (header ? header.length + 13 : 0) <= max) { push(); continue; }
+      // Longer than a message: cut after a comma. A piece with little room left is closed first.
+      if (cur && roomFor() < 400) { push(); continue; }
+      let at = rest.lastIndexOf(', ', roomFor() - 1);
+      if (at <= 0) {
+        if (cur) { push(); continue; }
+        at = Math.max(1, roomFor() - 1);
+      }
+      add(rest.slice(0, at + 1));
+      push();
+      // ` • Shade 1 ×600B (10000, …` continues as ` • Shade 1, continued: …`.
+      const label = (line.match(/^( • .*?) ×\d+B \(/) || [])[1];
+      rest = `${label ? `${label}, continued: ` : '   '}${rest.slice(at + 1).replace(/^ /, '')}`;
     }
-    if (cur && cur.length + 1 + rest.length > max) { out.push(cur); cur = rest; }
-    else cur = cur ? `${cur}\n${rest}` : rest;
   }
-  if (cur.trim()) out.push(cur);
+  push();
   return out;
 }
 
@@ -1474,8 +1583,9 @@ async function buildAdminReviewCard(requestId, row, opts = {}) {
     + `🙋 Logged by ${who}\n\n`;
   // A card nobody receives is a dispatch nobody can approve: it keeps to one
   // message, and when numbers had to be left out the 📦 chip lists them all.
-  let cut = false;
-  const body = fitBales(({ cap }) => { const r = bd.render(cap); cut = r.cut; return head + r.text; });
+  const fitted = fitBalesAt(({ cap }) => head + bd.render(cap).text);
+  const body = fitted.text;
+  const cut = bd.render(fitted.cap).cut;
   const kb = [
     [{ text: '✅ Approve dispatch', callback_data: `trf:adok:${requestId}:${tok}` },
       { text: '↩️ Send back', callback_data: `trf:adrj:${requestId}:${tok}` }],
@@ -1657,15 +1767,24 @@ async function handleReviewReconcile(bot, query, requestId) {
   return true;
 }
 
+/**
+ * @param {object} [opts]
+ * @param {(o:{cap:number})=>string} [opts.prefix] words sent in front of the
+ *   card in the same message (what a confirmation just did, a reminder's
+ *   heading), with their own line break at the end: they are fitted
+ *   together with the card, so the message as a whole keeps to one message.
+ *   Words added to `text` AFTER it is built are not counted: never do that.
+ */
 function receiverCard(requestId, aj, statusLine = '', opts = {}) {
   const shortNote = aj.short ? '\n⚠️ _Partially dispatched — some lines were short of stock._' : '';
   const status = statusLine ? `${statusLine}\n` : '';
+  const front = (o) => (typeof opts.prefix === 'function' ? opts.prefix(o) : '');
   // TRF-22 — a report is with the admins: the receiver's card shows it and
   // offers nothing to tap until they decide (no second report over the same bales).
   const pend = transferService.pendingReport(aj);
   if (pend) {
     return {
-      text: fitBales((o) => `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}`
+      text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}`
         + `\n\n🛂 _Receipt ${pend.n} (${baleListPreview(pend.bales || [])}) is with the admins to confirm — nothing to do until they decide. You will be told._`),
       kb: { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj)] },
     };
@@ -1697,7 +1816,7 @@ function receiverCard(requestId, aj, statusLine = '', opts = {}) {
     ? `\n\n✖ Receipt ${lastReport.n} was cancelled${lastReport.reason ? ` — ${mdEscape(lastReport.reason)}` : ''}`
     : '';
   return {
-    text: fitBales((o) => `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`),
+    text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`),
     kb: { inline_keyboard: [[
       { text: '✅ Received', callback_data: `trf:rcv:${requestId}` },
       { text: '⚠️ Reject', callback_data: `trf:rej:${requestId}` },
@@ -2069,11 +2188,12 @@ function headsUpDue(row, aj, actorId) {
  * @param {object} bot
  * @param {{requestId:string, user:string, createdAt?:string, actionJSON:object}} row the transfer just created
  * @param {string} actorId the person who sent it (never told again)
+ * @returns {Promise<boolean>} false only when a notice was due and did not go out
  */
 async function sendReceiverHeadsUp(bot, row, actorId) {
   try {
     const aj = (row && row.actionJSON) || {};
-    if (!row || !headsUpDue(row, aj, actorId)) return;
+    if (!row || !headsUpDue(row, aj, actorId)) return true; // nothing to send: the step is done
     const requestId = row.requestId;
     const ctx = await pushContext(requestId, aj);
     const r = ctx.row || liveRow(aj, row);
@@ -2082,8 +2202,40 @@ async function sendReceiverHeadsUp(bot, row, actorId) {
       + `${noticeLines(aj, r)}${ctx.status ? `\n${ctx.status}` : ''}`
       + '\n\n_Nothing to do yet. Your card with ✅ Received comes when the goods are on the road._';
     await bot.sendMessage(aj.receiver, text, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, r, aj.receiver) });
+    return true;
   } catch (e) {
     logger.warn(`transferFlow: receiver heads-up failed: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * TRF-25 (decision 1) — a transfer somebody opens, or the hourly reminder
+ * meets, may still owe its people the one line about the request of its new
+ * customer: the decision could not be written onto it, or the request was
+ * closed and its closing step never ran. It is settled here (one write, which
+ * also takes the right to tell: transferService.syncCustomerDecision), and
+ * then its people are told, once, whoever else opens it. A transfer that
+ * closed without arriving gets its record put right and nobody is told.
+ * Never throws.
+ * @param {object} bot
+ * @param {object|null} row the transfer as just read
+ * @param {string} [exceptId] the reader, who sees it on the card itself
+ * @returns {Promise<object|null>} the transfer as it stands now
+ */
+async function settleCustomerNotice(bot, row, exceptId = '') {
+  try {
+    if (!row || !transferService.owesDecisionNotice(row.actionJSON)) return row;
+    const settled = await transferService.syncCustomerDecision(row.requestId);
+    if (!settled) return row;
+    if (settled.told) {
+      await factsUi.tellCustomerDecision(bot, settled.row,
+        { ...settled.outcome, name: (settled.row.actionJSON || {}).customer }, exceptId).catch(() => {});
+    }
+    return settled.row;
+  } catch (e) {
+    logger.warn(`transferFlow: settling the customer decision of ${row && row.requestId} failed: ${e.message}`);
+    return row;
   }
 }
 
@@ -2096,21 +2248,9 @@ async function showInfo(bot, query, requestId, expand) {
   let row = await transferService.findTransfer(requestId);
   const chatId = query.message.chat.id;
   const messageId = query.message.message_id;
-  // TRF-25 — a transfer that still says "waiting for approval" takes a
-  // decision it missed (a sheet write refused when the customer was
-  // decided): it is healed when somebody opens it, and its people are told.
-  // The same for a transfer marked "not approved" whose customer request was
-  // approved after all (the refusal's own write had failed). A transfer that
-  // closed without arriving gets its record put right and nobody is told.
-  if (row && ['waiting', 'refused'].includes(transferPurpose.customerState(row.actionJSON)) && row.actionJSON.customerRequestId) {
-    const healed = await transferService.syncCustomerDecision(requestId);
-    if (healed) {
-      row = healed.row;
-      if (!healed.closed) {
-        await factsUi.tellCustomerDecision(bot, healed.row, { ...healed.outcome, name: (healed.row.actionJSON || {}).customer }, String((query.from && query.from.id) || '')).catch(() => {});
-      }
-    }
-  }
+  // TRF-25 — a transfer whose new customer was decided settles when somebody
+  // opens it (see settleCustomerDecision): the reader sees it on the card.
+  row = await settleCustomerNotice(bot, row, String((query.from && query.from.id) || ''));
   if (!row) {
     await bot.editMessageText('🚚 Transfer not found or already purged.', {
       chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
@@ -2623,9 +2763,9 @@ async function showDispatchConfirm(bot, chatId, userId) {
   delete session.docKind; delete session.gate;
   sessionStore.set(userId, session);
   const picked = session.pl.flatMap((p) => p.sel);
-  const perLine = session.pl.map((p) => (p.sel.length < p.qty
+  const perLineAt = (cap) => session.pl.map((p) => (p.sel.length < p.qty
     ? ` • ${p.design}/${shadeWord(p.shade)}: ${p.sel.length}/${p.qty} ⚠️ short`
-    : ` • ${p.design}/${shadeWord(p.shade)}: ${p.sel.join(', ')}`)).join('\n');
+    : ` • ${p.design}/${shadeWord(p.shade)}: ${balesWithin(p.sel, cap)}`)).join('\n');
   // TRF-14 — the order named its bales: any deviation between requested and
   // selected is spelled out here, loudly, before the Dispatch button.
   const warns = [];
@@ -2645,7 +2785,7 @@ async function showDispatchConfirm(bot, chatId, userId) {
   // in bales on its own, so the button only appears once a human has ticked.
   if (!picked.length) {
     await render(bot, chatId, userId,
-      `🚚 *${session.requestId}* — no bales ticked yet\n${perLine}\n\n`
+      `🚚 *${session.requestId}* — no bales ticked yet\n${perLineAt(Infinity)}\n\n`
       + '_Tick the bales that are physically loaded, line by line — the bot never picks for you._',
       [[{ text: '◀ Back to bales', callback_data: 'trf:bl:bk' }],
         [{ text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]]);
@@ -2653,11 +2793,15 @@ async function showDispatchConfirm(bot, chatId, userId) {
   }
   const leftOn = session.leftOn || dateCalendar.lagosISO(0);
   const isToday = leftOn === dateCalendar.lagosISO(0);
+  // The card must be delivered for the load to be dispatched at all: every
+  // ticked number is printed while it fits one message, else the most that fit.
+  const cutNote = (cap) => (session.pl.some((p) => p.sel.length >= p.qty && p.sel.length > cap)
+    ? '\n_Not every bale number is printed here: ◀ Back shows what is ticked on each line._' : '');
   await render(bot, chatId, userId,
-    `🚚 *${session.requestId}* — dispatch ${picked.length} bale(s)?\n${perLine}${warnBlock}\n\n`
+    fitBales((o) => `🚚 *${session.requestId}* — dispatch ${picked.length} bale(s)?\n${perLineAt(o.cap)}${cutNote(o.cap)}${warnBlock}\n\n`
     + `*${session.from}* → *${session.to}*\n`
     + `📅 Left the store: *${fmtDate(leftOn)}*${isToday ? ' (today)' : ''}\n`
-    + '📸 _A load photo/PDF is required next._',
+    + '📸 _A load photo/PDF is required next._'),
     [[{ text: '🚚 Dispatch', callback_data: 'trf:bl:go' }],
       [{ text: '📅 Change date', callback_data: 'trf:dq' }],
       [{ text: '◀ Back', callback_data: 'trf:bl:bk' }, { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]]);
@@ -2807,7 +2951,7 @@ async function completeDispatch(bot, session, userId) {
   // TRF-12 — bale numbers ride each row now; no flat list on the seal.
   return {
     ok: true,
-    sealText: fitBales((o) => `🚚 *${shortTransferRef(requestId)} dispatched* — bales logged\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${shortNote}${conflictNote}`),
+    sealText: fitBales((o) => `🚚 *${shortTransferRef(requestId)} dispatched* — bales logged\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${shortNote}${conflictNote}`, SEAL_MAX),
   };
 }
 
@@ -2826,7 +2970,7 @@ async function completeReceipt(bot, session, userId) {
     const st = transferService.receiptState(await ensureLineBales(rep.aj));
     return {
       ok: true, reported: true, report: rep.n, delivery: 0,
-      captionNote: ` — receipt ${rep.n}: ${rep.bales.join(', ')} (awaiting an admin)`,
+      captionNote: captionBales((cap) => ` — receipt ${rep.n}: ${balesWithin(rep.bales, cap)} (awaiting an admin)`),
       sealText: `📦 *${shortTransferRef(requestId)} — receipt ${rep.n} reported*\n`
         + `${rep.bales.length} bale(s): ${baleListPreview(rep.bales)}${st.received.length ? ` · ${st.received.length} received earlier` : ''}\n`
         + '🛂 _With the admins to confirm — nothing moves until one of them taps ✅. You will be told._',
@@ -2853,7 +2997,7 @@ async function completeReceipt(bot, session, userId) {
     try {
       const ctx = await pushContext(requestId, aj);
       await bot.sendMessage(aj.dispatcher,
-        `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx.row)}${ctx.status ? `\n${ctx.status}` : ''}\n📦 This delivery: ${res.received.join(', ')}${heldTail(aj, ctx.row)}`,
+        fitBales((o) => `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx.row)}${ctx.status ? `\n${ctx.status}` : ''}\n📦 This delivery: ${balesWithin(res.received, o.cap)}${heldTail(aj, ctx.row)}`),
         { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row, aj.dispatcher) });
     } catch (_) { /* best-effort */ }
   }
@@ -2875,10 +3019,10 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       partial: true,
       delivery: res.delivery,
-      captionNote: ` — delivery ${deliveries}: ${res.received.join(', ')}`,
-      sealText: `📦 *${shortTransferRef(requestId)} — ${st.received.length} of ${st.bales.length} received* — `
-        + `${res.received.join(', ')} now live at *${aj.to}*; ${res.remaining.length} still on the road.`
-        + `${mismatchNote}\n_Your transfer card is updated — use it for the next delivery._`,
+      captionNote: captionBales((cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`),
+      sealText: fitBales((o) => `📦 *${shortTransferRef(requestId)} — ${st.received.length} of ${st.bales.length} received* — `
+        + `${balesWithin(res.received, o.cap)} now live at *${aj.to}*; ${res.remaining.length} still on the road.`
+        + `${mismatchNote}\n_Your transfer card is updated — use it for the next delivery._`, SEAL_MAX),
     };
   }
   if (res.recovered) {
@@ -2886,15 +3030,15 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       delivery: res.delivery,
       captionNote: '',
-      sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — every bale was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}`),
+      sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — every bale was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}`, SEAL_MAX),
     };
   }
   const seriesNote = deliveries > 1 ? ` (in ${deliveries} deliveries)` : '';
   return {
     ok: true,
     delivery: res.delivery,
-    captionNote: deliveries > 1 ? ` — delivery ${deliveries}: ${res.received.join(', ')}` : '',
-    sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — bales are now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}`),
+    captionNote: deliveries > 1 ? captionBales((cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`) : '',
+    sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — bales are now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}`, SEAL_MAX),
   };
 }
 
@@ -2980,13 +3124,17 @@ async function showReceivePicker(bot, chatId, userId) {
     if (!byLine.has(k)) byLine.set(k, []);
     byLine.get(k).push(it.pkg);
   }
-  const lines = [...byLine].map(([k, list]) => ` • ${k}: ${list.join(', ')}`).join('\n');
+  // The list is printed in full while the screen fits one message; the
+  // buttons below carry every number either way, page by page.
+  const linesAt = (cap) => [...byLine].map(([k, list]) => ` • ${k}: ${balesWithin(list, cap)}`).join('\n');
+  const cutNote = (cap) => ([...byLine.values()].some((list) => list.length > cap)
+    ? '\n_Not every number is listed above: the buttons carry them all, page by page._' : '');
   const pageNote = pages > 1 ? `\n_Showing ${start + 1}–${start + visible.length} of ${items.length}._` : '';
   await render(bot, chatId, userId,
-    `📦 *${shortTransferRef(session.requestId)} — which bales are here now?*\n`
-    + `*${session.from}* → *${session.to}* · ${items.length} still on the road\n${lines}\n\n`
+    fitBales((o) => `📦 *${shortTransferRef(session.requestId)} — which bales are here now?*\n`
+    + `*${session.from}* → *${session.to}* · ${items.length} still on the road\n${linesAt(o.cap)}${cutNote(o.cap)}\n\n`
     + `Tick only the bales physically in front of you — the rest stay in transit for the next delivery.\n`
-    + `Ticked: *${sel.size}/${items.length}*${pageNote}`,
+    + `Ticked: *${sel.size}/${items.length}*${pageNote}`),
     rows);
 }
 
@@ -3289,11 +3437,13 @@ async function handleFile(bot, msg) {
  * ✅ / 🛂 marks, every report with its verdict, one button for the report
  * to confirm. The reporter never gets the button (two people per receipt).
  */
-async function receiptReviewCard(requestId, row, names, viewerId) {
+async function receiptReviewCard(requestId, row, names, viewerId, opts = {}) {
   const aj = await ensureLineBales(row.actionJSON);
   const pend = transferService.pendingReport(aj);
   const st = transferService.receiptState(aj);
-  const text = fitBales((o) => `🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${st.bales.length} bale(s)*`
+  // Words in front of the card (the heading of the message it is sent in) are fitted with it.
+  const front = typeof opts.prefix === 'string' ? opts.prefix : '';
+  const text = fitBales((o) => `${front}🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${st.bales.length} bale(s)*`
     + `${purposeBlock(aj, row)}\n`
     + `${waitingLine(row, names)}\n${departedLine(aj).replace(/^\n/, '')}${aj.dispatcher ? ` · dispatched by ${mdEscape(names[String(aj.dispatcher)] || String(aj.dispatcher))}` : ''}\n`
     + `🟡 ${st.received.length} of ${st.bales.length} received · 🚚 ${st.remaining.length} still on the road\n\n`
@@ -3327,8 +3477,8 @@ async function sendReceiptReviewCards(bot, requestId, reporterId) {
   for (const adminId of config.access.adminIds) {
     if (String(adminId) === String(reporterId || pend.by)) continue;
     try {
-      const card = await receiptReviewCard(requestId, row, names, adminId);
-      await bot.sendMessage(adminId, `📥 *Receipt ${pend.n} to confirm*\n${card.text}`,
+      const card = await receiptReviewCard(requestId, row, names, adminId, { prefix: `📥 *Receipt ${pend.n} to confirm*\n` });
+      await bot.sendMessage(adminId, card.text,
         { parse_mode: 'Markdown', reply_markup: { inline_keyboard: [...card.rows, [{ text: '🔎 View details', callback_data: `trf:info:${requestId}` }]] } });
     } catch (e) { logger.warn(`transferFlow: receipt review card to ${adminId} failed: ${e.message}`); }
   }
@@ -3365,16 +3515,29 @@ async function showReceiptReview(bot, query, requestId, n) {
   const names = await nameMap([pend.by]);
   const st = transferService.receiptState(aj);
   const after = st.received.length + pend.bales.length;
-  const lines = pend.bales.map((b) => ` • ${b}${lineOfBale(aj, b) ? ` · ${mdEscape(lineOfBale(aj, b))}` : ''}`).join('\n');
-  const text = `📥 *Receipt ${pend.n} of ${shortTransferRef(requestId)} — to confirm*\n`
+  // One bale a line, as before, while the card fits one message. A receipt
+  // too large for that (this is the card with ✅ Confirm receipt on it: it
+  // must be delivered for the stock to move at all) lists its bales by
+  // design and shade, with the most numbers that fit.
+  const lineAt = (b) => (lineOfBale(aj, b) ? mdEscape(lineOfBale(aj, b)) : '');
+  const perBale = pend.bales.map((b) => ` • ${b}${lineAt(b) ? ` · ${lineAt(b)}` : ''}`).join('\n');
+  const byLine = new Map();
+  for (const b of pend.bales) {
+    const k = lineAt(b) || 'Other';
+    if (!byLine.has(k)) byLine.set(k, []);
+    byLine.get(k).push(b);
+  }
+  const grouped = (cap) => `${[...byLine].map(([k, list]) => ` • ${k} ×${list.length}: ${balesWithin(list, cap)}`).join('\n')}`
+    + ([...byLine.values()].some((list) => list.length > cap) ? `\n_${BALES_NOTE_CARD}_` : '');
+  const text = fitBales((o) => `📥 *Receipt ${pend.n} of ${shortTransferRef(requestId)} — to confirm*\n`
     + `Reported by ${mdEscape(names[String(pend.by)] || String(pend.by))} · ${fmtDate(pend.on || pend.at)}${waitedFor(pend.at)}\n`
     + `${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')}\n\n`
-    + `This delivery (${pend.bales.length}):\n${lines}\n→ flips to available at *${mdEscape(aj.to || '?')}*\n\n`
+    + `This delivery (${pend.bales.length}):\n${o.cap === Infinity ? perBale : grouped(o.cap)}\n→ flips to available at *${mdEscape(aj.to || '?')}*\n\n`
     + (st.received.length ? `Already confirmed: ${baleListPreview(st.received)} (${st.received.length})\n` : '')
     + (after >= st.bales.length
       ? `After this: ${st.bales.length} of ${st.bales.length} received — the transfer closes ✅`
       : `After this: ${after} of ${st.bales.length} received — ${st.bales.length - after} still on the road`)
-    + (pend.doc && (pend.doc.fileId || pend.doc.url) ? `\n\n📎 Receipt ${pend.n} document — sent below` : '\n\n⚠️ _No document on this report yet._');
+    + (pend.doc && (pend.doc.fileId || pend.doc.url) ? `\n\n📎 Receipt ${pend.n} document — sent below` : '\n\n⚠️ _No document on this report yet._'));
   await bot.editMessageText(text, {
     chat_id: chatId, message_id: query.message.message_id, parse_mode: 'Markdown',
     reply_markup: { inline_keyboard: [
@@ -3399,22 +3562,27 @@ async function announceReceipt(bot, requestId, res, adminId) {
   const label = res.closed
     ? (deliveries > 1 ? `received ✅ (all ${st.bales.length}, in ${deliveries} deliveries)` : 'received ✅')
     : `partly received 📦 (${st.received.length} of ${st.bales.length})`;
-  const bales = (res.received || []).join(', ');
   // TRF-25 (row B7) — the short line under the first line; once the goods
   // are all here, the sentence that nothing is held.
   const shortLine = noticeLines(aj, row ? { ...row, actionJSON: aj } : null);
-  const receiverText = res.closed
-    ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${shortLine}\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}Every bale is received — the transfer is closed.${heldTail(aj, row)}`
-    : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${shortLine}\n${bales} now live at *${mdEscape(aj.to)}* · ${st.remaining.length} still on the road (${baleListPreview(st.remaining)}).\n_Your card is updated — use it for the next delivery._`;
-  // The receiver's copy carries the card itself, whose two lines say it all.
-  const withCardText = receiverText.replace(shortLine, '');
+  // The bales of this receipt are listed in full while the message fits one
+  // Telegram message (a receipt of several hundred bales would not).
+  const textAt = (cap, short) => {
+    const bales = (res.received || []).length ? balesWithin(res.received, cap) : '';
+    return res.closed
+      ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}Every bale is received — the transfer is closed.${heldTail(aj, row)}`
+      : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales} now live at *${mdEscape(aj.to)}* · ${st.remaining.length} still on the road (${baleListPreview(st.remaining)}).\n_Your card is updated — use it for the next delivery._`;
+  };
+  const receiverText = fitBales((o) => textAt(o.cap, shortLine));
   const targets = new Set([String(aj.receiver || ''), String(aj.dispatcher || '')]);
   targets.delete(String(adminId)); targets.delete('');
   for (const t of targets) {
     try {
       if (t === String(aj.receiver) && !res.closed) {
-        const card = receiverCard(requestId, aj, await pushStatus(requestId, aj));
-        await bot.sendMessage(t, `${withCardText}\n\n${card.text}`, { parse_mode: 'Markdown', reply_markup: card.kb });
+        // The receiver's copy carries the card itself, whose two lines say it
+        // all; the words in front and the card are fitted as ONE message.
+        const card = receiverCard(requestId, aj, await pushStatus(requestId, aj), { prefix: (o) => `${textAt(o.cap, '')}\n\n` });
+        await bot.sendMessage(t, card.text, { parse_mode: 'Markdown', reply_markup: card.kb });
       } else {
         await bot.sendMessage(t, receiverText, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, row, t) });
       }
@@ -3551,10 +3719,13 @@ async function completeSendBack(bot, chatId, userId, session, reason) {
   ).catch(() => {});
   if (aj.receiver) {
     try {
-      const card = receiverCard(requestId, aj, await pushStatus(requestId, aj), { noCancelNote: true });
-      await bot.sendMessage(aj.receiver,
-        `✖ *Receipt ${n} of ${shortTransferRef(requestId)} cancelled by ${admin}*\nReason: ${mdEscape(reason)}\nNothing moved. Report again from this card.\n\n${card.text}`,
-        { parse_mode: 'Markdown', reply_markup: card.kb });
+      // The words in front and the card are fitted as ONE message: the
+      // receiver must get the card back to be able to report again.
+      const card = receiverCard(requestId, aj, await pushStatus(requestId, aj), {
+        noCancelNote: true,
+        prefix: () => `✖ *Receipt ${n} of ${shortTransferRef(requestId)} cancelled by ${admin}*\nReason: ${mdEscape(reason)}\nNothing moved. Report again from this card.\n\n`,
+      });
+      await bot.sendMessage(aj.receiver, card.text, { parse_mode: 'Markdown', reply_markup: card.kb });
     } catch (_) { /* best-effort */ }
   }
   await notifyAdmins(bot, requestId, aj, `receipt ${n} cancelled ✖ by ${admin}`, userId);
@@ -3633,11 +3804,14 @@ async function showActionCard(bot, query, requestId, opts = {}) {
       await bot.sendMessage(chatId, text, opts).catch(() => {});
     }
   };
-  const row = await transferService.findTransfer(requestId);
+  let row = await transferService.findTransfer(requestId);
   if (!row) {
     await bot.answerCallbackQuery(query.id, { text: '🚚 Transfer not found or already closed.', show_alert: true }).catch(() => {});
     return true;
   }
+  // TRF-25 — the card is drawn from the transfer as it stands once the
+  // decision on its new customer is settled (as the View details card does).
+  row = await settleCustomerNotice(bot, row, userId);
   const aj = row.actionJSON;
   // TRF-25 — whatever card a list or a request number opens, the buttons
   // that are the reader's own are on it: 👤 Name the customer (until one is
@@ -4115,8 +4289,14 @@ async function handleCallback(bot, query) {
   // TRF-9b — any transfer tap sweeps this user's fetched doc views first:
   // a delivered dispatch/receipt file is a peek, not a chat resident. The
   // trf:vd tap itself goes through here too, so re-fetching REPLACES the
-  // previous copy instead of stacking another.
-  try { await require('../services/ephemeralDocs').sweep(bot, userId); } catch (_) { /* viewer state only */ }
+  // previous copy instead of stacking another. One view stays: the bale list
+  // whose own 🧮 Reconcile button was tapped is redrawn in place, so it must
+  // still be there (the sweep used to take it down first, and the tap then
+  // showed nothing at all).
+  try {
+    const keep = /^trf:bnr:/.test(data) && query.message ? { except: query.message.message_id } : {};
+    await require('../services/ephemeralDocs').sweep(bot, userId, keep);
+  } catch (_) { /* viewer state only */ }
 
   // Session-free actions first (cards live in counterparties' / admins' DMs).
   // The inert chips (the 🔒 "you reported it" lock, the page counter, the
@@ -4259,9 +4439,16 @@ async function handleCallback(bot, query) {
       // Look before saying "nothing was moved": the write may have landed.
       let mine = null;
       try {
-        mine = await transferService.findOpenByIdemKey(session.idemKey);
+        mine = await transferService.findByIdemKey(session.idemKey);
       } catch (e) {
         await showSendUnclear(bot, chatId, userId, `It is not known yet whether it went out (${e.message}).`);
+        return true;
+      }
+      if (mine && String(mine.status || '').toLowerCase() !== 'pending') {
+        // It went out and was closed since: there is nothing left to cancel.
+        const gone = closedSinceCard(mine.requestId, mine.actionJSON, String(mine.status || '').toLowerCase());
+        await render(bot, chatId, userId, gone.text, gone.rows);
+        sessionStore.clear(userId);
         return true;
       }
       if (mine) {
@@ -4533,6 +4720,7 @@ module.exports = {
   resumeWhoFor, resumeNameLater, resumeAfterNewCustomer, // TRF-25 — the door hands the transfer back
   // TRF-25 — one line to the people on a transfer whose new customer was decided
   tellCustomerDecision: (bot, row, outcome, exceptId) => factsUi.tellCustomerDecision(bot, row, outcome, exceptId),
+  settleCustomerNotice, // TRF-25 — the same line, owed by a transfer somebody opens or the reminder meets
   showList,
   handleCallback,
   handleFile,
@@ -4540,7 +4728,7 @@ module.exports = {
   showActionCard,
   myQueueSection,
   _internals: {
-    candidatesFor, resolvePeople, submit, handleAction, startPrefilled,
+    candidatesFor, resolvePeople, submit, announce, handleAction, startPrefilled,
     parseTypedTransfer, typedBaleMap, typedHits,
     startDispatchPicker, askDispatchDoc, completeDispatch, completeReceipt,
     receiptReviewOn, receiptReviewCard, sendReceiptReviewCards, showReceiptReview, handleReceiptConfirm, // TRF-22
@@ -4550,7 +4738,7 @@ module.exports = {
     buildBaleBreakdown, baleCardRows, effectiveBales, ensureLineBales,
     buildAdminReviewCard, sendAdminReviewCards,
     handleReviewApprove, handleReviewSendBack, handleReviewReconcile,
-    linesBlock, dispatchedBlock, fitBales, splitForMessages, headOf, compactOf, designHead, receiptLine,
+    linesBlock, dispatchedBlock, fitBales, fitBalesAt, balesWithin, splitForMessages, headOf, compactOf, designHead, receiptLine,
     startReceivePicker, showReceivePicker, askReceiptDoc, refreshCard,
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,

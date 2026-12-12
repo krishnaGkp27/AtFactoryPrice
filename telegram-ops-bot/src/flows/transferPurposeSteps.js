@@ -38,6 +38,7 @@ const fmtDate = require('../utils/formatDate');
 const { todayInLagos } = require('../utils/dates');
 const transferPurpose = require('../services/transferPurpose');
 const transferAudience = require('../services/transferAudience');
+const transferService = require('../services/transferService');
 const customerScope = require('../services/customerScope');
 
 const P = 'trf:u';
@@ -102,16 +103,31 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
    * A NEW customer this wizard already sent for approval (the door's
    * Submit), when the person comes back to step 7, by one ⬅ Back or over the
    * goods: the request is with the admins whatever is picked now, so the
-   * card says so and offers to carry on with that customer.
-   * @returns {{line:string, row:Array}|null}
+   * card says so and offers to carry on with that customer. The card says
+   * how that request stands NOW: an admin may have decided it meanwhile, and
+   * a customer who was not approved is not offered again.
+   * @returns {Promise<{line:string, row:Array|null}|null>}
    */
-  function sentForApproval(session) {
+  async function sentForApproval(session) {
     const sent = session._sentCustomer;
     if (!sent || !sent.name || !sent.requestId) return null;
     const name = sent.name;
+    const row = [{ text: cut(`🆕 ${name} · continue`, 60), callback_data: `${P}:keep` }];
+    let state;
+    try {
+      state = await transferService.customerRequestState(sent.requestId);
+    } catch (e) {
+      // Not known right now: nothing is claimed about it, and Send reads it again.
+      logger.warn(`transferFlow: the request of ${sent.requestId} could not be read: ${e.message}`);
+      return { line: `🆕 ${bold(name)} was sent to the admins for approval.`, row };
+    }
+    if (state === 'refused') {
+      return { line: `⚠️ ${bold(name)} was not approved as a customer.\n${italic('Pick another customer, or 📨 Name later.')}`, row: null };
+    }
+    if (state === 'approved') return { line: `✅ ${bold(name)} is now a customer.`, row };
     return {
       line: `🆕 ${bold(name)} is waiting for the admins' approval.\n${italic('Pick someone else and that request still stays with the admins.')}`,
-      row: [{ text: cut(`🆕 ${name} · continue`, 60), callback_data: `${P}:keep` }],
+      row,
     };
   }
 
@@ -170,10 +186,10 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     }
     // In the person's own area: a new customer this wizard sent for approval
     // can be carried on with.
-    session._mayKeep = true;
-    const sent = sentForApproval(session);
+    const sent = await sentForApproval(session);
+    session._mayKeep = !!(sent && sent.row);
     const head = `${plainHead}${sent ? `\n${sent.line}` : ''}`;
-    const sentRows = sent ? [sent.row] : [];
+    const sentRows = sent && sent.row ? [sent.row] : [];
 
     const all = !!session._custAll;
     const list = (all ? offer.all : offer.list).filter((c) => c && c.customer_id && c.name);
@@ -347,6 +363,12 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       // Carry on with the new customer this wizard already sent for approval.
       const sent = session._sentCustomer;
       if (step !== 'who' || !session._mayKeep || !sent || !sent.name || !sent.requestId) return true;
+      // The chip may be older than an admin's decision: a customer who was
+      // not approved since is not carried on with (the card is drawn again
+      // and says so). A request that cannot be read now is read again at Send.
+      let now = 'waiting';
+      try { now = await transferService.customerRequestState(sent.requestId); } catch (_) { /* Send reads it again */ }
+      if (now === 'refused') { await showWhoFor(bot, chatId, userId); return true; }
       setFacts(session, {
         purpose: { code: transferPurpose.CUSTOMER },
         customerPending: { name: sent.name, state: 'waiting' },

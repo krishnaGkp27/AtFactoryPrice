@@ -1540,7 +1540,6 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // transfer are told once the request is closed (afterClosed).
     const forTransfer = !!aj.forTransfer;
     const transferService = forTransfer ? require('./transferService') : null;
-    let transferResults = [];
     // What an EARLIER ✅ Approve of this request left behind: the id it minted
     // for the customer, and the customer itself when it got that far. Found
     // by that id, never by a name. A customer list that cannot be read
@@ -1634,7 +1633,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // approval here; the next ✅ Approve carries on from the customer it
       // finds by the id in the first note.
       if (forTransfer) {
-        transferResults = await transferService.applyCustomerDecision(requestId,
+        await transferService.applyCustomerDecision(requestId,
           { state: 'approved', customerId: customer.customer_id, name: customer.name || aj.name }, approvedBy);
       }
     } else if (dest === 'network' && aj.boss_contact_id) {
@@ -1674,15 +1673,16 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
     }
     if (forTransfer) {
-      // The people on the transfer are told once the request is closed. The
-      // admin who decided is told too: they decided a customer, and that line
-      // is how they learn that a transfer took the decision (the approval's
-      // own reply says "Changes applied." and nothing of this message). A
-      // refusal is also WRITTEN onto the transfer only then.
-      const asCustomer = dest === 'customer';
+      // The people on the transfer are told once the request is closed, each
+      // once (the closing step takes the right to tell in the same write that
+      // settles the transfer, so a transfer somebody opened in between is not
+      // told twice). The admin who decided is told too: they decided a
+      // customer, and that line is how they learn that a transfer took the
+      // decision (the approval's own reply says "Changes applied." and
+      // nothing of this message). A refusal is also WRITTEN onto the transfer
+      // only then.
       afterClosed = async () => {
-        const results = asCustomer ? transferResults : await transferService.settleCustomerRefusal(requestId, approvedBy);
-        await require('./transferNotice').customerDecided(results);
+        await require('./transferNotice').customerSettled(requestId, approvedBy);
       };
     }
   } else if (aj.action === 'receive_goods') {
@@ -2942,10 +2942,7 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   const forTransfer = aj.action === 'add_contact' && aj.forTransfer;
   if (forTransfer) await require('./transferService').noteCustomerRefused(requestId, rejectedBy);
   await approvalQueueRepository.updateStatus(requestId, 'rejected', new Date().toISOString(), rejecterLabel);
-  if (forTransfer) {
-    const transferResults = await require('./transferService').settleCustomerRefusal(requestId, rejectedBy);
-    if (transferResults.length) await require('./transferNotice').customerDecided(transferResults);
-  }
+  if (forTransfer) await require('./transferNotice').customerSettled(requestId, rejectedBy);
   if (aj.action === 'register_payment_account') {
     // PAY-1 — a rejected registration lets go of its account number: its
     // own pending PaymentAccounts row goes to `inactive`, so the same number

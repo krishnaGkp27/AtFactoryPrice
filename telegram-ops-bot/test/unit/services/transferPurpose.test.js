@@ -375,3 +375,42 @@ test('plain(): a Markdown card as plain words, for the copy that goes out when T
   assert.equal(tp.plain(null), '');
   assert.equal(tp.plain('a_b c_d'), 'a_b c_d', 'an underscore inside a word stays');
 });
+
+test('shown(): a card read the way Telegram reads it, which is what its length is measured on', () => {
+  const telegramMarkdown = require('../../helpers/telegramMarkdown');
+  const cards = [
+    '🚚 *12Dec·01 dispatched* — bales logged\n*Lagos* → *Kano office* · 3 bale(s)\n🧵 *9006*\n • Shade 3 ×3 (801, 802, 803)',
+    '👤 For customer *Sample Buyer Ltd*\n📅 Needed by *15-Dec-2026* · in 3d\n_Nothing is held for the customer._',
+    'Dispatcher: Ab\\_dul · Receiver: Mu\\*sa · ref \\`x\\` · \\[note]',
+    '*With Ab_dul to dispatch* · [📸 Dispatch photo](https://drive.example/d/a_b_c/view) · `TR-20261212-001`',
+    '```\ncode block\n``` after',
+    '[text with no link] stays as text',
+    'no marks at all · 3 bale(s) · ₦ never',
+    '',
+  ];
+  for (const c of cards) {
+    const mine = tp.shown(c);
+    assert.equal(mine.ok, true, c);
+    assert.equal(mine.text, telegramMarkdown.parse(c).text, c);
+  }
+  // What Telegram refuses is refused here, and measured raw.
+  for (const bad of ['*open bold', 'a _stray underscore', 'Ab_dul and *Musa*', '`code', '[link with no end', '*a* _b', 'x *y_z']) {
+    assert.throws(() => telegramMarkdown.parse(bad), /can't parse entities/, bad);
+    assert.deepEqual(tp.shown(bad), { text: bad, ok: false }, bad);
+  }
+  assert.deepEqual(tp.shown(null), { text: '', ok: true });
+  // The marks are not counted: a text of 20 raw characters shows 16.
+  assert.equal(tp.shown('*bold* and _slant_ x').text.length, 16);
+});
+
+test('plain(): what a refused card keeps: a name inside bold whole, a mark that never ends as a character', () => {
+  assert.equal(tp.plain('*Ade _Ola*'), 'Ade _Ola', 'an underscore of a name printed in bold stays');
+  assert.equal(tp.plain('Dispatcher: Ab_dul\nReceiver: *Musa*\n_Nothing is held._'), 'Dispatcher: Ab_dul\nReceiver: Musa\nNothing is held.',
+    'the bare underscore that made Telegram refuse the card is kept, and the rest is still read as marks');
+  assert.equal(tp.plain('*open bold'), '*open bold');
+  assert.equal(tp.plain('x _y'), 'x _y');
+  assert.equal(tp.plain('(_Annex) Plot_5 ward_'), '(Annex) Plot_5 ward');
+  assert.equal(tp.plain('a*b*c'), 'a*b*c', 'a star inside a word is a character');
+  assert.equal(tp.plain('[see](https://x.example/a_b) and `code`'), 'see: https://x.example/a_b and code');
+});
+

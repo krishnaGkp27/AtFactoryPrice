@@ -168,8 +168,33 @@ async function sweepLate(bot, { today } = {}) {
  * @returns {Promise<number>} holder cards sent
  */
 async function sweep(bot, opts = {}) {
+  await sweepDecisions(bot);
   await sweepLate(bot, opts);
   return sweepHolders(bot, opts);
+}
+
+/**
+ * TRF-25 (decision 1) — an open transfer whose new customer was decided, and
+ * whose people were never told: the decision could not be written onto it,
+ * or the request was closed and its closing step did not get to run. Nobody
+ * has to open the transfer for it to be put right: every hourly call settles
+ * it and tells its people, once (the same step the transfer's own card runs).
+ * @param {object} bot
+ * @returns {Promise<number>} transfers looked at
+ */
+async function sweepDecisions(bot) {
+  try {
+    const transferService = require('./transferService');
+    const open = await transferService.getOpenTransfers();
+    const owing = open.filter((t) => t && t.requestId && transferService.owesDecisionNotice(t.actionJSON));
+    if (!owing.length) return 0;
+    const transferFlow = require('../flows/transferFlow');
+    for (const t of owing) await transferFlow.settleCustomerNotice(bot, t);
+    return owing.length;
+  } catch (e) {
+    logger.error('transferReminder decision pass failed:', e.message);
+    return 0;
+  }
 }
 
 /**
@@ -214,8 +239,9 @@ async function sweepHolders(bot, { now = Date.now() } = {}) {
           await tf._internals.sendReceiptReviewCards(bot, t.requestId);
         } else if (aj.stage === 'in_transit') {
           holder = aj.receiver;
-          const card = receiverCard(t.requestId, aj, waitingLine(t, names));
-          await send(bot, holder, head + card.text, card.kb);
+          // The heading is fitted WITH the card: one message, whatever the load.
+          const card = receiverCard(t.requestId, aj, waitingLine(t, names), { prefix: () => head });
+          await send(bot, holder, card.text, card.kb);
         } else if (aj.stage === 'admin_review') {
           await sendAdminReviewCards(bot, t.requestId);
         } else {
@@ -253,4 +279,4 @@ async function sweepHolders(bot, { now = Date.now() } = {}) {
 
 function _resetForTests() { _remindedAt.clear(); _lastSweepMs = 0; _lateTold.clear(); }
 
-module.exports = { sweep, sweepLate, sweepHolders, lateNotice, staleDays, _resetForTests };
+module.exports = { sweep, sweepLate, sweepDecisions, sweepHolders, lateNotice, staleDays, _resetForTests };
