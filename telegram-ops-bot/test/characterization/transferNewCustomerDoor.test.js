@@ -1,0 +1,548 @@
+'use strict';
+/**
+ * TRF-25, decision 1 (owner sign-off 12-Dec-2026) — a customer who is not on
+ * the list is added from INSIDE the transfer, through the one ➕ Add Contact
+ * door, on its short prospect path. Driven through the real controller, the
+ * real door, the real approval pipeline and the real `add_contact` executor
+ * on fake sheets:
+ *
+ *   · ➕ New customer opens the door with the transfer held inside it; the
+ *     door says the transfer continues at Submit; ⬅️ Back, ❌ Cancel and a
+ *     typed "cancel" return to "Who is it for?" with nothing lost;
+ *   · a name that already exists is refused with the way forward (📨 Name
+ *     later · ⬅ Back to customers);
+ *   · Submit raises the SAME `add_contact` request (marked `forTransfer`, no
+ *     `resume`) and the transfer carries on at the date at once, storing the
+ *     request's id and the name as waiting: never a customer;
+ *   · the admin's decision writes its outcome onto the transfer, whether it
+ *     comes before Send or after, and the people on the transfer are told in
+ *     one line; a customer is never matched by name;
+ *   · an approval that stops half-way (a refused sheet write) is finished by
+ *     the next ✅ Approve and creates nothing twice; a transfer the decision
+ *     could not write is healed when somebody opens it.
+ */
+process.env.ADMIN_IDS = '777,888';
+process.env.EMPLOYEE_IDS = '4242,abdul,musa,x9';
+
+const path = require('path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFakeBot } = require('../helpers/fakeBot');
+const telegramMarkdown = require('../helpers/telegramMarkdown');
+const { createFakeSheets } = require('../helpers/fakeSheets');
+const { installFakeSheets, installFakeIntent, loadController, SRC } = require('../helpers/controllerHarness');
+
+const QUEUE_HEADER = ['requestId', 'user', 'actionJSON', 'riskReason', 'status', 'createdAt', 'resolvedAt', 'approver'];
+const CUSTOMER_HEADER = ['customer_id', 'name', 'phone', 'address', 'category', 'credit_limit', 'outstanding_balance', 'payment_terms', 'notes', 'status', 'created_at', 'updated_at', 'aliases', 'stores', 'first_sale_at'];
+const CONTACT_HEADER = ['contact_id', 'name', 'phone', 'type', 'address', 'notes', 'created_at', 'whatsapp', 'customer_id', 'status', 'updated_by', 'updated_at'];
+const fake = createFakeSheets({ ApprovalQueue: [QUEUE_HEADER], Customers: [CUSTOMER_HEADER], Contacts: [CONTACT_HEADER], Settings: [['key', 'value']] });
+installFakeSheets(fake);
+installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
+const controller = loadController();
+const S = (p) => require(path.join(SRC, p));
+const sessionStore = S('utils/sessionStore');
+const inventoryRepository = S('repositories/inventoryRepository');
+const usersRepository = S('repositories/usersRepository');
+const customersRepository = S('repositories/customersRepository');
+const contactsRepository = S('repositories/contactsRepository');
+const settingsRepository = S('repositories/settingsRepository');
+const productTypesRepo = S('repositories/productTypesRepository');
+const designAssetsRepo = S('repositories/designAssetsRepository');
+const approvalQueueRepository = S('repositories/approvalQueueRepository');
+const auditLogRepository = S('repositories/auditLogRepository');
+const approvalGate = S('services/approvalGate');
+const approvalCards = S('services/approvalCards');
+const transferService = S('services/transferService');
+const transferPurpose = S('services/transferPurpose');
+const transferNotice = S('services/transferNotice');
+const dates = S('utils/dates');
+const fmtDate = S('utils/formatDate');
+const { shortTransferRef } = approvalCards;
+
+productTypesRepo.getLabels = async () => ({ container_label: 'Bale', container_short: 'bls', subunit_label: 'Than', measure_unit: 'yards' });
+designAssetsRepo.findActive = async () => null;
+auditLogRepository.append = async () => {};
+let settings = {};
+settingsRepository.getAll = async () => ({ ...settingsRepository.DEFAULTS, ...settings });
+
+const PEOPLE = [
+  { user_id: 'abdul', name: 'Abdul', role: 'employee', status: 'active', warehouses: ['Lagos'] },
+  { user_id: 'musa', name: 'Musa', role: 'employee', status: 'active', warehouses: ['Kano office'] },
+  { user_id: '4242', name: 'Amina', role: 'employee', status: 'active', warehouses: ['Kano office'] },
+  { user_id: '777', name: 'Ajeet', role: 'admin', status: 'active' },
+  { user_id: '888', name: 'John', role: 'admin', status: 'active' },
+];
+usersRepository.getAll = async () => PEOPLE;
+usersRepository.findByUserId = async (id) => PEOPLE.find((u) => String(u.user_id) === String(id)) || null;
+
+let seq = 1;
+const STORE = [];
+const bale = (pkg, wh = 'Lagos') => {
+  seq += 1;
+  return { rowIndex: seq, baleUid: `U-${pkg}`, packageNo: String(pkg), design: '9006', shade: '3', warehouse: wh, status: 'available', productType: 'fabric', yards: 100, pricePerYard: 0 };
+};
+inventoryRepository.getAll = async () => JSON.parse(JSON.stringify(STORE));
+
+const EMP = '4242';
+const ADMIN = '777';
+const DUE = dates.lagosDayPlus(3);
+const DUE_LONG = fmtDate(DUE);
+const DUE_SHORT = DUE_LONG.slice(0, 6);
+const NAME = 'New Trader Ltd';
+
+const newBot = () => telegramMarkdown.strict(createFakeBot());
+const cq = (uid, data, messageId = 77) => ({ id: `cq-${data}`, data, from: { id: uid }, message: { chat: { id: uid }, message_id: messageId } });
+const msg = (uid, text) => ({ message_id: 5, text, from: { id: uid }, chat: { id: uid, type: 'private' } });
+const tap = (bot, uid, data) => controller.handleCallbackQuery(bot, cq(uid, data));
+const say = (bot, uid, text) => controller.handleMessage(bot, msg(uid, text));
+const to = (bot, uid) => bot.calls.filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText')
+  && String(c.args.chatId ?? (c.args.opts && c.args.opts.chat_id)) === String(uid));
+const lastTo = (bot, uid) => to(bot, uid).at(-1);
+const textOf = (c) => String((c && c.args.text) || '');
+const kbOf = (c) => (((c && c.args.opts && c.args.opts.reply_markup) || {}).inline_keyboard || []).map((r) => r.map((b) => `${b.text}|${b.callback_data}`));
+const contactRequests = async () => (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON && r.actionJSON.action === 'add_contact');
+const transfers = async () => (await approvalQueueRepository.getAllWithRowIndex()).filter((r) => r.actionJSON && r.actionJSON.action === 'transfer_stock');
+const customerRows = () => (fake._store.get('Customers') || []).slice(1);
+const core = (session) => {
+  if (!session) return session;
+  const { _setAt, expiresAt, flowMessageId, ...rest } = session; // eslint-disable-line no-unused-vars
+  return rest;
+};
+
+let noticeBot = newBot();
+function reset() {
+  fake._store.set('ApprovalQueue', [QUEUE_HEADER]);
+  fake._store.set('Customers', [CUSTOMER_HEADER,
+    ['CUST-20260301-042', 'Sample Buyer Ltd', '0801', '', 'Retail', '0', '0', 'COD', '', 'Active', '', '', '', 'Kano office', '2026-01-05'],
+    ['CUST-20260301-090', 'Lagos Only Ltd', '0802', '', 'Retail', '0', '0', 'COD', '', 'Active', '', '', '', 'Lagos', '2026-01-05'],
+  ]);
+  fake._store.set('Contacts', [CONTACT_HEADER]);
+  settings = {};
+  for (const u of PEOPLE) sessionStore.clear(u.user_id);
+  approvalGate._internals.recent.clear();
+  for (const repo of [customersRepository, contactsRepository]) if (typeof repo.invalidateCache === 'function') repo.invalidateCache();
+  STORE.length = 0;
+  for (let i = 1; i <= 6; i += 1) STORE.push(bale(800 + i));
+  STORE.push(bale(700, 'Kano office'));
+  noticeBot = newBot();
+  transferNotice.bind(noticeBot);
+}
+test.beforeEach(reset);
+
+/** Tile → 3 bales of 9006/3 → Kano office → Abdul, Musa → "Who is it for?". */
+async function toWhoFor(bot, uid = EMP) {
+  for (const data of ['act:transfer_stock', 'trf:wh:1', 'trf:dg:0', 'trf:sh:0', 'trf:qty:3', 'trf:dest:0']) await tap(bot, uid, data);
+  for (const re of [/Abdul/, /Musa/]) {
+    const b = kbOf(lastTo(bot, uid)).flat().find((x) => re.test(x));
+    if (b) await tap(bot, uid, b.split('|')[1]);
+  }
+  assert.match(textOf(lastTo(bot, uid)), /Who is it for\?/);
+}
+
+/** From "Who is it for?": ❔ Not listed → ➕ New customer (the door is open). */
+async function openDoor(bot, uid = EMP) {
+  await toWhoFor(bot, uid);
+  await tap(bot, uid, 'trf:u:nl');
+  await tap(bot, uid, 'trf:u:new');
+}
+
+/** In the open door: name, phone, no card, Submit. @returns the customer request row */
+async function submitDoor(bot, uid = EMP, name = NAME) {
+  await say(bot, uid, name);
+  await say(bot, uid, '0803 555 7777');
+  await tap(bot, uid, 'acskip:card');
+  assert.equal(sessionStore.get(uid).step === 'confirm' || /Submit/.test(JSON.stringify(kbOf(lastTo(bot, uid)))), true, 'the door is at its confirm card');
+  await tap(bot, uid, 'acconf:1');
+  return (await contactRequests()).at(-1);
+}
+
+/** A whole transfer for a NEW customer, sent. @returns {{request, transfer, bot}} */
+async function sendWithNewCustomer(uid = EMP) {
+  const bot = newBot();
+  await openDoor(bot, uid);
+  const request = await submitDoor(bot, uid);
+  await tap(bot, uid, `trf:u:dd:${DUE}`);
+  await tap(bot, uid, 'trf:send');
+  const transfer = (await transfers()).at(-1);
+  assert.ok(transfer, 'the transfer was sent');
+  return { request, transfer, bot };
+}
+
+/* ── the door, opened from the transfer ────────────────────────────────── */
+
+test('➕ New customer opens the one door on its short path, with the transfer held and its 30-minute life', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  const door = sessionStore.get(EMP);
+  assert.deepEqual([door.type, door.step, door.personType, door.prospect, door.held.flow, door.ttlMs],
+    ['add_customer_flow', 'name', 'customer', true, 'transfer_flow', 30 * 60 * 1000]);
+  const held = door.held.session;
+  assert.deepEqual([held.type, held.step, held.from, held.to, held.lines, held.dispatcher.name, held.receiver.name, held.flowMessageId],
+    ['transfer_flow', 'who', 'Lagos', 'Kano office', [{ design: '9006', shade: '3', qty: 3 }], 'Abdul', 'Musa', null]);
+  const card = lastTo(bot, EMP);
+  assert.equal(textOf(card),
+    '🆕 *Add prospect*\n✓ Type: *🛒 Customer* · no sale yet\n🚚 Your transfer continues as soon as you submit this customer.\n\n'
+    + 'Enter the *name* of the shop or the person (reply in chat):');
+  assert.deepEqual(kbOf(card), [['⬅️ Back to transfer|acb:held', '❌ Cancel|accanc:0']], 'no kind step to go back to, no Quick Add');
+  assert.equal(bot.callsTo('deleteMessage').length, 1, 'the wizard\'s own card came down');
+});
+
+test('⬅️ Back to transfer, ❌ Cancel and a typed "cancel" return to "Who is it for?" with nothing lost', async () => {
+  for (const leave of [(b) => tap(b, EMP, 'acb:held'), (b) => tap(b, EMP, 'accanc:0'), (b) => say(b, EMP, 'cancel')]) {
+    reset();
+    const bot = newBot();
+    await openDoor(bot);
+    const before = core(sessionStore.get(EMP).held.session);
+    await leave(bot);
+    const s = sessionStore.get(EMP);
+    assert.equal(s.type, 'transfer_flow');
+    assert.equal(s.step, 'who');
+    assert.deepEqual(core({ ...s, _custIds: undefined, _custPage: undefined, _reasons: undefined }),
+      core({ ...before, _custIds: undefined, _custPage: undefined, _reasons: undefined }), 'the transfer is whole');
+    const card = lastTo(bot, EMP);
+    assert.match(textOf(card), /^🚚 \*Lagos\* → \*Kano office\* · 3 bale\(s\)\n\nWho is it for\?/);
+    assert.equal(card.method, 'sendMessage', 'on a fresh card, under the door\'s messages');
+    assert.equal((await contactRequests()).length, 0);
+  }
+});
+
+test('a name that already exists is refused with the way forward; 📨 Name later sends the transfer for a customer to be named', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  await say(bot, EMP, 'lagos only ltd');
+  const refusal = lastTo(bot, EMP);
+  assert.equal(textOf(refusal),
+    '⚠️ *lagos only ltd* already exists (as *Lagos Only Ltd*) — CUST-20260301-090.\nNot in your list? Tap 📨 Name later: an admin names them.');
+  assert.deepEqual(kbOf(refusal), [['📨 Name later|acb:later'], ['⬅ Back to customers|acb:held']]);
+  assert.equal(sessionStore.get(EMP).step, 'name', 'the door is still at its name');
+
+  await tap(bot, EMP, 'acb:later');
+  const s = sessionStore.get(EMP);
+  assert.deepEqual([s.type, s.step, s.purpose, s.customerId, s.customerPending], ['transfer_flow', 'date', { code: 'customer' }, undefined, undefined]);
+  assert.equal(textOf(lastTo(bot, EMP)), '📅 *Expected supply date*\nThe goods must be at *Kano office* by this day.');
+  await tap(bot, EMP, `trf:u:dd:${DUE}`);
+  await tap(bot, EMP, 'trf:send');
+  assert.deepEqual(transferPurpose.fieldsFrom((await transfers()).at(-1).actionJSON), { purpose: { code: 'customer' }, expectedOn: DUE });
+  assert.equal((await contactRequests()).length, 0, 'no customer request was raised');
+
+  // ⬅ Back to customers on the same refusal returns to step 7.
+  reset();
+  const b2 = newBot();
+  await openDoor(b2);
+  await say(b2, EMP, 'Sample Buyer Ltd');
+  await tap(b2, EMP, 'acb:held');
+  assert.equal(sessionStore.get(EMP).step, 'who');
+  assert.match(textOf(lastTo(b2, EMP)), /Who is it for\?/);
+});
+
+test('with customer creation frozen the button says so and the transfer stays at its customers', async () => {
+  settings = { CUSTOMER_CREATION_ENABLED: 0 };
+  const bot = newBot();
+  await openDoor(bot);
+  assert.ok(to(bot, EMP).some((c) => /🔒 Adding customers is paused for now/.test(textOf(c))));
+  const s = sessionStore.get(EMP);
+  assert.deepEqual([s.type, s.step, s.lines.length], ['transfer_flow', 'who', 1]);
+  assert.match(textOf(lastTo(bot, EMP)), /Who is it for\?/);
+});
+
+/* ── submit: the transfer carries on ───────────────────────────────────── */
+
+test('Submit raises the usual customer request, marked as raised from a transfer, and the transfer carries on at the date', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  const request = await submitDoor(bot);
+  assert.equal((await contactRequests()).length, 1);
+  const aj = request.actionJSON;
+  assert.deepEqual([aj.action, aj.type, aj.name, aj.phone, aj.forTransfer, aj.resume, aj.prospect, aj.stores],
+    ['add_contact', 'customer', NAME, '0803 555 7777', true, undefined, true, ['Kano office']]);
+  assert.ok(!customerRows().some((r) => r[1] === NAME), 'no customer row before approval');
+  // The admins' message and every rebuild of the card say where it came from, and promise no hold.
+  assert.ok(to(bot, ADMIN).some((c) => /\n🚚 Raised while preparing a transfer/.test(textOf(c)) && !/on hold until approved/.test(textOf(c))));
+  const rebuilt = await approvalCards.buildCardFromActionJSON(aj);
+  assert.match(rebuilt, /\n🚚 Raised while preparing a transfer/);
+  assert.ok(!/on hold until approved/.test(rebuilt));
+
+  // The transfer is live again at the date, with the request's id and the name as waiting.
+  const s = sessionStore.get(EMP);
+  assert.deepEqual([s.type, s.step, s.purpose, s.customerPending, s.customerRequestId, s.customer, s.customerId],
+    ['transfer_flow', 'date', { code: 'customer' }, { name: NAME, state: 'waiting' }, request.requestId, undefined, undefined]);
+  assert.equal(textOf(lastTo(bot, EMP)), '📅 *Expected supply date*\nThe goods must be at *Kano office* by this day.', 'no name on the date while the customer waits');
+
+  await tap(bot, EMP, `trf:u:dd:${DUE}`);
+  const confirm = lastTo(bot, EMP);
+  assert.match(textOf(confirm), new RegExp(`\n\\*Lagos\\* → \\*Kano office\\*\n👤 For \\*${NAME}\\*\n🆕 New customer · waiting for approval\n📅 Needed by \\*${DUE_LONG}\\* · in 3d\nDispatcher: \\*Abdul\\*`));
+  await tap(bot, EMP, 'trf:send');
+  const transfer = (await transfers()).at(-1);
+  assert.deepEqual(transferPurpose.fieldsFrom(transfer.actionJSON), {
+    purpose: { code: 'customer' }, customerRequestId: request.requestId, customerPending: { name: NAME, state: 'waiting' }, expectedOn: DUE,
+  });
+  const ref = shortTransferRef(transfer.requestId);
+  assert.match(textOf(lastTo(bot, EMP)), new RegExp(`^✅ \\*Transfer ${ref} sent\\*\n\\*Lagos\\* → \\*Kano office\\* · 3 bale\\(s\\)\n👤 For \\*${NAME}\\*\n🆕 New customer · waiting for approval\n`));
+  assert.ok(!JSON.stringify(kbOf(lastTo(bot, EMP))).includes('Name the customer'), 'nobody names a customer who is waiting for approval');
+  const admin = to(bot, ADMIN).at(-1);
+  assert.equal(textOf(admin).split('\n')[1], `👤 ${NAME} 🆕 · 📅 ${DUE_SHORT} · in 3d`);
+  assert.match(textOf(to(bot, 'abdul').at(-1)), new RegExp(`\n👤 For \\*${NAME}\\*\n🆕 New customer · waiting for approval\n`));
+});
+
+test('the transfer is never sent: the customer request stands on its own and its approval disturbs nothing', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  const request = await submitDoor(bot);
+  await tap(bot, EMP, 'trf:cancel');
+  assert.equal(sessionStore.get(EMP), null);
+  await tap(bot, ADMIN, `approve:${request.requestId}`);
+  const cust = (await customersRepository.getAll()).find((c) => c.name === NAME);
+  assert.ok(cust, 'the customer is created as usual');
+  assert.equal((await transfers()).length, 0);
+  assert.equal(noticeBot.calls.length, 0, 'nobody is told about a transfer that does not exist');
+});
+
+/* ── the decision, after Send ──────────────────────────────────────────── */
+
+test('approved as a customer after Send: the transfer takes the customer by the request\'s id, and its people are told in one line', async () => {
+  for (const decide of ['approve', 'ctg:c']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const ref = shortTransferRef(transfer.requestId);
+    const bot = newBot();
+    await tap(bot, ADMIN, decide === 'approve' ? `approve:${request.requestId}` : `ctg:${request.requestId}:c`);
+    const cust = (await customersRepository.getAll()).find((c) => c.name === NAME);
+    assert.ok(cust, `${decide}: the Customers row exists`);
+    assert.equal((await contactsRepository.getAll()).filter((c) => c.customer_id === cust.customer_id).length, 1, 'one node in the network');
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.deepEqual(transferPurpose.fieldsFrom(aj), {
+      purpose: { code: 'customer' }, customer: NAME, customerId: cust.customer_id, customerRequestId: request.requestId, expectedOn: DUE,
+    });
+    assert.equal(transferPurpose.customerState(aj), 'named');
+    const note = (await approvalQueueRepository.getByRequestId(request.requestId)).actionJSON.transferOutcome;
+    assert.deepEqual([note.state, note.customerId, note.name, note.by], ['approved', cust.customer_id, NAME, ADMIN]);
+    // One line to everyone on the transfer. The admin who decided is told too:
+    // they decided a CUSTOMER, and this line is how they learn a transfer took it.
+    for (const id of [EMP, 'abdul', 'musa', '888', ADMIN]) {
+      const got = noticeBot.callsTo('sendMessage').filter((c) => String(c.args.chatId) === id);
+      assert.equal(got.length, 1, `${decide}: one line to ${id}`);
+      assert.equal(textOf(got[0]), `👤 *${ref}*: *${NAME}* is now a customer`);
+      assert.deepEqual(kbOf(got[0]), [[`🔍 View details|trf:info:${transfer.requestId}`]]);
+    }
+    assert.equal(noticeBot.callsTo('sendMessage').length, 5, 'nobody else, nobody twice');
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+    assert.equal(bot.callsTo('sendMessage').filter((c) => /is now a customer/.test(textOf(c))).length, 0, 'the line goes out through the bound sender, after the request is closed');
+  }
+});
+
+test('rejected, or filed as a contact, after Send: the transfer is marked "not approved" and the people who may name get the button', async () => {
+  for (const decide of ['reject', 'ctg:p']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const ref = shortTransferRef(transfer.requestId);
+    const bot = newBot();
+    await tap(bot, ADMIN, decide === 'reject' ? `reject:${request.requestId}` : `ctg:${request.requestId}:p`);
+    assert.ok(!customerRows().some((r) => r[1] === NAME), `${decide}: no customer`);
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.deepEqual(aj.customerPending, { name: NAME, state: 'refused' });
+    assert.equal(transferPurpose.customerState(aj), 'refused');
+    assert.equal(aj.customerId, undefined);
+    for (const [id, mayName] of [[EMP, true], ['abdul', false], ['musa', true], ['888', true], [ADMIN, true]]) {
+      const got = noticeBot.callsTo('sendMessage').filter((c) => String(c.args.chatId) === id);
+      assert.equal(got.length, 1, `${decide}: one line to ${id}`);
+      assert.equal(textOf(got[0]), `👤 *${ref}*: *${NAME}* was not approved`);
+      assert.deepEqual(kbOf(got[0]), mayName
+        ? [[`👤 Name the customer|trf:nc:${transfer.requestId}`], [`🔍 View details|trf:info:${transfer.requestId}`]]
+        : [[`🔍 View details|trf:info:${transfer.requestId}`]], `${decide}: ${id}`);
+    }
+    // Every card drawn after that says so, and a customer can be named from the list.
+    const view = newBot();
+    await tap(view, EMP, `trf:info:${transfer.requestId}`);
+    const card = view.callsTo('editMessageText').pop();
+    assert.match(textOf(card), new RegExp(`\n👤 For \\*${NAME}\\*\n⚠️ Not approved as a customer\n📅 Needed by`));
+    assert.ok(kbOf(card).flat().includes(`👤 Name the customer|trf:nc:${transfer.requestId}`));
+    await tap(view, EMP, `trf:ncy:${transfer.requestId}:CUST-20260301-042`);
+    assert.equal((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON.customer, 'Sample Buyer Ltd');
+  }
+});
+
+/* ── the decision, before Send ─────────────────────────────────────────── */
+
+test('decided BEFORE Send: Send reads the outcome noted on the customer request and goes out with it', async () => {
+  // Approved while the confirm card is still on screen.
+  let bot = newBot();
+  await openDoor(bot);
+  let request = await submitDoor(bot);
+  await tap(bot, EMP, `trf:u:dd:${DUE}`);
+  await tap(newBot(), ADMIN, `approve:${request.requestId}`);
+  const cust = (await customersRepository.getAll()).find((c) => c.name === NAME);
+  assert.equal(noticeBot.calls.length, 0, 'no transfer exists yet: nobody is told');
+  await tap(bot, EMP, 'trf:send');
+  let transfer = (await transfers()).at(-1);
+  assert.deepEqual(transferPurpose.fieldsFrom(transfer.actionJSON), {
+    purpose: { code: 'customer' }, customer: NAME, customerId: cust.customer_id, customerRequestId: request.requestId, expectedOn: DUE,
+  });
+  assert.match(textOf(lastTo(bot, EMP)), new RegExp(`\n👤 For customer \\*${NAME}\\*\n📅 Needed by`));
+  assert.equal(textOf(to(bot, '888').at(-1)).split('\n')[1], `👤 ${NAME} · 📅 ${DUE_SHORT} · in 3d`);
+
+  // Rejected while the confirm card is still on screen.
+  reset();
+  bot = newBot();
+  await openDoor(bot);
+  request = await submitDoor(bot);
+  await tap(bot, EMP, `trf:u:dd:${DUE}`);
+  await tap(newBot(), ADMIN, `reject:${request.requestId}`);
+  await tap(bot, EMP, 'trf:send');
+  transfer = (await transfers()).at(-1);
+  assert.deepEqual(transfer.actionJSON.customerPending, { name: NAME, state: 'refused' });
+  const receipt = lastTo(bot, EMP);
+  assert.match(textOf(receipt), new RegExp(`\n👤 For \\*${NAME}\\*\n⚠️ Not approved as a customer\n`));
+  assert.ok(kbOf(receipt).flat().includes(`👤 Name the customer|trf:nc:${transfer.requestId}`), 'the way forward is on the receipt');
+});
+
+test('a customer is never matched by name: a transfer waiting on ANOTHER request of the same name is left alone', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  // Somebody else raises the same name through the CRM tile and it is approved first.
+  const other = await approvalGate.raise({
+    requestId: 'REQ-OTHER-1', fresh: true, audit: false, userId: 'musa',
+    actionJSON: { action: 'add_contact', type: 'customer', name: NAME, phone: '0809', address: '', notes: '' },
+    riskReason: 'New contact requires admin approval',
+  });
+  assert.ok(other.created);
+  await tap(newBot(), ADMIN, 'approve:REQ-OTHER-1');
+  assert.ok((await customersRepository.getAll()).some((c) => c.name === NAME), 'the name is now a customer');
+  const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+  assert.equal(transferPurpose.customerState(aj), 'waiting', 'the transfer still waits on its OWN request');
+  assert.equal(noticeBot.calls.length, 0);
+  // Its own request now meets a real collision: refused as for any request, and the transfer keeps waiting.
+  const bot = newBot();
+  await tap(bot, ADMIN, `approve:${request.requestId}`);
+  assert.ok(to(bot, ADMIN).some((c) => /already exists as customer/.test(textOf(c))));
+  assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting');
+  assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).actionJSON.transferOutcome, null, 'the first note is taken off again');
+  // A second ✅ Approve is refused again: never adopted by name.
+  await tap(bot, ADMIN, `approve:${request.requestId}`);
+  assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting');
+  assert.equal(customerRows().filter((r) => r[1] === NAME).length, 1);
+});
+
+/* ── when a sheet write is refused half-way ────────────────────────────── */
+
+test('an approval that stops after the customer was created is finished by the next ✅ Approve: one customer, one node, the transfer told', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let refuse = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    const note = patch && patch[transferService.CUSTOMER_OUTCOME];
+    if (refuse && note && note.state === 'approved') { refuse -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  try {
+    const bot = newBot();
+    await tap(bot, ADMIN, `approve:${request.requestId}`);
+    assert.equal(customerRows().filter((r) => r[1] === NAME).length, 1, 'the customer was created before the write was refused');
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending', 'the request is still open');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting');
+    assert.equal(noticeBot.calls.length, 0);
+
+    await tap(bot, ADMIN, `approve:${request.requestId}`);
+    assert.equal(customerRows().filter((r) => r[1] === NAME).length, 1, 'no second customer');
+    const cust = (await customersRepository.getAll()).find((c) => c.name === NAME);
+    assert.equal((await contactsRepository.getAll()).filter((c) => c.customer_id === cust.customer_id).length, 1, 'no second node');
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.deepEqual([aj.customer, aj.customerId], [NAME, cust.customer_id]);
+    assert.equal(noticeBot.callsTo('sendMessage').filter((c) => String(c.args.chatId) === EMP).length, 1, 'told once');
+  } finally {
+    approvalQueueRepository.updateActionJSON = realUpdate;
+  }
+});
+
+test('a first note that cannot be written creates nothing: the admin approves again', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let refuse = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    const note = patch && patch[transferService.CUSTOMER_OUTCOME];
+    if (refuse && note && note.state === 'approving') { refuse -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  try {
+    const bot = newBot();
+    await tap(bot, ADMIN, `approve:${request.requestId}`);
+    assert.equal(customerRows().filter((r) => r[1] === NAME).length, 0, 'nothing was created');
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending');
+    await tap(bot, ADMIN, `approve:${request.requestId}`);
+    assert.equal(customerRows().filter((r) => r[1] === NAME).length, 1);
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'named');
+  } finally {
+    approvalQueueRepository.updateActionJSON = realUpdate;
+  }
+});
+
+test('a rejection whose note cannot be written does not reject: the admin rejects again', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let refuse = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    if (refuse && patch && patch[transferService.CUSTOMER_OUTCOME]) { refuse -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  try {
+    const bot = newBot();
+    await tap(bot, ADMIN, `reject:${request.requestId}`).catch(() => {});
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending', 'still open');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting');
+    await tap(bot, ADMIN, `reject:${request.requestId}`);
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'rejected');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'refused');
+  } finally {
+    approvalQueueRepository.updateActionJSON = realUpdate;
+  }
+});
+
+test('a transfer the decision could not write is healed when somebody opens it, and its people are told then', async () => {
+  const { request, transfer } = await sendWithNewCustomer();
+  const ref = shortTransferRef(transfer.requestId);
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let refuse = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    if (refuse && id === transfer.requestId && patch && 'customerPending' in patch) { refuse -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  try {
+    await tap(newBot(), ADMIN, `approve:${request.requestId}`);
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved', 'the customer is approved');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting', 'but the transfer was not written');
+    assert.equal(noticeBot.calls.length, 0);
+
+    const view = newBot();
+    await tap(view, 'musa', `trf:info:${transfer.requestId}`);
+    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
+    assert.equal(transferPurpose.customerState(aj), 'named');
+    assert.match(textOf(view.callsTo('editMessageText').pop()), new RegExp(`\n👤 For customer \\*${NAME}\\*\n`));
+    const told = view.callsTo('sendMessage');
+    assert.deepEqual(told.map((c) => String(c.args.chatId)).sort(), [EMP, '777', '888', 'abdul'].sort(), 'everyone but the person who opened it');
+    assert.equal(textOf(told[0]), `👤 *${ref}*: *${NAME}* is now a customer`);
+    // Opened again: nothing more to heal, nobody told twice.
+    const again = newBot();
+    await tap(again, 'musa', `trf:info:${transfer.requestId}`);
+    assert.equal(again.callsTo('sendMessage').length, 0);
+  } finally {
+    approvalQueueRepository.updateActionJSON = realUpdate;
+  }
+});
+
+/* ── every other customer entry is as it was ───────────────────────────── */
+
+test('a customer request that was not raised from a transfer writes no note and touches no transfer', async () => {
+  const { transfer } = await sendWithNewCustomer();
+  const made = await approvalGate.raise({
+    requestId: 'REQ-PLAIN-1', fresh: true, audit: false, userId: 'musa',
+    actionJSON: { action: 'add_contact', type: 'customer', name: 'Plain Entry', phone: '0801', address: '', notes: '' },
+    riskReason: 'New contact requires admin approval',
+  });
+  assert.ok(made.created);
+  const bot = newBot();
+  await tap(bot, ADMIN, 'approve:REQ-PLAIN-1');
+  assert.equal((await approvalQueueRepository.getByRequestId('REQ-PLAIN-1')).actionJSON.transferOutcome, undefined);
+  assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting');
+  assert.equal(noticeBot.calls.length, 0);
+  assert.ok(customerRows().some((r) => r[1] === 'Plain Entry'), 'the customer is created as it always was');
+  assert.ok(to(bot, ADMIN).some((c) => /approved by Ajeet\. Changes applied\./.test(textOf(c))));
+});

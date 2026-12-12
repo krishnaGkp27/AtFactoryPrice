@@ -337,6 +337,61 @@ function applyOutcome(facts, note) {
 }
 
 /**
+ * TRF-25 (decision 1) — the FIRST of the two notes an approval as a customer
+ * writes on the customer request: "an admin is approving this", written
+ * BEFORE the customer is created (the customer's id does not exist yet). A
+ * note that cannot be written throws and nothing is created. If the approval
+ * then stops after the customer was created, the next ✅ Approve finds this
+ * note and knows the customer of that exact name is its own.
+ */
+async function noteCustomerDeciding(customerRequestId, byUserId) {
+  const id = String(customerRequestId || '').trim();
+  if (!id) throw new Error('transferService: no customer request to note');
+  const noted = await approvalQueueRepository.updateActionJSON(id, {
+    [CUSTOMER_OUTCOME]: { state: 'approving', by: String(byUserId || ''), at: new Date().toISOString() },
+  });
+  if (!noted) throw new Error(`transferService: the customer request ${id} is not on the sheet`);
+}
+
+/** True when an earlier ✅ Approve of this customer request got as far as its first note. */
+function customerDecisionBegun(customerRequestAj) {
+  const note = customerRequestAj && customerRequestAj[CUSTOMER_OUTCOME];
+  return !!note && typeof note === 'object' && ['approving', 'approved'].includes(String(note.state || '').toLowerCase());
+}
+
+/**
+ * TRF-25 (decision 1) — a transfer that still says "waiting for approval"
+ * reads the decision noted on its customer's request and takes it. The
+ * decision's own write onto the transfer is the normal way; this is for the
+ * transfer it could not write (a refused sheet write), healed the next time
+ * somebody opens the transfer. Never throws.
+ * @returns {Promise<{row:object, outcome:object}|null>} the transfer as changed, or null
+ */
+async function syncCustomerDecision(requestId) {
+  try {
+    return await mutex.runExclusive(requestId, async () => {
+      const row = await findTransfer(requestId);
+      const aj = row && row.actionJSON;
+      if (!aj || transferPurpose.customerState(aj) !== 'waiting' || !aj.customerRequestId) return null;
+      const req = await approvalQueueRepository.getByRequestId(aj.customerRequestId);
+      const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
+      const next = applyOutcome(transferPurpose.fieldsFrom(aj), note);
+      const state = transferPurpose.customerState(next);
+      if (state === 'waiting') return null;
+      const patch = state === 'named'
+        ? { customer: next.customer, customerId: next.customerId, customerPending: null }
+        : { customerPending: next.customerPending };
+      await approvalQueueRepository.updateActionJSON(requestId, patch);
+      await mirror(requestId, state === 'named' ? 'customer_approved' : 'customer_refused', String(note.by || ''), { customerRequestId: aj.customerRequestId, healed: true });
+      return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note };
+    });
+  } catch (e) {
+    logger.warn(`transferService: reading the customer decision for ${requestId} failed: ${e.message}`);
+    return null;
+  }
+}
+
+/**
  * TRF-25 (decision 1) — an admin decided the request a transfer's new
  * customer waits on. Two steps, in this order:
  *
@@ -1160,6 +1215,9 @@ module.exports = {
   nameCustomer,
   setExpected,
   applyCustomerDecision,
+  noteCustomerDeciding,
+  customerDecisionBegun,
+  syncCustomerDecision,
   CUSTOMER_OUTCOME,
   dispatch,
   submitForAdminReview,

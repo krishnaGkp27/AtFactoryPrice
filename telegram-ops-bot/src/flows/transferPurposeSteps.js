@@ -82,8 +82,9 @@ function maxDaysOf(s) {
  * @param {Function} deps.showConfirm  the confirm card
  * @param {Function} deps.backToGoods  step 5 again (the people are asked again)
  * @param {{newCustomer: Function|null}} deps.doors  the ➕ New customer door, when wired
+ * @param {Function} deps.openNewCustomer  (bot, query, session) → hands the transfer to that door
  */
-function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, doors }) {
+function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, doors, openNewCustomer }) {
   /** The way out of step 7: the tile goes back to the goods; the typed line and the cart door have ❌ Cancel only. */
   const exitRow = (session) => (session.cartOrigin ? cancelRow() : navRow('⬅ Back to goods'));
 
@@ -325,7 +326,7 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     }
     if (rest === 'new') {
       if (step !== 'who' && step !== 'who_nl') return true;
-      if (doors.newCustomer) await doors.newCustomer(bot, query, session);
+      if (doors.newCustomer) await openNewCustomer(bot, query, session);
       else await showWhoFor(bot, chatId, userId);
       return true;
     }

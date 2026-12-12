@@ -349,6 +349,25 @@ test('⬅ Back on the goods undoes the last addition and asks its quantity again
   assert.equal(textOf(screen(bot)), '🚚 *Transfer Stock*\n\nFrom which warehouse?');
 });
 
+test('a request takes at most 40 lines: at the cap the goods screen says so and offers no more', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toGoods(bot, '4242', 1);
+  const max = transferFlow._internals.LINES_MAX;
+  assert.equal(max, 40);
+  const session = sessionStore.get('4242');
+  session.lines = Array.from({ length: max }, (_, i) => ({ design: `D${String(i).padStart(2, '0')}`, shade: '1', qty: 1 }));
+  sessionStore.set('4242', session);
+  await tap('trf:rm');
+  await tap('trf:back');
+  const s = screen(bot);
+  assert.match(textOf(s), /\n_This request holds 40 lines, the most one request takes\. Send it, then raise another for the rest\._\n\nTo which warehouse\?$/);
+  assert.deepEqual(labels(s).slice(1), [['🗑 Remove a line'], ['⬅ Back', '❌ Cancel']], 'no Add more goods at the cap');
+  await tap('trf:more');
+  assert.equal(sessionStore.get('4242').step, 'dest', 'a forged Add more tap adds nothing');
+  assert.ok([...visible(s)].length < 4096, 'the fullest request still fits one Telegram message');
+});
+
 /* ── step 7: who is it for ─────────────────────────────────────────────── */
 
 test('step 7 for an employee whose own store is the destination: its customers, buyers first, eight a page', async () => {
@@ -376,22 +395,40 @@ test('step 7 for an employee whose own store is the destination: its customers, 
 test('with the ➕ New customer door wired the chip reads ❔ Not listed and opens the two ways', async () => {
   reset();
   const opened = [];
-  transferFlow.setNewCustomerDoor(async (b, q, session) => { opened.push({ step: session.step, from: session.from }); });
-  const bot = newBot();
-  const tap = await toWhoFor(bot, '4242', 3);
-  assert.deepEqual(labels(screen(bot))[5], ['🌐 All customers', '❔ Not listed']);
-  await tap('trf:u:nl');
-  const s = screen(bot);
-  assert.equal(textOf(s),
-    '👤 *The customer is not listed*\n\n'
-    + '➕ *New customer*: add them now and carry on with the transfer. An admin approves the customer as usual.\n\n'
-    + '📨 *Name later*: send the transfer now. The customer is named on it afterwards.');
-  assert.deepEqual(labels(s), [['➕ New customer', '📨 Name later'], ['⬅ Back to customers']]);
-  await tap('trf:u:new');
-  assert.deepEqual(opened, [{ step: 'who_nl', from: 'Lagos' }], 'the door is handed the live transfer');
-  await tap('trf:back');
-  assert.match(textOf(screen(bot)), /Who is it for\?/);
-  transferFlow.setNewCustomerDoor(null);
+  // The door is the controller's: it is handed the chat and the person, and
+  // answers whether it opened. Here it does not, so the transfer stays put.
+  transferFlow.setNewCustomerDoor(async (b, chatId, userId) => {
+    const live = sessionStore.get(userId);
+    opened.push({ chatId, userId, step: live.step, from: live.from, anchored: live.flowMessageId });
+    return false;
+  });
+  try {
+    const bot = newBot();
+    const tap = await toWhoFor(bot, '4242', 3);
+    assert.deepEqual(labels(screen(bot))[5], ['🌐 All customers', '❔ Not listed']);
+    await tap('trf:u:nl');
+    const s = screen(bot);
+    assert.equal(textOf(s),
+      '👤 *The customer is not listed*\n\n'
+      + '➕ *New customer*: add them now and carry on with the transfer. An admin approves the customer as usual.\n\n'
+      + '📨 *Name later*: send the transfer now. The customer is named on it afterwards.');
+    assert.deepEqual(labels(s), [['➕ New customer', '📨 Name later'], ['⬅ Back to customers']]);
+    await tap('trf:back');
+    assert.match(textOf(screen(bot)), /Who is it for\?/);
+    await tap('trf:u:nl');
+    await tap('trf:u:new');
+    // The transfer is handed over whole, parked at its customers, with no card
+    // of its own left in the chat (the door draws below; the transfer returns
+    // on a fresh card).
+    assert.deepEqual(opened, [{ chatId: '4242', userId: '4242', step: 'who', from: 'Lagos', anchored: null }]);
+    assert.equal(bot.callsTo('deleteMessage').length, 1, 'the wizard card comes down');
+    // No door opened: the transfer is still here, at its customers, on a fresh card.
+    const again = bot.callsTo('sendMessage').filter((c) => String(c.args.chatId) === '4242').pop();
+    assert.match(textOf(again), /Who is it for\?/);
+    assert.equal(sessionStore.get('4242').lines.length, 1, 'nothing of the transfer is lost');
+  } finally {
+    transferFlow.setNewCustomerDoor(null);
+  }
 });
 
 test('a page tap redraws the list; a chip means the same customer on whichever page it sits', async () => {

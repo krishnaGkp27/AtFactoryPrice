@@ -222,8 +222,10 @@ function cartPeek(session) {
 
 // TRF-25 — steps 7 and 8 ("Who is it for?", the expected date) live in their
 // own module and use this flow's renderer, rows and cards.
-const purposeUi = require('./transferPurposeSteps').create({
+const transferPurposeSteps = require('./transferPurposeSteps');
+const purposeUi = transferPurposeSteps.create({
   render, navRow, cancelRow, doors,
+  openNewCustomer: (...a) => openNewCustomerDoor(...a),
   headOf: (draft) => headOf(draft),
   showConfirm: (...a) => showConfirm(...a),
   backToGoods: (...a) => backToGoods(...a),
@@ -445,8 +447,10 @@ async function showDest(bot, chatId, userId) {
     if (lines.length >= 2) more.push({ text: '🗑 Remove a line', callback_data: 'trf:rm' });
     if (more.length) rows.push(more);
     rows.push(navRow());
+    // One request stays one Telegram message: at the cap it says so.
+    const full = lines.length >= LINES_MAX ? `\n_This request holds ${LINES_MAX} lines, the most one request takes. Send it, then raise another for the rest._` : '';
     await render(bot, chatId, userId,
-      `🚚 *Transfer from ${session.from}* · ${cartTotal(session)} bale(s)\n\n${linesBlock(lines)}\n\nTo which warehouse?`, rows);
+      `🚚 *Transfer from ${session.from}* · ${cartTotal(session)} bale(s)\n\n${linesBlock(lines)}${full}\n\nTo which warehouse?`, rows);
     return;
   }
   // Cart handoffs have no wizard steps to go back to — change the cart instead.
@@ -484,6 +488,73 @@ async function resolvePeople(bot, chatId, userId) {
     return;
   }
   await showConfirm(bot, chatId, userId);
+}
+
+/**
+ * TRF-25 (decision 1) — ➕ New customer. The wizard's card comes down and the
+ * ➕ Add Contact door opens with this transfer held inside its session; the
+ * transfer returns on a fresh card at "Who is it for?" (Back, Cancel) or at
+ * the date (Submit).
+ */
+async function openNewCustomerDoor(bot, query, session) {
+  const chatId = query.message.chat.id;
+  const userId = String(query.from.id);
+  const mid = session.flowMessageId;
+  session.step = 'who';
+  session.flowMessageId = null;
+  sessionStore.set(userId, session);
+  if (mid) await bot.deleteMessage(chatId, mid).catch(() => {});
+  let opened = false;
+  try { opened = await doors.newCustomer(bot, chatId, userId); } catch (e) {
+    logger.warn(`transferFlow: the new-customer door did not open for ${userId}: ${e.message}`);
+  }
+  // No door opened (the session was replaced meanwhile, or the door failed):
+  // the transfer is still here, at its customers.
+  const live = sessionStore.get(userId);
+  if (!opened && live && live.type === SESSION_TYPE) await purposeUi.showWhoFor(bot, chatId, userId);
+}
+
+/** The live transfer wizard of this person, or null. */
+function liveWizard(userId) {
+  const session = sessionStore.get(userId);
+  return session && session.type === SESSION_TYPE && session.pSteps ? session : null;
+}
+
+/** TRF-25 — the door was left without submitting: the transfer is at "Who is it for?" again. */
+async function resumeWhoFor(bot, chatId, userId) {
+  if (!liveWizard(userId)) return false;
+  await purposeUi.showWhoFor(bot, chatId, userId);
+  return true;
+}
+
+/** TRF-25 — the door refused a name that already exists and the person chose 📨 Name later. */
+async function resumeNameLater(bot, chatId, userId) {
+  const session = liveWizard(userId);
+  if (!session) return false;
+  transferPurposeSteps.setFacts(session, { purpose: { code: transferPurpose.CUSTOMER } });
+  sessionStore.set(userId, session);
+  await purposeUi.showDate(bot, chatId, userId);
+  return true;
+}
+
+/**
+ * TRF-25 — the door's Submit: the transfer carries on at the date. It stores
+ * the id of the customer's own request and the name as it was entered there,
+ * marked as waiting. It stores no customer: the approval writes one.
+ */
+async function resumeAfterNewCustomer(bot, chatId, userId, { name, requestId } = {}) {
+  const session = liveWizard(userId);
+  if (!session) return false;
+  const shown = String(name || '').replace(/\s+/g, ' ').trim().slice(0, transferPurpose.NAME_MAX);
+  if (!shown || !requestId) { await purposeUi.showWhoFor(bot, chatId, userId); return true; }
+  transferPurposeSteps.setFacts(session, {
+    purpose: { code: transferPurpose.CUSTOMER },
+    customerPending: { name: shown, state: 'waiting' },
+    customerRequestId: String(requestId),
+  });
+  sessionStore.set(userId, session);
+  await purposeUi.showDate(bot, chatId, userId);
+  return true;
 }
 
 /** TRF-25 — ⬅ Back to goods from step 7: the people are asked again, as ⬅ Back from the confirm card does. */
@@ -1799,9 +1870,19 @@ async function sendReceiverHeadsUp(bot, row, actorId) {
  */
 async function showInfo(bot, query, requestId, expand) {
   await bot.answerCallbackQuery(query.id).catch(() => {});
-  const row = await transferService.findTransfer(requestId);
+  let row = await transferService.findTransfer(requestId);
   const chatId = query.message.chat.id;
   const messageId = query.message.message_id;
+  // TRF-25 — a transfer that still says "waiting for approval" takes a
+  // decision it missed (a sheet write refused when the customer was
+  // decided): it is healed when somebody opens it, and its people are told.
+  if (row && transferPurpose.customerState(row.actionJSON) === 'waiting') {
+    const healed = await transferService.syncCustomerDecision(requestId);
+    if (healed) {
+      row = healed.row;
+      await factsUi.tellCustomerDecision(bot, healed.row, { ...healed.outcome, name: (healed.row.actionJSON || {}).customer }, String((query.from && query.from.id) || '')).catch(() => {});
+    }
+  }
   if (!row) {
     await bot.editMessageText('🚚 Transfer not found or already purged.', {
       chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
@@ -4157,6 +4238,7 @@ module.exports = {
   start,
   startFromText,
   setNewCustomerDoor, // TRF-25 — the controller hands in the ➕ New customer door
+  resumeWhoFor, resumeNameLater, resumeAfterNewCustomer, // TRF-25 — the door hands the transfer back
   // TRF-25 — one line to the people on a transfer whose new customer was decided
   tellCustomerDecision: (bot, row, outcome, exceptId) => factsUi.tellCustomerDecision(bot, row, outcome, exceptId),
   showList,
@@ -4181,6 +4263,6 @@ module.exports = {
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,
     sendReceiverHeadsUp, // TRF-25
-    purposeSteps, purposeUi, factsUi, sentReceipt, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
+    purposeSteps, purposeUi, factsUi, sentReceipt, LINES_MAX, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
   },
 };

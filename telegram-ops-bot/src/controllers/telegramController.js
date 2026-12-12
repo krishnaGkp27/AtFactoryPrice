@@ -99,7 +99,8 @@ async function checkCustomerCreationGate(name) {
     const free = await require('../services/customerEntity').assertNameFree(name);
     if (!free.ok) {
       const ex = free.existing || {};
-      return { ok: false, message: `⚠️ *${name}* already exists${ex.name && ex.name !== name ? ` (as *${ex.name}*)` : ''}${ex.customer_id ? ` — ${ex.customer_id}` : ''}. Go back and pick them from the customer list.` };
+      const head = `⚠️ *${name}* already exists${ex.name && ex.name !== name ? ` (as *${ex.name}*)` : ''}${ex.customer_id ? ` — ${ex.customer_id}` : ''}.`;
+      return { ok: false, exists: true, head, message: `${head} Go back and pick them from the customer list.` };
     }
   } catch (e) {
     logger.warn(`checkCustomerCreationGate: lookup failed (allowing): ${e.message}`);
@@ -1008,7 +1009,20 @@ async function handleAddCustomerFlowText(bot, chatId, userId, text) {
     // belongs to a customer — before six more questions are answered.
     if (personTypeIsCustomer(session)) {
       const gate = await checkCustomerCreationGate(trimmed);
-      if (!gate.ok) { await bot.sendMessage(chatId, gate.message, { parse_mode: 'Markdown' }); return true; }
+      if (!gate.ok) {
+        // TRF-25 — inside a transfer, a name that already exists carries the
+        // way forward for a customer who is not in this person's list.
+        const heldMeta = session.held && HELD_FLOWS[session.held.flow];
+        if (gate.exists && heldMeta && heldMeta.carriesOn) {
+          await bot.sendMessage(chatId, `${gate.head}\nNot in your list? Tap 📨 Name later: an admin names them.`, {
+            parse_mode: 'Markdown',
+            reply_markup: { inline_keyboard: [[{ text: '📨 Name later', callback_data: 'acb:later' }], [{ text: '⬅ Back to customers', callback_data: 'acb:held' }]] },
+          });
+          return true;
+        }
+        await bot.sendMessage(chatId, gate.message, { parse_mode: 'Markdown' });
+        return true;
+      }
     }
     session.name = trimmed;
     session.step = 'phone';
@@ -1846,7 +1860,13 @@ const HELD_FLOWS = {
   sample_flow: { icon: '🧪', what: 'sample request', back: 'sample' },
   order_flow: { icon: '📋', what: 'order', back: 'order' },
   receipt_flow: { icon: '🧾', what: 'receipt upload', back: 'receipt' },
+  // TRF-25 (decision 1) — a transfer does not WAIT for the approval: it
+  // carries on at once with the customer marked as waiting (`carriesOn`), on
+  // the door's short prospect path, and returns to its own "Who is it for?".
+  transfer_flow: { icon: '🚚', what: 'transfer', back: 'transfer', carriesOn: true },
 };
+// TRF-25 — the transfer's ➕ New customer button opens this door.
+require('../flows/transferFlow').setNewCustomerDoor((bot, chatId, userId) => startAddCustomerHeld(bot, chatId, userId));
 
 /** The customer picker of the flow a held door came from. */
 async function showHeldFlowCustomerPicker(bot, chatId, userId, parent) {
@@ -1854,6 +1874,7 @@ async function showHeldFlowCustomerPicker(bot, chatId, userId, parent) {
   if (parent.type === 'sample_flow') await showSampleCustomerPicker(bot, chatId, userId);
   else if (parent.type === 'order_flow') await showOrderCustomerPicker(bot, chatId, userId);
   else if (parent.type === 'receipt_flow') await showReceiptCustomerPicker(bot, chatId, userId);
+  else if (parent.type === 'transfer_flow') await require('../flows/transferFlow').resumeWhoFor(bot, chatId, userId); // TRF-25
 }
 
 /**
@@ -1874,6 +1895,9 @@ async function startAddCustomerHeld(bot, chatId, userId) {
   sessionStore.set(userId, {
     type: 'add_customer_flow', step: 'name', requestedBy: userId, flowMessageId: null,
     personType: 'customer', held: { flow: parent.type, session: parent },
+    // TRF-25 — a transfer needs to know WHO the customer is, not their terms:
+    // the short prospect path, and the transfer's own 30-minute life.
+    ...(HELD_FLOWS[parent.type].carriesOn ? { prospect: true, ttlMs: parent.ttlMs } : {}),
   });
   await showAddPersonNameStep(bot, chatId, userId);
   return true;
@@ -1887,7 +1911,7 @@ async function startAddCustomerHeld(bot, chatId, userId) {
 async function returnToHeldFlow(bot, chatId, userId, doorSession) {
   const held = doorSession && doorSession.held;
   if (!held || !held.session || !HELD_FLOWS[held.flow]) return false;
-  const parent = { ...held.session, step: 'customer' };
+  const parent = { ...held.session, step: HELD_FLOWS[held.flow].carriesOn ? 'who' : 'customer' }; // TRF-25: a transfer's own step
   delete parent.pendingCustomerName; delete parent.pendingCustomerId; delete parent.customerApprovalId;
   sessionStore.set(userId, parent);
   await showHeldFlowCustomerPicker(bot, chatId, userId, parent);
@@ -1909,7 +1933,11 @@ function _acHeader(session) {
   if (session.personType) lines.push(`✓ Type: *${PERSON_TYPE_LABEL(session.personType)}*${session.prospect ? ' · no sale yet' : ''}`);
   // CON-2 — raised from inside another flow: say what is waiting on it.
   const heldMeta = session.held && HELD_FLOWS[session.held.flow];
-  if (heldMeta) lines.push(`${heldMeta.icon} Your ${heldMeta.what} is on hold until this customer is approved.`);
+  if (heldMeta) {
+    lines.push(heldMeta.carriesOn
+      ? `${heldMeta.icon} Your ${heldMeta.what} continues as soon as you submit this customer.` // TRF-25
+      : `${heldMeta.icon} Your ${heldMeta.what} is on hold until this customer is approved.`);
+  }
   if (session.name) lines.push(`✓ Name: *${session.name}*`);
   if (session.phone) lines.push(`✓ Phone: *${session.phone}*`);
   if (session.phone === '') lines.push(`✓ Phone: _skipped_`);
@@ -2112,7 +2140,8 @@ async function showAddPersonNameStep(bot, chatId, userId) {
       { text: `⬅️ Back to ${heldMeta.back}`, callback_data: 'acb:held' },
       { text: '❌ Cancel', callback_data: 'accanc:0' },
     ]);
-    await _acRender(bot, chatId, userId, 'Enter the *full name* (reply in chat):', rows);
+    await _acRender(bot, chatId, userId,
+      session.prospect ? 'Enter the *name* of the shop or the person (reply in chat):' : 'Enter the *full name* (reply in chat):', rows);
     return;
   }
   // PRS-1 — the kind is already set, so there is no kind step to go back to;
@@ -8496,6 +8525,16 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       await returnToHeldFlow(bot, chatId, uid, session);
       return;
     }
+    // TRF-25 — the name already exists and is not in this person's list:
+    // 📨 Name later returns to the transfer, sent "for a customer, to be named".
+    if (session.held && target === 'later' && HELD_FLOWS[session.held.flow] && HELD_FLOWS[session.held.flow].carriesOn) {
+      if (session.flowMessageId) {
+        await bot.editMessageText('⬅️ Back to your transfer.', { chat_id: chatId, message_id: session.flowMessageId }).catch(() => {});
+      }
+      sessionStore.set(uid, session.held.session);
+      await require('../flows/transferFlow').resumeNameLater(bot, chatId, uid);
+      return;
+    }
 
     // PRS-1 — a prospect's steps are name → phone → card → store. Going back
     // drops what was answered after the target; its kind is fixed, so a
@@ -8703,7 +8742,11 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         // CRM-R1 — the provisional store; the executor writes it on approval.
         ...(Array.isArray(session.stores) && session.stores.length ? { stores: session.stores } : {}),
         // CON-2 — raised from inside a flow that is waiting on the decision.
-        ...(session.held && HELD_FLOWS[session.held.flow] ? { resume: { flow: session.held.flow } } : {}),
+        // TRF-25 — a transfer carries on by itself: the request only says it
+        // was raised from one, and the approval writes its outcome onto it.
+        ...(session.held && HELD_FLOWS[session.held.flow]
+          ? (HELD_FLOWS[session.held.flow].carriesOn ? { forTransfer: true } : { resume: { flow: session.held.flow } })
+          : {}),
         // PRS-1 — a prospect, and the business card kept as evidence.
         ...require('../services/prospectDoor').requestFields(session),
       },
@@ -8752,7 +8795,9 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         ? `\nFrom Pending user ${session.pendingTelegramId} — account will be linked on approval`
         : '')
       + (session.held && HELD_FLOWS[session.held.flow]
-        ? `\n${HELD_FLOWS[session.held.flow].icon} Raised from a ${HELD_FLOWS[session.held.flow].what} · on hold until approved`
+        ? (HELD_FLOWS[session.held.flow].carriesOn
+          ? `\n${HELD_FLOWS[session.held.flow].icon} Raised while preparing a ${HELD_FLOWS[session.held.flow].what}` // TRF-25
+          : `\n${HELD_FLOWS[session.held.flow].icon} Raised from a ${HELD_FLOWS[session.held.flow].what} · on hold until approved`)
         : '')
       + (session.prospect ? '\n🆕 Prospect · no sale yet' : '')
       + (session.card && session.card.fileId ? '\n📇 Business card attached' : '')
@@ -8773,6 +8818,13 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     // CON-2 — the paused flow becomes the live one again, WAITING on this
     // request; approvalEvents.resumeHeldFlowAfterContact picks it up.
     const heldMeta = session.held && HELD_FLOWS[session.held.flow];
+    // TRF-25 — a transfer does not wait: it is live again at the date step,
+    // with this request's id and the name marked as waiting for approval.
+    if (heldMeta && heldMeta.carriesOn && session.held.session) {
+      sessionStore.set(uid, session.held.session);
+      await require('../flows/transferFlow').resumeAfterNewCustomer(bot, chatId, uid, { name: custData.name, requestId });
+      return;
+    }
     if (heldMeta && session.held.session) {
       sessionStore.set(uid, {
         ...session.held.session, step: 'awaiting_customer_approval',

@@ -26,6 +26,9 @@ const bot = config.telegram.token ? new TelegramBot(config.telegram.token) : nul
 // AUD-D2 — an approved-action executor is called without the bot; this lets
 // one tell every admin (services/adminNotice). Unbound, a notice is logged.
 require('./src/services/adminNotice').bind(bot);
+// TRF-25 — the same for the one line the people on a transfer get when the
+// request of its new customer is decided (services/transferNotice).
+require('./src/services/transferNotice').bind(bot);
 
 /**
  * MNU-1 — teach the anchor tracker about every message the bot sends.
