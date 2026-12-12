@@ -603,21 +603,6 @@ async function settleCustomerRefusal(customerRequestId, byUserId) {
   }
 }
 
-/** How many live transfers still wait on this customer request (for the admin's reply; 0 when it cannot be read). */
-async function countWaitingOn(customerRequestId) {
-  const id = String(customerRequestId || '').trim();
-  if (!id) return 0;
-  try {
-    const rows = await approvalQueueRepository.getAllWithRowIndex();
-    return rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
-      && String(r.actionJSON.customerRequestId || '') === id
-      && !closedUnarrived(r)
-      && transferPurpose.customerState(r.actionJSON) === 'waiting').length;
-  } catch (_) {
-    return 0;
-  }
-}
-
 /**
  * Step 2 of a decision: under the lock every Send takes, the transfers that
  * wait on the request are found and each is written.
@@ -1443,7 +1428,6 @@ module.exports = {
   noteCustomerDeciding,
   noteCustomerRefused,
   settleCustomerRefusal,
-  countWaitingOn,
   customerDecisionNote,
   customerCreatedBy,
   customerRequestRejectable,

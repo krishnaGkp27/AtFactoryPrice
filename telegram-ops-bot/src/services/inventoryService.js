@@ -1541,7 +1541,6 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const forTransfer = !!aj.forTransfer;
     const transferService = forTransfer ? require('./transferService') : null;
     let transferResults = [];
-    let refusedFor = 0;
     // What an EARLIER ✅ Approve of this request left behind: the id it minted
     // for the customer, and the customer itself when it got that far. Found
     // by that id, never by a name. A customer list that cannot be read
@@ -1637,14 +1636,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       if (forTransfer) {
         transferResults = await transferService.applyCustomerDecision(requestId,
           { state: 'approved', customerId: customer.customer_id, name: customer.name || aj.name }, approvedBy);
-        if (transferResults.length) customMessage += ` 🚚 ${transferResults.length === 1 ? 'The transfer waiting on them now carries the customer.' : `${transferResults.length} transfers waiting on them now carry the customer.`}`;
       }
     } else if (dest === 'network' && aj.boss_contact_id) {
       // TRF-25 — not a customer: that is NOTED on the request before anything
       // is written here, so a note that cannot be written saves nothing. The
       // transfer that waits is marked only once this request is closed
       // (afterClosed): until then the admin may still approve it as a customer.
-      if (forTransfer) { refusedFor = await transferService.countWaitingOn(requestId); await transferService.noteCustomerRefused(requestId, approvedBy); }
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const created = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1662,7 +1660,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { type: 'contact', id: created.contact_id, name: aj.name }, approvedBy);
       }
     } else {
-      if (forTransfer) { refusedFor = await transferService.countWaitingOn(requestId); await transferService.noteCustomerRefused(requestId, approvedBy); }
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const createdContact = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1676,14 +1674,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
     }
     if (forTransfer) {
-      // Not a customer after all: say so on the admin's reply too.
-      if (dest !== 'customer' && refusedFor) {
-        customMessage += ` 🚚 The transfer waiting on them is marked "not approved as a customer": someone names another.`;
-      }
       // The people on the transfer are told once the request is closed. The
-      // admin who decided is told too: they decided a customer, and the line
-      // is how they learn that a transfer took the decision. A refusal is
-      // also WRITTEN onto the transfer only then.
+      // admin who decided is told too: they decided a customer, and that line
+      // is how they learn that a transfer took the decision (the approval's
+      // own reply says "Changes applied." and nothing of this message). A
+      // refusal is also WRITTEN onto the transfer only then.
       const asCustomer = dest === 'customer';
       afterClosed = async () => {
         const results = asCustomer ? transferResults : await transferService.settleCustomerRefusal(requestId, approvedBy);

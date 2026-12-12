@@ -343,7 +343,6 @@ test('the view heals a transfer only once its customer request is closed: before
 
 test('a refusal is noted first and written onto the transfers only after the request is closed', async () => {
   const w = world({ rows: [customerRequest(), open('TR-20261211-001', '4242', waiting), { ...open('TR-20261211-002', '4242', waiting), status: 'rejected' }] });
-  assert.equal(await transferService.countWaitingOn('REQ-NEW'), 1, 'one live transfer waits on it');
   const note = await transferService.noteCustomerRefused('REQ-NEW', '777');
   assert.equal(note.state, 'refused');
   assert.equal(w.store[0].actionJSON.transferOutcome.state, 'refused');
@@ -354,14 +353,13 @@ test('a refusal is noted first and written onto the transfers only after the req
   assert.deepEqual(told.map((t) => t.row.requestId), ['TR-20261211-001']);
   assert.deepEqual(w.store[1].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' });
   assert.deepEqual(w.store[2].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' }, 'the closed transfer takes the record, silently');
-  assert.equal(await transferService.countWaitingOn('REQ-NEW'), 0);
   // No refusal noted: nothing to settle. A queue that cannot be read: nothing, and no throw.
   world({ rows: [customerRequest(), open('TR-20261211-001', '4242', waiting)] });
   assert.deepEqual(await transferService.settleCustomerRefusal('REQ-NEW', '777'), []);
   const w3 = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
   w3.calls.failRead = 'REQ-NEW';
   assert.deepEqual(await transferService.settleCustomerRefusal('REQ-NEW', '777'), []);
-  assert.equal(await transferService.countWaitingOn(''), 0);
+  assert.deepEqual(await transferService.settleCustomerRefusal('', '777'), []);
 });
 
 test('a decision run again hands back the transfers its earlier run already wrote, so their people are told', async () => {
