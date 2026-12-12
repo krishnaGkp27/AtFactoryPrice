@@ -806,8 +806,12 @@ async function announce(bot, userId, requestId, aj, session) {
     // order is a SECOND ORDER (an admin's "Send anyway", or an employee's
     // order for another customer).
     const marked = !aj.duplicateOf ? '' : ` · ⧉ second order, same goods as ${shortTransferRef(aj.duplicateOf)}`;
-    await notifyAdmins(bot, requestId, aj, `requested ⏳ — awaiting dispatch${marked}`, userId);
-    mark('admins');
+    // Each admin once: an admin an earlier try reached is not told again, and
+    // the step is done only when no admin's notice failed.
+    const res = await notifyAdmins(bot, requestId, aj, `requested ⏳ — awaiting dispatch${marked}`, userId, { skip: told.adminsReached || [] });
+    told.adminsReached = [...(told.adminsReached || []), ...res.reached];
+    session._told = told; sessionStore.set(userId, session);
+    if (!res.missed.length) mark('admins');
   }
   if (!told.receiver) {
     // The receiving store hears of a transfer for a customer at Send.
@@ -989,12 +993,6 @@ const TG_MAX = 4096;
 const CAPTION_MAX = 1024;
 /** A list sent in several messages, and a plain copy, keep a margin (raw characters). */
 const CARD_MAX = 3900;
-/**
- * A seal (the person's own card once the photo is in) gets one more line
- * AFTER it is built: "📸 photo attached" and the file's link. It is fitted
- * with room for that line.
- */
-const SEAL_MAX = TG_MAX - 260;
 const BALES_NOTE_HERE = 'Not every bale number is printed here: 📦 view all lists them.';
 const BALES_NOTE_CARD = "Not every bale number is printed here: 📦 view all on the transfer's card lists them.";
 
@@ -1020,8 +1018,10 @@ function fitBalesAt(build, max = TG_MAX) {
   const whole = build({ cap: Infinity });
   if (fits(whole)) return { text: whole, cap: Infinity };
   let best = { text: build({ cap: 0 }), cap: 0 };
-  // Too long even without one number: nothing here can help, the caller's text is what it is.
-  if (!fits(best.text)) return best;
+  // Too long even without one bale number (forty lines of very long design
+  // codes and shade names): a card nobody receives helps nobody, so the last
+  // resort is the card's first lines and a line that says so.
+  if (!fits(best.text)) return { text: clipToFit(best.text, max), cap: 0 };
   // The largest cap that fits: double until it does not, then halve the gap.
   let lo = 0;
   let hi = 1;
@@ -1043,6 +1043,28 @@ function fitBalesAt(build, max = TG_MAX) {
   return best;
 }
 
+const CLIP_NOTE = "\n…\n_This card is too long to show in full. 📦 view all on the transfer's card lists every bale._";
+
+/**
+ * Whole lines of a text up to what one message holds, and a closing line
+ * that says the rest is not shown. Only for a text that is too long with no
+ * bale number in it at all; a card of ordinary width never comes here.
+ */
+function clipToFit(text, max = TG_MAX) {
+  let out = '';
+  for (const line of String(text).split('\n')) {
+    const next = out ? `${out}\n${line}` : line;
+    if (shownLength(`${next}${CLIP_NOTE}`) > max) break;
+    out = next;
+  }
+  // A line is never cut in two. One single line longer than a message: its beginning.
+  if (!out) out = transferPurpose.md(transferPurpose.plain(String(text)).slice(0, Math.max(0, max - CLIP_NOTE.length - 8)));
+  const clipped = `${out}${CLIP_NOTE}`;
+  // A cut between lines can leave a mark open only if a mark ran over a line
+  // break: then the lines go out as plain words.
+  return transferPurpose.shown(clipped).ok ? clipped : `${transferPurpose.md(transferPurpose.plain(out))}${CLIP_NOTE}`;
+}
+
 /** The text of fitBalesAt. */
 function fitBales(build, max) {
   return fitBalesAt(build, max).text;
@@ -1056,14 +1078,20 @@ function balesWithin(list, cap = Infinity) {
   return `${arr.slice(0, cap).join(', ')} … (+${arr.length - cap})`;
 }
 
+/** The words a forwarded transfer photo opens with; a caption's note follows them. */
+function captionLead(kind, requestId) {
+  return `📸 ${kind === 'receive' ? 'Receipt' : 'Dispatch'} photo — ${requestId}`;
+}
+
 /**
  * The part of a photo caption that lists bale numbers: every number while the
- * caption stays within Telegram's 1,024, else the most that fit (room is
- * kept for the words in front of it: "📸 Receipt photo — <reference>").
- * @param {(cap:number)=>string} build
+ * WHOLE caption (the words in front of it included) stays within Telegram's
+ * 1,024, else the most that fit.
+ * @param {string} lead the words the caption opens with (captionLead)
+ * @param {(cap:number)=>string} build the note for that cap
  */
-function captionBales(build) {
-  return fitBales((o) => build(o.cap), CAPTION_MAX - 80);
+function captionBales(lead, build) {
+  return fitBales((o) => `${lead}${build(o.cap)}`, CAPTION_MAX).slice(String(lead).length);
 }
 
 /** `(801, 802, 803 … +7)`: the numbers of one line, at most `cap` of them. */
@@ -2131,16 +2159,22 @@ async function detailCard(row, opts = {}) {
  * TRF-19 — the one-line card named a STAGE and no person, so an admin's
  * own DM stream could not say who each transfer was sitting with either.
  */
-async function notifyAdmins(bot, requestId, aj, label, excludeId) {
+async function notifyAdmins(bot, requestId, aj, label, excludeId, opts = {}) {
   const ctx = await pushContext(requestId, aj);
   // TRF-25 — the short line, and (R6) a load that left short says so.
   const text = noticeText(requestId, aj, label, ctx, { shortLoad: true });
+  // `opts.skip` — admins an earlier try of the same announcement reached.
+  const skip = new Set((opts.skip || []).map(String));
+  const reached = [];
+  const missed = [];
   for (const adminId of config.access.adminIds) {
-    if (String(adminId) === String(excludeId)) continue;
+    if (String(adminId) === String(excludeId) || skip.has(String(adminId))) continue;
     try {
       await bot.sendMessage(adminId, text, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row, adminId) });
-    } catch (_) { /* best-effort */ }
+      reached.push(String(adminId));
+    } catch (_) { missed.push(String(adminId)); /* best-effort */ }
   }
+  return { reached, missed };
 }
 
 /** Brief the original requester when they're not an admin (avoids dupes). */
@@ -2951,7 +2985,7 @@ async function completeDispatch(bot, session, userId) {
   // TRF-12 — bale numbers ride each row now; no flat list on the seal.
   return {
     ok: true,
-    sealText: fitBales((o) => `🚚 *${shortTransferRef(requestId)} dispatched* — bales logged\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${shortNote}${conflictNote}`, SEAL_MAX),
+    sealWith: (tail = '') => fitBales((o) => `🚚 *${shortTransferRef(requestId)} dispatched* — bales logged\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${shortNote}${conflictNote}` + tail),
   };
 }
 
@@ -2970,7 +3004,7 @@ async function completeReceipt(bot, session, userId) {
     const st = transferService.receiptState(await ensureLineBales(rep.aj));
     return {
       ok: true, reported: true, report: rep.n, delivery: 0,
-      captionNote: captionBales((cap) => ` — receipt ${rep.n}: ${balesWithin(rep.bales, cap)} (awaiting an admin)`),
+      captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — receipt ${rep.n}: ${balesWithin(rep.bales, cap)} (awaiting an admin)`),
       sealText: `📦 *${shortTransferRef(requestId)} — receipt ${rep.n} reported*\n`
         + `${rep.bales.length} bale(s): ${baleListPreview(rep.bales)}${st.received.length ? ` · ${st.received.length} received earlier` : ''}\n`
         + '🛂 _With the admins to confirm — nothing moves until one of them taps ✅. You will be told._',
@@ -3019,10 +3053,10 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       partial: true,
       delivery: res.delivery,
-      captionNote: captionBales((cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`),
-      sealText: fitBales((o) => `📦 *${shortTransferRef(requestId)} — ${st.received.length} of ${st.bales.length} received* — `
+      captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`),
+      sealWith: (tail = '') => fitBales((o) => `📦 *${shortTransferRef(requestId)} — ${st.received.length} of ${st.bales.length} received* — `
         + `${balesWithin(res.received, o.cap)} now live at *${aj.to}*; ${res.remaining.length} still on the road.`
-        + `${mismatchNote}\n_Your transfer card is updated — use it for the next delivery._`, SEAL_MAX),
+        + `${mismatchNote}\n_Your transfer card is updated — use it for the next delivery._` + tail),
     };
   }
   if (res.recovered) {
@@ -3030,15 +3064,15 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       delivery: res.delivery,
       captionNote: '',
-      sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — every bale was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}`, SEAL_MAX),
+      sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — every bale was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}` + tail),
     };
   }
   const seriesNote = deliveries > 1 ? ` (in ${deliveries} deliveries)` : '';
   return {
     ok: true,
     delivery: res.delivery,
-    captionNote: deliveries > 1 ? captionBales((cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`) : '',
-    sealText: fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — bales are now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}`, SEAL_MAX),
+    captionNote: deliveries > 1 ? captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`) : '',
+    sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — bales are now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}` + tail),
   };
 }
 
@@ -3321,6 +3355,9 @@ async function handleFile(bot, msg) {
   // else already dispatched/declined) fails cleanly here, before any
   // notification goes out.
   let sealText = null;
+  // A seal that lists bale numbers is fitted WITH the line added under it
+  // below (the photo line and the file's link), as one message.
+  let sealWith = null;
   let captionNote = '';
   let delivery = 0;
   let report = 0; // TRF-22 — the receipt report this document belongs to
@@ -3340,6 +3377,7 @@ async function handleFile(bot, msg) {
       return true;
     }
     sealText = done.sealText;
+    sealWith = typeof done.sealWith === 'function' ? done.sealWith : null;
     captionNote = done.captionNote || '';
     delivery = done.delivery || 0;
     report = done.report || 0;
@@ -3369,7 +3407,7 @@ async function handleFile(bot, msg) {
   // Forward the file for eyes-on to the counterparty, admins, and requester.
   const row = await transferService.findTransfer(requestId);
   const aj = row && row.actionJSON;
-  const caption = `📸 ${kind === 'receive' ? 'Receipt' : 'Dispatch'} photo — ${requestId}${captionNote}`;
+  const caption = `${captionLead(kind, requestId)}${captionNote}`;
   const targets = new Set();
   if (aj) {
     // TRF-18 — while the package awaits admin approval the receiver has no
@@ -3399,8 +3437,9 @@ async function handleFile(bot, msg) {
   sessionStore.clear(userId, 'completed');
   const linkNote = url ? `\n🔗 ${url}` : '';
   const head = sealText || `🚚 *${requestId}*`;
+  const photoLine = `\n📸 *${kind === 'receive' ? 'Receipt' : 'Dispatch'} photo attached*${linkNote}`;
   await bot.editMessageText(
-    `${head}\n📸 *${kind === 'receive' ? 'Receipt' : 'Dispatch'} photo attached*${linkNote}`,
+    sealWith ? sealWith(photoLine) : `${head}${photoLine}`,
     { chat_id: chatId, message_id: flowMessageId, parse_mode: 'Markdown', disable_web_page_preview: true,
       reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } },
   ).catch(() => {});
@@ -4738,7 +4777,7 @@ module.exports = {
     buildBaleBreakdown, baleCardRows, effectiveBales, ensureLineBales,
     buildAdminReviewCard, sendAdminReviewCards,
     handleReviewApprove, handleReviewSendBack, handleReviewReconcile,
-    linesBlock, dispatchedBlock, fitBales, fitBalesAt, balesWithin, splitForMessages, headOf, compactOf, designHead, receiptLine,
+    linesBlock, dispatchedBlock, fitBales, fitBalesAt, balesWithin, captionBales, captionLead, splitForMessages, headOf, compactOf, designHead, receiptLine,
     startReceivePicker, showReceivePicker, askReceiptDoc, refreshCard,
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,

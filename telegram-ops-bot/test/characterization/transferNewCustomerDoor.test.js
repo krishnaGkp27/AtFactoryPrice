@@ -1056,6 +1056,78 @@ test('a refusal whose closing step never ran: the dispatcher\'s own card and the
   }
 });
 
+test('a transfer whose goods were already received, and whose closing step never ran: the hourly reminder settles it too', async () => {
+  for (const decide of ['reject', 'approve']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const said = decide === 'approve' ? 'is now a customer' : 'was not approved';
+    const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* ${said}`;
+    // The goods arrived before the customer was decided: the transfer is closed as received.
+    await approvalQueueRepository.updateStatus(transfer.requestId, 'approved', new Date().toISOString(), 'Musa');
+    const realSettle = transferService.settleCustomerDecision;
+    transferService.settleCustomerDecision = async () => { throw new Error('the process stopped'); };
+    try {
+      await tap(newBot(), ADMIN, `${decide}:${request.requestId}`);
+    } finally { transferService.settleCustomerDecision = realSettle; }
+    assert.equal(noticeBot.callsTo('sendMessage').length, 0, `${decide}: nobody was told`);
+    const hourly = newBot();
+    assert.equal(await S('services/transferReminder').sweepDecisions(hourly), 1, `${decide}: the received transfer is looked at`);
+    assert.deepEqual(toldBy([hourly], line), ONCE([EMP, 'abdul', 'musa', '888', ADMIN]), decide);
+    assert.equal(await S('services/transferReminder').sweepDecisions(newBot()), 0, 'and not again the next hour');
+  }
+  // A transfer that closed WITHOUT arriving owes nothing: the reminder leaves it alone.
+  reset();
+  const { request, transfer } = await sendWithNewCustomer();
+  await approvalQueueRepository.updateStatus(transfer.requestId, 'rejected', new Date().toISOString(), 'Abdul');
+  const realSettle = transferService.settleCustomerDecision;
+  transferService.settleCustomerDecision = async () => { throw new Error('the process stopped'); };
+  try { await tap(newBot(), ADMIN, `reject:${request.requestId}`); } finally { transferService.settleCustomerDecision = realSettle; }
+  const hourly = newBot();
+  assert.equal(await S('services/transferReminder').sweepDecisions(hourly), 0);
+  assert.equal(hourly.callsTo('sendMessage').length, 0);
+});
+
+test('the write that settles a transfer lands and then answers with an error: its people are still told, once', async () => {
+  for (const decide of ['reject', 'approve']) {
+    reset();
+    const { request, transfer } = await sendWithNewCustomer();
+    const said = decide === 'approve' ? 'is now a customer' : 'was not approved';
+    const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* ${said}`;
+    const realUpdate = approvalQueueRepository.updateActionJSON;
+    let lie = 1;
+    approvalQueueRepository.updateActionJSON = async (id, patch) => {
+      const r = await realUpdate(id, patch);
+      if (lie && id === transfer.requestId && patch && patch.customerDecisionTold) { lie -= 1; throw new Error('timeout after write'); }
+      return r;
+    };
+    try {
+      await tap(newBot(), ADMIN, `${decide}:${request.requestId}`);
+    } finally { approvalQueueRepository.updateActionJSON = realUpdate; }
+    assert.equal(lie, 0, `${decide}: the write did land and answer with an error`);
+    assert.deepEqual(toldBy([noticeBot], line), ONCE([EMP, 'abdul', 'musa', '888', ADMIN]), `${decide}: told by the closing step all the same`);
+    const later = newBot();
+    await tap(later, 'musa', `trf:info:${transfer.requestId}`);
+    assert.equal(await S('services/transferReminder').sweepDecisions(later), 0);
+    assert.equal(later.callsTo('sendMessage').length, 0, `${decide}: and by nobody else`);
+  }
+  // A write that did NOT land tells nobody now, and the next reader settles it.
+  reset();
+  const { request, transfer } = await sendWithNewCustomer();
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let refuse = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    if (refuse && id === transfer.requestId && patch && patch.customerDecisionTold) { refuse -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  try {
+    await tap(newBot(), ADMIN, `reject:${request.requestId}`);
+  } finally { approvalQueueRepository.updateActionJSON = realUpdate; }
+  assert.equal(noticeBot.callsTo('sendMessage').length, 0);
+  const reader = newBot();
+  await tap(reader, 'musa', `trf:info:${transfer.requestId}`);
+  assert.deepEqual(toldBy([reader], `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* was not approved`), ONCE([EMP, 'abdul', '888', ADMIN]));
+});
+
 test('with no bot to tell with, the closing step puts the record right and leaves the telling to the next reader', async () => {
   const { request, transfer } = await sendWithNewCustomer();
   const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* was not approved`;

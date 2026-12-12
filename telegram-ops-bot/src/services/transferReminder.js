@@ -174,19 +174,20 @@ async function sweep(bot, opts = {}) {
 }
 
 /**
- * TRF-25 (decision 1) — an open transfer whose new customer was decided, and
- * whose people were never told: the decision could not be written onto it,
- * or the request was closed and its closing step did not get to run. Nobody
- * has to open the transfer for it to be put right: every hourly call settles
- * it and tells its people, once (the same step the transfer's own card runs).
+ * TRF-25 (decision 1) — a transfer whose new customer was decided, and whose
+ * people were never told: the decision could not be written onto it, or the
+ * request was closed and its closing step did not get to run. Nobody has to
+ * open the transfer for it to be put right: every hourly call settles it and
+ * tells its people, once (the same step the transfer's own card runs). Open
+ * transfers and transfers already received alike: the goods may arrive
+ * before the customer is decided.
  * @param {object} bot
  * @returns {Promise<number>} transfers looked at
  */
 async function sweepDecisions(bot) {
   try {
     const transferService = require('./transferService');
-    const open = await transferService.getOpenTransfers();
-    const owing = open.filter((t) => t && t.requestId && transferService.owesDecisionNotice(t.actionJSON));
+    const owing = await transferService.transfersOwingDecisionNotice();
     if (!owing.length) return 0;
     const transferFlow = require('../flows/transferFlow');
     for (const t of owing) await transferFlow.settleCustomerNotice(bot, t);

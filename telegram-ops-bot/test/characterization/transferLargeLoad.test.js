@@ -186,11 +186,12 @@ async function lifecycle(nLines, per, { review }) {
   await photo(disp, 'abdul', 'LOAD1');
   const r1 = await approvalQueueRepository.getByRequestId(id);
   assert.equal(r1.actionJSON.stage, 'admin_review');
-  // His own card is sealed with one more line (the photo), added after the
-  // seal is built: the seal leaves room for it.
+  // His own card is sealed with one more line (the photo and the file's
+  // link): the seal and that line are fitted as one message.
   const seal = disp.callsTo('editMessageText').map(textOf).filter((t) => /photo attached\*/.test(t)).at(-1);
   assert.ok(seal, 'the dispatcher\'s card was sealed with the photo line');
-  assert.ok(telegramMarkdown.parse(seal.split('\n📸 *')[0]).text.length <= 4096 - 260, 'with room kept for that line');
+  assert.ok(telegramMarkdown.parse(seal).text.length <= 4096);
+  assert.match(seal, /\n📸 \*Dispatch photo attached\*\n🔗 https:\/\/drive\.example\/xyz$/, 'the photo line is the last line, whole');
 
   // 3. Both admins got the approval card, with every line on it.
   for (const a of ['777', '888']) {
@@ -269,6 +270,47 @@ for (const [nLines, per] of [[40, 21], [40, 12], [12, 21], [3, 5]]) {
     });
   }
 }
+
+test('a seal is fitted with the photo line added under it: one that fits with that line lists every bale, a larger one gives numbers up and keeps the line', async () => {
+  // An admin dispatches (no review of the dispatch): his own card is sealed
+  // `dispatched, bales logged` with every bale, then the photo line and the
+  // file's link are added. 24 lines of 20 bales is just inside one message
+  // WITH that line; 40 lines of 21 is far over.
+  for (const [nLines, per, whole] of [[24, 20, true], [40, 21, false]]) {
+    reset();
+    const { lines, all } = stock(nLines, per);
+    const bot = recordingBot();
+    sessionStore.set('4242', {
+      type: 'transfer_flow', step: 'confirm', pSteps: true, flowMessageId: 5, ttlMs: 30 * 60 * 1000,
+      from: 'Lagos', to: 'Kano office', lines,
+      dispatcher: { user_id: '777', name: 'Ajeet' }, receiver: { user_id: 'musa', name: 'Musa' },
+      purpose: { code: 'stock' }, idemKey: `seal-${nLines}-${per}`,
+    });
+    await tap(bot, '4242', 'trf:send');
+    const id = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON && r.actionJSON.action === 'transfer_stock').at(-1).requestId;
+    await tap(bot, '777', `trf:acc:${id}`);
+    for (let i = 0; i < nLines; i += 1) {
+      for (let k = 0; k < per; k += 1) await tap(bot, '777', `trf:bl:t:${k}`);
+      await tap(bot, '777', 'trf:bl:nx');
+    }
+    await tap(bot, '777', 'trf:bl:go');
+    await photo(bot, '777', 'LOAD1');
+    assert.equal((await approvalQueueRepository.getByRequestId(id)).actionJSON.stage, 'in_transit', 'an admin\'s dispatch needs no second admin');
+    const seal = bot.callsTo('editMessageText').map(textOf).filter((t) => /dispatched\* — bales logged/.test(t)).at(-1);
+    assert.ok(seal, 'the admin\'s card was sealed');
+    assert.match(seal, /\n📸 \*Dispatch photo attached\*\n🔗 https:\/\/drive\.example\/xyz$/, 'the photo line is the last line, whole');
+    assert.ok(telegramMarkdown.parse(seal).text.length <= 4096);
+    const listed = numbersIn(seal.split('\n📸 *')[0]);
+    if (whole) {
+      assert.ok(telegramMarkdown.parse(seal).text.length > 4096 - 260, 'this load is the case a fixed margin would cut');
+      assert.deepEqual(listed, all, 'every bale is on the seal');
+    } else {
+      assert.ok(listed.length < all.length && listed.length >= nLines, 'the most numbers that fit, and no line dropped');
+      assert.match(seal, /Not every bale number is printed here/);
+    }
+    assert.deepEqual(bot.refused, []);
+  }
+});
 
 test('a small transfer reads exactly as before: every bale number on every card, and no note about a list', async () => {
   const { bots, all } = await lifecycle(3, 5, { review: true });
@@ -528,3 +570,58 @@ test('the words in front of a card are counted with the card: a reminder, a conf
   assert.ok(rv.text.startsWith('📥 *Receipt 1 to confirm*\n🚚 *'));
   assert.ok(len(rv.text) <= 4096);
 });
+
+test('a photo caption lists every bale while the whole caption fits 1,024, its opening words included', () => {
+  const { captionBales, captionLead, balesWithin } = transferFlow._internals;
+  const lead = captionLead('receive', 'TR-20261201-011');
+  assert.equal(lead, '📸 Receipt photo — TR-20261201-011');
+  assert.equal(captionLead('dispatch', 'TR-1'), '📸 Dispatch photo — TR-1');
+  const nums = (n) => Array.from({ length: n }, (_x, i) => String(10001 + i));
+  const note = (list) => captionBales(lead, (cap) => ` — delivery 2: ${balesWithin(list, cap)}`);
+  // 136 bales: the caption is just inside the limit and is printed whole.
+  const whole = note(nums(136));
+  assert.equal(whole, ` — delivery 2: ${nums(136).join(', ')}`);
+  assert.ok(`${lead}${whole}`.length > 1024 - 80 && [...`${lead}${whole}`].length <= 1024);
+  // 150 bales: the most that fit, and how many more.
+  const cut = note(nums(150));
+  assert.match(cut, / … \(\+\d+\)$/);
+  assert.ok([...`${lead}${cut}`].length <= 1024);
+  assert.ok([...`${lead}${cut}`].length > 1024 - 12, 'one more number would not fit');
+  assert.equal(note([]), ' — delivery 2: ');
+});
+
+test('a card too long even with no bale number is not refused: its first lines go out, and a line that says so', () => {
+  const { fitBalesAt, receiverCard } = transferFlow._internals;
+  const len = (t) => telegramMarkdown.parse(t).text.length;
+  // 40 lines of 45-character design codes and 45-character shade names.
+  const aj = {
+    action: 'transfer_stock', from: 'Lagos', to: 'Kano office', stage: 'in_transit', dispatcher: 'abdul', receiver: 'musa', dispatchedOn: '2026-12-10',
+    lines: [], dispatched: [], bales: [],
+  };
+  for (let i = 0; i < 40; i += 1) {
+    const design = `${'D'.repeat(42)}${100 + i}`; const shade = `${'S'.repeat(42)}${100 + i}`;
+    aj.lines.push({ design, shade, qty: 2 });
+    aj.dispatched.push({ design, shade, requested: 2, sent: 2, bales: [String(20001 + i * 2), String(20002 + i * 2)] });
+    aj.bales.push(String(20001 + i * 2), String(20002 + i * 2));
+  }
+  const card = receiverCard('TR-20261212-001', aj);
+  assert.ok(len(card.text) <= 4096, `the card shows ${len(card.text)} characters`);
+  assert.ok(card.text.startsWith('📦 *Transfer 12Dec·01 incoming*\n'));
+  assert.ok(card.text.endsWith("\n…\n_This card is too long to show in full. 📦 view all on the transfer's card lists every bale._"));
+  assert.ok(card.kb.inline_keyboard.flat().some((b) => b.callback_data === 'trf:rcv:TR-20261212-001'), 'the buttons are all there');
+  // The rule itself: whole lines only, the note last, and still one message.
+  const tall = Array.from({ length: 300 }, (_x, i) => `line ${i} *bold* _slant_`).join('\n');
+  const clipped = fitBalesAt(() => tall).text;
+  assert.ok(len(clipped) <= 4096 && len(clipped) > 4096 - 40);
+  assert.match(clipped, /^line 0 \*bold\* _slant_\nline 1 /);
+  assert.match(clipped, /\nline \d+ \*bold\* _slant_\n…\n_This card is too long/);
+  // A mark that runs over a line break would be left open by the cut: the lines go out as plain words.
+  const spanning = `_${Array.from({ length: 300 }, (_x, i) => `row ${i} of an italic that never closes on its own line`).join('\n')}_`;
+  const plainCut = fitBalesAt(() => spanning).text;
+  assert.ok(len(plainCut) <= 4096, 'it parses and it fits');
+  assert.ok(telegramMarkdown.parse(plainCut).text.startsWith('_row 0 of an italic'), 'the mark that no longer ends is printed as a character');
+  // One single line longer than a message: its beginning.
+  const one = fitBalesAt(() => 'w'.repeat(6000)).text;
+  assert.ok(len(one) <= 4096 && one.startsWith('wwww'));
+});
+

@@ -466,6 +466,40 @@ test('a retried Send finds its own transfer even after it was closed; a first Se
   assert.equal(await transferService.findByIdemKey(''), null);
 });
 
+test('a settle whose write lands and then answers with an error still hands the transfer back; the hourly list holds received transfers too', async () => {
+  const approvedNote = { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' };
+  let w = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  let lie = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    const r = await realUpdate(id, patch);
+    if (lie && String(id).startsWith('TR-')) { lie -= 1; throw new Error('timeout after write'); }
+    return r;
+  };
+  const told = await transferService.settleCustomerDecision('REQ-NEW', '777');
+  assert.deepEqual(told.map((t) => t.row.requestId), ['TR-20261211-001'], 'the mark this call wrote is on the row: it tells');
+  assert.equal(w.store[1].actionJSON.customerPending.state, 'refused');
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), [], 'and nobody after it');
+
+  // A write that did not land: nothing to tell, and the transfer still owes the line.
+  w = world({ rows: [customerRequest({ state: 'refused' }, 'rejected'), open('TR-20261211-001', '4242', waiting)] });
+  w.calls.failPatch = 'TR-20261211-001';
+  assert.deepEqual(await transferService.settleCustomerDecision('REQ-NEW', '777'), []);
+  assert.equal(transferService.owesDecisionNotice(w.store[1].actionJSON), true);
+
+  // The hourly list: open and received transfers that owe the line; never one that closed without arriving.
+  const named = { purpose: { code: 'customer' }, customer: 'New Trader Ltd', customerId: 'CUST-0107', customerRequestId: 'REQ-NEW', expectedOn: d(2) };
+  world({ rows: [
+    customerRequest(approvedNote, 'approved'),
+    open('TR-20261211-001', '4242', waiting),
+    { ...open('TR-20261211-002', '4242', named), status: 'approved' },                 // received, nobody told yet
+    { ...open('TR-20261211-003', '4242', waiting), status: 'rejected' },               // closed without arriving
+    open('TR-20261211-004', '4242', { ...named, customerDecisionTold: '2026-12-12T08:00:00.000Z' }),
+    open('TR-20261211-005', '4242', forX),                                             // no new customer at all
+  ] });
+  assert.deepEqual((await transferService.transfersOwingDecisionNotice()).map((r) => r.requestId), ['TR-20261211-001', 'TR-20261211-002']);
+});
+
 test('which transfers still owe their people the line about a new customer', () => {
   const owes = transferService.owesDecisionNotice;
   const base = { customerRequestId: 'REQ-NEW', purpose: { code: 'customer' } };

@@ -1344,17 +1344,38 @@ test('a step of the Send announcement is marked done only when its message went 
     return realSend(chatId, ...rest);
   };
   await announce(bot, '4242', 'TR-20261212-001', aj, session);
-  assert.deepEqual(session._told, { admins: true }, 'only the admins were reached');
+  assert.deepEqual(session._told, { admins: true, adminsReached: ['777', '888'] }, 'only the admins were reached');
   assert.equal(sentTo(bot, 'abdul').length, 0);
   assert.equal(sentTo(bot, '777').length, 1);
   down = false;
   await announce(bot, '4242', 'TR-20261212-001', aj, session);
-  assert.deepEqual(session._told, { admins: true, dispatcher: true, receiver: true });
+  assert.deepEqual(session._told, { admins: true, adminsReached: ['777', '888'], dispatcher: true, receiver: true });
   assert.equal(sentTo(bot, 'abdul').length, 1, 'the dispatcher gets the card now');
   assert.equal(sentTo(bot, 'musa').length, 1, 'and the receiving store its line');
   assert.equal(sentTo(bot, '777').length, 1, 'the admins are not told twice');
   await announce(bot, '4242', 'TR-20261212-001', aj, session);
   assert.equal(sentTo(bot, 'abdul').length + sentTo(bot, 'musa').length + sentTo(bot, '777').length, 3, 'a third call sends nothing');
+
+  // The admins' step, admin by admin: one whose notice failed gets it on the
+  // next try, and one who was reached is not told twice.
+  const s2 = { type: 'transfer_flow', dispatcher: { user_id: 'abdul', name: 'Abdul' }, receiver: { user_id: 'musa', name: 'Musa' } };
+  sessionStore.set('4242', s2);
+  const b2 = newBot();
+  const send2 = b2.sendMessage.bind(b2);
+  let adminDown = true;
+  b2.sendMessage = async (chatId, ...rest) => {
+    if (adminDown && String(chatId) === '777') throw new Error('ETELEGRAM: 502 Bad Gateway');
+    return send2(chatId, ...rest);
+  };
+  await announce(b2, '4242', 'TR-20261212-002', aj, s2);
+  assert.equal(s2._told.admins, undefined, 'the admins\' step is not done while one admin was not reached');
+  assert.deepEqual(s2._told.adminsReached, ['888']);
+  adminDown = false;
+  await announce(b2, '4242', 'TR-20261212-002', aj, s2);
+  assert.equal(s2._told.admins, true);
+  assert.equal(sentTo(b2, '777').length, 1, 'the admin who was missed gets the notice');
+  assert.equal(sentTo(b2, '888').length, 1, 'the admin who was reached is not told twice');
+  assert.equal(sentTo(b2, 'abdul').length, 1);
 });
 
 test('the second-order line is on the dispatcher\'s card of a transfer the new wizard raised, and on no older or switched-off row', async () => {

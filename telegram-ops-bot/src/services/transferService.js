@@ -599,12 +599,43 @@ async function settleOne(requestId, { req = null, tell = true } = {}) {
     const told = !!tell && !closed;
     if (told || closed) patch.customerDecisionTold = new Date().toISOString();
     if (!Object.keys(patch).length) return null;
-    await approvalQueueRepository.updateActionJSON(requestId, patch);
+    try {
+      await approvalQueueRepository.updateActionJSON(requestId, patch);
+    } catch (e) {
+      // The write may have LANDED before it answered with an error. Then the
+      // mark is on the transfer and nobody after this call would ever tell:
+      // if the mark this call wrote is there, the transfer is settled and
+      // this call holds the right to tell. Otherwise nothing was written and
+      // the error stands (the next reader settles it).
+      const stamp = patch.customerDecisionTold;
+      let landed = false;
+      if (stamp) {
+        try {
+          const again = await findTransfer(requestId);
+          landed = !!again && !!again.actionJSON && again.actionJSON.customerDecisionTold === stamp;
+        } catch (_) { landed = false; }
+      }
+      if (!landed) throw e;
+      logger.warn(`transferService: settling ${requestId} answered with an error after it was written (${e.message}); carrying on`);
+    }
     if (after !== before) {
       await mirror(requestId, after === 'named' ? 'customer_approved' : 'customer_refused', String(note.by || ''), { customerRequestId: aj.customerRequestId });
     }
     return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note, closed, told };
   });
+}
+
+/**
+ * Every transfer that still owes its people the line about a new customer,
+ * OPEN or already RECEIVED (the goods may arrive before the customer is
+ * decided). One that closed without arriving owes nothing. Throws when the
+ * queue cannot be read.
+ * @returns {Promise<Array<object>>} queue rows
+ */
+async function transfersOwingDecisionNotice() {
+  const rows = await approvalQueueRepository.getAllWithRowIndex();
+  return rows.filter((r) => r && r.requestId && r.actionJSON && r.actionJSON.action === ACTION
+    && !closedUnarrived(r) && owesDecisionNotice(r.actionJSON));
 }
 
 /**
@@ -1538,6 +1569,7 @@ module.exports = {
   noteCustomerRefused,
   settleCustomerDecision,
   owesDecisionNotice,
+  transfersOwingDecisionNotice,
   customerDecisionNote,
   customerCreatedBy,
   customerRequestRejectable,
