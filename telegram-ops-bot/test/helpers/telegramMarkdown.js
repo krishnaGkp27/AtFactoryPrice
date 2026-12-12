@@ -26,7 +26,7 @@ function parse(text) {
     if (c === '\\' && ['_', '*', '`', '['].includes(s[i + 1])) { out += s[i + 1]; i += 2; continue; }
     if (!['_', '*', '`', '['].includes(c)) { out += c; i += 1; continue; }
     const begin = i;
-    let end = c === '[' ? ']' : c;
+    const end = c === '[' ? ']' : c;
     let pre = false;
     i += 1;
     if (c === '`' && s[i] === '`' && s[i + 1] === '`') { pre = true; i += 2; }
@@ -50,7 +50,6 @@ function parse(text) {
       continue;
     }
     if (out.length > from) entities.push({ type, text: out.slice(from) });
-    end = null;
   }
   return { text: out, entities };
 }

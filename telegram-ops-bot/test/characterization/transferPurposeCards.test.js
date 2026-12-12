@@ -45,7 +45,6 @@ const transactionsRepository = S('repositories/transactionsRepository');
 const auditLogRepository = S('repositories/auditLogRepository');
 const telegramFiles = S('utils/telegramFiles');
 const driveBackup = S('services/vision/driveBackup');
-const transferService = S('services/transferService');
 const transferFlow = S('flows/transferFlow');
 const dates = S('utils/dates');
 const fmtDate = S('utils/formatDate');
@@ -80,11 +79,10 @@ inventoryRepository.transitionBales = async (pkgs, from, to, wh, opts = {}) => {
   return rows.map((r) => ({ ...r }));
 };
 
-// The facts the wizard will ask for (built by another step of TRF-25): the
-// service keeps whatever it is handed, so the test hands it the facts here.
-let FACTS = {};
-const realCreate = transferService.createTransferRequest;
-transferService.createTransferRequest = async (args, ...rest) => realCreate({ ...FACTS, ...args }, ...rest);
+// The Customers sheet the wizard's "Who is it for?" screen reads.
+const customersRepository = S('repositories/customersRepository');
+const CUSTOMERS = [];
+customersRepository.getAll = async () => CUSTOMERS.map((c) => ({ ...c }));
 
 const DUE = dates.lagosDayPlus(3);
 const DUE_LONG = fmtDate(DUE); // 14-Dec-2026
@@ -110,42 +108,64 @@ function assertMarkdownOk(text, what) {
   return r.text;
 }
 
-/** Raise Lagos → Kano office, n bales, as `uid`; returns { requestId, bot }. */
+/**
+ * Raise Lagos → Kano office, n bales, as `uid`, through the REAL wizard:
+ * the goods, the people, then what the transfer is for (`facts`), for whom
+ * and by when. `{}` raises it on the tile as it was before TRF-25 (the
+ * switch off), which is how a row with no purpose comes about.
+ * @returns {{requestId:string, bot:object}}
+ */
 async function raise(uid = '4242', n = 3, facts = CUSTOMER) {
   for (const id of ['777', '888', 'abdul', 'musa', '4242', 'x9']) sessionStore.clear(id);
-  FACTS = facts;
   // Every test starts from an empty queue: an open twin would refuse the Send.
   fakeSheets._store.set('ApprovalQueue', [['requestId', 'user', 'actionJSON', 'riskReason', 'status', 'createdAt', 'resolvedAt', 'approver']]);
   STORE.length = 0;
   for (let i = 1; i <= n; i += 1) STORE.push(invRow(`80${i}`));
   STORE.push(invRow('700', 'Kano office'));
+  CUSTOMERS.length = 0;
+  if (facts.customerId) CUSTOMERS.push({ customer_id: facts.customerId, name: facts.customer, status: 'Active', stores: [], first_sale_at: '2026-01-05' });
+  const code = facts.purpose && facts.purpose.code;
+  transferFlow._internals.purposeSteps.force(code ? true : false);
   const bot = createFakeBot();
-  await controller.handleCallbackQuery(bot, cb('act:transfer_stock', uid));
-  await controller.handleCallbackQuery(bot, cb('trf:wh:1', uid));
-  await controller.handleCallbackQuery(bot, cb('trf:dg:0', uid));
-  await controller.handleCallbackQuery(bot, cb('trf:sh:0', uid));
-  await controller.handleCallbackQuery(bot, cb(`trf:qty:${n}`, uid));
-  await controller.handleCallbackQuery(bot, cb('trf:dest:0', uid));
-  const pick = (re) => {
-    for (const c of [...bot.calls].reverse()) {
-      const kb = (((c.args || {}).opts || {}).reply_markup || {}).inline_keyboard;
-      if (!kb) continue;
-      const b = kb.flat().find((x) => re.test(x.text));
-      if (b) return b.callback_data;
+  const tap = (data) => controller.handleCallbackQuery(bot, cb(data, uid));
+  try {
+    await tap('act:transfer_stock');
+    await tap('trf:wh:1');
+    await tap('trf:dg:0');
+    await tap('trf:sh:0');
+    await tap(`trf:qty:${n}`);
+    await tap('trf:dest:0');
+    const pick = (re) => {
+      for (const c of [...bot.calls].reverse()) {
+        const kb = (((c.args || {}).opts || {}).reply_markup || {}).inline_keyboard;
+        if (!kb) continue;
+        const b = kb.flat().find((x) => re.test(x.text));
+        if (b) return b.callback_data;
+        return null;
+      }
       return null;
+    };
+    let p = pick(/Abdul/);
+    if (p) await tap(p);
+    p = pick(/Musa/);
+    if (p) await tap(p);
+    if (code === 'stock') {
+      await tap('trf:u:stock');
+      if (facts.expectedOn) { await tap('trf:u:dt'); await tap(`trf:u:dd:${facts.expectedOn}`); }
+    } else if (code === 'customer') {
+      await tap(facts.customerId ? 'trf:u:c:0' : 'trf:u:later');
+      await tap(`trf:u:dd:${facts.expectedOn}`);
     }
-    return null;
-  };
-  let p = pick(/Abdul/);
-  if (p) await controller.handleCallbackQuery(bot, cb(p, uid));
-  p = pick(/Musa/);
-  if (p) await controller.handleCallbackQuery(bot, cb(p, uid));
-  await controller.handleCallbackQuery(bot, cb('trf:send', uid));
-  FACTS = {};
+    await tap('trf:send');
+  } finally {
+    transferFlow._internals.purposeSteps.force(null);
+  }
   const row = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock').pop();
   assert.ok(row, 'the transfer was raised');
   assert.equal(row.actionJSON.dispatcher, 'abdul');
   assert.equal(row.actionJSON.receiver, 'musa');
+  // The row carries exactly what the wizard was told, and nothing else.
+  assert.deepEqual(S('services/transferPurpose').fieldsFrom(row.actionJSON), S('services/transferPurpose').fieldsFrom(facts));
   return { requestId: row.requestId, bot };
 }
 

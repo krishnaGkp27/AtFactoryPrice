@@ -88,6 +88,14 @@ const QTY_CHIPS = [1, 2, 5, 10];
 // PGN-1 — design chips on one page of the tile (the old cap, so a store that
 // fitted is drawn exactly as before).
 const DESIGNS_PER_PAGE = 30;
+// TRF-25 — the tile takes several designs and shades in one request, every
+// quantity up to 20 by tap, and asks what the transfer is for, for whom and
+// by when. Settings TRANSFER_PURPOSE_STEPS = 0 puts the tile back exactly as
+// it was (the constants above are that tile's).
+const QTY_CHIPS_EVERY = 20;
+const QTY_CHIPS_ROUND = [25, 30, 40, 50, 75, 100];
+const LINES_MAX = 40;
+const PEEK_LINES_MAX = 8;
 
 const render = makeRenderer({ requireSession: true });
 
@@ -112,6 +120,114 @@ async function candidatesFor(warehouse) {
   if (assigned.length) return assigned;
   return active.filter((u) => ['employee', 'manager'].includes(String(u.role || '').toLowerCase()));
 }
+
+/* ── TRF-25: the wizard's switch and its cart ──────────────────────────── */
+
+// A test pins the wizard as it was (false) or as it is (true); null = the
+// Settings sheet decides.
+const purposeSteps = {
+  forced: null,
+  force(v) { this.forced = v === null || v === undefined ? null : !!v; },
+};
+
+/**
+ * Settings TRANSFER_PURPOSE_STEPS (default 1): the wizard of TRF-25. Read
+ * ONCE, when a wizard starts, and kept on its session (`pSteps`), so a cell
+ * changed half-way never mixes the two wizards in one request.
+ */
+async function purposeStepsOn() {
+  if (purposeSteps.forced !== null) return purposeSteps.forced;
+  try {
+    const v = (await require('../repositories/settingsRepository').getAll()).TRANSFER_PURPOSE_STEPS;
+    if (v === undefined || v === null || String(v).trim() === '') return true;
+    return !['0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase());
+  } catch (_) { return true; }
+}
+
+// The ➕ New customer door lives with ➕ Add Contact in the controller, which
+// hands it in at load (decision 1). Without it a customer who is not listed
+// is named later.
+const doors = { newCustomer: null };
+function setNewCustomerDoor(fn) { doors.newCustomer = typeof fn === 'function' ? fn : null; }
+
+const cartLines = (session) => (Array.isArray(session.lines) ? session.lines : []);
+const cartTotal = (session) => cartLines(session).reduce((n, l) => n + (l.qty || 0), 0);
+const pinsBales = (l) => Array.isArray(l.bales) && l.bales.length > 0;
+/** True while the tile is adding goods to a request that already holds some. */
+const addingMore = (session) => !!session.pSteps && !session.cartOrigin && cartLines(session).length > 0;
+
+/** Bales this request already holds of one design (and one shade, when given). */
+function heldQty(session, design, shade) {
+  return cartLines(session)
+    .filter((l) => l.design === design && (shade === undefined || sameShade(l.shade, shade)))
+    .reduce((n, l) => n + (l.qty || 0), 0);
+}
+
+/** The chips of the quantity step: every number up to 20 below the stock, then the round ones. */
+function qtyChipValues(avail) {
+  const out = [];
+  for (let n = 1; n <= QTY_CHIPS_EVERY && n < avail; n += 1) out.push(n);
+  for (const n of QTY_CHIPS_ROUND) if (n < avail) out.push(n);
+  return out;
+}
+
+/**
+ * Add bales to the request. The same design and shade joins its line; a line
+ * that pins typed bale numbers is never merged into.
+ */
+function addToCart(session, design, shade, qty) {
+  const lines = cartLines(session).slice();
+  const at = lines.findIndex((l) => l.design === design && sameShade(l.shade, shade) && !pinsBales(l));
+  if (at >= 0) lines[at] = { ...lines[at], qty: lines[at].qty + qty };
+  else lines.push({ design, shade, qty });
+  session.lines = lines;
+  session._adds = [...(session._adds || []), { design, shade, qty }];
+}
+
+/** Take the quantity added last out again. @returns the add that was undone, or null */
+function undoLastAdd(session) {
+  const adds = (session._adds || []).slice();
+  const last = adds.pop() || null;
+  session._adds = adds;
+  if (!last) return null;
+  const lines = cartLines(session).slice();
+  const at = lines.findIndex((l) => l.design === last.design && sameShade(l.shade, last.shade) && !pinsBales(l));
+  if (at >= 0) {
+    const left = lines[at].qty - last.qty;
+    if (left > 0) lines[at] = { ...lines[at], qty: left }; else lines.splice(at, 1);
+    session.lines = lines;
+  }
+  return last;
+}
+
+/** Take one whole line out (and what was added to it out of the undo history). */
+function removeLine(session, i) {
+  const lines = cartLines(session).slice();
+  if (!(i >= 0 && i < lines.length)) return null;
+  const [gone] = lines.splice(i, 1);
+  session.lines = lines;
+  session._adds = (session._adds || []).filter((a) => !(a.design === gone.design && sameShade(a.shade, gone.shade)));
+  return gone;
+}
+
+/** The request so far, under the head of a picker: "🛒 In this transfer · 3 bale(s)". */
+function cartPeek(session) {
+  const lines = cartLines(session);
+  if (!lines.length) return '';
+  const out = [`🛒 In this transfer · ${cartTotal(session)} bale(s)`];
+  lines.slice(0, PEEK_LINES_MAX).forEach((l) => out.push(` • ${l.design} · ${shadeLabel(l.shade)} ×${l.qty}`));
+  if (lines.length > PEEK_LINES_MAX) out.push(` …and ${lines.length - PEEK_LINES_MAX} more line(s)`);
+  return out.join('\n');
+}
+
+// TRF-25 — steps 7 and 8 ("Who is it for?", the expected date) live in their
+// own module and use this flow's renderer, rows and cards.
+const purposeUi = require('./transferPurposeSteps').create({
+  render, navRow, cancelRow, doors,
+  headOf: (draft) => headOf(draft),
+  showConfirm: (...a) => showConfirm(...a),
+  backToGoods: (...a) => backToGoods(...a),
+});
 
 /* ── wizard screens ────────────────────────────────────────────────────── */
 
@@ -140,9 +256,19 @@ async function showDesigns(bot, chatId, userId) {
     if (!agg.has(r.design)) agg.set(r.design, new Set());
     agg.get(r.design).add(r.packageNo);
   }
-  const designs = [...agg.entries()].map(([design, pkgs]) => ({ design, bales: pkgs.size }))
+  // TRF-25 — adding to a request: the number beside a design is what is
+  // still FREE, and a design this request already holds in full is not offered.
+  const adding = addingMore(session);
+  const designs = [...agg.entries()]
+    .map(([design, pkgs]) => ({ design, bales: pkgs.size - (adding ? heldQty(session, design) : 0) }))
+    .filter((d) => d.bales > 0)
     .sort((a, b) => b.bales - a.bales);
   if (!designs.length) {
+    if (adding) {
+      session.step = 'design'; sessionStore.set(userId, session);
+      await render(bot, chatId, userId, `⚠️ Every bale available in *${session.from}* is already in this transfer.`, [navRow()]);
+      return;
+    }
     // Back matters here — the user should be able to pick a different source.
     await render(bot, chatId, userId, `⚠️ No available stock in *${session.from}*.`, [navRow()]);
     return;
@@ -162,9 +288,9 @@ async function showDesigns(bot, chatId, userId) {
   const nav = listPager.navRow(pg, (n) => `trf:dgpg:${n}`);
   if (nav.length) rows.push(nav);
   // Two "Back"s on a paged list: the step-back one names where it goes.
-  rows.push(pg.pages > 1 ? navRow('⬅ Back to warehouses') : navRow());
+  rows.push(pg.pages > 1 ? navRow(adding ? '⬅ Back to the goods' : '⬅ Back to warehouses') : navRow());
   await render(bot, chatId, userId,
-    `🚚 *Transfer from ${session.from}*\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
+    `🚚 *Transfer from ${session.from}*${adding ? `\n${cartPeek(session)}` : ''}\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 async function showShades(bot, chatId, userId) {
@@ -179,8 +305,19 @@ async function showShades(bot, chatId, userId) {
     if (!agg.has(sh)) agg.set(sh, new Set());
     agg.get(sh).add(r.packageNo);
   }
-  const shades = [...agg.entries()].map(([shade, pkgs]) => ({ shade, bales: pkgs.size }))
+  // TRF-25 — adding to a request: the number beside a shade is what is still
+  // FREE; a shade this request already holds in full is not offered, and a
+  // design with nothing left to add opens the design list.
+  const adding = addingMore(session);
+  const shades = [...agg.entries()]
+    .map(([shade, pkgs]) => ({ shade, bales: pkgs.size - (adding ? heldQty(session, session.design, shade) : 0) }))
+    .filter((s) => s.bales > 0)
     .sort((a, b) => b.bales - a.bales);
+  if (adding && !shades.length) {
+    session._dgPage = 0; sessionStore.set(userId, session);
+    await showDesigns(bot, chatId, userId);
+    return;
+  }
   session._shades = shades.map((s) => s.shade);
   if (shades.length === 1 && shades[0].shade === '') {
     // MIX-1 — one option, and it is "no shade": nothing to choose, so the
@@ -193,21 +330,72 @@ async function showShades(bot, chatId, userId) {
   session._shadeSkipped = false;
   session.step = 'shade'; sessionStore.set(userId, session);
   const rows = chunk(shades.map((s, i) => ({ text: `${shadeWord(s.shade)} (${s.bales} bls)`, callback_data: `trf:sh:${i}` })), 2);
+  if (adding) rows.push([{ text: '🎨 Another design', callback_data: 'trf:another' }]);
   rows.push(navRow());
-  await render(bot, chatId, userId, `🚚 *${session.design}* — pick a shade:`, rows);
+  await render(bot, chatId, userId, `🚚 *${session.design}* — pick a shade:${adding ? `\n${cartPeek(session)}` : ''}`, rows);
+}
+
+/**
+ * TRF-25 — ➕ Add more goods: the shades of the design just picked, as the
+ * Supply Request does. A design with one shade or none has nothing more to
+ * choose from, so it opens the design list.
+ */
+async function showAddMore(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  const inv = await availableInventory();
+  const shades = new Set();
+  for (const r of inv) {
+    if (r.warehouse === session.from && r.design === session.design) shades.add(isNoShade(r.shade) ? '' : r.shade);
+  }
+  if (!session.design || shades.size < 2) {
+    session._dgPage = 0; sessionStore.set(userId, session);
+    await showDesigns(bot, chatId, userId);
+    return;
+  }
+  await showShades(bot, chatId, userId);
+}
+
+/** TRF-25 — 🗑 Remove a line: one tap takes a line out and returns to the goods. */
+async function showRemove(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  session.step = 'remove'; sessionStore.set(userId, session);
+  const rows = cartLines(session).map((l, i) => [{
+    text: `${l.design} · ${shadeLabel(l.shade)} ×${l.qty}`.slice(0, 60), callback_data: `trf:rm:${i}`,
+  }]);
+  rows.push([{ text: '⬅ Back', callback_data: 'trf:back' }]);
+  await render(bot, chatId, userId,
+    `🚚 *Transfer from ${session.from}* · ${cartTotal(session)} bale(s)\n\n🗑 Tap the line to remove:`, rows);
 }
 
 async function showQty(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   const inv = await availableInventory();
-  const avail = transferService.availableBales(inv, session.from, session.design, session.shade).length;
+  const stock = transferService.availableBales(inv, session.from, session.design, session.shade).length;
+  // TRF-25 — what this request already holds of the same design and shade is
+  // taken off the number shown: a request never asks for more than the stock.
+  const held = session.pSteps ? heldQty(session, session.design, session.shade) : 0;
+  const avail = Math.max(0, stock - held);
   session.availBales = avail; session.step = 'qty'; sessionStore.set(userId, session);
   if (avail <= 0) {
     // Stock raced to zero between the shade tap and this screen — an
     // "All 0" chip would look tappable but the handler ignores it.
     await render(bot, chatId, userId,
-      `⚠️ *${session.design} · ${shadeWord(session.shade)}* is no longer available in ${session.from}.\n\n_Pick another shade or design._`,
+      held && stock
+        ? `⚠️ All ${stock} bale(s) of *${session.design} · ${shadeWord(session.shade)}* in ${session.from} are already in this transfer.\n\n_Pick another shade or design._`
+        : `⚠️ *${session.design} · ${shadeWord(session.shade)}* is no longer available in ${session.from}.\n\n_Pick another shade or design._`,
       [navRow()]);
+    return;
+  }
+  if (session.pSteps) {
+    // Every number up to 20 by tap, then the round ones, then all of it.
+    const rows = chunk(qtyChipValues(avail).map((n) => ({ text: String(n), callback_data: `trf:qty:${n}` })), 5);
+    rows.push([{ text: `All ${avail}`, callback_data: `trf:qty:${avail}` }]);
+    rows.push(navRow());
+    await render(bot, chatId, userId,
+      `🚚 *${session.design} · ${shadeWord(session.shade)}*\n`
+      + (held
+        ? `${avail} bale(s) still free in ${session.from} · ${held} already in this transfer.\n\nHow many more bales?`
+        : `${avail} bale(s) available in ${session.from}.\n\nHow many bales to transfer?`), rows);
     return;
   }
   const chips = QTY_CHIPS.filter((n) => n < avail).map((n) => ({ text: String(n), callback_data: `trf:qty:${n}` }));
@@ -234,11 +422,25 @@ async function showDest(bot, chatId, userId) {
   }
   // Wizard mode carries design/shade/qty — normalize to the lines shape the
   // service expects (cart handoffs arrive with session.lines already set).
-  if (session.design) {
+  // TRF-25 — the tile keeps its own cart in session.lines; nothing to build.
+  if (session.design && !session.pSteps) {
     session.lines = [{ design: session.design, shade: session.shade, qty: session.qty }];
   }
   session._dests = dests; session.step = 'dest'; sessionStore.set(userId, session);
   const rows = chunk(dests.map((w, i) => ({ text: `🏭 ${w}`, callback_data: `trf:dest:${i}` })), 2);
+  if (session.pSteps && !session.cartOrigin) {
+    // TRF-25 step 5 — the goods so far, and where to. A destination tap
+    // continues, so a one-line request costs no extra tap.
+    const lines = cartLines(session);
+    const more = [];
+    if (lines.length < LINES_MAX) more.push({ text: '➕ Add more goods', callback_data: 'trf:more' });
+    if (lines.length >= 2) more.push({ text: '🗑 Remove a line', callback_data: 'trf:rm' });
+    if (more.length) rows.push(more);
+    rows.push(navRow());
+    await render(bot, chatId, userId,
+      `🚚 *Transfer from ${session.from}* · ${cartTotal(session)} bale(s)\n\n${linesBlock(lines)}\n\nTo which warehouse?`, rows);
+    return;
+  }
   // Cart handoffs have no wizard steps to go back to — change the cart instead.
   rows.push(session.cartOrigin ? cancelRow() : navRow());
   // Cart handoffs already showed the full line list on the Transfer Cart
@@ -267,7 +469,21 @@ async function resolvePeople(bot, chatId, userId) {
     if (cands.length === 1) { session.receiver = cands[0]; sessionStore.set(userId, session); }
     else { await showPersonPicker(bot, chatId, userId, 'receiver', cands); return; }
   }
+  // TRF-25 — the people are known: ask what the transfer is for (step 7),
+  // unless that is already answered.
+  if (session.pSteps && !transferPurpose.hasFacts(session)) {
+    await purposeUi.showWhoFor(bot, chatId, userId);
+    return;
+  }
   await showConfirm(bot, chatId, userId);
+}
+
+/** TRF-25 — ⬅ Back to goods from step 7: the people are asked again, as ⬅ Back from the confirm card does. */
+async function backToGoods(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  session.dispatcher = null; session.receiver = null;
+  sessionStore.set(userId, session);
+  await showDest(bot, chatId, userId);
 }
 
 async function showPersonPicker(bot, chatId, userId, role, cands) {
@@ -295,6 +511,27 @@ async function showConfirm(bot, chatId, userId) {
     return `  🧵 ${l.design} · ${shadeLabel(l.shade)} · ×${l.qty} bls${nums}`;
   }).join('\n');
   const total = (session.lines || []).reduce((s, l) => s + l.qty, 0);
+  if (session.pSteps) {
+    // TRF-25 step 9 — the goods as every later card prints them, then what
+    // the transfer is for, for whom and by when.
+    const facts = transferPurpose.lines(session);
+    const rows = [[{ text: '✅ Send', callback_data: 'trf:send' }]];
+    if (!transferPurpose.isForCustomer(session)) {
+      rows.push([{
+        text: transferPurpose.isDay(session.expectedOn) ? '📅 Change needed-by date' : '📅 Add needed-by date',
+        callback_data: 'trf:u:dt',
+      }]);
+    }
+    rows.push(navRow());
+    await render(bot, chatId, userId,
+      `🚚 *Confirm transfer* · ${total} bale(s)\n\n${linesBlock(session.lines)}\n\n`
+      + `${transferPurpose.bold(session.from)} → ${transferPurpose.bold(session.to)}\n`
+      + (facts.length ? `${facts.join('\n')}\n` : '')
+      + `Dispatcher: ${transferPurpose.bold(session.dispatcher.name)}\nReceiver: ${transferPurpose.bold(session.receiver.name)}\n\n`
+      + transferPurpose.italic(`This sends an ORDER — ${session.dispatcher.name} logs the actual bales when dispatching; nothing is locked until then.`),
+      rows);
+    return;
+  }
   await render(bot, chatId, userId,
     `🚚 *Confirm transfer* — ${total} bale(s)\n\n${items}\n\n`
     + `*${session.from}* → *${session.to}*\n`
@@ -303,11 +540,14 @@ async function showConfirm(bot, chatId, userId) {
     [[{ text: '✅ Send', callback_data: 'trf:send' }], session.cartOrigin ? cancelRow() : navRow()]);
 }
 
-async function submit(bot, chatId, userId, { force = false } = {}) {
+async function submit(bot, chatId, userId, { force = false, second = false } = {}) {
   const session = sessionStore.get(userId);
   if (!session || session.type !== SESSION_TYPE) return;
   // TRF-INT2 — double-tapped Send must not create two live transfer orders.
   if (session._submitting) return;
+  // TRF-25 — only the confirm card sends, and only once the wizard knows what
+  // the transfer is for: a Send button left on an earlier card sends nothing.
+  if (session.pSteps && (session.step !== 'confirm' || !transferPurpose.hasFacts(session))) return;
   session._submitting = true;
   sessionStore.set(userId, session);
   try {
@@ -315,18 +555,28 @@ async function submit(bot, chatId, userId, { force = false } = {}) {
       from: session.from, to: session.to, lines: session.lines, requestedBy: userId,
       dispatcher: session.dispatcher.user_id, receiver: session.receiver.user_id,
       idemKey: session.idemKey, force: force && auth.isAdmin(userId),
+      // TRF-25 — what the transfer is for, for whom and by when; and an
+      // employee's marked second order for ANOTHER customer (the service
+      // decides whether it may go, over every open order of those goods).
+      ...(session.pSteps ? { ...transferPurpose.fieldsFrom(session), second: !!second } : {}),
     });
     if (created.duplicate) {
       // TRF-20 D1 — the same load is already open: show it, do not add to it.
       session._submitting = false;
       sessionStore.set(userId, session);
-      await showDuplicateBlock(bot, chatId, userId, created.duplicate);
+      await showDuplicateBlock(bot, chatId, userId, created.duplicate, created);
       return;
     }
     const { requestId, aj } = created;
     if (created.existing) {
       // TRF-20 — a retry of a send that already landed: the dispatcher and the
       // admins were told the first time; say so and stop, no second round.
+      if (session.pSteps) {
+        const again = await sentReceipt(userId, requestId, aj, session, { already: true });
+        await render(bot, chatId, userId, again.text, again.rows);
+        sessionStore.clear(userId);
+        return;
+      }
       await render(bot, chatId, userId,
         `✅ *Transfer ${shortTransferRef(requestId)} was already sent*\n${headOf(aj)}\n${linesBlock(aj.lines)}\n\n⏳ Waiting for *${session.dispatcher.name}* to dispatch.`,
         [[{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]]);
@@ -353,9 +603,22 @@ async function submit(bot, chatId, userId, { force = false } = {}) {
     // branch and its lifecycle rides the trf:* dispatcher/receiver chain
     // (a generic reject after dispatch would strand in-transit bales; see
     // services/approvalReminder.js). The creator gets no approve buttons.
-    await notifyAdmins(bot, requestId, aj,
-      `requested ⏳ — awaiting dispatch${aj.duplicateOf ? ` · ⧉ sent anyway, duplicate of ${shortTransferRef(aj.duplicateOf)}` : ''}`, userId);
+    // TRF-25 — a marked order is a SECOND ORDER (an admin's "Send anyway", or
+    // an employee's order for another customer); the old words stay with the
+    // old tile.
+    const marked = !aj.duplicateOf ? ''
+      : session.pSteps ? ` · ⧉ second order, same goods as ${shortTransferRef(aj.duplicateOf)}`
+        : ` · ⧉ sent anyway, duplicate of ${shortTransferRef(aj.duplicateOf)}`;
+    await notifyAdmins(bot, requestId, aj, `requested ⏳ — awaiting dispatch${marked}`, userId);
+    // TRF-25 — the receiving store hears of a transfer for a customer at Send.
+    await sendReceiverHeadsUp(bot, { requestId, user: String(userId), status: 'pending', createdAt: new Date().toISOString(), actionJSON: aj }, userId);
     // Render the receipt BEFORE clearing — the renderer is session-guarded.
+    if (session.pSteps) {
+      const receipt = await sentReceipt(userId, requestId, aj, session);
+      await render(bot, chatId, userId, receipt.text, receipt.rows);
+      sessionStore.clear(userId);
+      return;
+    }
     await render(bot, chatId, userId,
       `✅ *Transfer ${shortTransferRef(requestId)} sent*\n${headOf(aj)}\n${linesBlock(aj.lines)}\n\n⏳ Waiting for *${session.dispatcher.name}* to dispatch.`,
       [[{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]]);
@@ -371,16 +634,79 @@ async function submit(bot, chatId, userId, { force = false } = {}) {
 }
 
 /**
+ * TRF-25 — the receipt of a Send: the facts under the route, the transfer's
+ * own view one tap away, and — while its customer is still to be named — the
+ * button for a person who may name, else who will.
+ * @returns {Promise<{text:string, rows:Array}>}
+ */
+async function sentReceipt(userId, requestId, aj, session, { already = false } = {}) {
+  const row = { requestId, user: String(userId), status: 'pending', actionJSON: aj };
+  const out = [`✅ *Transfer ${shortTransferRef(requestId)} ${already ? 'was already sent' : 'sent'}*`];
+  if (aj.duplicateOf) out.push(`⧉ Second order · same goods as ${shortTransferRef(aj.duplicateOf)}`);
+  out.push(headOf(aj), ...transferPurpose.linesOf(row), linesBlock(aj.lines), '',
+    `⏳ Waiting for ${transferPurpose.bold(session.dispatcher.name)} to dispatch.`);
+  const rows = [];
+  if (transferPurpose.canBeNamed(aj)) {
+    if (await mayNameSafe(row, userId)) {
+      rows.push([{ text: '👤 Name the customer', callback_data: `trf:nc:${requestId}` }]);
+    } else {
+      // The person who raised it may not see this store's customers: say who names.
+      let receiverNames = false;
+      try { receiverNames = !!aj.receiver && await transferAudience.inOwnArea(aj.receiver, aj.to); } catch (_) { /* an admin names */ }
+      out.push(transferPurpose.italic(receiverNames && session.receiver && session.receiver.name
+        ? `${session.receiver.name} at ${aj.to} or an admin names the customer.`
+        : 'An admin names the customer.'));
+    }
+  }
+  rows.push([{ text: '🔍 View details', callback_data: `trf:info:${requestId}` }]);
+  rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
+  return { text: out.join('\n'), rows };
+}
+
+/**
  * TRF-20 D1 — the identical load is already open. The card names it, who
  * holds it and for how long, and offers to OPEN it. An admin may still send
  * a second one knowingly ("Send anyway"), which stamps the new row as a
  * duplicate; nobody else can. The user's own confirm card stays reachable
  * through ⬅ Back so nothing typed is lost.
  */
-async function showDuplicateBlock(bot, chatId, userId, twin) {
+async function showDuplicateBlock(bot, chatId, userId, twin, verdict = {}) {
   const aj = twin.actionJSON || {};
   const names = await nameMap([twin.user, aj.dispatcher, aj.receiver]);
   const ref = shortTransferRef(twin.requestId);
+  const session = sessionStore.get(userId);
+  if (session && session.pSteps) {
+    // TRF-25 §7 — the card says for whom and by when the open order is, and
+    // what the reader can do: open it (the people on it and the admins), send
+    // a marked second order (an employee whose order is for ANOTHER customer
+    // on the list; an admin knowingly), or whom to ask.
+    const isAdmin = auth.isAdmin(userId);
+    const onIt = isAdmin || transferPurpose.isOnTransfer(twin, userId);
+    const sameCustomer = !!session.customerId && !!aj.customerId
+      && String(session.customerId).trim().toUpperCase() === String(aj.customerId).trim().toUpperCase();
+    const facts = transferPurpose.linesOf(twin, { seesName: onIt || sameCustomer, other: true });
+    const rows = [];
+    if (onIt) rows.push([{ text: `📋 Open ${ref}`, callback_data: `trf:lcard:${twin.requestId}` }]);
+    const mayGo = !isAdmin && !!verdict.secondAllowed && transferPurpose.customerState(session) === 'named';
+    if (isAdmin) rows.push([{ text: '⚠️ Send anyway (a second order)', callback_data: 'trf:send:force' }]);
+    else if (mayGo) rows.push([{ text: '⧉ Send as a second order', callback_data: 'trf:send:second' }]);
+    rows.push([{ text: '⬅ Back', callback_data: 'trf:back:confirm' }, ...cancelRow()]);
+    const raiser = String(twin.user || '') === String(userId) ? '' : (names[String(twin.user)] || '');
+    const ask = raiser ? `Ask ${raiser} or an admin.` : 'Ask an admin.';
+    const twinState = transferPurpose.customerState(aj);
+    let tail;
+    if (mayGo) tail = `Yours is for ${session.customer}. A second order is marked ⧉ and the admins are told.`;
+    else if (isAdmin) tail = 'Sending again would create a second order for the same load. Open the existing one instead.';
+    else if (twinState && twinState !== 'named') tail = `Its customer is not named yet. ${ask}`;
+    else tail = `Sending again would create a second order for the same load. ${ask}`;
+    await render(bot, chatId, userId,
+      `⚠️ *This load is already open — \`${ref}\`*\n`
+      + `${headOf(aj)}\n${facts.length ? `${facts.join('\n')}\n` : ''}${linesBlock(aj.lines)}\n`
+      + `${waitingLine(twin, names)}\n\n`
+      + transferPurpose.italic(tail),
+      rows);
+    return;
+  }
   const rows = [[{ text: `📋 Open ${ref}`, callback_data: `trf:lcard:${twin.requestId}` }]];
   if (auth.isAdmin(userId)) rows.push([{ text: '⚠️ Send anyway (a second order)', callback_data: 'trf:send:force' }]);
   rows.push([{ text: '⬅ Back', callback_data: 'trf:back:confirm' }, ...cancelRow()]);
@@ -3131,7 +3457,11 @@ async function start(bot, chatId, userId, messageId, prefill) {
     return;
   }
   // 30-min TTL: bale picking + dispatch photo make transfers physically long.
-  sessionStore.set(userId, { type: SESSION_TYPE, step: 'source', flowMessageId: messageId || null, ttlMs: 30 * 60 * 1000 });
+  // TRF-25 — which wizard this request rides is decided once, here.
+  sessionStore.set(userId, {
+    type: SESSION_TYPE, step: 'source', flowMessageId: messageId || null, ttlMs: 30 * 60 * 1000,
+    pSteps: await purposeStepsOn(),
+  });
   if (prefill && prefill.from) {
     await startPrefilled(bot, chatId, userId, prefill);
     return;
@@ -3187,6 +3517,11 @@ async function startPrefilled(bot, chatId, userId, prefill) {
   }
   session.qty = qty;
   session.availBales = avail;
+  // TRF-25 — the tile keeps a cart: the prefilled goods are its first line.
+  if (session.pSteps) {
+    addToCart(session, prefill.design, prefill.shade, qty);
+    delete session.shade; delete session.qty;
+  }
   sessionStore.set(userId, session);
   await showDest(bot, chatId, userId);
 }
@@ -3363,6 +3698,7 @@ async function startFromText(bot, chatId, userId, rawText) {
     type: SESSION_TYPE, step: 'preload_review', flowMessageId: null,
     from: source, to: dest || undefined, lines, cartOrigin: true,
     ttlMs: 30 * 60 * 1000, // same physically-long budget as the tap wizard
+    pSteps: await purposeStepsOn(), // TRF-25 — the typed line asks for whom and by when too
   });
 
   const typedTotal = numbers.length + truncated;
@@ -3385,6 +3721,36 @@ async function startFromText(bot, chatId, userId, rawText) {
 /** Step back one wizard screen. */
 async function stepBack(bot, chatId, userId) {
   const session = sessionStore.get(userId);
+  if (session.pSteps) {
+    // TRF-25 — the new steps go back among themselves: the confirm card to
+    // the date (a customer) or to "Who is it for?", the date to the
+    // customers, the customers to the goods.
+    if (await purposeUi.back(bot, chatId, userId)) return;
+    if (session.step === 'confirm') {
+      // TRF-20 — leaving the confirm card ends the identity of that send.
+      delete session.idemKey;
+      sessionStore.set(userId, session);
+      if (transferPurpose.isForCustomer(session)) await purposeUi.showDate(bot, chatId, userId);
+      else await purposeUi.showWhoFor(bot, chatId, userId);
+      return;
+    }
+    if (session.step === 'remove') { await showDest(bot, chatId, userId); return; }
+    if (session.step === 'dest' && !session.cartOrigin) {
+      // ⬅ Back on the goods undoes the LAST addition: it is taken out and
+      // its quantity is asked again.
+      const last = undoLastAdd(session);
+      if (last) { session.design = last.design; session.shade = last.shade; }
+      sessionStore.set(userId, session);
+      if (last) await showQty(bot, chatId, userId); else await showDesigns(bot, chatId, userId);
+      return;
+    }
+    // Adding to a request that holds goods: the pickers return to the goods
+    // (the source cannot change once a line exists).
+    if (addingMore(session) && (session.step === 'shade' || session.step === 'design')) {
+      await showDest(bot, chatId, userId);
+      return;
+    }
+  }
   const order = { design: showSource, shade: showDesigns, qty: showShades, dest: showQty, dispatcher: showDest, receiver: showDest, confirm: showDest };
   // MIX-1 — the shade step was passed for a design with no shade: going back
   // to it would only jump forward again, so the quantity step returns to the designs.
@@ -3420,7 +3786,7 @@ async function handleCallback(bot, query) {
   // The inert chips (the 🔒 "you reported it" lock, the page counter, the
   // calendar's blank cells) sit on cards that outlive any session: a quiet
   // acknowledgement, never the "session has expired" notice below.
-  if (data === 'trf:noop') {
+  if (data === 'trf:noop' || data === 'trf:u:noop') {
     await bot.answerCallbackQuery(query.id).catch(() => {});
     return true;
   }
@@ -3613,8 +3979,49 @@ async function handleCallback(bot, query) {
   }
   if (data.startsWith('trf:qty:')) {
     const n = parseInt(data.slice(8), 10);
-    if (n > 0 && n <= session.availBales) { session.qty = n; sessionStore.set(userId, session); await showDest(bot, chatId, userId); }
+    if (!(n > 0 && n <= session.availBales)) return true;
+    if (session.pSteps) {
+      // TRF-25 — the quantity joins the request's cart. Only the quantity
+      // screen itself may add: a second tap of the same chip adds nothing.
+      if (session.step !== 'qty' || !session.design || session.shade === undefined) return true;
+      addToCart(session, session.design, session.shade, n);
+      delete session.shade; delete session.qty;
+    } else {
+      session.qty = n;
+    }
+    sessionStore.set(userId, session);
+    await showDest(bot, chatId, userId);
     return true;
+  }
+  // TRF-25 — the goods screen: add more, another design, remove a line.
+  if (data === 'trf:more') {
+    if (!session.pSteps || session.cartOrigin || session.step !== 'dest') return true;
+    if (cartLines(session).length >= LINES_MAX) return true;
+    await showAddMore(bot, chatId, userId);
+    return true;
+  }
+  if (data === 'trf:another') {
+    if (!addingMore(session) || session.step !== 'shade') return true;
+    session._dgPage = 0; sessionStore.set(userId, session);
+    await showDesigns(bot, chatId, userId);
+    return true;
+  }
+  if (data === 'trf:rm') {
+    if (!session.pSteps || session.cartOrigin || session.step !== 'dest' || cartLines(session).length < 2) return true;
+    await showRemove(bot, chatId, userId);
+    return true;
+  }
+  if (data.startsWith('trf:rm:')) {
+    if (!session.pSteps || session.step !== 'remove') return true;
+    removeLine(session, parseInt(data.slice(7), 10));
+    sessionStore.set(userId, session);
+    await showDest(bot, chatId, userId);
+    return true;
+  }
+  // TRF-25 — who is it for, and by when.
+  if (data.startsWith('trf:u:')) {
+    if (!session.pSteps) return true;
+    return purposeUi.handle(bot, query, session, data.slice(6));
   }
   if (data.startsWith('trf:dest:')) {
     const w = pick(session._dests, parseInt(data.slice(9), 10));
@@ -3632,6 +4039,8 @@ async function handleCallback(bot, query) {
   }
   if (data === 'trf:send') { await submit(bot, chatId, userId); return true; }
   if (data === 'trf:send:force') { await submit(bot, chatId, userId, { force: true }); return true; }
+  // TRF-25 (decision 2 b) — an employee's marked second order for another customer.
+  if (data === 'trf:send:second') { await submit(bot, chatId, userId, { second: true }); return true; }
   if (data === 'trf:back:confirm') { await showConfirm(bot, chatId, userId); return true; }
 
   // TRF-16 — departure-date picker (session-backed, dispatch chain only).
@@ -3736,6 +4145,7 @@ async function handleCallback(bot, query) {
 module.exports = {
   start,
   startFromText,
+  setNewCustomerDoor, // TRF-25 — the controller hands in the ➕ New customer door
   showList,
   handleCallback,
   handleFile,
@@ -3758,5 +4168,6 @@ module.exports = {
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,
     sendReceiverHeadsUp, // TRF-25
+    purposeSteps, purposeUi, sentReceipt, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
   },
 };
