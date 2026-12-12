@@ -125,16 +125,39 @@ test('a reader who is not on the transfer never reads the name', () => {
   assert.equal(tp.short(named(), { today: TODAY, seesName: false }), '👤 a customer · 📅 14-Dec · in 3d');
 });
 
-test('every name is escaped for Markdown', () => {
-  const aj = named({ customer: 'A_B *Stores* [Kano]`' });
+test('a name with Markdown characters is delivered, and reads as it was typed', () => {
+  // Telegram's legacy Markdown honours no escape INSIDE *bold* or _italic_:
+  // a name is printed raw in bold, or plain and escaped when it holds a star.
+  const { parse } = require('../../helpers/telegramMarkdown');
+  const NAME = 'A_B *Stores* [Kano]`';
+  const aj = named({ customer: NAME });
   const [first] = tp.lines(aj, { today: TODAY });
-  assert.equal(first, '👤 For customer *A\\_B \\*Stores\\* \\[Kano\\]\\`*');
-  assert.equal(tp.short(aj, { today: TODAY }).startsWith('👤 A\\_B \\*Stores\\* \\[Kano\\]\\`'), true);
-  const pend = base({ purpose: { code: 'customer' }, customerPending: { name: 'New_Trader', state: 'waiting' } });
-  assert.equal(tp.lines(pend, { today: TODAY })[0], '👤 For *New\\_Trader*');
+  assert.equal(first, '👤 For customer A\\_B \\*Stores\\* \\[Kano]\\`');
+  assert.equal(parse(first).text, `👤 For customer ${NAME}`);
+  const short = tp.short(aj, { today: TODAY });
+  assert.equal(parse(short).text.startsWith(`👤 ${NAME} · 📅 14-Dec`), true);
+
+  // No star in the name: bold, and nothing escaped inside it.
+  const pend = base({ purpose: { code: 'customer' }, customerPending: { name: 'New_Trader', state: 'waiting' }, customerRequestId: 'REQ-1' });
+  assert.equal(tp.lines(pend, { today: TODAY })[0], '👤 For *New_Trader*');
+  assert.deepEqual(parse(tp.lines(pend, { today: TODAY })[0]), { text: '👤 For New_Trader', entities: [{ type: 'bold', text: 'New_Trader' }] });
   assert.equal(tp.short(pend, { today: TODAY }), '👤 New\\_Trader 🆕');
+  assert.equal(parse(tp.short(pend, { today: TODAY })).text, '👤 New_Trader 🆕');
+
   assert.equal(tp.lines(base({ purpose: { code: 'other', label: 'Fair_2026' } }), { today: TODAY })[0], '📝 Fair\\_2026');
-  assert.equal(tp.heldSentence(named({ to: 'Kano_office' })), '_Nothing is held: the supply can be raised at Kano\\_office now._');
+
+  // A store name with an underscore: the sentence is printed plain, never half italic.
+  const held = tp.heldSentence(named({ to: 'Kano_office' }));
+  assert.equal(held, 'Nothing is held: the supply can be raised at Kano\\_office now.');
+  assert.equal(parse(held).text, 'Nothing is held: the supply can be raised at Kano_office now.');
+  assert.equal(tp.heldSentence(named()), '_Nothing is held: the supply can be raised at Kano office now._');
+
+  assert.equal(tp.bold('A*B'), 'A\\*B');
+  assert.equal(tp.bold('A_B'), '*A_B*');
+  assert.equal(tp.italic('a_b'), 'a\\_b');
+  assert.equal(tp.italic('a*b'), '_a*b_');
+  assert.equal(tp.bold(''), '');
+  for (const t of [tp.bold('A*B'), tp.bold('A_B [x] `y`'), tp.italic('a_b *c*'), tp.italic('a*b [c]')]) assert.doesNotThrow(() => parse(t));
 });
 
 test('the one short line of a notice', () => {

@@ -46,8 +46,21 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const str = (v) => String(v == null ? '' : v).trim();
 const idKey = (v) => str(v).toUpperCase();
-/** Markdown-v1 specials, as flowKit.mdEscape (kept local so the module needs no flow helper). */
-const md = (s) => String(s == null ? '' : s).replace(/([_*`[\]])/g, '\\$1');
+/**
+ * Telegram's legacy Markdown knows four special characters ( _ * ` [ ) and
+ * honours a backslash before one of them only OUTSIDE an entity. Inside
+ * *bold* or _italic_ every character is copied as it stands up to the
+ * entity's own end mark: an escaped name inside bold shows its backslashes,
+ * and a name that holds the end mark closes the entity early, leaves a second
+ * one open, and Telegram refuses the whole message. So:
+ *   md(text)     a text printed plain: the four characters escaped;
+ *   bold(text)   raw between the stars; a text that holds a star is printed
+ *                plain and escaped instead;
+ *   italic(text) the same with the underscore.
+ */
+const md = (s) => String(s == null ? '' : s).replace(/([_*`[])/g, '\\$1');
+const bold = (s) => { const t = String(s == null ? '' : s); if (!t) return ''; return t.includes('*') ? md(t) : `*${t}*`; };
+const italic = (s) => { const t = String(s == null ? '' : s); if (!t) return ''; return t.includes('_') ? md(t) : `_${t}_`; };
 
 /* ── days ──────────────────────────────────────────────────────────────── */
 
@@ -281,9 +294,9 @@ function lines(aj, o = {}) {
     const st = customerState(a);
     if (st === 'to_name') out.push('👤 For a customer · to be named');
     else if (!seesName) out.push(o.other ? '👤 For another customer' : '👤 For a customer');
-    else if (st === 'named') out.push(`👤 For customer *${md(a.customer)}*`);
+    else if (st === 'named') out.push(`👤 For customer ${bold(a.customer)}`);
     else {
-      out.push(`👤 For *${md(a.customerPending.name)}*`);
+      out.push(`👤 For ${bold(a.customerPending.name)}`);
       out.push(st === 'refused' ? '⚠️ Not approved as a customer' : '🆕 New customer · waiting for approval');
     }
   } else if (code === STOCK) {
@@ -346,7 +359,7 @@ function tailOf(row, today) {
 /** The sentence under a RECEIVED notice of a transfer that was for a customer. */
 function heldSentence(aj) {
   if (!isForCustomer(aj)) return '';
-  return `_Nothing is held: the supply can be raised at ${md((aj && aj.to) || 'the store')} now._`;
+  return italic(`Nothing is held: the supply can be raised at ${str(aj && aj.to) || 'the store'} now.`);
 }
 
 /** Bales asked for, over every line. */
@@ -468,5 +481,6 @@ module.exports = {
   progressOf, dueWords, lateOf,
   lines, linesOf, short, shortOf, tailOf, heldSentence, askedCount, shortSentLine, shortLoggedLine,
   quickDays, validExpected, secondOrder, seatsOf, isOnTransfer,
+  md, bold, italic,
   _internals: { md, verdict },
 };
