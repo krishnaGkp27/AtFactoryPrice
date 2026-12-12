@@ -1046,3 +1046,185 @@ test('the switch is read once, when a wizard starts: a cell changed half-way nev
   await tapChip(bot, '4242', /Musa/);
   assert.match(textOf(screen(bot)), /Who is it for\?/, 'this request started on the new wizard and stays on it');
 });
+
+/* ── what the independent review of the build found (12-Dec-2026) ──────── */
+
+test('a design code with a Markdown character goes through ➕ Add more goods: the cart summary is delivered and reads as typed', async () => {
+  reset();
+  for (let i = 1; i <= 3; i += 1) STORE.push(bale(950 + i, 'TR_90', '1'));
+  for (let i = 1; i <= 2; i += 1) STORE.push(bale(960 + i, 'TR_90', '2'));
+  const bot = newBot();
+  const tap = tapper(bot, '4242');
+  await tap('act:transfer_stock');
+  await tap('trf:wh:1');
+  assert.ok(await tapChip(bot, '4242', /^TR_90/), 'the design is on the list');
+  assert.ok(await tapChip(bot, '4242', /^1 \(/));
+  await tap('trf:qty:2');
+  // The summary under a picker prints the design outside any bold: a code
+  // with an underscore used to make Telegram refuse the picker.
+  await tap('trf:more');
+  const s = screen(bot);
+  assert.equal(textOf(s), '🚚 *TR_90* — pick a shade:\n🛒 In this transfer · 2 bale(s)\n • TR\\_90 · Shade 1 ×2');
+  assert.equal(visible(s), '🚚 TR_90 — pick a shade:\n🛒 In this transfer · 2 bale(s)\n • TR_90 · Shade 1 ×2');
+  await tap('trf:another');
+  assert.match(visible(screen(bot)), /\n • TR_90 · Shade 1 ×2\n\nPick a design:$/);
+});
+
+test('a picker tap left over from an earlier screen changes nothing once the request carries a customer and a date', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toWhoFor(bot, '4242', 3);
+  await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+  const keep = (s) => JSON.stringify([s.step, s.from, s.to, s.lines, s.dispatcher, s.receiver, s.customer, s.customerId, s.expectedOn]);
+  // At the date step: the refusing card's Back button is not on this screen.
+  let before = keep(sessionStore.get('4242'));
+  let drawn = bot.calls.length;
+  await tap('trf:back:confirm');
+  assert.equal(keep(sessionStore.get('4242')), before);
+  assert.equal(sessionStore.get('4242').step, 'date', 'the confirm card is not reached without its day');
+  await tap(`trf:u:dd:${DUE}`);
+  assert.equal(sessionStore.get('4242').step, 'confirm');
+  // At the confirm card: every picker of an earlier screen is dead.
+  before = keep(sessionStore.get('4242'));
+  drawn = bot.calls.filter((c) => c.method !== 'answerCallbackQuery').length;
+  for (const data of ['trf:dest:0', 'trf:dest:1', 'trf:wh:0', 'trf:wh:1', 'trf:dg:0', 'trf:sh:0', 'trf:dp:0', 'trf:rc:0', 'trf:qty:1']) {
+    await tap(data);
+    assert.equal(keep(sessionStore.get('4242')), before, `${data} changes nothing at the confirm card`);
+  }
+  assert.equal(bot.calls.filter((c) => c.method !== 'answerCallbackQuery').length, drawn, 'and nothing is drawn');
+  // The transfer still goes out exactly as the card shows it.
+  await tap('trf:send');
+  const row = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock').pop();
+  assert.deepEqual([row.actionJSON.to, row.actionJSON.receiver, row.actionJSON.customerId, row.actionJSON.expectedOn], ['Kano office', 'musa', 'CUST-0042', DUE]);
+});
+
+test('on the goods screen a source tap from the first screen cannot swap the store under the lines; a people tap belongs to its own picker', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toGoods(bot, '4242', 3);
+  await tap('trf:wh:0');
+  assert.deepEqual([sessionStore.get('4242').from, sessionStore.get('4242').step], ['Lagos', 'dest']);
+  await tap('trf:dest:0');
+  // The dispatcher is being asked: a receiver tap is not taken for it.
+  assert.equal(sessionStore.get('4242').step, 'dispatcher');
+  await tap('trf:rc:0');
+  assert.equal(sessionStore.get('4242').dispatcher, undefined);
+  assert.equal(sessionStore.get('4242').receiver, undefined);
+  await tapChip(bot, '4242', /Abdul/);
+  assert.equal(sessionStore.get('4242').step, 'receiver');
+  await tap('trf:dp:1');
+  assert.equal(sessionStore.get('4242').dispatcher.name, 'Abdul', 'the dispatcher picked stays');
+});
+
+test('a day that passed while the confirm card was open is not stored: nothing is sent and the day is asked again', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toWhoFor(bot, '4242', 3);
+  await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+  await tap(`trf:u:dd:${TODAY}`);
+  assert.equal(sessionStore.get('4242').step, 'confirm');
+  // Midnight in Lagos passes while the card is on screen: the day it shows is now yesterday.
+  const session = sessionStore.get('4242');
+  session.expectedOn = dates.lagosDayPlus(-1);
+  sessionStore.set('4242', session);
+  await tap('trf:send');
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0, 'nothing was sent');
+  let s = screen(bot);
+  assert.equal(textOf(s),
+    '📅 *Expected supply date* · Sample Buyer Ltd\nThe goods must be at *Kano office* by this day.\n⚠️ Nothing was sent: that day cannot be picked any more. Pick again.');
+  assert.deepEqual([sessionStore.get('4242').step, sessionStore.get('4242').expectedOn, sessionStore.get('4242').customerId], ['date', undefined, 'CUST-0042']);
+  await tap(`trf:u:dd:${DUE}`);
+  await tap('trf:send');
+  const rows = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].actionJSON.expectedOn, DUE);
+
+  // Store stock with a day that passed: asked again, and ⬅ Back returns to the confirm card without a day.
+  reset();
+  const b2 = newBot();
+  const t2 = await toWhoFor(b2, '4242', 3);
+  await t2('trf:u:stock');
+  await t2('trf:u:dt');
+  await t2(`trf:u:dd:${TODAY}`);
+  const st = sessionStore.get('4242');
+  st.expectedOn = dates.lagosDayPlus(-1);
+  sessionStore.set('4242', st);
+  await t2('trf:send');
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+  s = screen(b2);
+  assert.match(textOf(s), /^📅 \*Date for this transfer\*\n.+\n⚠️ Nothing was sent: that day cannot be picked any more\. Pick again\.$/);
+  await t2('trf:back');
+  s = screen(b2);
+  assert.match(textOf(s), /^🚚 \*Confirm transfer\* · 3 bale\(s\)/);
+  assert.ok(!/Needed by/.test(textOf(s)), 'the confirm card carries no day now');
+  await t2('trf:send');
+  assert.equal((await approvalQueueRepository.getAllPending()).length, 1, 'store stock goes out without a day');
+});
+
+test('a Send that fails says nothing was sent and keeps the request: 🔄 Try again is the same send', async () => {
+  reset();
+  const bot = newBot();
+  const tap = await toWhoFor(bot, '4242', 3);
+  await tap(`trf:u:c:${at('Sample Buyer Ltd')}`);
+  await tap(`trf:u:dd:${DUE}`);
+  const key = sessionStore.get('4242').idemKey;
+  const real = approvalQueueRepository.append;
+  let refuse = 1;
+  approvalQueueRepository.append = async (...args) => {
+    if (refuse) { refuse -= 1; throw new Error('Sheets write refused (429) for row_1'); }
+    return real.apply(approvalQueueRepository, args);
+  };
+  try {
+    await tap('trf:send');
+    const s = screen(bot);
+    assert.equal(textOf(s),
+      '⚠️ *Nothing was sent*\nSheets write refused (429) for row\\_1\n\n_Tap 🔄 Try again: your request is kept as it is._');
+    assert.deepEqual(kbRows(s).map((r) => r.map((b) => `${b.text}|${b.callback_data}`)),
+      [['🔄 Try again|trf:back:confirm'], ['❌ Cancel|trf:cancel']]);
+    assert.equal((await approvalQueueRepository.getAllPending()).length, 0);
+    await tap('trf:back:confirm');
+    assert.match(textOf(screen(bot)), /^🚚 \*Confirm transfer\* · 3 bale\(s\)/);
+    assert.equal(sessionStore.get('4242').idemKey, key, 'the same send: a transfer that did land would be found, never doubled');
+    await tap('trf:send');
+    assert.equal((await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock').length, 1);
+  } finally {
+    approvalQueueRepository.append = real;
+  }
+});
+
+test('the second-order line is on the dispatcher\'s card of a transfer the new wizard raised, and on no older or switched-off row', async () => {
+  reset();
+  const first = await sendFor('4242', 'Sample Buyer Ltd');
+  const ref = shortTransferRef(first.row.requestId);
+  // An admin sends the same goods anyway on the new wizard: the dispatcher reads that it is a second order.
+  let bot = newBot();
+  let tap = await toWhoFor(bot, '777', 3);
+  await tap('trf:u:stock');
+  await tap('trf:send');
+  await tap('trf:send:force');
+  let card = sentTo(bot, 'abdul').pop();
+  assert.equal(textOf(card).split('\n')[1], `⧉ Second order · same goods as ${ref}`);
+
+  // The same on the old tile (the steps switched off): the card is the one it always was.
+  reset();
+  SETTINGS.TRANSFER_PURPOSE_STEPS = 0;
+  const plain = async (uid) => {
+    const b = newBot();
+    const t = tapper(b, uid);
+    for (const d of ['act:transfer_stock', 'trf:wh:1', 'trf:dg:0', 'trf:sh:0', 'trf:qty:2', 'trf:dest:0']) await t(d);
+    await tapChip(b, uid, /Abdul/);
+    await tapChip(b, uid, /Musa/);
+    await t('trf:send');
+    return { b, t };
+  };
+  await plain('4242');
+  ({ b: bot, t: tap } = await plain('777'));
+  await tap('trf:send:force');
+  const rows = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON.action === 'transfer_stock');
+  assert.equal(rows.length, 2);
+  assert.ok(rows[1].actionJSON.duplicateOf, 'the row is marked');
+  card = sentTo(bot, 'abdul').pop();
+  assert.ok(!/Second order/.test(textOf(card)), 'no new line on a row that says nothing');
+  assert.match(textOf(card).split('\n')[1], /^⏳ \*With Abdul to dispatch\*/);
+  assert.match(textOf(sentTo(bot, '888').pop()).split('\n')[0], /· ⧉ sent anyway, duplicate of /, 'and the admins read the words they always read');
+});

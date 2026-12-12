@@ -266,6 +266,46 @@ test('adding customers is paused between the card and the tap: the door says so 
   assert.ok(!kbOf(card).flat().some((b) => /Not listed/.test(b)));
 });
 
+test('a second tap of ➕ New customer opens nothing and says nothing: one after the other, or at the same moment', async () => {
+  // One after the other: the second tap lands when the door already holds the transfer.
+  let bot = newBot();
+  await openDoor(bot);
+  const before = to(bot, EMP).length;
+  await tap(bot, EMP, 'trf:u:new');
+  assert.equal(to(bot, EMP).length, before, 'nothing more is drawn');
+  assert.ok(!to(bot, EMP).some((c) => /session has expired/.test(textOf(c))), 'the transfer is alive: never "expired"');
+  assert.equal(sessionStore.get(EMP).type, 'add_customer_flow');
+
+  // At the same moment: one door, one name prompt.
+  reset();
+  bot = newBot();
+  await toWhoFor(bot);
+  await tap(bot, EMP, 'trf:u:nl');
+  await Promise.all([tap(bot, EMP, 'trf:u:new'), tap(bot, EMP, 'trf:u:new')]);
+  assert.equal(to(bot, EMP).filter((c) => /Add prospect/.test(textOf(c))).length, 1, 'one name prompt');
+  assert.equal(sessionStore.get(EMP).type, 'add_customer_flow');
+
+  // The mark of an opening door is a moment, never a lock: back from the door the button opens it again.
+  await tap(bot, EMP, 'acb:held');
+  assert.equal(sessionStore.get(EMP).step, 'who');
+  await tap(bot, EMP, 'trf:u:nl');
+  await tap(bot, EMP, 'trf:u:new');
+  assert.equal(sessionStore.get(EMP).type, 'add_customer_flow');
+});
+
+test('a store outside the person\'s own area: the not-listed door is not offered there and an old button opens nothing', async () => {
+  const bot = newBot();
+  await toWhoFor(bot, 'abdul');
+  const card = lastTo(bot, 'abdul');
+  assert.match(textOf(card), /is outside your area: its customers are not shown/);
+  assert.ok(!kbOf(card).flat().some((b) => /trf:u:(nl|new)$/.test(b)), 'only 📨 Name later');
+  const before = to(bot, 'abdul').length;
+  await tap(bot, 'abdul', 'trf:u:nl');
+  await tap(bot, 'abdul', 'trf:u:new');
+  assert.equal(to(bot, 'abdul').length, before, 'nothing is drawn');
+  assert.deepEqual([sessionStore.get('abdul').type, sessionStore.get('abdul').step], ['transfer_flow', 'who']);
+});
+
 /* ── submit: the transfer carries on ───────────────────────────────────── */
 
 test('Submit raises the usual customer request, marked as raised from a transfer, and the transfer carries on at the date', async () => {
@@ -316,6 +356,48 @@ test('the transfer is never sent: the customer request stands on its own and its
   assert.ok(cust, 'the customer is created as usual');
   assert.equal((await transfers()).length, 0);
   assert.equal(noticeBot.calls.length, 0, 'nobody is told about a transfer that does not exist');
+});
+
+test('the door\'s submitted card carries no way-out buttons while the transfer carries on under it', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  await submitDoor(bot);
+  const submitted = to(bot, EMP).filter((c) => /Add prospect — submitted/.test(textOf(c))).pop();
+  assert.ok(submitted, 'the door says it was submitted');
+  // NAV-1 gives a card without buttons the ⬅ Back / 🏠 Menu footer, and those
+  // taps end the live flow: on this card they would end the transfer below it.
+  assert.deepEqual(kbOf(submitted), [], 'no footer on the card above a live transfer');
+  assert.deepEqual([sessionStore.get(EMP).type, sessionStore.get(EMP).step], ['transfer_flow', 'date']);
+});
+
+test('⬅ Back after the door\'s Submit: step 7 says the customer is with the admins and offers to carry on with them', async () => {
+  const bot = newBot();
+  await openDoor(bot);
+  const request = await submitDoor(bot);
+  await tap(bot, EMP, 'trf:back');
+  let card = lastTo(bot, EMP);
+  assert.ok(textOf(card).startsWith(
+    `🚚 *Lagos* → *Kano office* · 3 bale(s)\n\nWho is it for?\n🆕 *${NAME}* is waiting for the admins' approval.\n`
+    + '_Pick someone else and that request still stays with the admins._\n'), textOf(card));
+  assert.deepEqual(kbOf(card)[0], [`🆕 ${NAME} · continue|trf:u:keep`]);
+  await tap(bot, EMP, 'trf:u:keep');
+  let s = sessionStore.get(EMP);
+  assert.deepEqual([s.step, s.customerPending, s.customerRequestId], ['date', { name: NAME, state: 'waiting' }, request.requestId]);
+
+  // A listed customer is picked instead: the transfer names that one, and the request stays with the admins.
+  await tap(bot, EMP, 'trf:back');
+  await tap(bot, EMP, `trf:u:c:${sessionStore.get(EMP)._custIds.indexOf('CUST-20260301-042')}`);
+  s = sessionStore.get(EMP);
+  assert.deepEqual([s.step, s.customer, s.customerRequestId, s.customerPending], ['date', 'Sample Buyer Ltd', undefined, undefined]);
+  assert.equal((await contactRequests()).length, 1, 'the customer request is still with the admins');
+
+  // Step 7 again: no line and no chip once the transfer no longer waits on that request.
+  await tap(bot, EMP, 'trf:back');
+  card = lastTo(bot, EMP);
+  assert.ok(!/waiting for the admins/.test(textOf(card)));
+  assert.ok(!kbOf(card).flat().some((b) => /trf:u:keep$/.test(b)));
+  await tap(bot, EMP, 'trf:u:keep');
+  assert.equal(sessionStore.get(EMP).step, 'who', 'a leftover continue tap does nothing');
 });
 
 /* ── the decision, after Send ──────────────────────────────────────────── */

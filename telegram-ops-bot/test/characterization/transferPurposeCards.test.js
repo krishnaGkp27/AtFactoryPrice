@@ -569,3 +569,215 @@ test('the admins\' "receive mismatch" warning is a message Telegram delivers', a
     assert.ok(seen.endsWith('check the AuditLog (transfer.receive_mismatch).'), seen);
   }
 });
+
+/* ── what the independent review of the build found (12-Dec-2026) ──────── */
+
+/** The card a list tap draws for `who`: the callbacks on it, and whether the tap was refused. */
+async function openFromList(requestId, who) {
+  const b = createFakeBot();
+  await controller.handleCallbackQuery(b, cb(`trf:lcard:${requestId}`, who, 9000));
+  const card = editsOf(b).pop();
+  return {
+    card,
+    text: card ? card.args.text : '',
+    cbs: card ? cbsOf(card) : [],
+    refused: b.callsTo('answerCallbackQuery').some((c) => /assigned person only/.test(JSON.stringify(c.args))),
+  };
+}
+
+test('whatever card a list opens carries the reader\'s own Name / Change-date buttons, at every stage', async () => {
+  const { requestId } = await raise('4242', 3, TO_NAME);
+  const nc = `trf:nc:${requestId}`;
+  const cd = `trf:cd:${requestId}`;
+
+  // Waiting for dispatch: the person who raised it (the own view), an admin (the dispatcher's card, standing in).
+  let v = await openFromList(requestId, '4242');
+  assert.deepEqual(v.cbs.slice(0, 2), [nc, cd]);
+  v = await openFromList(requestId, '777');
+  assert.match(v.text, /please dispatch/);
+  assert.ok(v.cbs.includes(nc) && v.cbs.includes(cd), `the admin can name and move the date from the card they opened: ${v.cbs}`);
+  assert.ok(v.cbs.indexOf(`trf:acc:${requestId}`) < v.cbs.indexOf(nc), 'the card\'s own buttons come first');
+  // The dispatcher's own card: neither is theirs.
+  v = await openFromList(requestId, 'abdul');
+  assert.ok(!v.cbs.includes(nc) && !v.cbs.includes(cd));
+
+  // A dispatch is logged and waits for an admin: the status card and the admin's review card.
+  await logDispatch(requestId, 3);
+  v = await openFromList(requestId, '4242');
+  assert.match(LINES2(v.text)[0], /awaiting admin approval\*$/);
+  assert.deepEqual(v.cbs.slice(0, 2), [nc, cd], 'the person who raised it keeps both buttons while an admin reviews');
+  v = await openFromList(requestId, '888');
+  assert.ok(v.cbs.some((c) => c.startsWith(`trf:adok:${requestId}`)), 'the admin\'s review card');
+  assert.ok(v.cbs.includes(nc) && v.cbs.includes(cd));
+  v = await openFromList(requestId, 'abdul');
+  assert.ok(!v.cbs.includes(nc) && !v.cbs.includes(cd), 'the dispatcher names nobody and moves no date');
+
+  // On the road: the receiver may name (the store is theirs), an admin both.
+  await approveDispatch(requestId);
+  v = await openFromList(requestId, 'musa');
+  assert.ok(v.cbs.includes(`trf:rcv:${requestId}`));
+  assert.ok(v.cbs.includes(nc) && !v.cbs.includes(cd));
+  v = await openFromList(requestId, '777');
+  assert.ok(v.cbs.includes(nc) && v.cbs.includes(cd));
+
+  // A receipt waits for an admin: the admin's review of it.
+  await reportAll(requestId);
+  v = await openFromList(requestId, '888');
+  assert.ok(v.cbs.includes(`trf:rcok:${requestId}:1`));
+  assert.ok(v.cbs.includes(nc) && v.cbs.includes(cd));
+
+  // Received: the customer can still be named; the date of a closed transfer cannot be moved.
+  await confirmReceipt(requestId, 1);
+  assert.equal((await approvalQueueRepository.getByRequestId(requestId)).status, 'approved');
+  for (const who of ['4242', '777', 'musa']) {
+    v = await openFromList(requestId, who);
+    assert.match(LINES2(v.text)[1], /^✅ \*Received by Musa\*/);
+    assert.ok(v.cbs.includes(nc), `${who} can still name the customer after the goods arrived`);
+    assert.ok(!v.cbs.includes(cd), `${who}: no date button on a closed transfer`);
+  }
+  // Named: the button is gone.
+  CUSTOMERS.push({ customer_id: 'CUST-0042', name: 'Sample Buyer Ltd', status: 'Active', stores: ['Kano office'], first_sale_at: '2026-01-05' });
+  const named = await S('services/transferService').nameCustomer(requestId, '777', 'CUST-0042');
+  assert.equal(named.ok, true);
+  v = await openFromList(requestId, '4242');
+  assert.ok(!v.cbs.includes(nc));
+  assert.ok(v.text.includes('👤 For customer *Sample Buyer Ltd*'));
+});
+
+test('a transfer that says nothing gains no button on any card a list opens', async () => {
+  const { requestId } = await raise('4242', 2, {});
+  for (const who of ['4242', '777', 'abdul']) {
+    const v = await openFromList(requestId, who);
+    assert.ok(!v.cbs.some((c) => /^trf:(nc|cd):/.test(c)), `${who}: ${v.cbs}`);
+  }
+});
+
+test('everyone on a transfer can open it at every stage; a stranger still cannot while it is open', async () => {
+  const { requestId } = await raise();
+  // Before dispatch the move is the dispatcher's: the receiver and the person who raised it get the own view.
+  for (const who of ['musa', '4242']) {
+    const v = await openFromList(requestId, who);
+    assert.equal(v.refused, false, `${who} is on the transfer`);
+    assert.match(LINES2(v.text)[0], /^🚚 \*TR-.+\* — awaiting dispatch ⏳$/);
+    assert.ok(v.text.includes('👤 For customer *Sample Buyer Ltd*'));
+    assert.ok(!v.cbs.some((c) => /^trf:(acc|dec):/.test(c)), 'no button of the holder');
+  }
+  assert.equal((await openFromList(requestId, 'x9')).refused, true);
+  // On the road the move is the receiver's: the dispatcher gets the own view.
+  await logDispatch(requestId, 3);
+  await approveDispatch(requestId);
+  const v = await openFromList(requestId, 'abdul');
+  assert.equal(v.refused, false);
+  assert.match(LINES2(v.text)[0], /^🚚 \*TR-.+\* — /);
+  assert.ok(!v.cbs.some((c) => /^trf:(rcv|rcvp|rej):/.test(c)), 'no button of the receiver');
+  assert.equal((await openFromList(requestId, 'x9')).refused, true);
+});
+
+test('staff names with Markdown characters: the transfer\'s own view is delivered and reads as typed', async () => {
+  const abdul = PEOPLE.find((p) => p.user_id === 'abdul');
+  const musa = PEOPLE.find((p) => p.user_id === 'musa');
+  const { requestId } = await raise();
+  // The names are read from the Users sheet when a card is drawn.
+  abdul.name = 'Ab_dul';
+  musa.name = 'Mu*sa';
+  try {
+    const strict = telegramMarkdown.strict(createFakeBot());
+    await controller.handleCallbackQuery(strict, cb(`trf:lcard:${requestId}`, '4242', 9000));
+    const own = editsOf(strict).pop();
+    assert.ok(own, 'Telegram took the card');
+    const seen = telegramMarkdown.parse(own.args.text).text;
+    assert.ok(seen.includes('Dispatcher: Ab_dul · Receiver: Mu*sa'), seen);
+    assert.ok(seen.includes('⏳ With Ab_dul to dispatch'), `no stray backslash in the waiting line: ${seen}`);
+    // The same view through 🔍 View details, and the receiver's seat once the goods are on the road.
+    const info = telegramMarkdown.strict(createFakeBot());
+    await controller.handleCallbackQuery(info, cb(`trf:info:${requestId}`, 777, 9004));
+    assert.ok(telegramMarkdown.parse(editsOf(info).pop().args.text).text.includes('Receiver: Mu*sa'));
+    await logDispatch(requestId, 3);
+    await approveDispatch(requestId);
+    const road = telegramMarkdown.strict(createFakeBot());
+    await controller.handleCallbackQuery(road, cb(`trf:lcard:${requestId}`, '4242', 9000));
+    assert.ok(telegramMarkdown.parse(editsOf(road).pop().args.text).text.includes('🚚 With Mu*sa to confirm arrival'));
+  } finally {
+    abdul.name = 'Abdul';
+    musa.name = 'Musa';
+  }
+});
+
+test('a view Telegram refuses is sent again without the bold marks: the person is never left with no answer', async () => {
+  const { requestId } = await raise();
+  const bot = createFakeBot();
+  const realEdit = bot.editMessageText.bind(bot);
+  let refuse = 1;
+  bot.editMessageText = async (...args) => {
+    if (refuse) { refuse -= 1; throw new Error("ETELEGRAM: 400 Bad Request: can't parse entities: Can't find end of the entity starting at byte offset 40"); }
+    return realEdit(...args);
+  };
+  await controller.handleCallbackQuery(bot, cb(`trf:info:${requestId}`, '4242', 9004));
+  const plain = sentTo(bot, '4242').pop();
+  assert.ok(plain, 'a plain copy was sent');
+  assert.equal(plain.args.opts.parse_mode, undefined);
+  assert.ok(plain.args.text.includes('👤 For customer Sample Buyer Ltd'), plain.args.text);
+  assert.ok(!/[*`]/.test(plain.args.text));
+  assert.ok(cbsOf(plain).includes(`trf:cd:${requestId}`), 'with the same buttons');
+  // "Message is not modified" is not a refusal: nothing more is sent.
+  const same = createFakeBot();
+  same.editMessageText = async () => { throw new Error('ETELEGRAM: 400 Bad Request: message is not modified'); };
+  await controller.handleCallbackQuery(same, cb(`trf:info:${requestId}`, '4242', 9004));
+  assert.equal(sentTo(same, '4242').length, 0);
+});
+
+test('the bale numbers of a very large transfer never push a card past one Telegram message; an ordinary one prints every number', async () => {
+  const I = transferFlow._internals;
+  const build = (linesN, each) => {
+    const lines = []; const dispatched = []; const bales = [];
+    let n = 10000;
+    for (let i = 0; i < linesN; i += 1) {
+      const design = `${9000 + Math.floor(i / 4)}`;
+      const shade = String((i % 4) + 1);
+      const mine = Array.from({ length: each }, () => String(n++)); // eslint-disable-line no-plusplus
+      lines.push({ design, shade, qty: each });
+      dispatched.push({ design, shade, requested: each, sent: each, bales: mine });
+      bales.push(...mine);
+    }
+    return {
+      action: 'transfer_stock', from: 'Lagos', to: 'Kano office', lines, dispatched, bales, dispatcher: 'abdul', receiver: 'musa',
+      stage: 'in_transit', dispatchedOn: dates.lagosDayPlus(0), ...CUSTOMER,
+    };
+  };
+  const len = (t) => [...telegramMarkdown.parse(t).text].length;
+
+  // 40 lines of 10 bales: 400 numbers. Every line is still there; the numbers are cut and the card says where they all are.
+  const big = build(40, 10);
+  const id = 'TR-20261212-009';
+  const row = { requestId: id, user: '4242', status: 'pending', createdAt: new Date().toISOString(), actionJSON: big };
+  const block = I.dispatchedBlock(big);
+  assert.ok(block.length <= 2400, `the block keeps to its share of a card (${block.length})`);
+  assert.equal(block.split('\n').filter((l) => l.startsWith(' • ')).length, 40, 'no line is dropped');
+  assert.ok(block.endsWith('\n_Not every bale number is printed here: 📦 view all lists them._'));
+  assert.match(block, / • Shade 1 ×10 \(10000, 10001, 10002 … \+7\)/);
+  const receiver = I.receiverCard(id, big, I.waitingLine(row, { abdul: 'Abdul', musa: 'Musa', 4242: 'Amina' }), { row });
+  assert.ok(len(receiver.text) <= 4096, `the receiver's card fits (${len(receiver.text)})`);
+  assert.ok(receiver.kb.inline_keyboard.flat().some((b) => b.callback_data === `trf:bn:${id}`), 'and the 📦 chip that lists them all is on it');
+  assert.ok(len(await I.detailCard(row)) <= 4096, 'the transfer\'s own view fits');
+  // Marks after a delivery in parts do not push it over either.
+  const marked = { ...big, receivedBales: big.bales.slice(0, 200) };
+  assert.ok(len(I.receiverCard(id, marked, 'status', { row: { ...row, actionJSON: marked } }).text) <= 4096);
+
+  // An ordinary transfer is printed exactly as before: every number, no note.
+  const small = build(3, 4);
+  assert.equal(I.dispatchedBlock(small),
+    '🧵 *9000*\n • Shade 1 ×4 (10000, 10001, 10002, 10003)\n • Shade 2 ×4 (10004, 10005, 10006, 10007)\n • Shade 3 ×4 (10008, 10009, 10010, 10011)');
+});
+
+test('👤 Name the customer tapped on a transfer that is already named: the name is shown only to someone who may see it', async () => {
+  const { requestId } = await raise();
+  const toastOf = async (who) => {
+    const b = createFakeBot();
+    await controller.handleCallbackQuery(b, cb(`trf:nc:${requestId}`, who, 9004));
+    return b.callsTo('answerCallbackQuery').map((c) => (c.args.opts || {}).text).filter(Boolean);
+  };
+  assert.deepEqual(await toastOf('4242'), ['Already named: Sample Buyer Ltd.']);
+  assert.deepEqual(await toastOf('777'), ['Already named: Sample Buyer Ltd.']);
+  // A stranger holding a forwarded button learns that a customer is named, never who.
+  assert.deepEqual(await toastOf('x9'), ['A customer is already named.']);
+});
