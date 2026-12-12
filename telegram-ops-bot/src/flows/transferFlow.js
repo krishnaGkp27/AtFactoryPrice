@@ -71,6 +71,10 @@ const listPager = require('../utils/listPager');
 // APX-4b — human-readable transfer refs (TR-20260724-003 → "24Jul·03");
 // display-only, callbacks and sheet rows keep the full id.
 const { shortTransferRef } = require('../services/approvalCards');
+// TRF-25 — what a transfer is for, for whom and by when: the lines every
+// card and notice prints, and who may pick, name and read a customer.
+const transferPurpose = require('../services/transferPurpose');
+const transferAudience = require('../services/transferAudience');
 
 // Accepted upload types for the dispatch / receive load photo (image or PDF).
 const DOC_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
@@ -1278,6 +1282,20 @@ async function notifyRequester(bot, row, requestId, aj, label, actorId) {
     await bot.sendMessage(row.user, `${shortCard(requestId, aj, label)}${status ? `\n${status}` : ''}`,
       { parse_mode: 'Markdown', reply_markup: viewMoreKb(requestId) });
   } catch (_) { /* best-effort */ }
+}
+
+/**
+ * TRF-25 — the receiving store hears of a transfer at Send when it is for a
+ * customer (named or still to be named) and the receiver is not the person
+ * who raised it. Until now the store heard nothing before dispatch.
+ * Best-effort: a notice that cannot be delivered never fails the Send.
+ * @param {object} bot
+ * @param {{requestId:string, user:string, createdAt?:string, actionJSON:object}} row the transfer just created
+ * @param {string} actorId the person who sent it (never told again)
+ */
+// eslint-disable-next-line no-unused-vars
+async function sendReceiverHeadsUp(bot, row, actorId) {
+  // TRF-25 (cards): filled in with the notices.
 }
 
 /**
@@ -3555,5 +3573,6 @@ module.exports = {
     startReceivePicker, showReceivePicker, askReceiptDoc, refreshCard,
     detailCard, shortCard, showActionCard, dispatcherCard, receiverCard, SESSION_TYPE,
     waitingLine, waitedFor, stateLabel, pushStatus,
+    sendReceiverHeadsUp, // TRF-25
   },
 };
