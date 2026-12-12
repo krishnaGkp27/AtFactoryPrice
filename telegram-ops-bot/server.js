@@ -23,9 +23,11 @@ if (!config.telegram.token) {
 // defaults to no polling). Keeping the option around invited a future maintainer
 // to flip it to `true`, which would race the production webhook for updates.
 const bot = config.telegram.token ? new TelegramBot(config.telegram.token) : null;
-// TRF-25 — an approved-action executor is called without the bot; this lets
-// it send the one line the people on a transfer get when the request of its
-// new customer is decided (services/transferNotice). Unbound, it is logged.
+// AUD-D2 — an approved-action executor is called without the bot; this lets
+// one tell every admin (services/adminNotice). Unbound, a notice is logged.
+require('./src/services/adminNotice').bind(bot);
+// TRF-25 — the same for the one line the people on a transfer get when the
+// request of its new customer is decided (services/transferNotice).
 require('./src/services/transferNotice').bind(bot);
 
 /**
