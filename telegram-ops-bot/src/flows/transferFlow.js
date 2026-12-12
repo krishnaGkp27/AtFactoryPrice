@@ -215,7 +215,9 @@ function cartPeek(session) {
   const lines = cartLines(session);
   if (!lines.length) return '';
   const out = [`🛒 In this transfer · ${cartTotal(session)} bale(s)`];
-  lines.slice(0, PEEK_LINES_MAX).forEach((l) => out.push(` • ${l.design} · ${shadeLabel(l.shade)} ×${l.qty}`));
+  // Printed outside any bold: a design code or a shade name with a Markdown
+  // character must not make Telegram refuse the picker.
+  lines.slice(0, PEEK_LINES_MAX).forEach((l) => out.push(` • ${transferPurpose.md(l.design)} · ${transferPurpose.md(shadeLabel(l.shade))} ×${l.qty}`));
   if (lines.length > PEEK_LINES_MAX) out.push(` …and ${lines.length - PEEK_LINES_MAX} more line(s)`);
   return out.join('\n');
 }
@@ -499,9 +501,14 @@ async function resolvePeople(bot, chatId, userId) {
 async function openNewCustomerDoor(bot, query, session) {
   const chatId = query.message.chat.id;
   const userId = String(query.from.id);
+  // A second tap of the same button while the door is opening opens nothing:
+  // the mark is set before the first wait. It is a moment, never a lock: a
+  // mark older than a few seconds is ignored.
+  if (session._doorOpening && Date.now() - session._doorOpening < DOOR_OPENING_MS) return;
   const mid = session.flowMessageId;
   session.step = 'who';
   session.flowMessageId = null;
+  session._doorOpening = Date.now();
   sessionStore.set(userId, session);
   if (mid) await bot.deleteMessage(chatId, mid).catch(() => {});
   let opened = false;
@@ -511,13 +518,26 @@ async function openNewCustomerDoor(bot, query, session) {
   // No door opened (the session was replaced meanwhile, or the door failed):
   // the transfer is still here, at its customers.
   const live = sessionStore.get(userId);
-  if (!opened && live && live.type === SESSION_TYPE) await purposeUi.showWhoFor(bot, chatId, userId);
+  if (!opened && live && live.type === SESSION_TYPE) {
+    delete live._doorOpening;
+    sessionStore.set(userId, live);
+    await purposeUi.showWhoFor(bot, chatId, userId);
+  }
 }
 
-/** The live transfer wizard of this person, or null. */
+const DOOR_OPENING_MS = 5000;
+
+/** True while the ➕ Add Contact door is open with a transfer held inside it. */
+function heldInDoor(session) {
+  return !!(session && session.type === 'add_customer_flow' && session.held && session.held.flow === SESSION_TYPE);
+}
+
+/** The live transfer wizard of this person (back from the door: its opening mark is taken off), or null. */
 function liveWizard(userId) {
   const session = sessionStore.get(userId);
-  return session && session.type === SESSION_TYPE && session.pSteps ? session : null;
+  if (!(session && session.type === SESSION_TYPE && session.pSteps)) return null;
+  if (session._doorOpening) { delete session._doorOpening; sessionStore.set(userId, session); }
+  return session;
 }
 
 /** TRF-25 — the door was left without submitting: the transfer is at "Who is it for?" again. */
@@ -646,6 +666,22 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
       await showDuplicateBlock(bot, chatId, userId, created.duplicate, created);
       return;
     }
+    if (created.expectedInvalid) {
+      // TRF-25 — the needed-by day cannot be stored: it passed while the card
+      // was open (midnight in Lagos), lies too far ahead, or a transfer for a
+      // customer has none. Nothing was sent. The day is asked again, and the
+      // card that follows is a new send.
+      const missing = created.expectedInvalid === 'missing';
+      session._submitting = false;
+      delete session.idemKey;
+      if (!missing) delete session.expectedOn;
+      if (!transferPurpose.isForCustomer(session)) session._dateFrom = 'confirm';
+      sessionStore.set(userId, session);
+      await purposeUi.showDate(bot, chatId, userId, missing
+        ? '⚠️ Nothing was sent: a transfer for a customer needs its day. Pick it.'
+        : '⚠️ Nothing was sent: that day cannot be picked any more. Pick again.');
+      return;
+    }
     const { requestId, aj } = created;
     if (created.existing) {
       // TRF-20 — a retry of a send that already landed: the dispatcher and the
@@ -707,6 +743,14 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
     // Failed — re-arm Send so the user can retry.
     const s = sessionStore.get(userId);
     if (s) { s._submitting = false; sessionStore.set(userId, s); }
+    if (session.pSteps) {
+      // TRF-25 — the confirm card is one tap away and is the SAME send (its
+      // identity is kept), so a Send that did land is found, never doubled.
+      await render(bot, chatId, userId,
+        `⚠️ *Nothing was sent*\n${transferPurpose.md(e.message)}\n\n${transferPurpose.italic('Tap 🔄 Try again: your request is kept as it is.')}`,
+        [[{ text: '🔄 Try again', callback_data: 'trf:back:confirm' }], cancelRow()]);
+      return;
+    }
     await render(bot, chatId, userId, `⚠️ Could not create the transfer: ${e.message}`,
       [session.cartOrigin ? cancelRow() : navRow()]);
   }
@@ -779,7 +823,7 @@ async function showDuplicateBlock(bot, chatId, userId, twin, verdict = {}) {
     else if (twinState && twinState !== 'named') tail = `Its customer is not named yet. ${ask}`;
     else tail = `Sending again would create a second order for the same load. ${ask}`;
     await render(bot, chatId, userId,
-      `⚠️ *This load is already open — \`${ref}\`*\n`
+      `⚠️ *This load is already open — ${ref}*\n`
       + `${headOf(aj)}\n${facts.length ? `${facts.join('\n')}\n` : ''}${linesBlock(aj.lines)}\n`
       + `${waitingLine(twin, names)}\n\n`
       + transferPurpose.italic(tail),
@@ -838,8 +882,11 @@ function designHead(design) {
   return cat ? `${icon} *${design}* · ${cat}` : `${icon} *${design}*`;
 }
 
+/** The characters the bale block of a card may take (the rest of a card is well under 1,500). */
+const BLOCK_BUDGET = 2400;
+
 /** Grouped dispatch-outcome block, marking per-line shortfalls. */
-function dispatchedBlock(aj) {
+function dispatchedBlock(aj, opts = {}) {
   const ds = aj.dispatched || [];
   if (!ds.length) return linesBlock(aj.lines);
   const byDesign = new Map();
@@ -847,7 +894,6 @@ function dispatchedBlock(aj) {
     if (!byDesign.has(d.design)) byDesign.set(d.design, []);
     byDesign.get(d.design).push(d);
   }
-  const out = [];
   // TRF-21 — a bale confirmed by an earlier delivery carries a ✅ in the
   // bracket so the card reads which numbers are here and which are not.
   const got = new Set((Array.isArray(aj.receivedBales) ? aj.receivedBales : []).map(String));
@@ -855,18 +901,39 @@ function dispatchedBlock(aj) {
   const pend = transferService.pendingReport(aj);
   const rep = new Set(pend ? (pend.bales || []).map(String) : []);
   const mark = (b) => (got.has(String(b)) ? `${b} ✅` : rep.has(String(b)) ? `${b} 🛂` : String(b));
-  for (const [design, list] of byDesign) {
-    out.push(designHead(design));
-    for (const d of list) {
-      // TRF-12 (owner 01-Aug) — the bale numbers ride each row in brackets;
-      // the flat bottom list is gone (the 📦 chip still shows it on tap).
-      const nums = Array.isArray(d.bales) && d.bales.length ? ` (${d.bales.map(mark).join(', ')})` : '';
-      out.push(d.sent < d.requested
-        ? ` • ${shadeLabel(d.shade)} — ${d.sent}/${d.requested} ⚠️ short${nums}`
-        : ` • ${shadeLabel(d.shade)} ×${d.sent}${nums}`);
+  /** The block with at most `max` bale numbers a line (Infinity = every number). */
+  const build = (max) => {
+    const out = [];
+    for (const [design, list] of byDesign) {
+      out.push(designHead(design));
+      for (const d of list) {
+        // TRF-12 (owner 01-Aug) — the bale numbers ride each row in brackets;
+        // the flat bottom list is gone (the 📦 chip still shows it on tap).
+        const all = Array.isArray(d.bales) ? d.bales.map(mark) : [];
+        let nums = '';
+        if (all.length && all.length <= max) nums = ` (${all.join(', ')})`;
+        else if (all.length && max > 0) nums = ` (${all.slice(0, max).join(', ')} … +${all.length - max})`;
+        out.push(d.sent < d.requested
+          ? ` • ${shadeLabel(d.shade)} — ${d.sent}/${d.requested} ⚠️ short${nums}`
+          : ` • ${shadeLabel(d.shade)} ×${d.sent}${nums}`);
+      }
     }
+    return out.join('\n');
+  };
+  // TRF-25 — a request may now hold up to 40 lines, so a card that prints
+  // every bale number could pass Telegram's 4,096 characters and reach
+  // nobody. Every number is printed while the block fits its share of the
+  // card; past that each line shows its first numbers and how many more, and
+  // says where the whole list is. A line is never dropped.
+  const budget = Number(opts.budget) > 0 ? Number(opts.budget) : BLOCK_BUDGET;
+  const full = build(Infinity);
+  if (full.length <= budget) return full;
+  const note = '\n_Not every bale number is printed here: 📦 view all lists them._';
+  for (const max of [12, 6, 3, 0]) {
+    const cut = build(max);
+    if (cut.length + note.length <= budget || max === 0) return cut + note;
   }
-  return out.join('\n');
+  return full;
 }
 
 /**
@@ -968,7 +1035,9 @@ function dispatcherCard(requestId, aj, receiverName, statusLine = '', opts = {})
   const status = statusLine ? `${statusLine}\n` : '';
   // TRF-25 §7 — an order sent knowingly while the same goods were open says
   // so to the person who will pack it, straight under the title.
-  const second = aj.duplicateOf ? `⧉ Second order · same goods as ${shortTransferRef(aj.duplicateOf)}\n` : '';
+  // Only on a transfer that says what it is for: an older row, or one raised
+  // with the purpose steps switched off, keeps the card it always had.
+  const second = aj.duplicateOf && transferPurpose.hasFacts(aj) ? `⧉ Second order · same goods as ${shortTransferRef(aj.duplicateOf)}\n` : '';
   return {
     text: `🚚 *Transfer ${shortTransferRef(requestId)} — please dispatch*\n${second}${status}${headOf(aj)}${purposeBlock(aj, opts.row)}\n${linesBlock(aj.lines)}\nReceiver: ${receiverName}\n\n_Accepting logs the actual bales you send. A load photo/PDF is required to complete the dispatch._`,
     kb: { inline_keyboard: [[
@@ -1545,20 +1614,25 @@ function waitingLine(row, names = {}) {
   // into a legacy-Markdown card. One stray `_` and the card 400s on "can't
   // parse entities" — and a transfer card that cannot be delivered is worse
   // than one that says nothing.
-  const nameOf = (id) => mdEscape(names[String(id)] || (id ? String(id) : 'someone'));
+  const raw = (id) => names[String(id)] || (id ? String(id) : 'someone');
+  const nameOf = (id) => mdEscape(raw(id));
+  // Inside bold nothing is escaped (a backslash there would be printed), so
+  // the bold phrases take the name as typed; a name that holds the bold mark
+  // itself is printed plain.
+  const B = transferPurpose.bold;
   const raised = row.user ? ` · raised by ${nameOf(row.user)}` : '';
   const pd = aj.pendingDispatch || {};
   if (String(row.status) === 'approved') {
-    return `✅ *Received by ${nameOf(aj.receiver)}*${row.resolvedAt ? ` · ${fmtDate(row.resolvedAt)}` : ''}`;
+    return `✅ ${B(`Received by ${raw(aj.receiver)}`)}${row.resolvedAt ? ` · ${fmtDate(row.resolvedAt)}` : ''}`;
   }
   if (String(row.status) === 'rejected') {
-    const by = row.approver ? ` by ${mdEscape(String(row.approver))}` : '';
+    const by = row.approver ? ` by ${String(row.approver)}` : '';
     // TRF-21 — rejected after a partial delivery: only the rest went home.
     const st = transferService.receiptState(aj);
     const where = st.received.length
       ? `${st.remaining.length} bale(s) back at ${mdEscape(aj.from || 'the source')} · ${st.received.length} kept at ${mdEscape(aj.to || 'the destination')}`
       : `bales back at ${mdEscape(aj.from || 'the source')}`;
-    return `❌ *Closed${by}* · ${where}`
+    return `❌ ${B(`Closed${by}`)} · ${where}`
       + `${row.resolvedAt ? ` · ${fmtDate(row.resolvedAt)}` : ''}`;
   }
   if (aj.stage === 'admin_review') {
@@ -1578,19 +1652,19 @@ function waitingLine(row, names = {}) {
     // and the clock restarts at the last confirmation, not at dispatch.
     const st = transferService.receiptState(aj);
     if (st.partial) {
-      return `🚚 *With ${nameOf(aj.receiver)} to confirm the rest* · ${st.received.length} of ${st.bales.length} received${left}`
+      return `🚚 ${B(`With ${raw(aj.receiver)} to confirm the rest`)} · ${st.received.length} of ${st.bales.length} received${left}`
         + `${waitedFor(aj.lastReceivedAt || aj.dispatchedAt || row.createdAt)}`;
     }
-    return `🚚 *With ${nameOf(aj.receiver)} to confirm arrival*${left}`
+    return `🚚 ${B(`With ${raw(aj.receiver)} to confirm arrival`)}${left}`
       + `${waitedFor(aj.dispatchedAt || row.createdAt)}`;
   }
   // A sent-back package is back in the dispatcher's hands, but the clock
   // that matters is the send-back, not the original raise.
   if (aj.reviewSentBackAt) {
-    return `↩️ *Back with ${nameOf(aj.dispatcher)} to re-log* · sent back by `
+    return `↩️ ${B(`Back with ${raw(aj.dispatcher)} to re-log`)} · sent back by `
       + `${nameOf(aj.reviewSentBackBy)}${waitedFor(aj.reviewSentBackAt)}`;
   }
-  return `⏳ *With ${nameOf(aj.dispatcher)} to dispatch*${raised}${waitedFor(row.createdAt)}`;
+  return `⏳ ${B(`With ${raw(aj.dispatcher)} to dispatch`)}${raised}${waitedFor(row.createdAt)}`;
 }
 
 /** " · 3d waiting" / " · today" from a createdAt stamp; '' when unparsable. */
@@ -1761,7 +1835,9 @@ async function detailCard(row, opts = {}) {
     `🚚 *${row.requestId}* — ${stateLabel(row)}`,
     waitingLine(row, await nameMap([aj.dispatcher, aj.receiver, row.user])),
     headOf(aj) + purposeBlock(aj, row, opts.seesName !== false) + departedLine(aj),
-    `Dispatcher: ${names[String(aj.dispatcher)]} · Receiver: ${names[String(aj.receiver)]}`,
+    // Names typed on the Users sheet, outside any bold: a `_` or a `*` in
+    // one must not make Telegram refuse the transfer's own view.
+    `Dispatcher: ${transferPurpose.md(String(names[String(aj.dispatcher)]))} · Receiver: ${transferPurpose.md(String(names[String(aj.receiver)]))}`,
     '',
     aj.dispatched && aj.dispatched.length ? dispatchedBlock(aj) : linesBlock(aj.lines),
   ];
@@ -1876,11 +1952,16 @@ async function showInfo(bot, query, requestId, expand) {
   // TRF-25 — a transfer that still says "waiting for approval" takes a
   // decision it missed (a sheet write refused when the customer was
   // decided): it is healed when somebody opens it, and its people are told.
-  if (row && transferPurpose.customerState(row.actionJSON) === 'waiting') {
+  // The same for a transfer marked "not approved" whose customer request was
+  // approved after all (the refusal's own write had failed). A transfer that
+  // closed without arriving gets its record put right and nobody is told.
+  if (row && ['waiting', 'refused'].includes(transferPurpose.customerState(row.actionJSON)) && row.actionJSON.customerRequestId) {
     const healed = await transferService.syncCustomerDecision(requestId);
     if (healed) {
       row = healed.row;
-      await factsUi.tellCustomerDecision(bot, healed.row, { ...healed.outcome, name: (healed.row.actionJSON || {}).customer }, String((query.from && query.from.id) || '')).catch(() => {});
+      if (!healed.closed) {
+        await factsUi.tellCustomerDecision(bot, healed.row, { ...healed.outcome, name: (healed.row.actionJSON || {}).customer }, String((query.from && query.from.id) || '')).catch(() => {});
+      }
     }
   }
   if (!row) {
@@ -1901,10 +1982,19 @@ async function showInfo(bot, query, requestId, expand) {
   const kb = expand
     ? { inline_keyboard: [...(await purposeRows(requestId, row, viewerId)), ...balesChipRow(requestId, aj), ...docRows(requestId, aj), [{ text: '◀ Less', callback_data: `trf:less:${requestId}` }]] }
     : await noticeKb(requestId, aj, row, viewerId);
-  await bot.editMessageText(text, {
-    chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
-    disable_web_page_preview: true, reply_markup: kb,
-  }).catch(() => {});
+  try {
+    await bot.editMessageText(text, {
+      chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
+      disable_web_page_preview: true, reply_markup: kb,
+    });
+  } catch (e) {
+    if (isNotModified(e)) return true;
+    // A view Telegram refuses must not leave the person on the screen they
+    // tapped with no answer (after a saved change that invites a second tap):
+    // the same words go out without the bold marks.
+    logger.warn(`transferFlow: the view of ${requestId} was refused (${e.message}); sent plain`);
+    await bot.sendMessage(chatId, text.replace(/[*`]/g, ''), { disable_web_page_preview: true, reply_markup: kb }).catch(() => {});
+  }
   return true;
 }
 
@@ -3399,6 +3489,11 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     return true;
   }
   const aj = row.actionJSON;
+  // TRF-25 — whatever card a list or a request number opens, the buttons
+  // that are the reader's own are on it: 👤 Name the customer (until one is
+  // named, also after the goods have arrived) and 📅 Change needed-by date
+  // (while the transfer is open). Empty for a transfer that says nothing.
+  const own = await purposeRows(requestId, row, userId);
   if (row.status !== 'pending') {
     await bot.answerCallbackQuery(query.id).catch(() => {});
     // TRF-11 bale chip + TRF-9 docs — a settled transfer keeps its numbers
@@ -3407,7 +3502,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     // The waiting line already carries the verdict, the person and the date
     // — repeating stateLabel() in the title would say it twice.
     await editInPlace(`🚚 *${shortTransferRef(requestId)}*\n${waitingLine(row, settledNames)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}`,
-      { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow] });
+      { inline_keyboard: [...own, ...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow] });
     return true;
   }
   // TRF-18 — a parked package is the ADMIN's move, nobody else's. The admin
@@ -3417,24 +3512,26 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     await bot.answerCallbackQuery(query.id).catch(() => {});
     if (auth.isAdmin(userId)) {
       const card = await buildAdminReviewCard(requestId, row);
-      await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, navRow] });
+      await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, ...own, navRow] });
     } else {
       const names = await nameMap([aj.dispatcher, aj.receiver, row.user]);
       await editInPlace(
         `🛂 *${shortTransferRef(requestId)} — awaiting admin approval*\n${waitingLine(row, names)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}\n_Nothing moves until an admin approves. You will be told if it is sent back._`,
-        { inline_keyboard: [...balesChipRow(requestId, aj), navRow] });
+        { inline_keyboard: [...own, ...balesChipRow(requestId, aj), navRow] });
     }
     return true;
   }
   const toDispatch = aj.stage !== 'in_transit';
   const allowed = toDispatch ? aj.dispatcher : aj.receiver;
   if (userId !== String(allowed) && !auth.isAdmin(userId)) {
-    // TRF-25 — the person who RAISED the transfer may follow it at every
-    // stage: they get the transfer's own view (no button of the holder's,
-    // only the name / date buttons that are theirs).
-    if (String(row.user || '') === userId) {
+    // TRF-25 — the people ON the transfer (who raised it, who dispatches,
+    // who receives) may follow it at every stage: whoever does not hold the
+    // move gets the transfer's own view (no button of the holder's, only the
+    // name / date buttons that are theirs). So 📋 Open on the card that
+    // refuses a second order leads somewhere for each of them.
+    if (transferPurpose.isOnTransfer(row, userId)) {
       await bot.answerCallbackQuery(query.id).catch(() => {});
-      const kb = [...(await purposeRows(requestId, row, userId)), ...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow];
+      const kb = [...own, ...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow];
       await editInPlace(await detailCard(row), { inline_keyboard: kb });
       return true;
     }
@@ -3451,7 +3548,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
   // their frozen card.
   if (!toDispatch && transferService.pendingReport(aj) && auth.isAdmin(userId)) {
     const rv = await receiptReviewCard(requestId, row, await nameMap(cardPeople(row)), userId);
-    await editInPlace(rv.text, { inline_keyboard: [...rv.rows, navRow] });
+    await editInPlace(rv.text, { inline_keyboard: [...rv.rows, ...own, navRow] });
     return true;
   }
   // An admin may act in either seat (BUSINESS_RULES §8), so the buttons stay
@@ -3466,7 +3563,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
   } else {
     card = receiverCard(requestId, await ensureLineBales(aj), status, { row }); // TRF-12
   }
-  await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, navRow] });
+  await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, ...own, navRow] });
   return true;
 }
 
@@ -3975,6 +4072,9 @@ async function handleCallback(bot, query) {
   const session = sessionStore.get(userId);
   try { await bot.answerCallbackQuery(query.id); } catch (_) { /* ignore */ }
   if (!session || session.type !== SESSION_TYPE) {
+    // TRF-25 — the transfer is alive, held inside the ➕ New customer door (a
+    // second tap of the button that opened it lands here): nothing to say.
+    if (heldInDoor(session)) return true;
     await bot.sendMessage(chatId, '🚚 This transfer session has expired — open 📋 My Tasks to pick it up again (or Transfer Stock for a new one).');
     return true;
   }
@@ -4046,7 +4146,15 @@ async function handleCallback(bot, query) {
   }
 
   const pick = (list, i) => (Array.isArray(list) ? list[i] : undefined);
+  // TRF-25 — the request now carries a cart, a customer and a date from step
+  // to step, so a tap left over from an EARLIER screen must change nothing:
+  // a destination tapped at the confirm card would keep the customer picked
+  // for the other store, a source tapped on the goods would keep the other
+  // store's lines. Each picker tap is taken on its own screen only. The old
+  // tile (the purpose steps switched off) is as it always was.
+  const at = (...steps) => !session.pSteps || steps.includes(session.step);
   if (data.startsWith('trf:wh:')) {
+    if (!at('source')) return true;
     const w = pick(session._whs, parseInt(data.slice(7), 10));
     if (w) { session.from = w; session._dgPage = 0; sessionStore.set(userId, session); await showDesigns(bot, chatId, userId); }
     return true;
@@ -4060,11 +4168,13 @@ async function handleCallback(bot, query) {
     return true;
   }
   if (data.startsWith('trf:dg:')) {
+    if (!at('design')) return true;
     const d = pick(session._designs, parseInt(data.slice(7), 10));
     if (d) { session.design = d; sessionStore.set(userId, session); await showShades(bot, chatId, userId); }
     return true;
   }
   if (data.startsWith('trf:sh:')) {
+    if (!at('shade')) return true;
     const s = pick(session._shades, parseInt(data.slice(7), 10));
     if (s !== undefined) { session.shade = s; sessionStore.set(userId, session); await showQty(bot, chatId, userId); }
     return true;
@@ -4116,11 +4226,13 @@ async function handleCallback(bot, query) {
     return purposeUi.handle(bot, query, session, data.slice(6));
   }
   if (data.startsWith('trf:dest:')) {
+    if (!at('dest')) return true;
     const w = pick(session._dests, parseInt(data.slice(9), 10));
     if (w) { session.to = w; sessionStore.set(userId, session); await resolvePeople(bot, chatId, userId); }
     return true;
   }
   if (data.startsWith('trf:dp:') || data.startsWith('trf:rc:')) {
+    if (!at(data.startsWith('trf:dp:') ? 'dispatcher' : 'receiver')) return true;
     const u = pick(session._people, parseInt(data.split(':')[2], 10));
     if (u) {
       if (data.startsWith('trf:dp:')) session.dispatcher = u; else session.receiver = u;
@@ -4133,7 +4245,12 @@ async function handleCallback(bot, query) {
   if (data === 'trf:send:force') { await submit(bot, chatId, userId, { force: true }); return true; }
   // TRF-25 (decision 2 b) — an employee's marked second order for another customer.
   if (data === 'trf:send:second') { await submit(bot, chatId, userId, { second: true }); return true; }
-  if (data === 'trf:back:confirm') { await showConfirm(bot, chatId, userId); return true; }
+  if (data === 'trf:back:confirm') {
+    // ⬅ Back on the card that refuses a second order: only from there.
+    if (!at('confirm')) return true;
+    await showConfirm(bot, chatId, userId);
+    return true;
+  }
 
   // TRF-16 — departure-date picker (session-backed, dispatch chain only).
   if (data === 'trf:noop') return true;

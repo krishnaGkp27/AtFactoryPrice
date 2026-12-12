@@ -8772,9 +8772,13 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         : '⏳ Waiting for admin approval — a new customer needs two admins.';
     }
     if (session.flowMessageId) {
+      // TRF-25 — a transfer carries on under this card, so the card gets no
+      // way-out footer (NAV-1 adds one to a card without buttons, and its
+      // taps would end the live transfer): an empty keyboard says "none".
+      const carriesOn = !!(session.held && HELD_FLOWS[session.held.flow] && HELD_FLOWS[session.held.flow].carriesOn);
       await bot.editMessageText(
         `${session.prospect ? '🆕 *Add prospect — submitted*' : '👥 *Add contact — submitted*'}\n\n${_acHeader(session)}\n\n${waitLine}\nRequest: \`${requestId}\``,
-        { chat_id: chatId, message_id: session.flowMessageId, parse_mode: 'Markdown' },
+        { chat_id: chatId, message_id: session.flowMessageId, parse_mode: 'Markdown', ...(carriesOn ? { reply_markup: { inline_keyboard: [] } } : {}) },
       ).catch(() => {});
     }
 

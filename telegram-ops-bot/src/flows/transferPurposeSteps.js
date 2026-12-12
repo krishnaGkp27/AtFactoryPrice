@@ -22,7 +22,8 @@
  * Callbacks, all under `trf:u:` —
  *   c:<i> a customer (index into the whole list) · pg:<n> a page ·
  *   all / st the 🌐 All customers switch · stock · r:<i> a reason listed in
- *   Settings · nl not listed · later · new · retry ·
+ *   Settings · nl not listed · later · new · keep (carry on with the new
+ *   customer already sent for approval) · retry ·
  *   dd:<YYYY-MM-DD> a day · dm:<YYYY-MM> a month · dq back to the quick days ·
  *   dn no date · dt the date screen from the confirm card · noop.
  */
@@ -43,7 +44,7 @@ const P = 'trf:u';
 const PER_PAGE = 8;
 const CHIP_MAX = 40;
 const FACT_KEYS = ['purpose', 'customer', 'customerId', 'customerRequestId', 'customerPending', 'expectedOn'];
-const VIEW_KEYS = ['_custIds', '_custPage', '_custAll', '_reasons', '_dateFrom'];
+const VIEW_KEYS = ['_custIds', '_custPage', '_custAll', '_reasons', '_dateFrom', '_mayAdd'];
 const { bold, italic, md } = transferPurpose;
 
 const cut = (s, n = CHIP_MAX) => { const t = String(s == null ? '' : s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -98,6 +99,22 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
   }
 
   /**
+   * A NEW customer this transfer already sent for approval (the door's
+   * Submit), when the person came back to step 7: the request is with the
+   * admins whatever is picked now, so the card says so and offers to carry on
+   * with that customer.
+   * @returns {{line:string, row:Array}|null}
+   */
+  function sentForApproval(session) {
+    if (transferPurpose.customerState(session) !== 'waiting' || !session.customerRequestId) return null;
+    const name = session.customerPending.name;
+    return {
+      line: `🆕 ${bold(name)} is waiting for the admins' approval.\n${italic('Pick someone else and that request still stays with the admins.')}`,
+      row: [{ text: cut(`🆕 ${name} · continue`, 60), callback_data: `${P}:keep` }],
+    };
+  }
+
+  /**
    * Step 7 — Who is it for?
    * @param {string} [note] one line above the chips (a tap that could not be taken)
    */
@@ -105,10 +122,17 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     const session = sessionStore.get(userId);
     if (!session) return;
     session.step = 'who';
-    const head = `🚚 ${headOf(session)}\n\nWho is it for?`;
-    const reasons = transferPurpose.reasonsFrom((await settings()).TRANSFER_REASONS);
+    const st = await settings();
+    const reasons = transferPurpose.reasonsFrom(st.TRANSFER_REASONS);
     session._reasons = reasons.map((r) => r.label);
     session._custIds = [];
+    // ➕ New customer is offered only where it can be used: on the list of a
+    // store in the person's own area, with the door wired, while adding
+    // customers is not paused (Settings CUSTOMER_CREATION_ENABLED).
+    session._mayAdd = false;
+    const sent = sentForApproval(session);
+    const head = `🚚 ${headOf(session)}\n\nWho is it for?${sent ? `\n${sent.line}` : ''}`;
+    const sentRows = sent ? [sent.row] : [];
 
     let offer;
     try {
@@ -119,7 +143,8 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       sessionStore.set(userId, session);
       await render(bot, chatId, userId,
         `${head}\n⚠️ The customer list could not be read right now. Nothing is lost.`,
-        [[{ text: '🔄 Try again', callback_data: `${P}:retry` }],
+        [...sentRows,
+          [{ text: '🔄 Try again', callback_data: `${P}:retry` }],
           [{ text: '📨 Name later', callback_data: `${P}:later` }],
           ...tailRows(session, reasons),
           // A sheet that will not read may not read for a while: the way out
@@ -141,7 +166,7 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       sessionStore.set(userId, session);
       await render(bot, chatId, userId,
         `${head}\n${italic(`${session.to} is outside your area: its customers are not shown. ${who}`)}`,
-        [[{ text: '📨 Name later', callback_data: `${P}:later` }], ...tailRows(session, reasons)]);
+        [...sentRows, [{ text: '📨 Name later', callback_data: `${P}:later` }], ...tailRows(session, reasons)]);
       return;
     }
 
@@ -151,6 +176,7 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     session._custPage = pg.page;
     // The session keeps the WHOLE list's ids; a chip carries its absolute index.
     session._custIds = list.map((c) => String(c.customer_id));
+    session._mayAdd = !!doors.newCustomer && Number(st.CUSTOMER_CREATION_ENABLED ?? 1) === 1;
     sessionStore.set(userId, session);
 
     let scope = `${session.to} customers`;
@@ -158,17 +184,17 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
     let hint = italic(`${scope} · 🆕 not bought yet`);
     if (!list.length) hint = italic(all ? 'No customer is on the list yet.' : `No customer of ${session.to} is on the list yet.`);
 
-    const rows = chunk(pg.items.map((c, i) => ({
+    const rows = [...sentRows, ...chunk(pg.items.map((c, i) => ({
       text: cut(customerScope.chipLabel(c)), callback_data: `${P}:c:${pg.start + i}`,
-    })), 2);
+    })), 2)];
     const nav = listPager.navRow(pg, (n) => `${P}:pg:${n}`);
     if (nav.length) rows.push(nav);
     rows.push([
       all
         ? { text: `🏭 ${cut(session.to, 24)} customers`, callback_data: `${P}:st` }
         : { text: '🌐 All customers', callback_data: `${P}:all` },
-      // Without the ➕ New customer door a customer who is not listed is named later.
-      doors.newCustomer
+      // Where a customer cannot be added now, one who is not listed is named later.
+      session._mayAdd
         ? { text: '❔ Not listed', callback_data: `${P}:nl` }
         : { text: '📨 Name later', callback_data: `${P}:later` },
     ]);
@@ -312,12 +338,20 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       await showConfirm(bot, chatId, userId);
       return true;
     }
-    if (rest === 'nl' && doors.newCustomer) {
-      if (step === 'who') await showNotListed(bot, chatId, userId);
+    if (rest === 'keep') {
+      // Carry on with the new customer this transfer already sent for approval.
+      if (step !== 'who' || transferPurpose.customerState(session) !== 'waiting' || !session.customerRequestId) return true;
+      await showDate(bot, chatId, userId);
       return true;
     }
-    // Without the ➕ New customer door, "not listed" means "name later".
-    if (rest === 'later' || rest === 'nl') {
+    // ❔ Not listed and ➕ New customer work only from the screen that offered
+    // them: a store outside the person's area, a paused customer list or a
+    // card left behind opens nothing.
+    if (rest === 'nl') {
+      if (step === 'who' && session._mayAdd) await showNotListed(bot, chatId, userId);
+      return true;
+    }
+    if (rest === 'later') {
       if (step !== 'who' && step !== 'who_nl') return true;
       setFacts(session, { purpose: { code: transferPurpose.CUSTOMER } });
       save();
@@ -325,9 +359,8 @@ function create({ render, navRow, cancelRow, headOf, showConfirm, backToGoods, d
       return true;
     }
     if (rest === 'new') {
-      if (step !== 'who' && step !== 'who_nl') return true;
-      if (doors.newCustomer) await openNewCustomer(bot, query, session);
-      else await showWhoFor(bot, chatId, userId);
+      if ((step !== 'who' && step !== 'who_nl') || !session._mayAdd || !doors.newCustomer) return true;
+      await openNewCustomer(bot, query, session);
       return true;
     }
     if (rest === 'dt') {

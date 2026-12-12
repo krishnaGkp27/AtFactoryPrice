@@ -1541,6 +1541,28 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const forTransfer = !!aj.forTransfer;
     const transferService = forTransfer ? require('./transferService') : null;
     let transferResults = [];
+    // What an EARLIER ✅ Approve of this request left behind: the id it minted
+    // for the customer, and the customer itself when it got that far. Found
+    // by that id, never by a name. A customer list that cannot be read
+    // decides nothing: the request waits and the admin approves again.
+    const earlier = forTransfer ? transferService.customerDecisionNote(aj) : null;
+    let own = null;
+    if (earlier) {
+      try {
+        own = await transferService.customerCreatedBy(aj);
+      } catch (e) {
+        return { ok: false, message: `Nothing was saved: the customer list could not be read right now (${e.message}). Approve again in a minute.` };
+      }
+    }
+    // The customer exists already: this request can only be finished as a
+    // customer. Filed as a contact (or under the network) it would tell the
+    // transfer "not approved" about a customer who is on the list.
+    if (own && dest !== 'customer') {
+      // The routing chip saved "contact" on the request before it came here:
+      // it is put back to customer, so a plain ✅ Approve finishes it too.
+      try { await approvalQueueRepository.updateActionJSON(requestId, { destination: 'customer' }); } catch (_) { /* 🛒 Customer still finishes it */ }
+      return { ok: false, message: `"${aj.name || own.name}" is already customer ${own.customer_id}: an earlier ✅ Approve of this request created them and could not finish. Tap ✅ Approve (or 🛒 Customer) to finish it. Nothing is created twice.` };
+    }
     if (dest === 'customer') {
       const crmService = require('./crmService');
       // CRM-R1 — the prospect's provisional store: what the door recorded,
@@ -1553,45 +1575,42 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           if (u && Array.isArray(u.warehouses) && u.warehouses.length === 1) stores = [u.warehouses[0]];
         } catch (_) { stores = []; }
       }
-      // TRF-25 — the first note, BEFORE the customer exists: if it cannot be
-      // written nothing is created and the admin approves again. `begun` is
-      // what an EARLIER ✅ Approve of this request left behind.
-      const begun = forTransfer && transferService.customerDecisionBegun(aj);
-      if (forTransfer) await transferService.noteCustomerDeciding(requestId, approvedBy);
-      const addRes = await crmService.addCustomer({
-        name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
-        // CON-1 — the sub-categories the flow collected for a customer.
-        // Absent on a request raised as any other kind, and crmService
-        // applies its own defaults then.
-        category: aj.category, credit_limit: aj.credit_limit,
-        payment_terms: aj.payment_terms,
-      });
-      // CUS-2 fail-loud, same as add_customer: a collision must never
-      // report success for a no-op. The request stays pending so the admin
-      // can route it to 📒 Contact instead (or reject).
-      let customer = addRes && addRes.status === 'created' ? addRes.customer : null;
-      let adopted = false;
+      let customer = own;
+      const adopted = !!own;
       if (!customer) {
-        const ex = (addRes && addRes.customer) || {};
-        const sameName = String(ex.name || '').trim().toLowerCase() === String(aj.name || '').trim().toLowerCase();
-        if (begun && ex.customer_id && sameName) {
-          // TRF-25 — an earlier ✅ Approve of THIS request created the
-          // customer and stopped before the transfer was told (a refused
-          // sheet write). The customer of that exact name is this request's
-          // own: carry on from there, create nothing twice.
-          customer = ex;
-          adopted = true;
-        } else {
-          // A real collision: the first note of this run is taken off again,
-          // so a later ✅ Approve is not mistaken for the half-done case.
-          if (forTransfer && !begun) {
+        // TRF-25 — the id the customer WILL carry is minted first and written
+        // in the first note, BEFORE the customer exists: if the note cannot
+        // be written nothing is created and the admin approves again. An
+        // earlier attempt's id is used again, so one request mints one id.
+        const ownId = forTransfer ? ((earlier && earlier.customerId) || require('../utils/idGenerator').customer()) : '';
+        if (forTransfer) await transferService.noteCustomerDeciding(requestId, approvedBy, ownId);
+        const addRes = await crmService.addCustomer({
+          name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
+          // CON-1 — the sub-categories the flow collected for a customer.
+          // Absent on a request raised as any other kind, and crmService
+          // applies its own defaults then.
+          category: aj.category, credit_limit: aj.credit_limit,
+          payment_terms: aj.payment_terms,
+          ...(ownId ? { customer_id: ownId } : {}),
+        });
+        // CUS-2 fail-loud, same as add_customer: a collision must never
+        // report success for a no-op. The request stays pending so the admin
+        // can route it to 📒 Contact instead (or reject). A customer of the
+        // same NAME is never taken for this request's own, whoever created
+        // it and whenever: its own customer is the one with its own id.
+        customer = addRes && addRes.status === 'created' ? addRes.customer : null;
+        if (!customer) {
+          const ex = (addRes && addRes.customer) || {};
+          if (forTransfer) {
+            // Nothing was created: the first note is taken off again.
             try { await approvalQueueRepository.updateActionJSON(requestId, { [transferService.CUSTOMER_OUTCOME]: null }); } catch (_) { /* the admin routes or rejects */ }
           }
           return { ok: false, message: `"${aj.name}" already exists as customer ${ex.name || ''}${ex.customer_id ? ` (${ex.customer_id})` : ''} — nothing was created. Choose 📒 Contact on the card, or reject.` };
         }
       }
-      // The buyer's node in the network: once (an adopted customer may have it already).
-      const hasNode = adopted ? await contactsRepository.findByCustomerId(customer.customer_id).catch(() => null) : null;
+      // The buyer's node in the network: once. An adopted customer may have
+      // it already; a Contacts sheet that cannot be read is not "no node".
+      const hasNode = adopted ? await contactsRepository.findByCustomerId(customer.customer_id) : null;
       if (!hasNode) {
         await contactsRepository.append({
           name: aj.name || '', phone: aj.phone || '', type: 'customer',
@@ -1612,7 +1631,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
       // TRF-25 — the second note, and the transfers that wait on this
       // customer take the id. A note that cannot be written stops the
-      // approval here; the next ✅ Approve carries on (see `begun` above).
+      // approval here; the next ✅ Approve carries on from the customer it
+      // finds by the id in the first note.
       if (forTransfer) {
         transferResults = await transferService.applyCustomerDecision(requestId,
           { state: 'approved', customerId: customer.customer_id, name: customer.name || aj.name }, approvedBy);
@@ -2833,6 +2853,14 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // open) is not undone by a rejection: ✅ Approve closes and announces it.
   if (aj.action === 'set_audit_unit') {
     const can = await require('./auditUnit').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
+  // rejected once an earlier ✅ Approve of it CREATED the customer (and then
+  // stopped): the transfer would be told "not approved" about a customer who
+  // is on the list. ✅ Approve finishes it.
+  if (aj.action === 'add_contact' && aj.forTransfer) {
+    const can = await require('./transferService').customerRequestRejectable(aj);
     if (!can.ok) return { ok: false, message: can.message };
   }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {

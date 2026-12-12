@@ -763,7 +763,7 @@ test('the same goods for the SAME customer: refused, the reader sees the name th
   await tap('trf:send');
   const s = screen(bot, 'bola');
   assert.equal(textOf(s),
-    `⚠️ *This load is already open — \`${ref}\`*\n*Lagos* → *Kano office* · 3 bale(s)\n`
+    `⚠️ *This load is already open — ${ref}*\n*Lagos* → *Kano office* · 3 bale(s)\n`
     + `👤 For customer *Sample Buyer Ltd*\n📅 Needed by *${DUE_LONG}* · in 3d\n`
     + '🧵 *9006*\n • Shade 3 ×3\n'
     + '⏳ *With Abdul to dispatch* · raised by Amina · today\n\n'
@@ -786,7 +786,7 @@ test('the same goods for ANOTHER listed customer: an employee may send a marked 
   await tap('trf:send');
   const s = screen(bot, 'bola');
   assert.equal(textOf(s),
-    `⚠️ *This load is already open — \`${ref}\`*\n*Lagos* → *Kano office* · 3 bale(s)\n`
+    `⚠️ *This load is already open — ${ref}*\n*Lagos* → *Kano office* · 3 bale(s)\n`
     + `👤 For another customer\n📅 Needed by *${DUE_LONG}* · in 3d\n`
     + '🧵 *9006*\n • Shade 3 ×3\n'
     + '⏳ *With Abdul to dispatch* · raised by Amina · today\n\n'

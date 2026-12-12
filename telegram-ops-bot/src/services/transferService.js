@@ -190,7 +190,9 @@ async function uniqueTransferId() {
  *   `expectedOn` (transferPurpose.fieldsFrom keeps what a request may carry;
  *   all optional, so Snap Sale's direct call and older callers are unchanged).
  * @returns {Promise<{requestId:string, aj:object, existing?:boolean}
- *   | {duplicate:object, secondAllowed:boolean, why:string}>} `duplicate` =
+ *   | {duplicate:object, secondAllowed:boolean, why:string}
+ *   | {expectedInvalid:'missing'|'passed'|'too_far'}>} `expectedInvalid` =
+ *   the needed-by day cannot be stored (nothing was written). `duplicate` =
  *   the open transfer that refuses (the one for the same customer, else the
  *   oldest that refuses, else the oldest); nothing was written.
  *   `secondAllowed` = a second order may be asked for with `second: true`.
@@ -233,6 +235,13 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
     // takes before it looks for waiting transfers, so a decision just before
     // or just after Send is never lost. A read that fails sends nothing.
     if (transferPurpose.customerState(facts) === 'waiting') facts = await withCustomerDecision(facts);
+    // The needed-by day is checked HERE as well as when its chip is tapped: a
+    // confirm card drawn before midnight (Lagos) and sent after it would
+    // store yesterday, and the transfer would be late the moment it is
+    // raised. A transfer for a customer always carries a day. Nothing is
+    // written; the wizard asks the day again.
+    const dayProblem = await expectedProblem(facts);
+    if (dayProblem) return { expectedInvalid: dayProblem };
     const twins = transferGhosts.findAllIdenticalOpen(open, { from, to, lines: cleanLines });
     if (twins.length && !force) {
       // TRF-25 (decision 2 b) — who may send a second order is decided here,
@@ -280,7 +289,7 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
     if (!created) throw new Error(`transfer reference ${requestId} is already taken — please tap Send again`);
     return { requestId, aj, twin };
   });
-  if (made.duplicate || made.existing) return made;
+  if (made.duplicate || made.existing || made.expectedInvalid) return made;
   // The row exists from here. The audit line sits OUTSIDE the exclusive
   // section (it holds no reference) and is guarded: a failed log write must
   // never report a created transfer as failed — that re-armed Send and made
@@ -303,6 +312,37 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
 
 /* ── TRF-25: the customer and the date, after the request exists ───────── */
 
+/** How far ahead a needed-by day may lie (Settings TRANSFER_EXPECTED_MAX_DAYS, default 60). */
+async function expectedMaxDays() {
+  try {
+    return Number((await require('../repositories/settingsRepository').getAll()).TRANSFER_EXPECTED_MAX_DAYS) || 60;
+  } catch (_) {
+    return 60;
+  }
+}
+
+/**
+ * What is wrong with the needed-by day of a transfer about to be raised:
+ * 'missing' (a transfer for a customer carries a day), 'passed' or 'too_far',
+ * or '' when it may be stored.
+ */
+async function expectedProblem(facts) {
+  const day = facts && facts.expectedOn;
+  if (!day) return transferPurpose.isForCustomer(facts) ? 'missing' : '';
+  const today = todayInLagos();
+  if (transferPurpose.validExpected(day, today, await expectedMaxDays())) return '';
+  return String(day) < today ? 'passed' : 'too_far';
+}
+
+/** An audit line for a change that is ALREADY saved: logged when it cannot be written, never thrown. */
+async function auditBestEffort(event, detail, byUserId) {
+  try {
+    await auditLogRepository.append(event, detail, String(byUserId || ''));
+  } catch (e) {
+    logger.warn(`transferService: audit line ${event} for ${detail && detail.requestId} failed: ${e.message}`);
+  }
+}
+
 const CUSTOMER_OUTCOME = 'transferOutcome';
 
 /**
@@ -318,10 +358,18 @@ async function withCustomerDecision(facts) {
   return applyOutcome(facts, note);
 }
 
-/** Pure: a transfer's facts after the outcome of its new customer's request (none = unchanged). */
+/**
+ * Pure: a transfer's facts after the outcome of its new customer's request
+ * (none = unchanged). A transfer that waits takes either outcome. A transfer
+ * already marked "not approved" takes a later APPROVAL of the same request:
+ * the refusal is written onto the transfer before the admin's own write lands,
+ * so when that write fails the request is still open and may yet be approved
+ * as a customer. A transfer somebody named a customer on is never touched.
+ */
 function applyOutcome(facts, note) {
   const f = { ...(facts || {}) };
-  if (!note || typeof note !== 'object' || transferPurpose.customerState(f) !== 'waiting') return f;
+  const now = transferPurpose.customerState(f);
+  if (!note || typeof note !== 'object' || !['waiting', 'refused'].includes(now)) return f;
   const state = String(note.state || '').toLowerCase();
   if (state === 'approved' && String(note.customerId || '').trim()) {
     f.customer = String(note.name || f.customerPending.name).trim();
@@ -329,34 +377,93 @@ function applyOutcome(facts, note) {
     delete f.customerPending;
     return transferPurpose.fieldsFrom(f);
   }
-  if (state === 'refused') {
+  if (state === 'refused' && now === 'waiting') {
     f.customerPending = { name: f.customerPending.name, state: 'refused' };
     return transferPurpose.fieldsFrom(f);
   }
   return f;
 }
 
+/** A transfer that closed without arriving (declined, or sent home): its people are told nothing more. */
+function closedUnarrived(row) {
+  return String((row && row.status) || '').toLowerCase() === 'rejected';
+}
+
 /**
  * TRF-25 (decision 1) — the FIRST of the two notes an approval as a customer
- * writes on the customer request: "an admin is approving this", written
- * BEFORE the customer is created (the customer's id does not exist yet). A
+ * writes on the customer request: "an admin is approving this, and the
+ * customer will carry THIS id", written BEFORE the customer is created. A
  * note that cannot be written throws and nothing is created. If the approval
- * then stops after the customer was created, the next ✅ Approve finds this
- * note and knows the customer of that exact name is its own.
+ * then stops after the customer was created, the next ✅ Approve finds the
+ * note and looks for a customer with exactly that id: that one is its own.
+ * It never looks for a name (a customer of the same name that another
+ * request created in between is somebody else's).
+ * @param {string} customerId the id minted for this request's customer
  */
-async function noteCustomerDeciding(customerRequestId, byUserId) {
+async function noteCustomerDeciding(customerRequestId, byUserId, customerId) {
   const id = String(customerRequestId || '').trim();
+  const cid = String(customerId || '').trim();
   if (!id) throw new Error('transferService: no customer request to note');
+  if (!cid) throw new Error('transferService: the first note needs the id the customer will carry');
   const noted = await approvalQueueRepository.updateActionJSON(id, {
-    [CUSTOMER_OUTCOME]: { state: 'approving', by: String(byUserId || ''), at: new Date().toISOString() },
+    [CUSTOMER_OUTCOME]: { state: 'approving', customerId: cid, by: String(byUserId || ''), at: new Date().toISOString() },
   });
   if (!noted) throw new Error(`transferService: the customer request ${id} is not on the sheet`);
 }
 
-/** True when an earlier ✅ Approve of this customer request got as far as its first note. */
-function customerDecisionBegun(customerRequestAj) {
+/**
+ * What an EARLIER ✅ Approve of this customer request left behind: the id it
+ * minted for the customer (and whether it got as far as the second note), or
+ * null when no approval as a customer has begun.
+ * @returns {{state:'approving'|'approved', customerId:string}|null}
+ */
+function customerDecisionNote(customerRequestAj) {
   const note = customerRequestAj && customerRequestAj[CUSTOMER_OUTCOME];
-  return !!note && typeof note === 'object' && ['approving', 'approved'].includes(String(note.state || '').toLowerCase());
+  if (!note || typeof note !== 'object') return null;
+  const state = String(note.state || '').toLowerCase();
+  const customerId = String(note.customerId || '').trim();
+  if (!['approving', 'approved'].includes(state) || !customerId) return null;
+  return { state, customerId };
+}
+
+/**
+ * The customer an earlier ✅ Approve of this request CREATED (found by the id
+ * in its first note, never by name), or null. Throws when the customer list
+ * cannot be read: "not found" must never be a failed read.
+ */
+async function customerCreatedBy(customerRequestAj) {
+  const note = customerDecisionNote(customerRequestAj);
+  if (!note) return null;
+  const customersRepository = require('../repositories/customersRepository');
+  // A fresh read: the write that created the customer may have answered with
+  // an error and still have landed, and then nothing emptied the 30 s cache.
+  if (typeof customersRepository.invalidateCache === 'function') customersRepository.invalidateCache();
+  return customersRepository.findById(note.customerId);
+}
+
+/**
+ * May the request of a transfer's new customer still be REJECTED, or filed
+ * as a contact? Not once an earlier ✅ Approve of it created the customer and
+ * then stopped (a refused sheet write): the customer exists, so telling the
+ * transfer "not approved" would be false. ✅ Approve finishes it and creates
+ * nothing twice. A customer list that cannot be read decides nothing.
+ * @returns {Promise<{ok:true}|{ok:false, message:string}>}
+ */
+async function customerRequestRejectable(customerRequestAj) {
+  const aj = customerRequestAj || {};
+  if (!aj.forTransfer || !customerDecisionNote(aj)) return { ok: true };
+  let made;
+  try {
+    made = await customerCreatedBy(aj);
+  } catch (e) {
+    return { ok: false, message: `Nothing was changed: the customer list could not be read right now (${e.message}). Try again in a minute.` };
+  }
+  if (!made) return { ok: true };
+  return {
+    ok: false,
+    message: `"${aj.name || made.name}" is already customer ${made.customer_id}: an earlier ✅ Approve of this request created them and could not finish. `
+      + 'Tap ✅ Approve (or 🛒 Customer) to finish it. Nothing is created twice.',
+  };
 }
 
 /**
@@ -372,18 +479,20 @@ async function syncCustomerDecision(requestId) {
     return await mutex.runExclusive(requestId, async () => {
       const row = await findTransfer(requestId);
       const aj = row && row.actionJSON;
-      if (!aj || transferPurpose.customerState(aj) !== 'waiting' || !aj.customerRequestId) return null;
+      const before = aj ? transferPurpose.customerState(aj) : null;
+      if (!aj || !['waiting', 'refused'].includes(before) || !aj.customerRequestId) return null;
       const req = await approvalQueueRepository.getByRequestId(aj.customerRequestId);
       const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
       const next = applyOutcome(transferPurpose.fieldsFrom(aj), note);
       const state = transferPurpose.customerState(next);
-      if (state === 'waiting') return null;
+      if (state === before) return null;
       const patch = state === 'named'
         ? { customer: next.customer, customerId: next.customerId, customerPending: null }
         : { customerPending: next.customerPending };
       await approvalQueueRepository.updateActionJSON(requestId, patch);
       await mirror(requestId, state === 'named' ? 'customer_approved' : 'customer_refused', String(note.by || ''), { customerRequestId: aj.customerRequestId, healed: true });
-      return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note };
+      // `closed`: the record is put right, and nobody is told about a transfer that closed without arriving.
+      return { row: { ...row, actionJSON: { ...aj, ...patch } }, outcome: note, closed: closedUnarrived(row) };
     });
   } catch (e) {
     logger.warn(`transferService: reading the customer decision for ${requestId} failed: ${e.message}`);
@@ -424,9 +533,13 @@ async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
   if (!noted) throw new Error(`transferService: the customer request ${id} is not on the sheet`);
   return mutex.runExclusive('transfer-create', async () => {
     const rows = await approvalQueueRepository.getAllWithRowIndex();
+    // An approval also reaches a transfer an earlier, unfinished refusal of
+    // THIS request marked "not approved" (see applyOutcome). A refusal only
+    // reaches a transfer that still waits.
+    const takes = state === 'approved' ? ['waiting', 'refused'] : ['waiting'];
     const waiting = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
       && String(r.actionJSON.customerRequestId || '') === id
-      && transferPurpose.customerState(r.actionJSON) === 'waiting');
+      && takes.includes(transferPurpose.customerState(r.actionJSON)));
     const out = [];
     for (const r of waiting) {
       const next = applyOutcome(transferPurpose.fieldsFrom(r.actionJSON), note);
@@ -436,10 +549,27 @@ async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
       try {
         await mutex.runExclusive(r.requestId, () => approvalQueueRepository.updateActionJSON(r.requestId, patch));
         await mirror(r.requestId, state === 'approved' ? 'customer_approved' : 'customer_refused', byUserId, { customerRequestId: id });
-        out.push({ row: { ...r, actionJSON: { ...r.actionJSON, ...patch } }, outcome: note });
+        // A transfer that closed without arriving keeps a true record, and
+        // its people are told nothing: it is not among the transfers returned.
+        if (!closedUnarrived(r)) out.push({ row: { ...r, actionJSON: { ...r.actionJSON, ...patch } }, outcome: note });
       } catch (e) {
         logger.warn(`transferService: writing the customer decision onto ${r.requestId} failed: ${e.message}`);
       }
+    }
+    // A transfer an EARLIER run of this same decision already wrote: that run
+    // stopped before the request was closed, and the people on a transfer are
+    // told only once it is (so nobody has been told yet). It is handed back
+    // too, and this run tells them. Never a transfer somebody named by hand.
+    const done = new Set(out.map((o) => o.row.requestId));
+    for (const r of rows) {
+      const aj = r && r.actionJSON;
+      if (!aj || aj.action !== ACTION || String(aj.customerRequestId || '') !== id) continue;
+      if (done.has(r.requestId) || closedUnarrived(r) || waiting.includes(r)) continue;
+      const cs = transferPurpose.customerState(aj);
+      const settled = state === 'approved'
+        ? cs === 'named' && String(aj.customerId || '') === note.customerId && !aj.customerNamedBy
+        : cs === 'refused';
+      if (settled) out.push({ row: r, outcome: note });
     }
     return out;
   });
@@ -479,8 +609,10 @@ async function nameCustomer(requestId, byUserId, customerId) {
     };
     await approvalQueueRepository.updateActionJSON(requestId, patch);
     await mirror(requestId, 'customer_named', byUserId, { customerId: patch.customerId });
-    await auditLogRepository.append('transfer.customer_named',
-      { requestId, customerId: patch.customerId, customer: patch.customer }, String(byUserId || ''));
+    // The name is saved from here: a log line that cannot be written must
+    // never report it as not saved (the name cannot be changed afterwards).
+    await auditBestEffort('transfer.customer_named',
+      { requestId, customerId: patch.customerId, customer: patch.customer }, byUserId);
     return { ok: true, aj: { ...aj, ...patch }, customer: c };
   });
 }
@@ -503,9 +635,7 @@ async function setExpected(requestId, byUserId, expectedOn) {
     const next = expectedOn ? String(expectedOn).trim() : '';
     const was = transferPurpose.isDay(aj.expectedOn) ? String(aj.expectedOn) : '';
     if (next) {
-      let maxDays = 60;
-      try { maxDays = Number((await require('../repositories/settingsRepository').getAll()).TRANSFER_EXPECTED_MAX_DAYS) || 60; } catch (_) { /* the default */ }
-      if (!transferPurpose.validExpected(next, todayInLagos(), maxDays)) return { ok: false, message: 'That day cannot be picked.' };
+      if (!transferPurpose.validExpected(next, todayInLagos(), await expectedMaxDays())) return { ok: false, message: 'That day cannot be picked.' };
     } else if (transferPurpose.isForCustomer(aj)) {
       return { ok: false, message: 'A transfer for a customer keeps a date.' };
     }
@@ -513,7 +643,7 @@ async function setExpected(requestId, byUserId, expectedOn) {
     const patch = { expectedOn: next || null, expectedMovedBy: String(byUserId || ''), expectedMovedAt: new Date().toISOString() };
     await approvalQueueRepository.updateActionJSON(requestId, patch);
     await mirror(requestId, 'date_moved', byUserId, { from: was, to: next });
-    await auditLogRepository.append('transfer.date_moved', { requestId, from: was, to: next }, String(byUserId || ''));
+    await auditBestEffort('transfer.date_moved', { requestId, from: was, to: next }, byUserId);
     return { ok: true, aj: { ...aj, ...patch }, was };
   });
 }
@@ -1216,7 +1346,9 @@ module.exports = {
   setExpected,
   applyCustomerDecision,
   noteCustomerDeciding,
-  customerDecisionBegun,
+  customerDecisionNote,
+  customerCreatedBy,
+  customerRequestRejectable,
   syncCustomerDecision,
   CUSTOMER_OUTCOME,
   dispatch,

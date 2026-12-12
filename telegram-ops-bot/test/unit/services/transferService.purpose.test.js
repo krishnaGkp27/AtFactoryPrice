@@ -32,6 +32,8 @@ const USERS = {
   x9: { user_id: 'x9', name: 'Chidi', warehouses: ['Lagos'] },
 };
 const LINES = [{ design: '9006', shade: '3', qty: 3 }, { design: '44200', shade: '', qty: 2 }];
+/** A day counted from today (Lagos): no test here depends on the day it runs. */
+const d = (n) => dates.lagosDayPlus(n);
 
 /** A fresh in-memory queue and stubs. */
 function world({ rows = [], customersFail = false } = {}) {
@@ -61,6 +63,7 @@ function world({ rows = [], customersFail = false } = {}) {
   };
   auditLogRepository.append = async (event, meta, user) => { calls.audits.push({ event, meta, user }); };
   customersRepository.getAll = async () => { if (customersFail) throw new Error('Customers unreadable'); return CUSTOMERS.map(copy); };
+  customersRepository.findById = async (id) => (await customersRepository.getAll()).find((c) => c.customer_id === id) || null;
   usersRepository.findByUserId = async (id) => USERS[String(id)] || null;
   locationService.allPlaces = async () => [];
   auth.isAdmin = (id) => ADMINS.includes(String(id));
@@ -71,8 +74,8 @@ const open = (requestId, user, extra = {}, createdAt = '2026-12-11T08:00:00.000Z
   requestId, user, status: 'pending', createdAt,
   actionJSON: { action: 'transfer_stock', from: 'Lagos', to: 'Kano office', lines: LINES, dispatcher: 'd1', receiver: 'r1', stage: 'requested', ...extra },
 });
-const forX = { purpose: { code: 'customer' }, customer: 'Sample Buyer Ltd', customerId: 'CUST-0042', expectedOn: '2026-12-14' };
-const forY = { purpose: { code: 'customer' }, customer: 'Arewa Stores', customerId: 'CUST-0007', expectedOn: '2026-12-15' };
+const forX = { purpose: { code: 'customer' }, customer: 'Sample Buyer Ltd', customerId: 'CUST-0042', expectedOn: d(2) };
+const forY = { purpose: { code: 'customer' }, customer: 'Arewa Stores', customerId: 'CUST-0007', expectedOn: d(3) };
 const send = (extra = {}) => transferService.createTransferRequest({
   from: 'Lagos', to: 'Kano office', lines: LINES, requestedBy: '4242', dispatcher: 'd1', receiver: 'r1', ...extra,
 });
@@ -82,13 +85,13 @@ test('a request keeps what it is for; a caller that says nothing writes nothing'
   const made = await send({ ...forX, junk: 'x', stage: 'in_transit' });
   assert.equal(made.aj.customer, 'Sample Buyer Ltd');
   assert.equal(made.aj.customerId, 'CUST-0042');
-  assert.equal(made.aj.expectedOn, '2026-12-14');
+  assert.equal(made.aj.expectedOn, d(2));
   assert.deepEqual(made.aj.purpose, { code: 'customer' });
   assert.equal(made.aj.stage, 'requested', 'a caller cannot set the stage');
   assert.equal('junk' in made.aj, false);
   const audit = w.calls.audits.find((a) => a.event === 'transfer.requested');
   assert.equal(audit.meta.customerId, 'CUST-0042');
-  assert.equal(audit.meta.expectedOn, '2026-12-14');
+  assert.equal(audit.meta.expectedOn, d(2));
 
   const w2 = world();
   const plain = await send();
@@ -131,12 +134,12 @@ test('asking for a second order grants nothing the rule refuses', async () => {
     [forX, forX],                                             // the same customer
     [forX, { purpose: { code: 'stock' } }],                   // mine is store stock
     [forX, {}],                                               // mine says nothing
-    [forX, { purpose: { code: 'customer' } }],                // mine is not named
+    [forX, { purpose: { code: 'customer' }, expectedOn: d(2) }], // mine is not named
     [{ purpose: { code: 'stock' } }, forY],                   // the open one is store stock
     [{}, forY],                                               // the open one says nothing (raised before the build)
     [{ purpose: { code: 'customer' } }, forY],                // the open one is not named
     [{ purpose: { code: 'customer' }, customer: 'Gone Trader', customerId: 'CUST-0011' }, forY], // no longer on the list
-    [forX, { purpose: { code: 'customer' }, customer: 'Gone Trader', customerId: 'CUST-0011' }],
+    [forX, { purpose: { code: 'customer' }, customer: 'Gone Trader', customerId: 'CUST-0011', expectedOn: d(2) }],
   ]) {
     const w = world({ rows: [open('TR-20261211-001', '4242', twin)] });
     const res = await send({ requestedBy: 'x9', ...mine, second: true });
@@ -184,7 +187,9 @@ test('a retry of the same card finds its own row first', async () => {
 
 /* ── a new customer decided around Send (decision 1) ───────────────────── */
 
-const waiting = { purpose: { code: 'customer' }, customerPending: { name: 'New Trader Ltd', state: 'waiting' }, customerRequestId: 'REQ-NEW', expectedOn: '2026-12-14' };
+const toName = { purpose: { code: 'customer' }, expectedOn: d(2) };
+
+const waiting = { purpose: { code: 'customer' }, customerPending: { name: 'New Trader Ltd', state: 'waiting' }, customerRequestId: 'REQ-NEW', expectedOn: d(2) };
 const customerRequest = (outcome) => ({
   requestId: 'REQ-NEW', user: '4242', status: 'pending', createdAt: '2026-12-11T07:00:00.000Z',
   actionJSON: { action: 'add_contact', name: 'New Trader Ltd', ...(outcome ? { transferOutcome: outcome } : {}) },
@@ -253,9 +258,154 @@ test('a refusal marks the waiting transfers; a note that cannot be written stops
   assert.deepEqual(await transferService.applyCustomerDecision('', { state: 'refused' }, '777'), []);
 });
 
+test('an approval reaches a transfer that an unfinished refusal of the same request marked "not approved"', async () => {
+  // The refusal is written onto the transfer BEFORE the admin's own write (the
+  // contact row, or the rejection itself). When that write fails the request
+  // is still open, and it may then be approved as a customer after all.
+  const refused = { ...waiting, customerPending: { name: 'New Trader Ltd', state: 'refused' } };
+  const namedByHand = { ...forX, customerRequestId: 'REQ-NEW', customerNamedBy: '777', customerNamedAt: '2026-12-11T09:00:00.000Z' };
+  const rows = [
+    customerRequest({ state: 'refused' }),
+    open('TR-20261211-001', '4242', refused),
+    open('TR-20261211-002', '4242', namedByHand),                                      // somebody named another customer since
+    open('TR-20261211-003', '4242', { ...refused, customerRequestId: 'REQ-OTHER' }),   // another request's refusal
+  ];
+  const w = world({ rows });
+  const changed = await transferService.applyCustomerDecision('REQ-NEW', { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }, '777');
+  assert.deepEqual(changed.map((c) => c.row.requestId), ['TR-20261211-001']);
+  assert.deepEqual([w.store[1].actionJSON.customer, w.store[1].actionJSON.customerId, w.store[1].actionJSON.customerPending], ['New Trader Ltd', 'CUST-0107', null]);
+  assert.equal(w.store[2].actionJSON.customerId, 'CUST-0042', 'a customer named by hand stays');
+  assert.deepEqual(w.store[3].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' });
+
+  // The other way round never happens: a refusal does not touch a transfer that is already named or refused.
+  const w2 = world({ rows: [customerRequest({ state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }), open('TR-20261211-001', '4242', { ...forX, customerRequestId: 'REQ-NEW' })] });
+  assert.deepEqual(await transferService.applyCustomerDecision('REQ-NEW', { state: 'refused' }, '777'), []);
+  assert.equal(w2.store[1].actionJSON.customerId, 'CUST-0042');
+});
+
+test('a transfer that closed without arriving takes the record and its people are told nothing', async () => {
+  const rows = [
+    customerRequest(),
+    { ...open('TR-20261211-001', '4242', waiting), status: 'rejected' },   // declined while the customer waited
+    open('TR-20261211-002', '4242', waiting),
+  ];
+  const w = world({ rows });
+  const changed = await transferService.applyCustomerDecision('REQ-NEW', { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }, '777');
+  assert.deepEqual(changed.map((c) => c.row.requestId), ['TR-20261211-002'], 'only the live transfer is handed back for the notice');
+  assert.equal(w.store[1].actionJSON.customerId, 'CUST-0107', 'the closed transfer keeps a true record');
+
+  // Healed on view: the record is put right, and the caller is told it is closed.
+  const w3 = world({ rows: [customerRequest({ state: 'refused' }), { ...open('TR-20261211-001', '4242', waiting), status: 'rejected' }] });
+  const healed = await transferService.syncCustomerDecision('TR-20261211-001');
+  assert.equal(healed.closed, true);
+  assert.deepEqual(w3.store[1].actionJSON.customerPending, { name: 'New Trader Ltd', state: 'refused' });
+});
+
+test('a transfer marked "not approved" is healed on view when its request was approved after all', async () => {
+  const refused = { ...waiting, customerPending: { name: 'New Trader Ltd', state: 'refused' } };
+  const w = world({ rows: [customerRequest({ state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }), open('TR-20261211-001', '4242', refused)] });
+  const healed = await transferService.syncCustomerDecision('TR-20261211-001');
+  assert.deepEqual([healed.row.actionJSON.customer, healed.row.actionJSON.customerId, healed.closed], ['New Trader Ltd', 'CUST-0107', false]);
+  assert.equal(w.store[1].actionJSON.customerPending, null);
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null, 'nothing more to heal');
+  // A refusal noted on the request does not heal a transfer already refused, nor one that is named.
+  world({ rows: [customerRequest({ state: 'refused' }), open('TR-20261211-001', '4242', refused)] });
+  assert.equal(await transferService.syncCustomerDecision('TR-20261211-001'), null);
+});
+
+test('a decision run again hands back the transfers its earlier run already wrote, so their people are told', async () => {
+  // The first run wrote the transfers and stopped before the request was
+  // closed (the people on a transfer are told only once it is closed).
+  const named = { purpose: { code: 'customer' }, customer: 'New Trader Ltd', customerId: 'CUST-0107', customerRequestId: 'REQ-NEW', expectedOn: d(2) };
+  const rows = [
+    customerRequest({ state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }),
+    open('TR-20261211-001', '4242', named),
+    open('TR-20261211-002', '4242', { ...named, customerId: 'CUST-0042', customer: 'Sample Buyer Ltd', customerNamedBy: '888' }), // named by hand: not this decision's
+    { ...open('TR-20261211-003', '4242', named), status: 'rejected' },
+  ];
+  const w = world({ rows });
+  const again = await transferService.applyCustomerDecision('REQ-NEW', { state: 'approved', customerId: 'CUST-0107', name: 'New Trader Ltd' }, '777');
+  assert.deepEqual(again.map((c) => c.row.requestId), ['TR-20261211-001']);
+  assert.equal(w.calls.patches.filter((x) => x.id.startsWith('TR-')).length, 0, 'nothing is written twice');
+
+  const refused = { ...waiting, customerPending: { name: 'New Trader Ltd', state: 'refused' } };
+  world({ rows: [customerRequest({ state: 'refused' }), open('TR-20261211-001', '4242', refused)] });
+  const againNo = await transferService.applyCustomerDecision('REQ-NEW', { state: 'refused' }, '777');
+  assert.deepEqual(againNo.map((c) => c.row.requestId), ['TR-20261211-001']);
+});
+
+test('the first note carries the id the customer will have; the customer an earlier approval created is found by that id only', async () => {
+  const w = world({ rows: [customerRequest()] });
+  await assert.rejects(() => transferService.noteCustomerDeciding('REQ-NEW', '777', ''), /needs the id/);
+  await transferService.noteCustomerDeciding('REQ-NEW', '777', 'CUST-0107');
+  const aj = w.store[0].actionJSON;
+  assert.deepEqual([aj.transferOutcome.state, aj.transferOutcome.customerId, aj.transferOutcome.by], ['approving', 'CUST-0107', '777']);
+  assert.deepEqual(transferService.customerDecisionNote(aj), { state: 'approving', customerId: 'CUST-0107' });
+  assert.equal(transferService.customerDecisionNote({ transferOutcome: { state: 'refused' } }), null);
+  assert.equal(transferService.customerDecisionNote({ transferOutcome: { state: 'approving' } }), null, 'a note with no id says nothing');
+  assert.equal(transferService.customerDecisionNote({}), null);
+
+  // Nothing was created yet: no customer carries the id (a customer of the same NAME is not looked for).
+  assert.equal(await transferService.customerCreatedBy(aj), null);
+  assert.deepEqual(await transferService.customerRequestRejectable({ ...aj, forTransfer: true }), { ok: true });
+  // The approval got as far as the customer: found by the id, and the request can no longer be rejected.
+  const made = { ...aj, forTransfer: true, name: 'Sample Buyer Ltd', transferOutcome: { state: 'approving', customerId: 'CUST-0042' } };
+  assert.equal((await transferService.customerCreatedBy(made)).name, 'Sample Buyer Ltd');
+  const no = await transferService.customerRequestRejectable(made);
+  assert.equal(no.ok, false);
+  assert.match(no.message, /is already customer CUST-0042: an earlier ✅ Approve of this request created them and could not finish/);
+  // A request that was not raised from a transfer is never held back.
+  assert.deepEqual(await transferService.customerRequestRejectable({ ...made, forTransfer: false }), { ok: true });
+  // A customer list that cannot be read decides nothing.
+  world({ rows: [customerRequest()], customersFail: true });
+  await assert.rejects(() => transferService.customerCreatedBy(made), /Customers unreadable/);
+  const unread = await transferService.customerRequestRejectable(made);
+  assert.equal(unread.ok, false);
+  assert.match(unread.message, /^Nothing was changed: the customer list could not be read right now \(Customers unreadable\)\. Try again in a minute\.$/);
+});
+
+test('the needed-by day is checked at Send: a day that has passed, a day too far ahead, or none for a customer writes nothing', async () => {
+  const w = world();
+  for (const [facts, why] of [
+    [{ ...forX, expectedOn: d(-1) }, 'passed'],
+    [{ ...forX, expectedOn: d(61) }, 'too_far'],
+    [{ purpose: { code: 'customer' }, customer: 'Sample Buyer Ltd', customerId: 'CUST-0042' }, 'missing'],
+    [{ purpose: { code: 'customer' } }, 'missing'],
+    [{ purpose: { code: 'stock' }, expectedOn: d(-3) }, 'passed'],
+  ]) {
+    assert.deepEqual(await send(facts), { expectedInvalid: why }, JSON.stringify(facts));
+  }
+  assert.equal(w.store.length, 0, 'nothing was written');
+  // Today and the last allowed day are stored; store stock needs no day; a request that says nothing is untouched.
+  assert.equal((await send({ ...forX, expectedOn: d(0) })).aj.expectedOn, d(0));
+  world();
+  assert.equal((await send({ ...forX, expectedOn: d(60) })).aj.expectedOn, d(60));
+  world();
+  assert.equal('expectedOn' in (await send({ purpose: { code: 'stock' } })).aj, false);
+  world();
+  assert.ok((await send()).requestId);
+});
+
+test('a retry of the same card is found before its day is checked again', async () => {
+  const stale = { ...forX, expectedOn: d(-1) };
+  world({ rows: [open('TR-20261211-001', '4242', { ...stale, idemKey: 'k1' })] });
+  const again = await send({ ...stale, idemKey: 'k1' });
+  assert.equal(again.existing, true, 'the row sent before midnight is this card\'s own');
+});
+
+test('a log line that cannot be written does not undo a name or a date that is saved', async () => {
+  const w = world({ rows: [open('TR-20261211-001', '4242', toName), open('TR-20261211-002', '4242', { ...forX, expectedOn: d(2) })] });
+  auditLogRepository.append = async () => { throw new Error('AuditLog write refused (429)'); };
+  const named = await transferService.nameCustomer('TR-20261211-001', '777', 'CUST-0042');
+  assert.equal(named.ok, true, 'the name is saved, and the answer says so');
+  assert.equal(w.store[0].actionJSON.customer, 'Sample Buyer Ltd');
+  const moved = await transferService.setExpected('TR-20261211-002', '777', d(5));
+  assert.equal(moved.ok, true);
+  assert.equal(w.store[1].actionJSON.expectedOn, d(5));
+});
+
 /* ── naming a customer later ───────────────────────────────────────────── */
 
-const toName = { purpose: { code: 'customer' }, expectedOn: '2026-12-14' };
 
 test('an admin names any active customer; the name is then fixed', async () => {
   const w = world({ rows: [open('TR-20261211-001', '4242', toName)] });
@@ -315,7 +465,6 @@ test('a customer who was not approved can be named; a closed transfer too; a tra
 
 test('the date moves while the transfer is open: an admin at any time, the requester until the day has passed', async () => {
   // Days are counted from the real Lagos day, so the test holds on any date.
-  const d = (n) => dates.lagosDayPlus(n);
   const w = world({ rows: [open('TR-20261211-001', '4242', { ...forX, expectedOn: d(2) })] });
   const moved = await transferService.setExpected('TR-20261211-001', '4242', d(6));
   assert.equal(moved.ok, true);

@@ -115,8 +115,12 @@ function create({ showInfo, headOf, nameMap }) {
     if (!row) { await toast(bot, query, 'Transfer not found.'); return null; }
     const aj = row.actionJSON || {};
     if (!transferPurpose.canBeNamed(aj)) {
+      // The name is for the people on the transfer and the admins: a button
+      // that reached anyone else (a forwarded notice) says only that one is named.
+      let named = 'A customer is already named.';
+      if (transferAudience.seesName(row, userId)) named = `Already named: ${aj.customer}.`;
       await toast(bot, query, transferPurpose.customerState(aj) === 'named'
-        ? `Already named: ${aj.customer}.`
+        ? named
         : 'This transfer is not waiting for a customer.');
       // The card the tap came from is out of date: draw the transfer as it stands.
       await showInfo(bot, query, requestId, true);
