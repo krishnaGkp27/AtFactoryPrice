@@ -21,6 +21,19 @@
  * card per transfer per window, oldest first (a stuck transfer is the
  * point, so no backlog guard hides the old ones), at most CAP per sweep.
  * Best-effort throughout: a failed DM never stops the next one.
+ *
+ * TRF-25 (§6) — the LATE notice. A transfer that carries a needed-by day
+ * (`expectedOn`) and whose goods have not all arrived (or been reported) by
+ * the end of that day is told ONCE to the person who raised it and to every
+ * admin: `⚠️ *11Dec·01 · 🔴 LAG▸KAN · 7B* is late` + the short line + the
+ * waiting line + 🔍 View details (and 👤 Name the customer while none is
+ * named, to a reader who may name). That pass runs on EVERY hourly call,
+ * before the holder pass and independent of its window, of reminders being
+ * switched on, and of the ten-oldest cap: it looks at every open transfer.
+ * Once only: this process remembers what it told, and the Postgres transfer
+ * events keep `late_told` across restarts (without a database a restart may
+ * repeat a notice once — the spec accepts that). A notice that reached
+ * nobody is not recorded and is tried again at the next tick.
  */
 const settingsRepository = require('../repositories/settingsRepository');
 const usersRepository = require('../repositories/usersRepository');
@@ -31,6 +44,9 @@ const MIN_AGE_MS = 10 * 60 * 1000;
 const CAP = 10;
 const _remindedAt = new Map();
 let _lastSweepMs = 0;
+// TRF-25 — transfer ids this process has told late (the floor under the
+// Postgres `late_told` events: never told twice by one process).
+const _lateTold = new Set();
 
 async function staleDays() {
   const dflt = Number(settingsRepository.DEFAULTS.TRANSFER_STALE_DAYS) || 0;
@@ -61,11 +77,133 @@ const send = (bot, to, text, kb) => bot.sendMessage(String(to), text,
   { parse_mode: 'Markdown', ...(kb ? { reply_markup: kb } : {}) });
 
 /**
+ * TRF-25 §6 — the late notice for one transfer, in the reader's chat.
+ * @returns {{text:string, kb:object}}
+ */
+async function lateNotice(row, readerId, names, today) {
+  const transferRow = require('./transferRow');
+  const transferPurpose = require('./transferPurpose');
+  const transferAudience = require('./transferAudience');
+  const { waitingLine } = require('../flows/transferFlow')._internals;
+  const text = [
+    `⚠️ *${transferRow.label(row)}* is late`,
+    transferPurpose.shortOf(row, { today }),
+    waitingLine(row, names),
+  ].filter(Boolean).join('\n');
+  const kb = [];
+  let mayName;
+  try { mayName = await transferAudience.mayName(row, readerId); } catch (_) { mayName = false; }
+  if (mayName) kb.push([{ text: '👤 Name the customer', callback_data: `trf:nc:${row.requestId}` }]);
+  kb.push([{ text: '🔍 View details', callback_data: `trf:info:${row.requestId}` }]);
+  return { text, kb: { inline_keyboard: kb } };
+}
+
+/**
+ * TRF-25 §6 — tell every open transfer that has become late, once. Runs on
+ * every call (the hourly tick), whatever the reminder cadence.
+ * @param {object} bot
+ * @param {{now?:number, today?:string}} [opts] today = the Lagos day (tests)
+ * @returns {Promise<number>} transfers told late in this pass
+ */
+async function sweepLate(bot, { today } = {}) {
+  try {
+    const transferService = require('./transferService');
+    const transferPurpose = require('./transferPurpose');
+    const pg = require('../repositories/transfersPgRepository');
+    const day = transferPurpose.isDay(today) ? today : require('../utils/dates').todayInLagos();
+    const open = await transferService.getOpenTransfers();
+    const late = open.filter((t) => t && t.requestId && !_lateTold.has(String(t.requestId))
+      && transferPurpose.lateOf(t, day).late);
+    if (!late.length) return 0;
+    // Told by an earlier process (a restart): the database remembers. null =
+    // no database (or it could not be read): this process's memory decides.
+    let toldBefore = null;
+    try { toldBefore = await pg.refsWithEvent('late_told'); } catch (_) { toldBefore = null; }
+    const admins = ((config.access && config.access.adminIds) || []).map(String);
+    let told = 0;
+    for (const t of late) {
+      const id = String(t.requestId);
+      if (toldBefore && toldBefore.has(id)) { _lateTold.add(id); continue; }
+      const aj = t.actionJSON || {};
+      const readers = [];
+      for (const r of [t.user, ...admins]) {
+        const u = String(r == null ? '' : r).trim();
+        if (u && !readers.includes(u)) readers.push(u);
+      }
+      try {
+        const names = await nameMap([t.user, aj.dispatcher, aj.receiver]);
+        const delivered = [];
+        for (const reader of readers) {
+          try {
+            const card = await lateNotice(t, reader, names, day);
+            await send(bot, reader, card.text, card.kb);
+            delivered.push(reader);
+          } catch (e) { logger.warn(`transferReminder: late notice ${id} to ${reader} failed: ${e.message}`); }
+        }
+        // Reached nobody: not recorded, tried again at the next tick.
+        if (!delivered.length) continue;
+        _lateTold.add(id);
+        const lateBy = transferPurpose.lateOf(t, day);
+        try {
+          await pg.event(id, 'late_told', 'bot', { expectedOn: aj.expectedOn, days: lateBy.days, on: day, to: delivered });
+        } catch (e) { logger.warn(`transferReminder: late_told event for ${id} not kept: ${e.message}`); }
+        told += 1;
+      } catch (e) {
+        logger.warn(`transferReminder: late notice for ${id} failed: ${e.message}`);
+      }
+    }
+    if (told) logger.info(`transferReminder: told ${told} late transfer(s)`);
+    return told;
+  } catch (e) {
+    logger.error('transferReminder late pass failed:', e.message);
+    return 0;
+  }
+}
+
+/**
+ * The hourly call: the late pass (every time), then the holder pass (once a
+ * reminder window).
+ * @param {object} bot
+ * @param {{now?:number, today?:string}} [opts]
+ * @returns {Promise<number>} holder cards sent
+ */
+async function sweep(bot, opts = {}) {
+  await sweepDecisions(bot);
+  await sweepLate(bot, opts);
+  return sweepHolders(bot, opts);
+}
+
+/**
+ * TRF-25 (decision 1) — a transfer whose new customer was decided, and whose
+ * people were never told: the decision could not be written onto it, or the
+ * request was closed and its closing step did not get to run. Nobody has to
+ * open the transfer for it to be put right: every hourly call settles it and
+ * tells its people, once (the same step the transfer's own card runs). Open
+ * transfers and transfers already received alike: the goods may arrive
+ * before the customer is decided.
+ * @param {object} bot
+ * @returns {Promise<number>} transfers looked at
+ */
+async function sweepDecisions(bot) {
+  try {
+    const transferService = require('./transferService');
+    const owing = await transferService.transfersOwingDecisionNotice();
+    if (!owing.length) return 0;
+    const transferFlow = require('../flows/transferFlow');
+    for (const t of owing) await transferFlow.settleCustomerNotice(bot, t);
+    return owing.length;
+  } catch (e) {
+    logger.error('transferReminder decision pass failed:', e.message);
+    return 0;
+  }
+}
+
+/**
  * @param {object} bot
  * @param {{now?:number}} [opts]
  * @returns {Promise<number>} holder cards sent
  */
-async function sweep(bot, { now = Date.now() } = {}) {
+async function sweepHolders(bot, { now = Date.now() } = {}) {
   try {
     const reminderPolicy = require('./reminderPolicy');
     const hours = await reminderPolicy.hoursForAdmin();
@@ -102,8 +240,9 @@ async function sweep(bot, { now = Date.now() } = {}) {
           await tf._internals.sendReceiptReviewCards(bot, t.requestId);
         } else if (aj.stage === 'in_transit') {
           holder = aj.receiver;
-          const card = receiverCard(t.requestId, aj, waitingLine(t, names));
-          await send(bot, holder, head + card.text, card.kb);
+          // The heading is fitted WITH the card: one message, whatever the load.
+          const card = receiverCard(t.requestId, aj, waitingLine(t, names), { prefix: () => head });
+          await send(bot, holder, card.text, card.kb);
         } else if (aj.stage === 'admin_review') {
           await sendAdminReviewCards(bot, t.requestId);
         } else {
@@ -139,6 +278,6 @@ async function sweep(bot, { now = Date.now() } = {}) {
   }
 }
 
-function _resetForTests() { _remindedAt.clear(); _lastSweepMs = 0; }
+function _resetForTests() { _remindedAt.clear(); _lastSweepMs = 0; _lateTold.clear(); }
 
-module.exports = { sweep, staleDays, _resetForTests };
+module.exports = { sweep, sweepLate, sweepDecisions, sweepHolders, lateNotice, staleDays, _resetForTests };

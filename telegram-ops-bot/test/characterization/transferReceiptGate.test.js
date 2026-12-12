@@ -26,6 +26,11 @@ const fakeSheets = createFakeSheets({
 installFakeSheets(fakeSheets);
 installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
 const controller = loadController();
+// TRF-25 — this file raises its transfers on the tile as it was before the
+// wizard asked what a transfer is for (Settings TRANSFER_PURPOSE_STEPS = 0);
+// what it pins comes after Send. The wizard of TRF-25 is pinned in
+// transferWizardPurpose.test.js, the cards in transferPurposeCards.test.js.
+require(path.join(SRC, 'flows/transferFlow'))._internals.purposeSteps.force(false);
 const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
 const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));

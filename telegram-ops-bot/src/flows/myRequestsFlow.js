@@ -15,7 +15,8 @@
  *           requests a page, each two lines, opened by its number chip.
  *   people  (admin) one chip per person who has requests in that group.
  *   detail  the request's status card — who signed, who is awaited — with
- *           🔔 Remind approvers for a request still waiting.
+ *           🔔 Remind approvers for a request still waiting. A transfer
+ *           (TRF-25) opens the transfer's own view instead, ⬅ Back to the list.
  *
  * Decided requests are listed for Settings APPROVALS_DECIDED_DAYS (the
  * 🛂 inbox's window); a waiting request is listed until it is decided.
@@ -164,7 +165,7 @@ async function renderPeople(bot, chatId, messageId, viewerId, stIn) {
     { reply_markup: { inline_keyboard: kb } });
 }
 
-async function renderDetail(bot, chatId, messageId, viewerId, scopeIn, st, page, idKey) {
+async function renderDetail(bot, chatId, messageId, viewerId, scopeIn, st, page, idKey, query = null) {
   const { isAdmin, scope, rows } = await load(viewerId, scopeIn);
   // the full id, or — when the button had to cut it — the one row it starts
   const row = rows.find((r) => String(r.requestId) === idKey)
@@ -175,6 +176,14 @@ async function renderDetail(bot, chatId, messageId, viewerId, scopeIn, st, page,
     return;
   }
   const aj = row.actionJSON || {};
+  // TRF-25 §5 — a transfer is not signed by admins: its number opens the
+  // transfer's OWN view (the card 📋 Transfers opens), with ⬅ Back to this
+  // same list — never "Waiting on approval · 0 of 1 signed" and a 🔔 Remind
+  // approvers that is refused for a transfer.
+  if (myRequests.isTransfer(aj) && query && query.message) {
+    await require('./transferFlow').showActionCard(bot, query, row.requestId, { backCb: `${NS}:l:${scope}:${st}:${page}` });
+    return;
+  }
   const trail = progress.trailOf(aj);
   for (const s of trail) if (!s.name && s.id) s.name = await nameOf(s.id, bot);
   const pending = myRequests.statusKey(row) === 'w';
@@ -217,7 +226,7 @@ async function handleCallback(bot, callbackQuery) {
     } else if (parts[1] === 'p') {
       await renderPeople(bot, chatId, messageId, userId, parts[2]);
     } else if (parts[1] === 'o') {
-      await renderDetail(bot, chatId, messageId, userId, parts[2], parts[3], parseInt(parts[4], 10) || 0, parts.slice(5).join(':'));
+      await renderDetail(bot, chatId, messageId, userId, parts[2], parts[3], parseInt(parts[4], 10) || 0, parts.slice(5).join(':'), callbackQuery);
     }
   } catch (e) {
     logger.warn(`myRequestsFlow: ${data} failed: ${e.message}`);

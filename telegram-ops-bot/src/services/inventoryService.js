@@ -864,6 +864,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   let paymentNote = null;
   // BKP-3 — the same closing line for an action that is not a payment.
   let closingNote = null;
+  // TRF-25 — a step an executor leaves for the moment the request IS marked
+  // approved: it runs then, never before, and its failure fails nothing.
+  // Null for every other action.
+  let afterClosed = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
   // Collected (not thrown) and returned so approvalEvents can warn the
@@ -1526,6 +1530,36 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // door. The chips remain the admin's override; this only changes
     // what silence means.
     const dest = aj.destination || (aj.type === 'customer' ? 'customer' : 'contact');
+    // TRF-25 (decision 1) — raised from inside a transfer that carried on
+    // while its customer waits here. The decision is written onto that
+    // transfer by THIS approval: as a customer → the transfer takes the id;
+    // filed as a contact or under the network → the transfer is marked "not
+    // approved as a customer" and someone names another. The people on the
+    // transfer are told once the request is closed (afterClosed).
+    const forTransfer = !!aj.forTransfer;
+    const transferService = forTransfer ? require('./transferService') : null;
+    // What an EARLIER ✅ Approve of this request left behind: the id it minted
+    // for the customer, and the customer itself when it got that far. Found
+    // by that id, never by a name. A customer list that cannot be read
+    // decides nothing: the request waits and the admin approves again.
+    const earlier = forTransfer ? transferService.customerDecisionNote(aj) : null;
+    let own = null;
+    if (earlier) {
+      try {
+        own = await transferService.customerCreatedBy(aj);
+      } catch (e) {
+        return { ok: false, message: `Nothing was saved: the customer list could not be read right now (${e.message}). Approve again in a minute.` };
+      }
+    }
+    // The customer exists already: this request can only be finished as a
+    // customer. Filed as a contact (or under the network) it would tell the
+    // transfer "not approved" about a customer who is on the list.
+    if (own && dest !== 'customer') {
+      // The routing chip saved "contact" on the request before it came here:
+      // it is put back to customer, so a plain ✅ Approve finishes it too.
+      try { await approvalQueueRepository.updateActionJSON(requestId, { destination: 'customer' }); } catch (_) { /* 🛒 Customer still finishes it */ }
+      return { ok: false, message: `"${aj.name || own.name}" is already customer ${own.customer_id}: an earlier ✅ Approve of this request created them and could not finish. Tap ✅ Approve (or 🛒 Customer) to finish it. Nothing is created twice.` };
+    }
     if (dest === 'customer') {
       const crmService = require('./crmService');
       // CRM-R1 — the prospect's provisional store: what the door recorded,
@@ -1538,36 +1572,74 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           if (u && Array.isArray(u.warehouses) && u.warehouses.length === 1) stores = [u.warehouses[0]];
         } catch (_) { stores = []; }
       }
-      const addRes = await crmService.addCustomer({
-        name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
-        // CON-1 — the sub-categories the flow collected for a customer.
-        // Absent on a request raised as any other kind, and crmService
-        // applies its own defaults then.
-        category: aj.category, credit_limit: aj.credit_limit,
-        payment_terms: aj.payment_terms,
-      });
-      // CUS-2 fail-loud, same as add_customer: a collision must never
-      // report success for a no-op. The request stays pending so the admin
-      // can route it to 📒 Contact instead (or reject).
-      if (!addRes || addRes.status !== 'created') {
-        const ex = (addRes && addRes.customer) || {};
-        return { ok: false, message: `"${aj.name}" already exists as customer ${ex.name || ''}${ex.customer_id ? ` (${ex.customer_id})` : ''} — nothing was created. Choose 📒 Contact on the card, or reject.` };
+      let customer = own;
+      const adopted = !!own;
+      if (!customer) {
+        // TRF-25 — the id the customer WILL carry is minted first and written
+        // in the first note, BEFORE the customer exists: if the note cannot
+        // be written nothing is created and the admin approves again. An
+        // earlier attempt's id is used again, so one request mints one id.
+        const ownId = forTransfer ? ((earlier && earlier.customerId) || require('../utils/idGenerator').customer()) : '';
+        if (forTransfer) await transferService.noteCustomerDeciding(requestId, approvedBy, ownId);
+        const addRes = await crmService.addCustomer({
+          name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
+          // CON-1 — the sub-categories the flow collected for a customer.
+          // Absent on a request raised as any other kind, and crmService
+          // applies its own defaults then.
+          category: aj.category, credit_limit: aj.credit_limit,
+          payment_terms: aj.payment_terms,
+          ...(ownId ? { customer_id: ownId } : {}),
+        });
+        // CUS-2 fail-loud, same as add_customer: a collision must never
+        // report success for a no-op. The request stays pending so the admin
+        // can route it to 📒 Contact instead (or reject). A customer of the
+        // same NAME is never taken for this request's own, whoever created
+        // it and whenever: its own customer is the one with its own id.
+        customer = addRes && addRes.status === 'created' ? addRes.customer : null;
+        if (!customer) {
+          const ex = (addRes && addRes.customer) || {};
+          if (forTransfer) {
+            // Nothing was created: the first note is taken off again.
+            try { await approvalQueueRepository.updateActionJSON(requestId, { [transferService.CUSTOMER_OUTCOME]: null }); } catch (_) { /* the admin routes or rejects */ }
+          }
+          return { ok: false, message: `"${aj.name}" already exists as customer ${ex.name || ''}${ex.customer_id ? ` (${ex.customer_id})` : ''} — nothing was created. Choose 📒 Contact on the card, or reject.` };
+        }
       }
-      await contactsRepository.append({
-        name: aj.name || '', phone: aj.phone || '', type: 'customer',
-        address: aj.address || '', notes: aj.notes || '',
-        customer_id: addRes.customer.customer_id, updated_by: approvedBy,
-      });
-      customMessage = `✅ ${aj.name} registered as a CUSTOMER (${addRes.customer.customer_id}) — sale-assignable, and in the network as a buyer.`;
+      // The buyer's node in the network: once. An adopted customer may have
+      // it already; a Contacts sheet that cannot be read is not "no node".
+      const hasNode = adopted ? await contactsRepository.findByCustomerId(customer.customer_id) : null;
+      if (!hasNode) {
+        await contactsRepository.append({
+          name: aj.name || '', phone: aj.phone || '', type: 'customer',
+          address: aj.address || '', notes: aj.notes || '',
+          customer_id: customer.customer_id, updated_by: approvedBy,
+        });
+      }
+      customMessage = adopted
+        ? `✅ ${aj.name} is customer ${customer.customer_id} — sale-assignable, and in the network as a buyer.`
+        : `✅ ${aj.name} registered as a CUSTOMER (${customer.customer_id}) — sale-assignable, and in the network as a buyer.`;
       // IDR-4 — raised from a Pending user's card: bind their Telegram
       // account to the new customer entity. Best-effort, never un-approves.
       if (aj.pendingTelegramId) {
         const linked = await _linkPendingAccount(aj.pendingTelegramId,
-          { type: 'customer', id: addRes.customer.customer_id, name: aj.name }, approvedBy);
+          { type: 'customer', id: customer.customer_id, name: aj.name }, approvedBy);
         customMessage += linked ? ' Telegram account linked.'
           : ' ⚠️ Telegram link failed — link them from 👋 Pending Users.';
       }
+      // TRF-25 — the second note, and the transfers that wait on this
+      // customer take the id. A note that cannot be written stops the
+      // approval here; the next ✅ Approve carries on from the customer it
+      // finds by the id in the first note.
+      if (forTransfer) {
+        await transferService.applyCustomerDecision(requestId,
+          { state: 'approved', customerId: customer.customer_id, name: customer.name || aj.name }, approvedBy);
+      }
     } else if (dest === 'network' && aj.boss_contact_id) {
+      // TRF-25 — not a customer: that is NOTED on the request before anything
+      // is written here, so a note that cannot be written saves nothing. The
+      // transfer that waits is marked only once this request is closed
+      // (afterClosed): until then the admin may still approve it as a customer.
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const created = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1585,6 +1657,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { type: 'contact', id: created.contact_id, name: aj.name }, approvedBy);
       }
     } else {
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const createdContact = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1596,6 +1669,19 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         await _linkPendingAccount(aj.pendingTelegramId,
           { type: 'contact', id: (createdContact && createdContact.contact_id) || '', name: aj.name }, approvedBy);
       }
+    }
+    if (forTransfer) {
+      // The people on the transfer are told once the request is closed, each
+      // once (the closing step takes the right to tell in the same write that
+      // settles the transfer, so a transfer somebody opened in between is not
+      // told twice). The admin who decided is told too: they decided a
+      // customer, and that line is how they learn that a transfer took the
+      // decision (the approval's own reply says "Changes applied." and
+      // nothing of this message). A refusal is also WRITTEN onto the transfer
+      // only then.
+      afterClosed = async () => {
+        await require('./transferNotice').customerSettled(requestId, approvedBy);
+      };
     }
   } else if (aj.action === 'receive_goods') {
     // P2 — write GRN header, then append bales via inventoryRepository so
@@ -2676,6 +2762,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     }
     throw e;
   }
+  // TRF-25 — the request is marked approved: only now is it closed. A step
+  // an executor left for this moment never fails the approval it follows.
+  if (typeof afterClosed === 'function') {
+    try { await afterClosed(); } catch (e) { logger.warn(`afterClosed for ${requestId} failed: ${e.message}`); }
+  }
   // CUR-2 §7 — the who-chose-it trail: the customer-copy multiplier the
   // approving admin answered at the wizard's Step 5 rides on the existing
   // event (Invoices column W stays the durable record). Additive key only;
@@ -2731,6 +2822,14 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // request itself stayed open) cannot be rejected: ✅ Approve closes it.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
+  // rejected once an earlier ✅ Approve of it CREATED the customer (and then
+  // stopped): the transfer would be told "not approved" about a customer who
+  // is on the list. ✅ Approve finishes it.
+  if (aj.action === 'add_contact' && aj.forTransfer) {
+    const can = await require('./transferService').customerRequestRejectable(aj);
     if (!can.ok) return { ok: false, message: can.message };
   }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
@@ -2801,7 +2900,15 @@ async function rejectApprovalInner(requestId, rejectedBy) {
       logger.error(`request_payment reject cleanup FAILED for ${requestId}: ${e.message} — the PaymentRequests row still reads pending_approval`);
     }
   }
+  // TRF-25 (decision 1) — a transfer carried on while this new customer
+  // waited. "Not approved" is NOTED on the request before the rejection is on
+  // record (a note that cannot be written stops the rejection, and the admin
+  // rejects again). The transfer itself is marked, and its people are told,
+  // only once the rejection IS on record.
+  const forTransfer = aj.action === 'add_contact' && aj.forTransfer;
+  if (forTransfer) await require('./transferService').noteCustomerRefused(requestId, rejectedBy);
   await approvalQueueRepository.updateStatus(requestId, 'rejected', new Date().toISOString(), rejecterLabel);
+  if (forTransfer) await require('./transferNotice').customerSettled(requestId, rejectedBy);
   if (aj.action === 'register_payment_account') {
     // PAY-1 — a rejected registration lets go of its account number: its
     // own pending PaymentAccounts row goes to `inactive`, so the same number

@@ -141,6 +141,18 @@ const DEFAULTS = {
   // for one admin's ✅ before the bales flip to available; 0 = the receipt
   // applies at once, as before (an emergency valve, not a feature).
   TRANSFER_RECEIPT_REVIEW: 1,
+  // TRF-25 (owner, 12-Dec-2026) — 1 = the 🚚 Transfer Stock tile asks "Who is
+  // it for?" (a customer, or stock for the store) and, for a customer, the
+  // expected supply date; 0 = the tile's steps as before (an emergency
+  // valve). Transfers that already carry a customer or a date keep their
+  // lines and their late notice either way.
+  TRANSFER_PURPOSE_STEPS: 1,
+  // TRF-25 — more reasons for the "Who is it for?" screen, one per line (or
+  // `;` between them). Each becomes a chip beside "Store stock". Blank = the
+  // two built-in reasons only.
+  TRANSFER_REASONS: '',
+  // TRF-25 — how many days ahead the expected supply date may be picked.
+  TRANSFER_EXPECTED_MAX_DAYS: 60,
   // APG-1 (owner, 10-Nov-2026) — hours between two 🔔 Remind approvers
   // taps on ONE request ("increase the reminder hours from 4 to a day").
   // The requester's push re-sends the same card to the admins who have not
@@ -276,7 +288,8 @@ const DEFAULTS = {
   // chat before the backstop deletes it (navigation taps sweep it sooner).
   // 0 disables the timer; navigation sweeps still apply.
   DOC_VIEW_MINUTES: 15,
-  FLOW_CLEANUP_HEAVY_TYPES: 'supply_req_flow,grn_flow,bulk_receive_flow,photo_receive_flow,bundle_sale_flow,order_flow,receipt_flow,landed_cost_flow,po_new_flow',
+  // TRF-25 — a transfer draft now holds several lines, a customer and a date.
+  FLOW_CLEANUP_HEAVY_TYPES: 'supply_req_flow,grn_flow,bulk_receive_flow,photo_receive_flow,bundle_sale_flow,order_flow,receipt_flow,landed_cost_flow,po_new_flow,transfer_flow',
   // BKP-1 — automated daily snapshot of the master sheet into the backup
   // Drive folder. Hour is UTC (1 = 02:00 Lagos); copies older than the
   // retention window are trashed (recoverable for 30 more days).

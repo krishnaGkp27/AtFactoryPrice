@@ -63,6 +63,9 @@ const IN_DEFAULTS = {
   APPROVAL_REMINDER_HOURS: 'number',
   TRANSFER_STALE_DAYS: 'number',
   TRANSFER_RECEIPT_REVIEW: 'number',
+  TRANSFER_PURPOSE_STEPS: 'number',        // TRF-25 — default 1 (on); an empty cell is on
+  TRANSFER_REASONS: 'text',                // TRF-25 — empty = the two built-in reasons only
+  TRANSFER_EXPECTED_MAX_DAYS: 'number',    // TRF-25 — default 60
   REQUEST_NUDGE_HOURS: 'number',
   APPROVAL_TWIN_GUARD: 'number',
   APPROVAL_DOUBLE_TAP_SECONDS: 'number',

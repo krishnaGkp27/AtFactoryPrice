@@ -478,6 +478,8 @@ function buildAddContactCard(aj, opts = {}) {
   // CON-2 — raised from inside a flow that is paused on this decision.
   const held = aj.resume && HELD_FLOW_LINES[aj.resume.flow];
   if (held) text += `\n${held} · on hold until approved`;
+  // TRF-25 — raised from inside a transfer, which carries on by itself.
+  if (aj.forTransfer) text += '\n🚚 Raised while preparing a transfer';
   if (aj.destination) {
     // A second admin's reminder copy after a choice was already persisted.
     text += `\n\n➡️ Destination chosen: ${aj.destination}${aj.boss_name ? ` (under ${aj.boss_name})` : ''}`;

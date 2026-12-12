@@ -103,6 +103,60 @@ function checkRange(iso, maxDaysBack = 90) {
 }
 
 /**
+ * TRF-25 — the month grid for a day AHEAD (the expected supply date of a
+ * transfer): today and up to `maxDaysAhead` days from today can be picked,
+ * every other cell is an inert dot. A mode of its own, off unless a caller
+ * asks for it: the past-date grids above and their six users are unchanged.
+ *
+ * Callback shapes produced (given prefix 'trf:u'): `trf:u:dd:<YYYY-MM-DD>`,
+ * `trf:u:dm:<YYYY-MM>`, `trf:u:dq` (back to the quick days), `trf:u:noop`.
+ *
+ * @param {string} p callback prefix
+ * @param {string} ym 'YYYY-MM'
+ * @param {{maxDaysAhead?:number, highlight?:string, today?:string}} [opts]
+ *        `today` is the Lagos day (a test may hand it in).
+ * @returns {Array<Array<object>>} keyboard rows
+ */
+function futureCalendarRows(p, ym, opts = {}) {
+  const maxAhead = Number(opts.maxDaysAhead) > 0 ? Math.floor(Number(opts.maxDaysAhead)) : 60;
+  const todayIso = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.today || '')) ? String(opts.today) : lagosISO(0);
+  const latestIso = new Date(Date.UTC(+todayIso.slice(0, 4), +todayIso.slice(5, 7) - 1, +todayIso.slice(8, 10)) + maxAhead * 86400000)
+    .toISOString().slice(0, 10);
+  const first = todayIso.slice(0, 7);
+  const last = latestIso.slice(0, 7);
+  let month = /^\d{4}-\d{2}$/.test(String(ym || '')) ? String(ym) : first;
+  if (month < first) month = first;
+  if (month > last) month = last;
+  const [y, m] = month.split('-').map(Number);
+  const monthName = new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' });
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(); // 0=Sun
+  const inert = { text: ' ', callback_data: `${p}:noop` };
+
+  const prevYm = `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, '0')}`;
+  const nextYm = `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`;
+  const rows = [[
+    prevYm >= first ? { text: '◀', callback_data: `${p}:dm:${prevYm}` } : inert,
+    { text: `${monthName} ${y}`, callback_data: `${p}:noop` },
+    nextYm <= last ? { text: '▶', callback_data: `${p}:dm:${nextYm}` } : inert,
+  ]];
+  rows.push(['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => ({ text: d, callback_data: `${p}:noop` })));
+
+  let week = new Array(firstDow).fill(inert);
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const iso = `${month}-${String(d).padStart(2, '0')}`;
+    const pickable = iso >= todayIso && iso <= latestIso;
+    week.push(pickable
+      ? { text: opts.highlight === iso ? `[${d}]` : String(d), callback_data: `${p}:dd:${iso}` }
+      : { text: '·', callback_data: `${p}:noop` });
+    if (week.length === 7) { rows.push(week); week = []; }
+  }
+  if (week.length) { while (week.length < 7) week.push(inert); rows.push(week); }
+  rows.push([{ text: '⬅ Quick dates', callback_data: `${p}:dq` }]);
+  return rows;
+}
+
+/**
  * BKD-1 — the sale calendars' reach, owner-tunable via the Settings sheet
  * (SALE_CALENDAR_MAX_DAYS_BACK; in-code default 180). One reader shared by
  * Sell Bale and the Kano than sale so the two can never drift. Clamped to
@@ -118,4 +172,4 @@ async function saleMaxDaysBack() {
   return 180;
 }
 
-module.exports = { lagosISO, quickChipRows, calendarRows, checkRange, saleMaxDaysBack };
+module.exports = { lagosISO, quickChipRows, calendarRows, futureCalendarRows, checkRange, saleMaxDaysBack };

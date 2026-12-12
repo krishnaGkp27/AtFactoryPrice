@@ -628,6 +628,29 @@ inventory sheet. but you can add in different sheet."*
   receipt is cancelled with a reason (the first one-tap reason is this
   rule), nothing moves, and the receiver has his card back to report once.
   A cancelled receipt keeps its number and its document on the record.
+- **TRF-25 (owner, 12-Dec-2026): a transfer says why, for whom and by when,
+  and still reserves nothing** ("a transfer request needs to be raised from
+  one warehouse to another warehouse, citing the reason, like the customer
+  is demanding the goods, and the selection of the quantity in each design
+  and shade … mentioning the customer who is already in the company's system
+  (if not than added), with the expected supply date"). The tile takes
+  several designs and shades in one request. One tap on "Who is it for?"
+  gives the reason AND the customer; `🏬 Store stock, no customer` is the
+  other reason. A transfer for a customer carries the day that customer
+  expects the goods, and it is on time when every bale that was SENT has
+  reached the destination store by that day (a receipt report that waits
+  for an admin counts as arrived, a cancelled one does not; a bale that was
+  asked for and never sent is short, not late). **Nothing is held for the
+  customer:** the dispatcher still ticks every bale by hand (rule 2), and
+  once the goods are received the supply is raised at the destination like
+  any other. The customer is PICKED from the list (rule 9), inside rule 19;
+  one who is not listed is added through the one door (rule 12b) or named
+  later, once, by a person who may. A late transfer is told once, to the
+  person who raised it and to every admin. The facts ride the transfer's own
+  row (`purpose`, `customer`, `customerId`, `customerRequestId`,
+  `expectedOn`): no column, no sheet, no action code. Settings
+  `TRANSFER_PURPOSE_STEPS` = 0 puts the tile back as it was. Spec:
+  `specs/TRF-25_TRANSFER_FOR_A_CUSTOMER.md`.
 
 ## 9 · Customers are entities; assignment happens at approval
 
@@ -1057,6 +1080,21 @@ behind a NEW CUSTOMER is the owner's switch — Settings
 
 Spec: `specs/ACA-1_ADD_CUSTOMER_APPROVALS.md`.
 
+**Amended 12-Dec-2026 (TRF-25, owner's sign-off): a transfer may carry a
+customer who is still waiting for approval.** `➕ New customer` inside
+🚚 Transfer Stock is one more shortcut INTO this door, on its short prospect
+path, and the transfer does not wait: it carries on at once. The transfer
+stores the id of the customer's OWN request and the name as it was entered
+there, marked as waiting. It never stores a customer of its own making. The
+admin's decision on that request writes the outcome onto the transfer:
+approved as a customer, the transfer takes the customer's id; rejected, or
+filed as a contact or under the network, the transfer says "not approved as
+a customer" and a person who may names another. The people on the transfer
+are told in one line, once, when the request is closed. **A customer is
+never matched by name.** The request says `🚚 Raised while preparing a
+transfer` on every card admins see. Spec:
+`specs/TRF-25_TRANSFER_FOR_A_CUSTOMER.md` §4 and §17.
+
 ## 14 · Removing a person is a status flip, never a deletion
 
 **Locked 16-Aug-2026** (owner, after the removal impact analysis): *"I can
@@ -1390,6 +1428,17 @@ Spec: `specs/SSA-1_SALES_ACCESS.md`. Code: `src/services/salesAccessService.js`.
 - Enforced: `src/services/customerRegion.js`; `telegramController`
   (`cd:rg|pg|cs|css`, `acst:`, `srf_cu:__all__`); the `add_contact`
   executor. Spec: `specs/CRM-R1_CUSTOMER_REGIONS.md`.
+- **Amended 12-Dec-2026 (TRF-25, owner's sign-off): on a transfer, the
+  customer's NAME is read by the people on that transfer, whatever their
+  area** — the person who raised it, the dispatcher, the receiver and the
+  admins: the dispatcher packs for that customer and the receiver supplies
+  them. Anyone else who meets the transfer reads `👤 For a customer`, and
+  the lists never carry the name. **Picking stays inside this rule:** "Who
+  is it for?" offers a store's customers only to a person whose own area
+  holds that store (the stores on their Users row, and every store the
+  Locations register puts in the same city as one of them); a customer the
+  person may not see is named later by the receiving store's own people or
+  by an admin. Enforced: `src/services/transferAudience.js`.
 
 ## 20 · Typed words never reach the AI for the sheet
 
@@ -1765,7 +1814,7 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 
 | 08-Sep-2026 | The Inventory export showed five SoldDate shapes (105 cells with a word in front of the date, unreadable to every window), one buyer under four spellings, `4-5.` beside `4-5`, 2,853 rows identified only by row position, one duplicate uid, 374 sold rows at zero price — all hand edits nothing reported | §1e (ISC-1: audit module, sentinel C9–C11, guarded one-offs) |
 | 16-Sep-2026 | Audit checklist: a reconciled (green) chip shows the figure the auditor entered that day, ADMINS ONLY — `✅ 9006 · 12B + 3t · 20-Aug-26` (rule-6c grammar). An auditor's chips stay blind (WAU-3): a green figure IS today's book figure and the full re-audit sheet re-counts green designs. Owner: "Go ahead with admins only." | AUD-C1 (`src/flows/warehouseAuditFlow.js` `doneChipLabel`) |
-| 22-Sep-2026 | Transfers (TRF-20, owner go): ONE load = route + multiset of (design, shade, qty), whoever raised it; an identical OPEN transfer refuses a second Send (admins may "Send anyway", stamped ⧉ duplicateOf); the reference is minted when the confirm card is drawn and a retry can never write a second row; every transfer row reads `18Sep·02 · 🔴 LAG▸KAN · 10B` (date · dot · route · quantity — no design, "the row will get crowded"); a stuck transfer nags its holder hourly and every admin after `TRANSFER_STALE_DAYS`; the legacy single-bale/than tap doors are deleted; ghosts (open pre-dispatch twins of a transfer that went further) are declined by script, never by hand-editing the sheet; a declined transfer names the decliner in Approver column H. PENDING D8: whether disjoint pinned bale numbers make two orders different loads. | TRF-20 (`specs/TRF-20_ONE_TRANSFER.md`) |
+| 22-Sep-2026 | Transfers (TRF-20, owner go): ONE load = route + multiset of (design, shade, qty), whoever raised it; an identical OPEN transfer refuses a second Send (admins may "Send anyway", stamped ⧉ duplicateOf); the reference is minted when the confirm card is drawn and a retry can never write a second row; every transfer row reads `18Sep·02 · 🔴 LAG▸KAN · 10B` (date · dot · route · quantity — no design, "the row will get crowded"); a stuck transfer nags its holder hourly and every admin after `TRANSFER_STALE_DAYS`; the legacy single-bale/than tap doors are deleted; ghosts (open pre-dispatch twins of a transfer that went further) are declined by script, never by hand-editing the sheet; a declined transfer names the decliner in Approver column H. PENDING D8: whether disjoint pinned bale numbers make two orders different loads. **Amended 12-Dec-2026 (TRF-25, owner's sign-off, decision 2 b): an EMPLOYEE may send the second order without an admin, marked ⧉, when that order and EVERY open order of those goods each name a customer on the list (an active customer at the moment of Send) and none of them is for the same customer; never against stock for the store, a transfer with no reason on it, or a customer not named yet, waiting for approval or not approved. The mark reads "second order, same goods as <ref>" for every marked order, an admin's "Send anyway" included, and names the oldest open order; a marked order never makes another order a ghost.** | TRF-20 (`specs/TRF-20_ONE_TRANSFER.md`); TRF-25 §7 |
 | 23-Sep-2026 | A customer is removed INSIDE the bot, behind two admins, never by editing the sheet: ➖ Remove Customer (CRM hub) → reason → card disclosing outstanding balance (never a gate), supplies on record and network children → second admin approves → status `inactive` + dated note on the Customers row and its Contacts node; no row is ever deleted; ↩️ Restore is the same door. Owner: "make a provision inside the bot to deactivate the customer with two admin approvals." | RMV-1 Phase B (`src/flows/customerRemoveFlow.js`) |
 | 24/25-Sep-2026 | Google refused a Sheets write mid-way through a 33-than bundle sale (60 writes/min/user; the executor wrote per item): 27 thans left stock with no Transactions row, no ledger debit, no invoice, and the request stayed pending. A plain re-approve would have refused those 27 and charged the customer for 6. Rule: a sale is ONE Inventory write (whole or refused whole), the client waits under the cap instead of letting Google refuse, and a bundle whose own earlier run flipped some thans without the books is RESTARTED on the next Approve (owner: "revert and restart for complete sale") — those thans are put back (movement kind `restart`, §6d) and the whole request is sold afresh in one pass, booked once; a row another approved (or booked-then-rejected) sale of the same customer/day covers — under any spelling of the customer — is left sold and refused by name, a pending one blocks until decided, rows stranded by a customer change are refused, a request whose sale books already exist is closed without touching stock and only its missing book rows are written, and when the records cannot be read nothing is written | QTA-1 / QTA-2 (`specs/QTA-1_SHEETS_WRITE_QUOTA.md` §8, `src/services/saleRestart.js`) |
 | 07-Oct-2026 | The finance seat (Railway `FINANCE_IDS`) is a PAYMENT-ONLY seat: it receives the finance card for every dual-approved payment, pays it (✔ Mark Done / ✖ Decline, PAY-4 four eyes still binding) and sees its 💳 Waiting-for-me-to-pay queue — and nothing else about money. Customer outstanding (typed balance) and ₦ container values are now ADMINS ONLY (FIN-V2; narrows FIN-V1 06-Aug and CV-1 13-Jul). The seat's MENU is its department: a `Finance` department with `allowed_activities = payments` (seed: `scripts/seed-finance-department.js`); a person in more departments keeps their union. Owner: "stop this feature … customer outstanding and the value of the container"; "adding a finance with it set to payments only. If the person has some more allowed activities, let it be like that." | `telegramController` `check_balance` + `canSeeContainerValues`; `test/characterization/checkBalanceGate.test.js` |
@@ -1810,5 +1859,8 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 | 04-Dec-2026 | A third round, on the corrections of the second, found what the one reading had brought with it: two stock rows that differ only in spacing (`Store One`, `Store  One`) were now ONE key, and every writer took the first of them. 🗂 Manage Catalog Stock listed both rows and changed the first whichever was tapped (proved offline). No writer chooses between two rows of one key any more: each names the rows and writes nothing | §23 (CAT-E1 §5, §11; `utils/catalogueKey.rowsOf`, `catalogStockRepository.findAllFresh`) |
 | 09-Dec-2026 | An admin could not read attendance by dates or by person: 🗓 Attendance Report had three fixed periods for everyone and no single person, and its totals counted only the Required Users list while the reminder, the chase and the digest addressed every department member — with the list empty, the per-person totals were empty. Owner: *"if we want to check the attendance of a person from the starting to the ending date"*; *"Go with all your recommendations"*. Now: `📅 7d` · `Week` · `Month` · `Last month` · `📆 Pick dates` (the Sales Report's two taps) and `👤 One person` (totals and one line per working day); everyone asked to mark is counted; a mark after the deadline is counted and shown; a working day with no mark reads `Not marked`. | §24 (ATT-RPT-2, `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`) |
 | 11-Dec-2026 | Seven catalogue pictures of four December designs sat in a Drive folder; the only ways in were a person sending each photo in the chat and typing every shade, or a one-off script run by hand with a hand-written shade list that skipped the stamp and wrote the approval queue directly. The picture reader ran on an OpenAI key that had stopped answering. | Rule 25 (DRV-1): 📥 Photos from Drive fetches the folder, proposes design, container and shades, the first admin corrects and sends, the second admin approves through the existing request; the one shade reader asks Claude first. No new approval type, no sheet column, the existing upload door untouched. An independent review (four readers, each finding attacked by a second) found four serious faults, all in rare failure cases (two admins sending one picture at the same moment; a queue write that landed and then reported an error; a design change whose new card Telegram refused; a slow read coming back over another flow), each closed with a test. |
+| 12-Dec-2026 | A transfer request carried no reason, no customer and no date, and the 🚚 Transfer Stock tile took one design and shade per request (quantity chips 1 / 2 / 5 / 10 / All). Owner: "a transfer request needs to be raised … citing the reason, like the customer is demanding the goods … mentioning the customer who is already in the company's system (if not than added), with the expected supply date"; on the layout by role: "Go ahead with your recommendation". | §8, §12b, §19 amendments and the 22-Sep row (TRF-25) |
+| 12-Dec-2026 | The admins' "receive mismatch" warning (a receipt flipped fewer rows than the dispatch logged: the Inventory sheet was changed outside the transfer pipeline) named its audit event with a bare underscore inside a Markdown message. Telegram refuses such a message, the send was best-effort, and no admin was ever warned although the receiver's card said "admins notified". Found while building TRF-25. | A message is tested by reading it the way Telegram does: `test/helpers/telegramMarkdown.js` (`strict(bot)`); a name inside bold or italic is printed raw, or plain and escaped (FIX-TRFWARN, TRF-25) |
+| 12-Dec-2026 | Found while building TRF-25, on a bot that refuses what Telegram refuses and keeps every refusal: several transfer messages of a large load were longer than one Telegram message, their sends were best-effort, and so they reached nobody without a word — the admins' dispatch approval card (nobody could approve the dispatch), the card with ✅ Confirm receipt of a large receipt (the receipt could not be confirmed from it), the receiver's card after a confirmed or cancelled receipt, the forwarded receipt photo. | A message that lists bale numbers is built as ONE message, measured on what Telegram shows: every number while it fits, else the most per list that fit, never a dropped line, and words in front of a card are counted with it (`transferFlow.fitBalesAt`); `test/characterization/transferLargeLoad.test.js` runs transfers of up to 840 bales through every step and turn (TRF-25 §17) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
