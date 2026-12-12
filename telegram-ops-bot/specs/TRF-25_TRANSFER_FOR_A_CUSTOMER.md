@@ -1,6 +1,14 @@
 # TRF-25: a transfer that says why, for whom and by when
 
-**PROPOSAL ONLY (11-Dec-2026). Nothing is built. No file of the bot was changed.**
+**BUILT 12-Dec-2026, tested offline only, NOT DEPLOYED: it goes live on the
+owner's word.** The owner signed off the layout by role and the four
+decisions on 12-Dec-2026 ("Go ahead with your recommendation for now and
+close this transfer development thread"). Section 17 at the end is the build:
+what was built, what was decided while building, how it was checked, and the
+owner's live check. Sections 1 to 16 are the proposal and the layout as they
+were signed off, word for word; where the build differs, section 17 says so.
+
+The proposal as it was written on 11-Dec-2026 (nothing was built then):
 
 Owner, 11-Dec-2026:
 
@@ -2394,3 +2402,405 @@ Decided in the last 7 days.
   places to say "the requester" or "the employee" where it said "he" or
   "his". No statement was changed. That rewording was not checked by another
   reviewer.
+
+
+## 17. The build (12-Dec-2026)
+
+Built on the owner's sign-off of 12-Dec-2026: the layout by role with its six
+points, and the four decisions as recommended (1 the new customer inside the
+transfer, 2 b the employee's marked second order, 3 the five defaults, 4 go).
+Tested offline only. Not deployed: it goes live on the owner's word.
+
+### What was built
+
+Everything in sections 2 to 7 and 16:
+
+- **The tile.** Several designs and shades in one request (`➕ Add more
+  goods`, `🎨 Another design`, `🗑 Remove a line`, ⬅ Back undoes the last
+  addition); every quantity below the stock up to 20 by tap, then 25, 30, 40,
+  50, 75, 100, then `All N`; "Who is it for?" (one tap gives the reason and
+  the customer); the expected supply date (four quick days or a calendar
+  ahead); the confirm card with the facts; the receipt with `🔍 View details`.
+- **The facts on every card.** Two lines under the route on every card that
+  asks someone to act and on the transfer's own view; one short line on every
+  notice; the mark on the lists' waiting line, never the name; the receiving
+  store told at Send; a short load said to the person who raised it and to
+  the admins; "on time" or "late" when the transfer closes; the sentence that
+  nothing is held.
+- **After Send.** `👤 Name the customer` (once), `📅 Change needed-by date`,
+  one line to everyone on the transfer after either; everyone on a transfer
+  opens it at every stage; a proper row in 📨 My Requests.
+- **Late.** One notice, once, to the person who raised it and every admin, at
+  the first hourly check after the day.
+- **The same goods twice.** The refusing card says for whom and by when; an
+  employee may send a marked second order for another listed customer.
+- **A customer who is not listed.** `➕ New customer` opens the ➕ Add Contact
+  door from inside the transfer; `📨 Name later` sends it "to be named".
+
+### Where the build decided something the proposal left open
+
+1. **The switch is a true valve.** With Settings `TRANSFER_PURPOSE_STEPS` = 0
+   the tile is the old wizard, byte for byte, and none of the new buttons
+   does anything. It is read once, when a wizard starts: a request already
+   open stays on the wizard it started on. Transfers already sent keep their
+   cards and buttons either way.
+2. **Only the confirm card sends, and every tap belongs to its own screen.**
+   A Send button left on an earlier card sends nothing. A picker tap left
+   over from an earlier screen (a store, a design, a shade, a destination, a
+   person) changes nothing once the request has moved on: the request carries
+   a customer and a date from step to step, and a destination changed under
+   them would keep the customer of the other store.
+3. **A date chip carries its own day, and the day is checked again at Send.**
+   "Tomorrow" on a card drawn yesterday cannot book a day the card did not
+   show. A confirm card left open over midnight (Lagos) would send
+   yesterday: the service refuses to store a day that has passed or lies too
+   far ahead, nothing is sent, and the day is asked again (`⚠️ Nothing was
+   sent: that day cannot be picked any more. Pick again.`). A transfer for a
+   customer always carries a day.
+4. **The quantity of a shade the request already holds** reads
+   `3 bale(s) still free in Lagos · 3 already in this transfer.` /
+   `How many more bales?`. A design or a shade the request already holds in
+   full is not offered again.
+5. **Step 7.** The page line reads `page 1 of 2 · A–Z` as the last line of
+   the text. Behind `🌐 All customers` the switch back reads
+   `🏭 <store> customers`. A list that cannot be read shows
+   `⚠️ The customer list could not be read right now. Nothing is lost.` with
+   `🔄 Try again`, `📨 Name later`, `🏬 Store stock, no customer` and the way
+   out; never an empty list. `❔ Not listed` is offered only where a customer
+   can be added now (the store is in the person's own area, the door is
+   wired, and adding customers is not paused in Settings
+   `CUSTOMER_CREATION_ENABLED`); elsewhere the chip is `📨 Name later`.
+6. **The date screen** shows `Now: <date>` once a date is set. The calendar
+   reads `📅 Pick the day · up to 60 days ahead`.
+7. **The card that refuses a second order**, last line by reader: an admin
+   reads "Open the existing one instead"; the person who raised the open
+   order reads "Ask an admin"; anyone else reads "Ask <that person> or an
+   admin"; when the open order's customer is not named yet it says so.
+   `📋 Open` is drawn for the people on the open order and the admins, and it
+   opens that transfer for each of them. Its title reads
+   `⚠️ This load is already open — 12Dec·05` (the reference is inside the
+   bold title; the backticks the old card puts around it are printed as
+   typed by Telegram, so the new card has none).
+8. **A request takes at most 40 lines**, and says so at the cap.
+9. **After Send, the tapped message becomes the transfer's own view.** The
+   picker reads `👤 Name the customer of <ref>`. The date screen's third line
+   reads `<ref> · now: <date>`. Taking a date off (store stock) tells
+   everyone `📅 <ref>: the needed-by date was taken off (was 14-Dec) · <who>`.
+10. **A transfer that closed without arriving (declined, rejected) takes no
+    customer name by hand.** It is for nobody any more. When the request of
+    its new customer is decided later, its record takes the decision and
+    nobody is told.
+11. **The new customer (decision 1).**
+    - The wizard's card comes down when the door opens, and the transfer
+      returns on a fresh card under the door's messages. A second tap of
+      `➕ New customer` opens nothing and says nothing.
+    - The door keeps the transfer's 30-minute life. Its "submitted" card
+      carries no `⬅ Back · 🏠 Menu` footer while the transfer carries on
+      under it (those taps would end the transfer).
+    - The customer's request is marked as raised from a transfer and carries
+      on every card `🚚 Raised while preparing a transfer`.
+    - After the door's Submit the wizard remembers that customer. Whenever
+      "Who is it for?" is drawn again for a store in the person's own area
+      (⬅ Back from the date, or back over the goods and forward again), it
+      says how that request stands NOW and offers to carry on with them:
+      `🆕 <name> is waiting for the admins' approval.` /
+      `Pick someone else and that request still stays with the admins.` with
+      a first chip `🆕 <name> · continue`; `✅ <name> is now a customer.`
+      with the same chip once an admin approved; `⚠️ <name> was not approved
+      as a customer.` / `Pick another customer, or 📨 Name later.` with NO
+      chip once an admin decided otherwise (a chip left on an older card
+      carries nothing on); `🆕 <name> was sent to the admins for approval.`
+      when the request cannot be read just now (Send reads it again).
+    - **How the approval finds its own customer.** The id the customer will
+      carry is minted BEFORE the customer is written, and kept in a note on
+      the customer's request (`transferOutcome {state:'approving',
+      customerId}`). An approval that a refused sheet write stops half-way is
+      finished by the next ✅ Approve, which looks for a customer with exactly
+      that id: one customer, one network node. It never looks for a name: a
+      customer of the same name that another request created in between is
+      somebody else's, and the transfer's own request is then refused as for
+      any name that exists.
+    - **Once an Approve has created the customer, the request cannot be
+      rejected or filed as a contact.** The admin reads that the customer
+      exists and that ✅ Approve (or 🛒 Customer) finishes it.
+    - **"Not approved" only once the request is closed.** A refusal (filed
+      as a contact, placed under the network, rejected) is noted on the
+      request first, so a note that cannot be written saves nothing. It is
+      written onto the waiting transfer, and its people are told, only after
+      the request is closed. Until then the transfer says "waiting for
+      approval": the admin may still approve the same request as a customer.
+      An approval is taken as soon as it is noted: the customer exists.
+    - **The people on a transfer are told once.** The right to tell is a
+      mark on the transfer (`customerDecisionTold`), taken in the SAME write
+      that settles it and under the transfer's own lock, by whoever gets
+      there first: the step that closes the request, somebody opening the
+      transfer (its view or its own card), or the hourly reminder. Whoever
+      comes after finds the mark and tells nobody. So nobody is told twice
+      when a transfer is opened between the request closing and its closing
+      step; and nobody is left untold when that step never ran (the request's
+      last write landed and answered with an error): the next reader, or the
+      next hourly reminder, settles the transfer and tells its people. A
+      decision already known when the transfer was sent is said by the
+      sender's receipt and by every card from the first, and owes no later
+      line. A transfer that closed without arriving takes the record and
+      nobody is told; one whose goods were already received is told like an
+      open one, by the hourly pass too. When the write that settles a
+      transfer lands and then answers with an error, the mark it wrote is
+      looked for on the row: if it is there, that call tells. With no bot to
+      tell with (a test, a script) the record is put right and the mark is
+      not taken.
+    - **The admin who decides the customer is told too** (the proposal said
+      everyone minus the person who made the change): that admin decided a
+      customer, the approval's own reply says "Changes applied." and nothing
+      more, and the line is how they learn that a transfer took it.
+12. **Names in a card.** Telegram's legacy Markdown honours no escape inside
+    bold or italic. A name is printed raw in bold, or plain and escaped when
+    it holds a star, so a name with `_` or `*` is delivered and reads as it
+    was typed. The waiting line (`⏳ With <name> to dispatch`), the
+    Dispatcher / Receiver line of the transfer's own view, a design code and
+    a shade name follow the same rule now. A view Telegram still refuses is
+    sent again as plain words (and the tapped card gives up its buttons), so
+    a person is never left on the screen they tapped.
+13. **The main controller: 64 lines added and 8 removed**, in twelve places
+    (the estimate was about 40 lines in eleven): the eleven of section 11 and
+    the empty keyboard on the door's submitted card.
+14. **The reader's own buttons on every card a list opens.** Whatever card
+    📋 Transfers, My Tasks or 📨 My Requests opens (the status card while an
+    admin reviews a dispatch, the admin's approval card, the dispatcher's or
+    receiver's card an admin opens in their place, the receipt to confirm,
+    the settled card), it carries `👤 Name the customer` and `📅 Change
+    needed-by date` for a reader who may use them, under the card's own
+    buttons. The layout drew those cards without them; the proposal promises
+    the name "until a customer is named, also after the goods have arrived"
+    and the date "for an admin at any time", and nobody is chased for a
+    name, so the buttons must be reachable where people look.
+15. **The second-order line** `⧉ Second order · same goods as <ref>` is on
+    the dispatcher's card and the receipt of a marked order that says what it
+    is for. An older row, or one raised with the steps switched off, prints
+    no new line (the admins' notice keeps its old words there).
+16. **A very large transfer is delivered, message by message.** A message
+    past Telegram's 4,096 characters (a photo caption past 1,024) reaches
+    nobody, and most sends here are best-effort, so the failure is silent.
+    The length is measured on what Telegram SHOWS (the bold, italic and link
+    marks are not counted), so a message that fitted before is printed
+    exactly as before. Past that, every list of bale numbers in the message
+    shows the most numbers that still fit (one cap for all the lists of a
+    message, so a short line stays whole) and how many more
+    (`• Shade 1 ×13 (10000, 10001, 10002 … +10)`); no line is dropped; and
+    the card says where the whole list is (`Not every bale number is printed
+    here: 📦 view all lists them.`). Words in front of a card (a reminder's
+    heading, what a confirmation or a cancellation just did) are counted
+    WITH the card. This holds for: the receiver's card, the transfer's own
+    view, the admins' dispatch approval card (which gains the 📦 button when
+    numbers were left out), the dispatcher's own confirm card before
+    Dispatch, the receiver's arrival list, the receipt to confirm (its first
+    card and the card with ✅ Confirm receipt: one bale a line while that
+    fits, else by design and shade), the notices of a delivery and of a
+    confirmed or cancelled receipt, the seals (fitted together with the
+    photo line and the file's link added under them) and the photo captions
+    (fitted with their opening words). A card too long even with no bale
+    number at all (forty lines of very long design codes and shade names)
+    goes out with its first whole lines and
+    `This card is too long to show in full. 📦 view all on the transfer's
+    card lists every bale.`, with every button. `📦 view all` always lists
+    every number: a list too long for one message goes out in several, each
+    filled, and a piece that starts inside a design says so
+    (`🧵 9100 (continued)` / ` • Shade 1, continued: …`). One test drives
+    whole transfers of 15, 252, 480 and 840 bales through every step, and
+    through decline, send-back, reject after a part, a cancelled receipt,
+    the lists and the reminders, on a bot that refuses what Telegram refuses
+    and keeps every refusal, the swallowed ones included: none.
+17. **A Send whose answer is an error** draws `⚠️ The transfer may not have
+    been sent` with the reason and `🔄 Try again`. The write may have landed
+    before the error, so the card does not claim to know. Try again is the
+    same send: a transfer that did go out is found and never raised twice,
+    and whoever was not told yet (the dispatcher, the admins, the receiving
+    store) is told then, each once (a step is marked done only when its
+    message went out; the admins admin by admin). When that transfer was
+    declined in between, Try again
+    and Cancel both show it (`🚚 Transfer <ref> went out, and it is closed
+    now`) and raise nothing. `❌ Cancel` looks at the queue first: a transfer
+    that went out is not called cancelled (the card says it went out and who
+    can decline it). Until the answer is known the request cannot be edited.
+18. **Built by the helpers, decided by them** (section 16 drew neither way):
+    on the transfer's own view the buttons come in this order: Name the
+    customer, Change / Add needed-by date, the bale and document chips, Less;
+    `◀ Less` returns to the notice's shape with its short line; the My
+    Requests list is plain text, so a name is printed there as typed.
+
+### Found on the way and fixed (older than this build)
+
+- **The admins' "receive mismatch" warning could never be delivered**
+  (FIX-TRFWARN). When a receipt flips fewer rows than the dispatch logged,
+  every admin is warned and the receiver's card says "admins notified". The
+  warning named its audit event with a bare underscore in a Markdown message;
+  Telegram refuses such a message and the send was best-effort, so no admin
+  was ever warned. Fixed in its own commit, with a test that reads the
+  message the way Telegram does.
+- **A staff name with `_` or `*`** made Telegram refuse the transfer's own
+  view (the Dispatcher / Receiver line), and printed a stray backslash in
+  the waiting line. See point 12.
+- **Messages of a large load that reached nobody** (each was longer than
+  one Telegram message, and the send was best-effort): the admins' dispatch
+  approval card (from about 500 bales on 40 lines), so nobody could approve
+  the dispatch; the card with ✅ Confirm receipt for a receipt of about 150
+  bales or more, so that receipt could not be confirmed from its card; the
+  receiver's card after a confirmed or a cancelled receipt of a large load;
+  the receipt photo forwarded to the admins (its caption listed every
+  bale). See point 16.
+- **🧮 Reconcile dispatch doc on the bale list did nothing but close the
+  list.** Every transfer tap first takes down the person's open document
+  and list views; the list's own Reconcile button went through that sweep
+  too, so the list was deleted before it could be redrawn with the result.
+  The tapped list now stays (`ephemeralDocs.sweep(…, { except })`).
+
+### Found on the way, not changed
+
+- The points of section 13 and of "Found while recording, not changed" in
+  section 16 stand as they were, except the ones this build fixes (everyone
+  on a transfer can open it; a short load is told; My Requests; the ghost
+  finder).
+- The approving admin's own reply to ✅ Approve of a customer request reads
+  "Changes applied." and nothing more (`approvalEvents.js`, not touched).
+- When an approval is refused by the code that carries it out (a name that
+  exists, a customer already created), the admin's message opens
+  `Approved but execution failed:` although the request is still waiting.
+  That is the wording of every such refusal (`approvalEvents.js`).
+- The ➕ Add Contact door, older than this build: its receipt after Submit
+  prints the raw request id; a name that holds `*` makes Telegram refuse its
+  phone step; a request filed as a contact whose last write is refused adds
+  a second phonebook row when it is approved again.
+- With Settings `ADD_CUSTOMER_APPROVALS` = 2 the first admin's Approve only
+  signs; the paths above were tested with one admin approving.
+- A typed sentence with the word "send" in it ("Please send three bales to
+  Kano") gets the transfer hint card, not the chips card (TXT-3).
+- After an admin confirms a receipt, the tapped message becomes the
+  receiver's card headed "You are acting for <receiver>" (TRF-22).
+- On the old tile only (Settings `TRANSFER_PURPOSE_STEPS` = 0): a Send that
+  fails still reads "Could not create the transfer", and a retry that finds
+  the transfer tells nobody again (a retry after a decline is shown the
+  closed transfer on both tiles). The new tile does both properly
+  (point 17).
+- The dispatcher ticks every bale by hand (rule 2), 21 chips a line and a
+  search by number beyond that: a load of several hundred bales is slow to
+  dispatch by design.
+
+### How it was checked
+
+- **Tests.** 4,858 tests pass, 0 fail (`npm test`); smoke 613 ok, 0
+  failed; lint 0 errors. 245 of them are new with this build, in 18 new
+  test files and 16 changed ones. On the transfer alone, without the audit
+  change that waits for its own word, 4,801 pass (the same gate, run on
+  that commit). Every card in those tests goes through a bot that
+  refuses what Telegram refuses: Markdown it cannot parse, a message over
+  4,096 characters, a button over 64 bytes (`test/helpers/telegramMarkdown`).
+- **Against the signed-off layout.** All 13 scenarios of the layout were
+  driven through the real wizard and the messages compared with the
+  recorded cards: 443 messages, every one parses and none is over one
+  message; 414 compared with a card, 382 identical, 32 different, and every
+  difference is one of the build decisions above or a slip of the
+  recording's own rule set (the late notice was never drawn there; one date
+  was a day off). No fault of the build.
+- **A first review** by four independent reviewers, one lens each (the
+  wizard, the services, the cards, and a mutation run that broke the code
+  183 times to see whether a test notices), each finding then attacked by a
+  second reviewer. 32 findings, none refuted. After the second reviewer, 3
+  were major: an approval that created the customer could still be
+  rejected, which told the transfer "not approved" about a customer who
+  existed; a retried approval could take a customer of the same name that
+  another request had created; and the Name / Change-date buttons could not
+  be reached from the lists once a dispatch was logged or the goods had
+  arrived. All three sit in the approval of a new customer after a refused
+  sheet write, or in a missing button: none wrote stock or money wrongly.
+  The mutation run: 142 of 183 deliberate faults were caught; of the 41
+  that were not, 16 could not change an outcome and 25 could. 23 tests were
+  added for those and every one of the 24 faults planted again was caught.
+- **A second review** of the fixes, two reviewers with a second reviewer
+  each: 8 findings (none major), all confirmed. The largest: the people on
+  a transfer could be told a decision early and then again (closed by
+  "not approved only once the request is closed"); a card of a very large
+  load that could not be delivered (point 16); and "Nothing was sent" said
+  when the write had in fact landed (point 17).
+- **A third, narrow check** of the last fixes, two reviewers with a second
+  reviewer each: 10 findings, none major (6 minor, 4 cosmetic), all
+  confirmed, all closed: the "told once" rule above (three of them), the
+  retried Send after a decline, the size rule measured on what Telegram
+  shows, the receiver's message after a confirmed receipt, the step-7 line
+  after a rejection, the multi-message list, the plain copy. They also
+  noted three older faults (the Reconcile button, an uncapped caption, two
+  uncapped notices): fixed. The end-to-end size test written for these
+  fixes then found three more messages a large load made undeliverable
+  (the card with ✅ Confirm receipt, the receiver's card after a cancelled
+  receipt, a heading counted outside its card): fixed. 33 deliberate faults
+  were planted in this round's fixes, one at a time: every one is caught by
+  a test (four only after the test was extended).
+- **A fourth check**, of the third round's fixes, two reviewers with a
+  second reviewer each: 5 findings, none major (3 minor, 2 cosmetic), all
+  confirmed, all closed: the hourly pass did not reach a transfer already
+  received; a settling write that landed and then answered with an error
+  told nobody; the admins' step of the Send announcement was marked done
+  whatever happened; a card of very wide lines could still be too long;
+  seals and captions kept a wider margin than they needed. The same
+  reviewers compared 400 random ordinary transfers (1 to 60 bales, every
+  state) card by card with the code before the size rule: not one byte
+  differs. They ran 300,000 random strings through the bot's reader of
+  Telegram's Markdown and through the test helper: no disagreement. They
+  raced a decision against readers and the reminder: everyone was told
+  once. 10 deliberate faults were planted in these last five fixes: each is
+  caught by a test. **These last five fixes were not checked by another
+  reviewer**: the checking stops here.
+- **What was not checked.** Nothing has run on a phone, on live Telegram or
+  on the live sheet. The guides' cards are the bot's own, drawn offline.
+
+### The owner's live check (after "deploy")
+
+Use made-up small quantities of a real design; every step below writes a real
+transfer request, so decline the ones you do not want to move.
+
+1. **Several lines, for a customer.** 📦 Inventory → 🔁 Move Stock → 🚚
+   Transfer Stock → a store → a design → a shade → a number → `➕ Add more
+   goods` → another shade → a number → the receiving store → the people →
+   "Who is it for?": tap a customer → `In 3 days` → the confirm card reads
+   `👤 For customer …` and `📅 Needed by …` → ✅ Send. The dispatcher's card
+   and the admins' notice carry the same two facts; the receiving store gets
+   one line that goods are coming.
+2. **Store stock.** The same with `🏬 Store stock, no customer`: no date is
+   asked.
+3. **Name later.** From a phone whose store is not the receiving store's
+   city: step 7 shows no customer and says who names one → `📨 Name later` →
+   a day → Send. On an admin phone the notice carries `👤 Name the
+   customer`: name one. Everyone on the transfer gets one line.
+4. **A new customer.** `❔ Not listed` → `➕ New customer` → the name, the
+   phone, skip the card → Submit. The transfer comes back at the date; pick
+   a day and send it. Approve the customer from 🛂 Approvals: the transfer's
+   card now reads `👤 For customer <name>` and its people get one line.
+5. **The date.** Open the transfer from 📨 My Requests → `📅 Change
+   needed-by date` → another day: everyone gets one line.
+6. **The same goods twice.** Raise the same goods again for another customer
+   from another employee's phone: the card names the open order and offers
+   `⧉ Send as a second order`.
+7. **Late.** Leave one transfer open past its day: within the hour after
+   midnight the person who raised it and the admins get one late notice,
+   once.
+8. **The valve.** Settings `TRANSFER_PURPOSE_STEPS` = 0: the tile is the old
+   one. Back to 1.
+
+### Before and after the deploy (owner steps)
+
+- **Stores of one city are one area only once the Locations register is
+  filled**: `node scripts/seed-locations.js`, then `--commit` (the open step
+  of CRM-R1). Until then an employee sees a store's customers only when that
+  store is on the employee's own Users row.
+- **Customers appear under a store** by Customers column N (`stores`); a
+  blank cell is offered everywhere (CUS-3). `node
+  scripts/backfill-customer-stores.js` fills it from the sold history.
+- **Read the dry-run list before `scripts/decline-ghost-transfers.js
+  --commit`** (TRF-20 step 2): a marked second order no longer makes the
+  first one a ghost, and the list says "second order, same goods as".
+- **Staff guides**, rebuilt from the bot's own cards:
+  `docs/TRF_TRANSFER_REQUEST_GUIDE.pdf` (5 pages, raising a transfer) and
+  `docs/TRF-21_PARTIAL_RECEIPT_GUIDE.pdf` (13 pages, receiving in parts,
+  now with the admin's confirm step of 07-Oct-2026). Rebuild:
+  `python3 scripts/build-transfer-request-guide.py` and
+  `python3 scripts/build-transfer-receipt-guide.py`; each build stops if a
+  card or a quoted phrase is not what the bot draws.
