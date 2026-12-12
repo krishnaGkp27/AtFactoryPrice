@@ -109,6 +109,25 @@ async function event(ref, kind, actor, detail = {}) {
   }
 }
 
+/**
+ * TRF-25 — the references that carry an event of one kind (`late_told`: the
+ * late notice went out, so a restart does not repeat it). Never throws: with
+ * no database, or on an error, the answer is null and the caller relies on
+ * its own memory for this run.
+ * @param {string} kind
+ * @returns {Promise<Set<string>|null>}
+ */
+async function refsWithEvent(kind) {
+  if (!pool.isEnabled()) return null;
+  try {
+    const res = await pool.query('SELECT DISTINCT ref FROM transfer_events WHERE event = $1', [str(kind)]);
+    return new Set(((res && res.rows) || []).map((r) => str(r.ref)).filter(Boolean));
+  } catch (e) {
+    logger.warn(`transfersPg: reading ${kind} events failed: ${e.message}`);
+    return null;
+  }
+}
+
 /** Every row, for the parity script. Throws on a real error (the script reports it). */
 async function all() {
   if (!pool.isEnabled()) return [];
@@ -116,4 +135,4 @@ async function all() {
   return (res && res.rows) || [];
 }
 
-module.exports = { upsert, event, all, _internals: { shape, statusOf } };
+module.exports = { upsert, event, all, refsWithEvent, _internals: { shape, statusOf } };

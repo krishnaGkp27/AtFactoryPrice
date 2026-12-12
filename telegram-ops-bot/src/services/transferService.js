@@ -28,6 +28,7 @@ const transactionsRepository = require('../repositories/transactionsRepository')
 const auditLogRepository = require('../repositories/auditLogRepository');
 const mutex = require('../utils/asyncMutex');
 const transferGhosts = require('./transferGhosts');
+const transferPurpose = require('./transferPurpose');
 const { isNoShade, sameShade } = require('../utils/shadeWords');
 const logger = require('../utils/logger');
 
@@ -178,11 +179,23 @@ async function uniqueTransferId() {
  * @param {boolean} [p.force]   an admin's "Send anyway": the identical open
  *   transfer no longer blocks, and the new row is stamped `duplicateOf` so
  *   every surface can say so.
+ * @param {boolean} [p.second]  TRF-25 (decision 2 b) — the sender asks for a
+ *   marked second order ⧉ WITHOUT an admin. It is granted only by the rule
+ *   decided here, inside the exclusive section, over EVERY open order of the
+ *   same goods: this order and each of them names a different customer who
+ *   is on the list at this moment (transferPurpose.secondOrder). The flow
+ *   only asks; it is never trusted.
+ * @param {object} [p.purpose]  TRF-25 — what the transfer is for, with
+ *   `customer`, `customerId`, `customerRequestId`, `customerPending` and
+ *   `expectedOn` (transferPurpose.fieldsFrom keeps what a request may carry;
+ *   all optional, so Snap Sale's direct call and older callers are unchanged).
  * @returns {Promise<{requestId:string, aj:object, existing?:boolean}
- *   | {duplicate:object}>} `duplicate` = the OLDEST open transfer of the
- *   same load (route + lines); nothing was written.
+ *   | {duplicate:object, secondAllowed:boolean, why:string}>} `duplicate` =
+ *   the open transfer that refuses (the one for the same customer, else the
+ *   oldest that refuses, else the oldest); nothing was written.
+ *   `secondAllowed` = a second order may be asked for with `second: true`.
  */
-async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force }) {
+async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force, second, ...rest }) {
   const cleanLines = (lines || [])
     .map((l) => {
       // MIX-1 — a no-shade line is stored as the cell itself (''), whichever
@@ -202,6 +215,7 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
   // to be computed from a scan of the sheet at send time, so two people
   // sending in the same second could both compute the same TR-<day>-<n>.
   const wanted = transferGhosts.loadKey({ from, to, lines: cleanLines });
+  let facts = transferPurpose.fieldsFrom(rest);
   const made = await mutex.runExclusive('transfer-create', async () => {
     const open = await getOpenTransfers();
     if (idemKey) {
@@ -213,8 +227,31 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
         && String(r.actionJSON.receiver) === String(receiver || ''));
       if (mine) return { requestId: mine.requestId, aj: mine.actionJSON, existing: true };
     }
-    const twin = transferGhosts.findIdenticalOpen(open, { from, to, lines: cleanLines });
-    if (twin && !force) return { duplicate: twin };
+    // TRF-25 (decision 1) — a NEW customer this transfer waits on may have
+    // been decided before Send. The decision is noted on the customer's own
+    // request first; it is read HERE, inside the lock the decision's writer
+    // takes before it looks for waiting transfers, so a decision just before
+    // or just after Send is never lost. A read that fails sends nothing.
+    if (transferPurpose.customerState(facts) === 'waiting') facts = await withCustomerDecision(facts);
+    const twins = transferGhosts.findAllIdenticalOpen(open, { from, to, lines: cleanLines });
+    if (twins.length && !force) {
+      // TRF-25 (decision 2 b) — who may send a second order is decided here,
+      // over every open order of the same goods. A Customers sheet that
+      // cannot be read grants nothing.
+      let verdict;
+      try {
+        const onList = await require('./transferAudience').listedTest();
+        verdict = transferPurpose.secondOrder(facts, twins, onList);
+      } catch (e) {
+        logger.warn(`transferService: second-order check could not read the customers: ${e.message}`);
+        verdict = { allowed: false, shown: twins[0], why: 'customers_unreadable' };
+      }
+      if (!(second && verdict.allowed)) {
+        return { duplicate: verdict.shown || twins[0], secondAllowed: !!verdict.allowed, why: verdict.why || '' };
+      }
+    }
+    // The ⧉ mark names the OLDEST open order of those goods.
+    const twin = twins[0] || null;
     const requestId = await uniqueTransferId();
     const aj = {
       action: ACTION,
@@ -223,6 +260,7 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
       dispatcher: String(dispatcher || ''),
       receiver: String(receiver || ''),
       stage: STAGES.REQUESTED,
+      ...facts,
       ...(idemKey ? { idemKey: String(idemKey) } : {}),
       ...(twin ? { duplicateOf: twin.requestId } : {}),
     };
@@ -249,13 +287,177 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
   // the next tap a twin.
   try {
     await auditLogRepository.append('transfer.requested',
-      { requestId: made.requestId, from, to, lines: cleanLines, ...(made.twin ? { duplicateOf: made.twin.requestId } : {}) },
+      {
+        requestId: made.requestId, from, to, lines: cleanLines,
+        // TRF-25 — what the transfer is for, and who sent a second order.
+        ...transferPurpose.fieldsFrom(made.aj),
+        ...(made.twin ? { duplicateOf: made.twin.requestId, secondOrderBy: String(requestedBy || ''), sentAnyway: !!force } : {}),
+      },
       String(requestedBy || ''));
   } catch (e) {
     logger.warn(`transferService: audit line for ${made.requestId} failed: ${e.message}`);
   }
   await mirror(made.requestId, 'requested', requestedBy, { from, to, lines: cleanLines });
   return { requestId: made.requestId, aj: made.aj };
+}
+
+/* ── TRF-25: the customer and the date, after the request exists ───────── */
+
+const CUSTOMER_OUTCOME = 'transferOutcome';
+
+/**
+ * TRF-25 (decision 1) — the outcome an admin's decision noted on a NEW
+ * customer's own request, applied to a transfer's facts. Throws when the
+ * request cannot be read: nothing is sent, and the card says "try again".
+ * @param {object} facts a transfer's facts whose customer is still waiting
+ * @returns {Promise<object>} the facts, with the customer or the refusal
+ */
+async function withCustomerDecision(facts) {
+  const req = await approvalQueueRepository.getByRequestId(facts.customerRequestId);
+  const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
+  return applyOutcome(facts, note);
+}
+
+/** Pure: a transfer's facts after the outcome of its new customer's request (none = unchanged). */
+function applyOutcome(facts, note) {
+  const f = { ...(facts || {}) };
+  if (!note || typeof note !== 'object' || transferPurpose.customerState(f) !== 'waiting') return f;
+  const state = String(note.state || '').toLowerCase();
+  if (state === 'approved' && String(note.customerId || '').trim()) {
+    f.customer = String(note.name || f.customerPending.name).trim();
+    f.customerId = String(note.customerId).trim();
+    delete f.customerPending;
+    return transferPurpose.fieldsFrom(f);
+  }
+  if (state === 'refused') {
+    f.customerPending = { name: f.customerPending.name, state: 'refused' };
+    return transferPurpose.fieldsFrom(f);
+  }
+  return f;
+}
+
+/**
+ * TRF-25 (decision 1) — an admin decided the request a transfer's new
+ * customer waits on. Two steps, in this order:
+ *
+ *   1. the outcome is NOTED on the customer request's own details (its
+ *      status says nothing yet: the request is marked approved only later).
+ *      A note that cannot be written throws: the approval stops and the
+ *      admin approves again.
+ *   2. under the lock every Send takes, the transfers that wait on that
+ *      request are found and each is written. A transfer sent in between
+ *      read the note inside the same lock, so none is missed and none is
+ *      written twice.
+ *
+ * @param {string} customerRequestId the add_contact request
+ * @param {{state:'approved', customerId:string, name:string}|{state:'refused'}} outcome
+ * @param {string} byUserId the admin
+ * @returns {Promise<Array<{row:object, outcome:object}>>} the transfers that
+ *   changed, for the one line their people are told
+ */
+async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
+  const id = String(customerRequestId || '').trim();
+  const state = String((outcome && outcome.state) || '').toLowerCase();
+  if (!id || !['approved', 'refused'].includes(state)) return [];
+  const note = {
+    state,
+    ...(state === 'approved' ? { customerId: String(outcome.customerId || '').trim(), name: String(outcome.name || '').trim() } : {}),
+    by: String(byUserId || ''), at: new Date().toISOString(),
+  };
+  if (state === 'approved' && !note.customerId) throw new Error('transferService: an approved customer needs its id');
+  const noted = await approvalQueueRepository.updateActionJSON(id, { [CUSTOMER_OUTCOME]: note });
+  if (!noted) throw new Error(`transferService: the customer request ${id} is not on the sheet`);
+  return mutex.runExclusive('transfer-create', async () => {
+    const rows = await approvalQueueRepository.getAllWithRowIndex();
+    const waiting = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
+      && String(r.actionJSON.customerRequestId || '') === id
+      && transferPurpose.customerState(r.actionJSON) === 'waiting');
+    const out = [];
+    for (const r of waiting) {
+      const next = applyOutcome(transferPurpose.fieldsFrom(r.actionJSON), note);
+      const patch = state === 'approved'
+        ? { customer: next.customer, customerId: next.customerId, customerPending: null }
+        : { customerPending: next.customerPending };
+      try {
+        await mutex.runExclusive(r.requestId, () => approvalQueueRepository.updateActionJSON(r.requestId, patch));
+        await mirror(r.requestId, state === 'approved' ? 'customer_approved' : 'customer_refused', byUserId, { customerRequestId: id });
+        out.push({ row: { ...r, actionJSON: { ...r.actionJSON, ...patch } }, outcome: note });
+      } catch (e) {
+        logger.warn(`transferService: writing the customer decision onto ${r.requestId} failed: ${e.message}`);
+      }
+    }
+    return out;
+  });
+}
+
+/**
+ * TRF-25 — name the customer of a transfer that has none yet (sent as "to be
+ * named", or whose new customer was not approved). The name cannot be
+ * changed afterwards. Allowed on a closed transfer too: it is then a record.
+ * Who may name, and whom they may name, is checked HERE on every call
+ * (transferAudience: rule 19).
+ * @returns {Promise<{ok:boolean, aj?:object, customer?:object, message?:string, named?:boolean}>}
+ */
+async function nameCustomer(requestId, byUserId, customerId) {
+  return mutex.runExclusive(requestId, async () => {
+    const row = await findTransfer(requestId);
+    if (!row) return { ok: false, message: 'Transfer not found.' };
+    const aj = row.actionJSON;
+    if (!transferPurpose.canBeNamed(aj)) {
+      return transferPurpose.customerState(aj) === 'named'
+        ? { ok: false, named: true, message: `Already named: ${aj.customer}.` }
+        : { ok: false, message: 'This transfer is not waiting for a customer.' };
+    }
+    const audience = require('./transferAudience');
+    if (!(await audience.mayName(row, byUserId))) return { ok: false, message: 'You cannot name the customer of this transfer.' };
+    const offered = await audience.customersFor(byUserId, aj.to);
+    const want = String(customerId || '').trim().toUpperCase();
+    const c = want ? offered.all.find((x) => String(x.customer_id || '').trim().toUpperCase() === want) : null;
+    if (!c) return { ok: false, message: 'That customer is not on your list.' };
+    const now = new Date().toISOString();
+    const patch = {
+      customer: String(c.name).trim().slice(0, transferPurpose.NAME_MAX), customerId: String(c.customer_id).trim(),
+      customerPending: null, customerNamedBy: String(byUserId || ''), customerNamedAt: now,
+    };
+    await approvalQueueRepository.updateActionJSON(requestId, patch);
+    await mirror(requestId, 'customer_named', byUserId, { customerId: patch.customerId });
+    await auditLogRepository.append('transfer.customer_named',
+      { requestId, customerId: patch.customerId, customer: patch.customer }, String(byUserId || ''));
+    return { ok: true, aj: { ...aj, ...patch }, customer: c };
+  });
+}
+
+/**
+ * TRF-25 — move (or add, or for store stock remove) the needed-by date of an
+ * OPEN transfer. An admin at any time; the person who raised it until the
+ * day has passed, so a late mark cannot be wiped out (transferAudience).
+ * @param {string|null} expectedOn 'YYYY-MM-DD', or null for "no date"
+ * @returns {Promise<{ok:boolean, aj?:object, was?:string, unchanged?:boolean, message?:string}>}
+ */
+async function setExpected(requestId, byUserId, expectedOn) {
+  return mutex.runExclusive(requestId, async () => {
+    const row = await findTransfer(requestId);
+    if (!row) return { ok: false, message: 'Transfer not found.' };
+    const aj = row.actionJSON;
+    if (row.status !== 'pending') return { ok: false, message: 'This transfer is closed: its date can no longer be moved.' };
+    const audience = require('./transferAudience');
+    if (!audience.mayMoveDate(row, byUserId, todayInLagos())) return { ok: false, message: 'You cannot move the date of this transfer.' };
+    const next = expectedOn ? String(expectedOn).trim() : '';
+    const was = transferPurpose.isDay(aj.expectedOn) ? String(aj.expectedOn) : '';
+    if (next) {
+      let maxDays = 60;
+      try { maxDays = Number((await require('../repositories/settingsRepository').getAll()).TRANSFER_EXPECTED_MAX_DAYS) || 60; } catch (_) { /* the default */ }
+      if (!transferPurpose.validExpected(next, todayInLagos(), maxDays)) return { ok: false, message: 'That day cannot be picked.' };
+    } else if (transferPurpose.isForCustomer(aj)) {
+      return { ok: false, message: 'A transfer for a customer keeps a date.' };
+    }
+    if (next === was) return { ok: true, aj, was, unchanged: true };
+    const patch = { expectedOn: next || null, expectedMovedBy: String(byUserId || ''), expectedMovedAt: new Date().toISOString() };
+    await approvalQueueRepository.updateActionJSON(requestId, patch);
+    await mirror(requestId, 'date_moved', byUserId, { from: was, to: next });
+    await auditLogRepository.append('transfer.date_moved', { requestId, from: was, to: next }, String(byUserId || ''));
+    return { ok: true, aj: { ...aj, ...patch }, was };
+  });
 }
 
 /**
@@ -952,6 +1154,10 @@ module.exports = {
   getActionableFor,
   findTransfer,
   createTransferRequest,
+  nameCustomer,
+  setExpected,
+  applyCustomerDecision,
+  CUSTOMER_OUTCOME,
   dispatch,
   submitForAdminReview,
   approveDispatch,
@@ -965,4 +1171,5 @@ module.exports = {
   pendingReport,
   abort,
   attachDoc,
+  _internals: { applyOutcome },
 };

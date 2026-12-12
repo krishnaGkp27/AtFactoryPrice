@@ -1,0 +1,466 @@
+'use strict';
+/**
+ * TRF-25 (owner, 11/12-Dec-2026) — what a transfer is FOR, for WHOM and by
+ * WHEN: "a transfer request needs to be raised from one warehouse to another
+ * warehouse, citing the reason, like the customer is demanding the goods …
+ * mentioning the customer who is already in the company's system (if not then
+ * added), with the expected supply date."
+ *
+ * Every fact rides the transfer's own ApprovalQueue row (actionJSON). No
+ * sheet, no column, nothing derived is stored: whether a transfer is late, on
+ * time or still to come is worked out when a card is drawn.
+ *
+ *   purpose            { code: 'customer' } · { code: 'stock' } ·
+ *                      { code: 'other', label } (a reason from Settings
+ *                      TRANSFER_REASONS). ABSENT on a transfer raised before
+ *                      TRF-25, with the valve off, or by Snap Sale's door:
+ *                      such a row prints no line and finishes as it is.
+ *   customer           the customer's name as the list had it when picked
+ *   customerId         that customer's id. The id is the identity: a
+ *                      customer is never matched by name.
+ *   customerRequestId  the add_contact request a NEW customer waits on
+ *   customerPending    { name, state: 'waiting' | 'refused' } — a new
+ *                      customer an admin has not approved (yet)
+ *   customerNamedBy / customerNamedAt   who named the customer after Send
+ *   expectedOn         'YYYY-MM-DD': the day the customer expects the goods.
+ *                      On time = every bale that was SENT has reached the
+ *                      destination store by that day.
+ *   (`duplicateOf`, since TRF-20, marks an order sent knowingly while the
+ *   same goods were open on the same route: by an admin, or since TRF-25 by
+ *   an employee for ANOTHER customer — see `secondOrder` below.)
+ *
+ * This module is PURE: it reads no sheet and no clock it was not handed
+ * (`today` is the Lagos day, passed in or taken from dates.todayInLagos).
+ * Every name it prints is escaped for Telegram's legacy Markdown — a customer
+ * called `A_B Stores` must never make Telegram refuse the dispatcher's card.
+ */
+const fmtDate = require('../utils/formatDate');
+const { todayInLagos } = require('../utils/dates');
+
+const CUSTOMER = 'customer';
+const STOCK = 'stock';
+const OTHER = 'other';
+const NAME_MAX = 80;
+const LABEL_MAX = 40;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const str = (v) => String(v == null ? '' : v).trim();
+const idKey = (v) => str(v).toUpperCase();
+/** Markdown-v1 specials, as flowKit.mdEscape (kept local so the module needs no flow helper). */
+const md = (s) => String(s == null ? '' : s).replace(/([_*`[\]])/g, '\\$1');
+
+/* ── days ──────────────────────────────────────────────────────────────── */
+
+/** True for a real calendar day written YYYY-MM-DD. */
+function isDay(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str(v));
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+function utcOf(iso) { return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)); }
+/** Whole days since the epoch for a YYYY-MM-DD day (a difference of two is a count of days). */
+function dayNo(iso) { return Math.round(utcOf(iso) / 86400000); }
+function addDays(iso, n) { return new Date(utcOf(iso) + n * 86400000).toISOString().slice(0, 10); }
+/** `14-Dec` of `2026-12-14`. */
+function dayMonth(iso) { return fmtDate(iso).slice(0, 6); }
+function weekday(iso) { return WEEKDAYS[new Date(utcOf(iso)).getUTCDay()]; }
+/** The Lagos calendar day of a stored instant; '' when it cannot be read. */
+function lagosDayOf(ts) {
+  const s = str(ts);
+  if (!s) return '';
+  if (isDay(s)) return s;
+  const inst = new Date(s);
+  if (Number.isNaN(inst.getTime())) return '';
+  try { return fmtDate.lagosDay(inst); } catch (_) { return ''; }
+}
+function todayOr(today) { return isDay(today) ? str(today) : todayInLagos(); }
+
+/* ── the facts ─────────────────────────────────────────────────────────── */
+
+/** The reasons listed in Settings TRANSFER_REASONS: one per line (or `;`). */
+function reasonsFrom(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const part of str(raw).split(/[\n;]+/)) {
+    const label = part.replace(/\s+/g, ' ').trim().slice(0, LABEL_MAX);
+    const k = label.toLowerCase();
+    if (!label || /^(0|off|none|no)$/.test(k) || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ code: OTHER, label });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/** A reason as a line or a chip: its own sign when the label starts with one, else 📝. */
+function reasonText(label) {
+  const l = str(label);
+  return /^[\p{L}\p{N}]/u.test(l) ? `📝 ${l}` : l;
+}
+
+/**
+ * The fields a transfer may carry, cleaned. Anything else is dropped, and a
+ * request with no purpose carries nothing (the rows raised before TRF-25).
+ * @param {object} input a draft (the wizard's session) or a stored row
+ * @returns {{purpose?:object, customer?:string, customerId?:string,
+ *   customerRequestId?:string, customerPending?:object, expectedOn?:string}}
+ */
+function fieldsFrom(input) {
+  const src = input || {};
+  const p = src.purpose && typeof src.purpose === 'object' ? src.purpose : null;
+  const code = p ? str(p.code).toLowerCase() : '';
+  if (!code) return {};
+  const out = {};
+  if (code === CUSTOMER) {
+    out.purpose = { code: CUSTOMER };
+    const id = str(src.customerId);
+    const name = str(src.customer);
+    const pend = src.customerPending && typeof src.customerPending === 'object' ? src.customerPending : null;
+    const req = str(src.customerRequestId);
+    if (id && name) {
+      out.customer = name.slice(0, NAME_MAX);
+      out.customerId = id.slice(0, 40);
+      if (req) out.customerRequestId = req.slice(0, 64);
+    } else if (pend && str(pend.name) && req) {
+      out.customerPending = { name: str(pend.name).slice(0, NAME_MAX), state: str(pend.state) === 'refused' ? 'refused' : 'waiting' };
+      out.customerRequestId = req.slice(0, 64);
+    }
+    // neither: for a customer who is still to be named
+  } else if (code === STOCK) {
+    out.purpose = { code: STOCK };
+  } else {
+    const label = str(p.label).replace(/\s+/g, ' ').slice(0, LABEL_MAX);
+    if (!label) return {};
+    out.purpose = { code: OTHER, label };
+  }
+  if (isDay(src.expectedOn)) out.expectedOn = str(src.expectedOn);
+  return out;
+}
+
+function purposeCode(aj) {
+  const p = aj && aj.purpose;
+  return p && typeof p === 'object' ? str(p.code).toLowerCase() : '';
+}
+/** True when the transfer was raised for a customer (named or not). */
+function isForCustomer(aj) { return purposeCode(aj) === CUSTOMER; }
+/** True when the row carries any TRF-25 fact (it then prints its lines). */
+function hasFacts(aj) { return !!purposeCode(aj); }
+
+/**
+ * Where the customer of a transfer stands.
+ * @returns {null|'named'|'waiting'|'refused'|'to_name'} null = not for a customer
+ */
+function customerState(aj) {
+  if (!isForCustomer(aj)) return null;
+  if (str(aj.customerId) && str(aj.customer)) return 'named';
+  const pend = aj.customerPending;
+  if (pend && typeof pend === 'object' && str(pend.name)) return str(pend.state) === 'refused' ? 'refused' : 'waiting';
+  return 'to_name';
+}
+/** A customer may be named only while none is named: not named yet, or not approved. */
+function canBeNamed(aj) {
+  const s = customerState(aj);
+  return s === 'to_name' || s === 'refused';
+}
+
+/* ── progress, from the row's own fields ───────────────────────────────── */
+
+/**
+ * What the row says about its own progress.
+ *
+ *   open       the row is still pending
+ *   total      bales that were DISPATCHED (0 before the goods are on the road;
+ *              a dispatch that waits for an admin has moved nothing)
+ *   toCome     dispatched bales neither received nor reported received (a
+ *              report that waits for an admin counts as arrived; a cancelled
+ *              one does not)
+ *   arrivedOn  the day of arrival: the last receipt report that stood, else
+ *              the last receipt, else the Lagos day the row was closed
+ *   arrived    every bale that was sent is here or reported here
+ *
+ * @param {{status?:string, resolvedAt?:string, actionJSON?:object}} row
+ */
+function progressOf(row) {
+  const aj = (row && row.actionJSON) || {};
+  const status = str(row && row.status).toLowerCase() || 'pending';
+  const open = status === 'pending';
+  const stage = str(aj.stage).toLowerCase();
+  const bales = Array.isArray(aj.bales) ? aj.bales.map(String) : [];
+  const reports = Array.isArray(aj.receiptReports) ? aj.receiptReports.filter((r) => r && typeof r === 'object') : [];
+  const receipts = Array.isArray(aj.receipts) ? aj.receipts.filter((r) => r && typeof r === 'object') : [];
+  let total = 0;
+  let toCome = 0;
+  if (stage === 'in_transit' && bales.length) {
+    total = bales.length;
+    const got = new Set((Array.isArray(aj.receivedBales) ? aj.receivedBales : []).map(String));
+    const waiting = reports.find((r) => Number(r.n) === Number(aj.pendingReceipt) && str(r.status) === 'pending');
+    const reported = new Set(((waiting && Array.isArray(waiting.bales)) ? waiting.bales : []).map(String));
+    toCome = open ? bales.filter((b) => !got.has(b) && !reported.has(b)).length : 0;
+  }
+  let arrivedOn = '';
+  const stood = reports.filter((r) => ['confirmed', 'pending'].includes(str(r.status)) && isDay(r.on));
+  if (stood.length) arrivedOn = str(stood[stood.length - 1].on);
+  else if (receipts.length && isDay(receipts[receipts.length - 1].on)) arrivedOn = str(receipts[receipts.length - 1].on);
+  else if (status === 'approved') arrivedOn = lagosDayOf(row && row.resolvedAt);
+  const arrived = status === 'approved' || (open && total > 0 && toCome === 0);
+  return { open, status, stage, total, toCome, arrivedOn, arrived };
+}
+
+function verdict(expectedOn, arrivedOn) {
+  const late = dayNo(arrivedOn) - dayNo(expectedOn);
+  return late <= 0 ? ' · ✅ on time' : ` · ⚠️ ${late}d late`;
+}
+
+/**
+ * The words after the date: ` · in 3d`, ` · tomorrow`, ` · today`,
+ * ` · ⚠️ 2d late`, ` · 4 of 7 still to come · ⚠️ 2d late`, and once the goods
+ * are here ` · ✅ on time` or ` · ⚠️ 2d late`. Empty for a row with no date,
+ * and for a transfer that closed without arriving (declined, rejected).
+ * @param {string} expectedOn
+ * @param {string} today Lagos day
+ * @param {object} [ctx] progressOf(row); absent = a draft that is not sent yet
+ */
+function dueWords(expectedOn, today, ctx = {}) {
+  if (!isDay(expectedOn)) return '';
+  const open = ctx.open !== false;
+  if (!open) {
+    if (ctx.status !== 'approved' || !isDay(ctx.arrivedOn)) return '';
+    return verdict(expectedOn, ctx.arrivedOn);
+  }
+  const d = dayNo(expectedOn) - dayNo(todayOr(today));
+  if (d === 0) return ' · today';
+  if (d === 1) return ' · tomorrow';
+  if (d > 1) return ` · in ${d}d`;
+  // The day has passed. Everything that was sent is here (or reported here):
+  // the transfer is judged by the day it arrived, and no longer counts days.
+  if (ctx.arrived && isDay(ctx.arrivedOn)) return verdict(expectedOn, ctx.arrivedOn);
+  if (ctx.toCome > 0 && ctx.toCome < ctx.total) return ` · ${ctx.toCome} of ${ctx.total} still to come · ⚠️ ${-d}d late`;
+  return ` · ⚠️ ${-d}d late`;
+}
+
+/**
+ * Is an OPEN transfer late today?
+ * @returns {{late:boolean, days:number}} days = how many days past the date
+ */
+function lateOf(row, today) {
+  const aj = (row && row.actionJSON) || {};
+  if (!isDay(aj.expectedOn)) return { late: false, days: 0 };
+  const ctx = progressOf(row);
+  if (!ctx.open) return { late: false, days: 0 };
+  const d = dayNo(todayOr(today)) - dayNo(aj.expectedOn);
+  if (d <= 0) return { late: false, days: 0 };
+  if (ctx.arrived) return { late: false, days: 0 };
+  return { late: true, days: d };
+}
+
+/* ── the lines ─────────────────────────────────────────────────────────── */
+
+/**
+ * The lines under the route on a card: the customer (one line, two while a
+ * new customer waits or was not approved) and the date. Empty for a row
+ * raised before TRF-25.
+ *
+ * @param {object} aj the transfer's actionJSON (or the wizard's draft)
+ * @param {object} [o]
+ * @param {string} [o.today]     Lagos day
+ * @param {object} [o.ctx]       progressOf(row); absent for a draft
+ * @param {boolean} [o.seesName] false for a reader who is not on the transfer
+ *   and not an admin: the name is not printed (rule 19)
+ * @param {boolean} [o.other]    with seesName false, on the card that refuses
+ *   a second order: "For another customer"
+ * @returns {string[]} Markdown lines
+ */
+function lines(aj, o = {}) {
+  const a = aj || {};
+  const out = [];
+  const code = purposeCode(a);
+  if (!code) return out;
+  const seesName = o.seesName !== false;
+  if (code === CUSTOMER) {
+    const st = customerState(a);
+    if (st === 'to_name') out.push('👤 For a customer · to be named');
+    else if (!seesName) out.push(o.other ? '👤 For another customer' : '👤 For a customer');
+    else if (st === 'named') out.push(`👤 For customer *${md(a.customer)}*`);
+    else {
+      out.push(`👤 For *${md(a.customerPending.name)}*`);
+      out.push(st === 'refused' ? '⚠️ Not approved as a customer' : '🆕 New customer · waiting for approval');
+    }
+  } else if (code === STOCK) {
+    out.push('🏬 Stock for the store');
+  } else {
+    out.push(md(reasonText(a.purpose.label)));
+  }
+  if (isDay(a.expectedOn)) out.push(`📅 Needed by *${fmtDate(a.expectedOn)}*${dueWords(a.expectedOn, o.today, o.ctx)}`);
+  return out;
+}
+
+/** `lines` for a stored row: its own progress decides the words after the date. */
+function linesOf(row, o = {}) {
+  return lines((row && row.actionJSON) || {}, { ...o, ctx: progressOf(row) });
+}
+
+/**
+ * The ONE short line a notice carries under its first line:
+ * `👤 Sample Buyer Ltd · 📅 14-Dec · in 3d`. '' for a row with no fact.
+ */
+function short(aj, o = {}) {
+  const a = aj || {};
+  const code = purposeCode(a);
+  if (!code) return '';
+  const bits = [];
+  if (code === CUSTOMER) {
+    const st = customerState(a);
+    if (st === 'to_name') bits.push('👤 customer to be named');
+    else if (o.seesName === false) bits.push('👤 a customer');
+    else if (st === 'named') bits.push(`👤 ${md(a.customer)}`);
+    else if (st === 'refused') bits.push(`👤 ${md(a.customerPending.name)} · ⚠️ not approved`);
+    else bits.push(`👤 ${md(a.customerPending.name)} 🆕`);
+  } else if (code === STOCK) {
+    bits.push('🏬 Stock for the store');
+  } else {
+    bits.push(md(reasonText(a.purpose.label)));
+  }
+  if (isDay(a.expectedOn)) bits.push(`📅 ${dayMonth(a.expectedOn)}${dueWords(a.expectedOn, o.today, o.ctx)}`);
+  return bits.join(' · ');
+}
+function shortOf(row, o = {}) {
+  return short((row && row.actionJSON) || {}, { ...o, ctx: progressOf(row) });
+}
+
+/**
+ * What the waiting line of a LIST row gains: ` · 👤 by 14-Dec`,
+ * ` · 👤 ⚠️ 2d late`, ` · by 18-Dec` (store stock with a date), ` · 👤` (a
+ * customer and no date). It never carries the name: a list is open to
+ * people who are not on the transfer.
+ */
+function tailOf(row, today) {
+  const aj = (row && row.actionJSON) || {};
+  if (!hasFacts(aj)) return '';
+  const who = isForCustomer(aj) ? '👤 ' : '';
+  if (!isDay(aj.expectedOn)) return who ? ' · 👤' : '';
+  const late = lateOf(row, today);
+  return late.late ? ` · ${who}⚠️ ${late.days}d late` : ` · ${who}by ${dayMonth(aj.expectedOn)}`;
+}
+
+/** The sentence under a RECEIVED notice of a transfer that was for a customer. */
+function heldSentence(aj) {
+  if (!isForCustomer(aj)) return '';
+  return `_Nothing is held: the supply can be raised at ${md((aj && aj.to) || 'the store')} now._`;
+}
+
+/** Bales asked for, over every line. */
+function askedCount(aj) {
+  return (Array.isArray(aj && aj.lines) ? aj.lines : []).reduce((s, l) => s + (parseInt(l && l.qty, 10) || 0), 0);
+}
+
+/**
+ * A load that left short: `⚠️ 6 of 7 bales sent · 1 not sent`. '' when the
+ * load is whole, or nothing was dispatched yet.
+ */
+function shortSentLine(aj) {
+  const a = aj || {};
+  const ds = Array.isArray(a.dispatched) ? a.dispatched : [];
+  if (!ds.length) return '';
+  const asked = ds.reduce((s, d) => s + (Number(d && d.requested) || 0), 0) || askedCount(a);
+  const sent = ds.reduce((s, d) => s + (Number(d && d.sent) || 0), 0);
+  if (!(asked > sent) || sent <= 0) return '';
+  return `⚠️ ${sent} of ${asked} bales sent · ${asked - sent} not sent`;
+}
+
+/**
+ * The same fact on the admins' approval card of a LOGGED dispatch, before
+ * anything has moved: `⚠️ 6 of 7 bales logged · 1 short`.
+ * @param {object} aj a row at stage admin_review (pendingDispatch.picks)
+ */
+function shortLoggedLine(aj) {
+  const a = aj || {};
+  const pd = a.pendingDispatch && typeof a.pendingDispatch === 'object' ? a.pendingDispatch : null;
+  if (!pd || !Array.isArray(pd.picks)) return '';
+  const asked = askedCount(a);
+  const logged = pd.picks.reduce((s, p) => s + (Array.isArray(p) ? p.length : 0), 0);
+  if (!(asked > logged) || logged <= 0) return '';
+  return `⚠️ ${logged} of ${asked} bales logged · ${asked - logged} short`;
+}
+
+/* ── the date step ─────────────────────────────────────────────────────── */
+
+/**
+ * The four one-tap days of the date step, each with its date.
+ * @returns {Array<{k:number, iso:string, label:string}>}
+ */
+function quickDays(today) {
+  const t = todayOr(today);
+  const at = (n) => addDays(t, n);
+  return [
+    { k: 0, iso: at(0), label: `📅 Today (${fmtDate(at(0))})` },
+    { k: 1, iso: at(1), label: `📅 Tomorrow (${fmtDate(at(1))})` },
+    { k: 3, iso: at(3), label: `📅 In 3 days (${weekday(at(3))} ${fmtDate(at(3))})` },
+    { k: 7, iso: at(7), label: `📅 In 1 week (${weekday(at(7))} ${fmtDate(at(7))})` },
+  ];
+}
+
+/** A day the date step may take: today or later, at most `maxDays` ahead. */
+function validExpected(iso, today, maxDays = 60) {
+  if (!isDay(iso)) return false;
+  const d = dayNo(str(iso)) - dayNo(todayOr(today));
+  const max = Number.isFinite(Number(maxDays)) && Number(maxDays) > 0 ? Number(maxDays) : 60;
+  return d >= 0 && d <= max;
+}
+
+/* ── the same goods twice (decision 2 b) ───────────────────────────────── */
+
+/**
+ * May an order be sent as a marked second order ⧉ while the same goods are
+ * open on the same route, WITHOUT an admin? Only when it is for a customer on
+ * the list, every open order of those goods is for a customer on the list,
+ * and none of them is for the same customer.
+ *
+ * `shown` is the open order the refusing card shows: the one for the same
+ * customer when there is one, else the oldest order that refuses, else the
+ * oldest.
+ *
+ * @param {object} mine  the new order's fields
+ * @param {Array<object>} twins every OPEN transfer of the same goods and
+ *   route, oldest first (ApprovalQueue rows)
+ * @param {(customerId:string)=>boolean} onList true for an ACTIVE customer of
+ *   the Customers sheet at this moment
+ * @returns {{allowed:boolean, shown:object|null, why:string}}
+ */
+function secondOrder(mine, twins, onList) {
+  const open = (twins || []).filter(Boolean);
+  if (!open.length) return { allowed: false, shown: null, why: 'no_open_order' };
+  const listed = (aj) => customerState(aj) === 'named' && !!onList(str(aj.customerId));
+  const me = listed(mine || {}) ? idKey(mine.customerId) : '';
+  const same = me ? open.find((t) => customerState(t.actionJSON) === 'named' && idKey(t.actionJSON.customerId) === me) : null;
+  if (same) return { allowed: false, shown: same, why: 'same_customer' };
+  const refusers = open.filter((t) => !listed(t.actionJSON || {}));
+  if (!me) return { allowed: false, shown: refusers[0] || open[0], why: 'not_for_a_listed_customer' };
+  if (refusers.length) return { allowed: false, shown: refusers[0], why: 'open_order_not_for_a_listed_customer' };
+  return { allowed: true, shown: open[0], why: '' };
+}
+
+/* ── who is on a transfer ──────────────────────────────────────────────── */
+
+/** The three seats of a transfer: who raised it, who dispatches, who receives. */
+function seatsOf(row) {
+  const aj = (row && row.actionJSON) || {};
+  return { requester: str(row && row.user), dispatcher: str(aj.dispatcher), receiver: str(aj.receiver) };
+}
+/** True when `userId` raised, dispatches or receives this transfer. */
+function isOnTransfer(row, userId) {
+  const u = str(userId);
+  if (!u) return false;
+  const s = seatsOf(row);
+  return s.requester === u || s.dispatcher === u || s.receiver === u;
+}
+
+module.exports = {
+  CUSTOMER, STOCK, OTHER, NAME_MAX,
+  isDay, dayNo, addDays, dayMonth, weekday, lagosDayOf,
+  reasonsFrom, reasonText, fieldsFrom, purposeCode, isForCustomer, hasFacts, customerState, canBeNamed,
+  progressOf, dueWords, lateOf,
+  lines, linesOf, short, shortOf, tailOf, heldSentence, askedCount, shortSentLine, shortLoggedLine,
+  quickDays, validExpected, secondOrder, seatsOf, isOnTransfer,
+  _internals: { md, verdict },
+};

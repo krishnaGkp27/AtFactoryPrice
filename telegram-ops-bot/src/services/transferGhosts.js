@@ -62,11 +62,22 @@ function byCreatedAsc(a, b) { return String(a.createdAt || '').localeCompare(Str
  * @returns {object|null}
  */
 function findIdenticalOpen(openRows, load) {
+  return findAllIdenticalOpen(openRows, load)[0] || null;
+}
+
+/**
+ * TRF-25 (decision 2 b) — EVERY open transfer identical to the load about to
+ * be sent, oldest first. Whether a second order may be sent without an admin
+ * is decided over all of them: one that refuses, refuses.
+ * @param {Array<object>} openRows pending ApprovalQueue rows
+ * @param {{from:string,to:string,lines:Array<object>}} load
+ * @returns {Array<object>}
+ */
+function findAllIdenticalOpen(openRows, load) {
   const key = loadKey(load);
-  const hits = (openRows || [])
+  return (openRows || [])
     .filter((r) => isTransfer(r) && isOpen(r) && loadKey(r.actionJSON) === key)
     .sort(byCreatedAsc);
-  return hits[0] || null;
 }
 
 /**
@@ -79,6 +90,14 @@ function findIdenticalOpen(openRows, load) {
  * knowingly sent anyway (`duplicateOf` — an intended second order). A twin
  * that was merely declined does not make the open row a ghost either —
  * that open row may be the legitimate re-raise.
+ *
+ * TRF-25 (12-Dec-2026) — a marked second order never makes ANOTHER order a
+ * ghost either. Before, an order sent knowingly ("Send anyway") that was
+ * dispatched or received first turned the ORIGINAL into a ghost, and the
+ * decline script would have closed a real order. Two orders for two
+ * customers are two orders. The price: an original that really was
+ * abandoned after a knowing second order is no longer listed here; it shows
+ * in `staleOpen` and reaches the admins' stale notice.
  * @param {Array<object>} rows every ApprovalQueue row (any status)
  * @returns {Array<{ghost:object, twin:object, reason:string}>} oldest ghost first
  */
@@ -93,6 +112,7 @@ function findGhosts(rows) {
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const further = group
+      .filter((r) => !r.actionJSON.duplicateOf)
       .filter((r) => norm(r.status) === 'approved' || (isOpen(r) && stageOf(r) === 'in_transit'))
       .sort(byCreatedAsc);
     if (!further.length) continue;
@@ -128,4 +148,4 @@ function ageDays(row, now = Date.now()) {
   return Number.isFinite(t) ? Math.floor((now - t) / 86400000) : null;
 }
 
-module.exports = { ACTION, linesKey, loadKey, findIdenticalOpen, findGhosts, staleOpen, ageDays, _internals: { norm, isTransfer, isOpen, stageOf } };
+module.exports = { ACTION, linesKey, loadKey, findIdenticalOpen, findAllIdenticalOpen, findGhosts, staleOpen, ageDays, _internals: { norm, isTransfer, isOpen, stageOf } };
