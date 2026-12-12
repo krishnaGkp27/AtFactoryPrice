@@ -4328,8 +4328,14 @@ async function handleCallback(bot, query) {
   // TRF-9b — any transfer tap sweeps this user's fetched doc views first:
   // a delivered dispatch/receipt file is a peek, not a chat resident. The
   // trf:vd tap itself goes through here too, so re-fetching REPLACES the
-  // previous copy instead of stacking another.
-  try { await require('../services/ephemeralDocs').sweep(bot, userId); } catch (_) { /* viewer state only */ }
+  // previous copy instead of stacking another. One view stays: the bale list
+  // whose own 🧮 Reconcile button was tapped is redrawn in place, so it must
+  // still be there (the sweep used to take it down first, and the tap then
+  // showed nothing at all).
+  try {
+    const keep = /^trf:bnr:/.test(data) && query.message ? { except: query.message.message_id } : {};
+    await require('../services/ephemeralDocs').sweep(bot, userId, keep);
+  } catch (_) { /* viewer state only */ }
 
   // Session-free actions first (cards live in counterparties' / admins' DMs).
   // The inert chips (the 🔒 "you reported it" lock, the page counter, the

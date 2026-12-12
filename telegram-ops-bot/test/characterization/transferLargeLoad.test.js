@@ -46,8 +46,10 @@ const transactionsRepository = S('repositories/transactionsRepository');
 const auditLogRepository = S('repositories/auditLogRepository');
 const telegramFiles = S('utils/telegramFiles');
 const driveBackup = S('services/vision/driveBackup');
+const saleDocReconcile = S('services/saleDocReconcile');
 const transferFlow = S('flows/transferFlow');
 transferFlow._internals.purposeSteps.force(null);
+const transferService = S('services/transferService');
 const transferReminder = S('services/transferReminder');
 const dates = S('utils/dates');
 
@@ -339,6 +341,42 @@ test('a large card shows as many numbers as fit: one more on every line would no
   assert.equal(fitBalesAt(() => 'q'.repeat(5000)).cap, 0);
   // A caption has its own limit.
   assert.equal(fitBalesAt(({ cap }) => 'c'.repeat(cap === Infinity ? 2000 : Math.min(cap, 2000)), 1024).text.length, 1024);
+});
+
+test('🧮 Reconcile on the bale list redraws that list in place: the tap no longer takes its own message down', async () => {
+  reset();
+  const { all } = stock(2, 3);
+  const aj = {
+    action: 'transfer_stock', from: 'Lagos', to: 'Kano office', stage: 'in_transit', dispatcher: 'abdul', receiver: 'musa',
+    lines: [{ design: '9100', shade: '1', qty: 3 }, { design: '9101', shade: '2', qty: 3 }],
+    dispatched: [{ design: '9100', shade: '1', requested: 3, sent: 3, bales: all.slice(0, 3) }, { design: '9101', shade: '2', requested: 3, sent: 3, bales: all.slice(3) }],
+    bales: all, baleUids: all.map((n) => `U-${n}`), dispatchDoc: { fileId: 'LOAD1', kind: 'photo' },
+  };
+  STORE.forEach((r) => { r.status = 'in_transit'; r.warehouse = 'Kano office'; });
+  const realFind = transferService.findTransfer;
+  const realRead = saleDocReconcile.readBaleDigits;
+  transferService.findTransfer = async () => ({ requestId: 'TR-20261212-009', user: '4242', status: 'pending', createdAt: '2026-12-12T08:00:00.000Z', actionJSON: JSON.parse(JSON.stringify(aj)) });
+  saleDocReconcile.readBaleDigits = async () => ({ digits: new Set(all.slice(0, 5)), error: null });
+  try {
+    const bot = recordingBot();
+    await tap(bot, '777', 'trf:bn:TR-20261212-009', 40);
+    const list = sentTo(bot, '777').at(-1);
+    const listId = bot.lastSentId;
+    assert.ok(kbOf(list).some((b) => b.callback_data === 'trf:bnr:TR-20261212-009'));
+    const before = bot.callsTo('deleteMessage').length;
+    await tap(bot, '777', 'trf:bnr:TR-20261212-009', listId);
+    assert.equal(bot.callsTo('deleteMessage').length, before, 'the list was not deleted by its own button');
+    const edits = bot.callsTo('editMessageText').filter((c) => c.args.opts && c.args.opts.message_id === listId);
+    assert.ok(edits.length >= 1, 'it was redrawn in place');
+    assert.match(textOf(edits.at(-1)), /🟢/, 'with the matches marked');
+    assert.deepEqual(bot.refused, []);
+    // Any other transfer tap still closes the list.
+    await tap(bot, '777', 'trf:bnx:TR-20261212-009', listId);
+    assert.ok(bot.callsTo('deleteMessage').some((c) => c.args.messageId === listId));
+  } finally {
+    transferService.findTransfer = realFind;
+    saleDocReconcile.readBaleDigits = realRead;
+  }
 });
 
 /* ── the other turns of a large transfer ───────────────────────────────── */

@@ -59,13 +59,22 @@ function track(bot, userId, chatId, messageId, kind) {
  * @param {object} [opts]
  * @param {string} [opts.kind] delete only views tracked with this kind;
  *        omit to sweep every view (the navigation-tap contract).
+ * @param {number|string} [opts.except] a message that stays, still tracked:
+ *        the view whose OWN button was tapped and is about to be redrawn in
+ *        place (deleting it first would leave nothing to redraw).
  */
 async function sweep(bot, userId, opts = {}) {
   const k = String(userId);
   const list = _byUser.get(k);
   if (!list || !list.length) return 0;
   let items;
-  if (opts && opts.kind) {
+  if (opts && opts.except !== undefined && opts.except !== null && !opts.kind) {
+    const keepId = String(opts.except);
+    items = list.filter((it) => String(it.messageId) !== keepId);
+    const keep = list.filter((it) => String(it.messageId) === keepId);
+    list.splice(0, list.length, ...keep);
+    if (!list.length) _byUser.delete(k);
+  } else if (opts && opts.kind) {
     items = list.filter((it) => it.kind === opts.kind);
     const keep = list.filter((it) => it.kind !== opts.kind);
     list.splice(0, list.length, ...keep);
