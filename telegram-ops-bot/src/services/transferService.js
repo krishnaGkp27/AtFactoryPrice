@@ -354,8 +354,24 @@ const CUSTOMER_OUTCOME = 'transferOutcome';
  */
 async function withCustomerDecision(facts) {
   const req = await approvalQueueRepository.getByRequestId(facts.customerRequestId);
+  return applyOutcome(facts, decidedNote(req));
+}
+
+/**
+ * The outcome noted on a customer request, as far as a transfer may take it
+ * NOW. An approval is taken as soon as it is noted: the customer exists and
+ * the request can no longer be rejected. A refusal is taken only once the
+ * request is CLOSED: while it is open (the admin's own write was refused, and
+ * the admin may yet approve it as a customer) no transfer says "not approved".
+ * @returns {object|null}
+ */
+function decidedNote(req) {
   const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
-  return applyOutcome(facts, note);
+  if (!note || typeof note !== 'object') return null;
+  const state = String(note.state || '').toLowerCase();
+  if (state === 'approved') return note;
+  if (state === 'refused' && String(req.status || '').toLowerCase() !== 'pending') return note;
+  return null;
 }
 
 /**
@@ -482,7 +498,13 @@ async function syncCustomerDecision(requestId) {
       const before = aj ? transferPurpose.customerState(aj) : null;
       if (!aj || !['waiting', 'refused'].includes(before) || !aj.customerRequestId) return null;
       const req = await approvalQueueRepository.getByRequestId(aj.customerRequestId);
-      const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
+      // Only once the request is CLOSED. While it is open the decision is
+      // still being written (or was stopped half-way and will be finished by
+      // the admin's next tap): its own run writes this transfer and tells its
+      // people when the request closes. Healing here before that would tell
+      // them early, and then a second time.
+      if (!req || String(req.status || '').toLowerCase() === 'pending') return null;
+      const note = decidedNote(req);
       const next = applyOutcome(transferPurpose.fieldsFrom(aj), note);
       const state = transferPurpose.customerState(next);
       if (state === before) return null;
@@ -523,6 +545,20 @@ async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
   const id = String(customerRequestId || '').trim();
   const state = String((outcome && outcome.state) || '').toLowerCase();
   if (!id || !['approved', 'refused'].includes(state)) return [];
+  const note = await noteCustomerDecision(id, outcome, byUserId);
+  return writeCustomerDecision(id, note, byUserId);
+}
+
+/**
+ * Step 1 of a decision: the outcome NOTED on the customer request's own
+ * details. Throws when it cannot be written (nothing else has happened yet).
+ * @returns {Promise<object>} the note as written
+ */
+async function noteCustomerDecision(customerRequestId, outcome, byUserId) {
+  const id = String(customerRequestId || '').trim();
+  const state = String((outcome && outcome.state) || '').toLowerCase();
+  if (!id) throw new Error('transferService: no customer request to note');
+  if (!['approved', 'refused'].includes(state)) throw new Error('transferService: a decision is approved or refused');
   const note = {
     state,
     ...(state === 'approved' ? { customerId: String(outcome.customerId || '').trim(), name: String(outcome.name || '').trim() } : {}),
@@ -531,11 +567,69 @@ async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
   if (state === 'approved' && !note.customerId) throw new Error('transferService: an approved customer needs its id');
   const noted = await approvalQueueRepository.updateActionJSON(id, { [CUSTOMER_OUTCOME]: note });
   if (!noted) throw new Error(`transferService: the customer request ${id} is not on the sheet`);
+  return note;
+}
+
+/**
+ * TRF-25 (decision 1) — "not a customer" (filed as a contact, placed under
+ * the network, or rejected): the refusal is NOTED before the admin's own
+ * write, so a note that cannot be written saves nothing. It reaches no
+ * transfer yet: a transfer is marked "not approved" only once the request is
+ * closed (settleCustomerRefusal), because until then the admin may still
+ * approve the same request as a customer.
+ */
+async function noteCustomerRefused(customerRequestId, byUserId) {
+  return noteCustomerDecision(customerRequestId, { state: 'refused' }, byUserId);
+}
+
+/**
+ * The refusal noted above, written onto the transfers that wait on the
+ * request, AFTER the request is closed. Best-effort and never throws: the
+ * request is decided either way, and a transfer this could not write is
+ * healed (and its people told) the next time somebody opens it.
+ * @returns {Promise<Array<{row:object, outcome:object}>>} the transfers to tell
+ */
+async function settleCustomerRefusal(customerRequestId, byUserId) {
+  const id = String(customerRequestId || '').trim();
+  if (!id) return [];
+  try {
+    const req = await approvalQueueRepository.getByRequestId(id);
+    const note = req && req.actionJSON && req.actionJSON[CUSTOMER_OUTCOME];
+    if (!note || String(note.state || '').toLowerCase() !== 'refused') return [];
+    return await writeCustomerDecision(id, note, byUserId);
+  } catch (e) {
+    logger.warn(`transferService: the refusal of ${id} was not written onto its transfers: ${e.message}`);
+    return [];
+  }
+}
+
+/** How many live transfers still wait on this customer request (for the admin's reply; 0 when it cannot be read). */
+async function countWaitingOn(customerRequestId) {
+  const id = String(customerRequestId || '').trim();
+  if (!id) return 0;
+  try {
+    const rows = await approvalQueueRepository.getAllWithRowIndex();
+    return rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
+      && String(r.actionJSON.customerRequestId || '') === id
+      && !closedUnarrived(r)
+      && transferPurpose.customerState(r.actionJSON) === 'waiting').length;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/**
+ * Step 2 of a decision: under the lock every Send takes, the transfers that
+ * wait on the request are found and each is written.
+ * @param {object} note the note as it stands on the customer request
+ */
+async function writeCustomerDecision(id, note, byUserId) {
+  const state = String(note.state || '').toLowerCase();
   return mutex.runExclusive('transfer-create', async () => {
     const rows = await approvalQueueRepository.getAllWithRowIndex();
-    // An approval also reaches a transfer an earlier, unfinished refusal of
-    // THIS request marked "not approved" (see applyOutcome). A refusal only
-    // reaches a transfer that still waits.
+    // An approval also reaches a transfer marked "not approved" by this same
+    // request (see applyOutcome). A refusal only reaches a transfer that
+    // still waits.
     const takes = state === 'approved' ? ['waiting', 'refused'] : ['waiting'];
     const waiting = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION
       && String(r.actionJSON.customerRequestId || '') === id
@@ -558,8 +652,9 @@ async function applyCustomerDecision(customerRequestId, outcome, byUserId) {
     }
     // A transfer an EARLIER run of this same decision already wrote: that run
     // stopped before the request was closed, and the people on a transfer are
-    // told only once it is (so nobody has been told yet). It is handed back
-    // too, and this run tells them. Never a transfer somebody named by hand.
+    // told only once it is (so nobody has been told yet: the view heals a
+    // transfer only after the request is closed). It is handed back too, and
+    // this run tells them. Never a transfer somebody named by hand.
     const done = new Set(out.map((o) => o.row.requestId));
     for (const r of rows) {
       const aj = r && r.actionJSON;
@@ -1346,6 +1441,9 @@ module.exports = {
   setExpected,
   applyCustomerDecision,
   noteCustomerDeciding,
+  noteCustomerRefused,
+  settleCustomerRefusal,
+  countWaitingOn,
   customerDecisionNote,
   customerCreatedBy,
   customerRequestRejectable,

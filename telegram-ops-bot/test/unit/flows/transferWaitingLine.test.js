@@ -202,12 +202,19 @@ test('TRF-19b a sent-back package reads as back with the dispatcher, from the se
   assert.match(line, /1d waiting/);
 });
 
-test('TRF-19b names are Markdown-escaped — a card that cannot send says nothing at all', () => {
-  const line = waitingLine(row('requested'), { musa: 'Musa_B *the* [one]', krishna: 'K`v' });
-  assert.match(line, /Musa\\_B/, 'underscore escaped');
-  assert.match(line, /\\\*the\\\*/, 'asterisks escaped');
-  assert.match(line, /\\\[one\\\]/, 'brackets escaped');
-  assert.match(line, /K\\`v/, 'backtick escaped');
+test('TRF-19b names with Markdown characters — the line is one Telegram takes, and the names read as typed', () => {
+  // A card that cannot send says nothing at all. Telegram's legacy Markdown
+  // honours no escape INSIDE bold (a backslash there is printed, and a star
+  // ends the bold), so the bold phrase takes the name as typed, and a name
+  // that holds the star itself is printed plain (TRF-25, 12-Dec-2026). The
+  // helper reads the line the way Telegram does and throws on one it refuses.
+  const telegramMarkdown = require('../../helpers/telegramMarkdown');
+  const hostile = waitingLine(row('requested'), { musa: 'Musa_B *the* [one]', krishna: 'K`v' });
+  assert.match(telegramMarkdown.parse(hostile).text, /^⏳ With Musa_B \*the\* \[one\] to dispatch · raised by K`v · /);
+  assert.match(hostile, /raised by K\\`v/, 'outside the bold a backtick is escaped');
+  const underscore = waitingLine(row('requested'), { musa: 'Musa_B', krishna: 'Krishna' });
+  assert.match(underscore, /^⏳ \*With Musa_B to dispatch\* · raised by Krishna/, 'an underscore inside bold needs no backslash');
+  assert.match(telegramMarkdown.parse(underscore).text, /^⏳ With Musa_B to dispatch · /);
 });
 
 test('TRF-19b a settled transfer names the person who closed it and when', () => {

@@ -1541,6 +1541,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const forTransfer = !!aj.forTransfer;
     const transferService = forTransfer ? require('./transferService') : null;
     let transferResults = [];
+    let refusedFor = 0;
     // What an EARLIER ✅ Approve of this request left behind: the id it minted
     // for the customer, and the customer itself when it got that far. Found
     // by that id, never by a name. A customer list that cannot be read
@@ -1639,9 +1640,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         if (transferResults.length) customMessage += ` 🚚 ${transferResults.length === 1 ? 'The transfer waiting on them now carries the customer.' : `${transferResults.length} transfers waiting on them now carry the customer.`}`;
       }
     } else if (dest === 'network' && aj.boss_contact_id) {
-      // TRF-25 — not a customer: the transfer is told BEFORE anything is
-      // written here, so a note that cannot be written saves nothing.
-      if (forTransfer) transferResults = await transferService.applyCustomerDecision(requestId, { state: 'refused' }, approvedBy);
+      // TRF-25 — not a customer: that is NOTED on the request before anything
+      // is written here, so a note that cannot be written saves nothing. The
+      // transfer that waits is marked only once this request is closed
+      // (afterClosed): until then the admin may still approve it as a customer.
+      if (forTransfer) { refusedFor = await transferService.countWaitingOn(requestId); await transferService.noteCustomerRefused(requestId, approvedBy); }
       const created = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1659,7 +1662,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { type: 'contact', id: created.contact_id, name: aj.name }, approvedBy);
       }
     } else {
-      if (forTransfer) transferResults = await transferService.applyCustomerDecision(requestId, { state: 'refused' }, approvedBy);
+      if (forTransfer) { refusedFor = await transferService.countWaitingOn(requestId); await transferService.noteCustomerRefused(requestId, approvedBy); }
       const createdContact = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1674,13 +1677,18 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     }
     if (forTransfer) {
       // Not a customer after all: say so on the admin's reply too.
-      if (dest !== 'customer' && transferResults.length) {
+      if (dest !== 'customer' && refusedFor) {
         customMessage += ` 🚚 The transfer waiting on them is marked "not approved as a customer": someone names another.`;
       }
       // The people on the transfer are told once the request is closed. The
       // admin who decided is told too: they decided a customer, and the line
-      // is how they learn that a transfer took the decision.
-      afterClosed = () => require('./transferNotice').customerDecided(transferResults);
+      // is how they learn that a transfer took the decision. A refusal is
+      // also WRITTEN onto the transfer only then.
+      const asCustomer = dest === 'customer';
+      afterClosed = async () => {
+        const results = asCustomer ? transferResults : await transferService.settleCustomerRefusal(requestId, approvedBy);
+        await require('./transferNotice').customerDecided(results);
+      };
     }
   } else if (aj.action === 'receive_goods') {
     // P2 — write GRN header, then append bales via inventoryRepository so
@@ -2931,16 +2939,18 @@ async function rejectApprovalInner(requestId, rejectedBy) {
       logger.error(`request_payment reject cleanup FAILED for ${requestId}: ${e.message} — the PaymentRequests row still reads pending_approval`);
     }
   }
-  // TRF-25 (decision 1) — a transfer that carried on while this new customer
-  // waited is told the customer was not approved, BEFORE the rejection is on
-  // record: a note that cannot be written stops the rejection, and the admin
-  // rejects again. The people on the transfer are told after.
-  let transferResults = [];
-  if (aj.action === 'add_contact' && aj.forTransfer) {
-    transferResults = await require('./transferService').applyCustomerDecision(requestId, { state: 'refused' }, rejectedBy);
-  }
+  // TRF-25 (decision 1) — a transfer carried on while this new customer
+  // waited. "Not approved" is NOTED on the request before the rejection is on
+  // record (a note that cannot be written stops the rejection, and the admin
+  // rejects again). The transfer itself is marked, and its people are told,
+  // only once the rejection IS on record.
+  const forTransfer = aj.action === 'add_contact' && aj.forTransfer;
+  if (forTransfer) await require('./transferService').noteCustomerRefused(requestId, rejectedBy);
   await approvalQueueRepository.updateStatus(requestId, 'rejected', new Date().toISOString(), rejecterLabel);
-  if (transferResults.length) await require('./transferNotice').customerDecided(transferResults);
+  if (forTransfer) {
+    const transferResults = await require('./transferService').settleCustomerRefusal(requestId, rejectedBy);
+    if (transferResults.length) await require('./transferNotice').customerDecided(transferResults);
+  }
   if (aj.action === 'register_payment_account') {
     // PAY-1 — a rejected registration lets go of its account number: its
     // own pending PaymentAccounts row goes to `inactive`, so the same number

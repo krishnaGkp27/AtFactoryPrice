@@ -660,9 +660,15 @@ test('filed as a contact, or rejected, with the admin\'s own write refused: appr
     try {
       await tap(newBot(), ADMIN, c.tapData(request.requestId)).catch(() => {});
       assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending', `${c.name}: the request is still open`);
-      assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'refused',
-        `${c.name}: the refusal was written onto the transfer first`);
+      assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).actionJSON.transferOutcome.state, 'refused', `${c.name}: the refusal is noted on the request`);
+      assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'waiting',
+        `${c.name}: no transfer says "not approved" while its request is still open`);
       assert.equal(noticeBot.calls.length, 0, `${c.name}: nobody is told before the request is closed`);
+      // Opening the transfer meanwhile changes nothing and tells nobody.
+      const view = newBot();
+      await tap(view, 'musa', `trf:info:${transfer.requestId}`);
+      assert.match(textOf(view.callsTo('editMessageText').pop()), /\n🆕 New customer · waiting for approval\n/);
+      assert.equal(view.callsTo('sendMessage').length, 0);
 
       // The same request, approved as a customer after all.
       await tap(newBot(), '888', `ctg:${request.requestId}:c`);
@@ -679,8 +685,9 @@ test('filed as a contact, or rejected, with the admin\'s own write refused: appr
   }
 });
 
-test('a transfer marked "not approved" whose customer somebody named by hand keeps that customer when the request is approved after all', async () => {
+test('while a refusal is unfinished the transfer still waits: nobody can name another customer on it, and the request can be finished either way', async () => {
   const { request, transfer } = await sendWithNewCustomer();
+  const ref = shortTransferRef(transfer.requestId);
   const real = contactsRepository.append;
   let refuse = 1;
   contactsRepository.append = async (...args) => {
@@ -689,17 +696,78 @@ test('a transfer marked "not approved" whose customer somebody named by hand kee
   };
   try {
     await tap(newBot(), ADMIN, `ctg:${request.requestId}:p`).catch(() => {});
-    // The card says "not approved", so the requester names a listed customer.
-    await tap(newBot(), EMP, `trf:ncy:${transfer.requestId}:CUST-20260301-042`);
-    assert.equal((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON.customer, 'Sample Buyer Ltd');
-    const before = noticeBot.calls.length;
-    await tap(newBot(), '888', `ctg:${request.requestId}:c`);
-    assert.ok((await customersRepository.getAll()).some((x) => x.name === NAME), 'the new customer is created as usual');
-    const aj = (await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON;
-    assert.deepEqual([aj.customer, aj.customerId], ['Sample Buyer Ltd', 'CUST-20260301-042'], 'the name given by hand stays');
-    assert.equal(noticeBot.calls.length, before, 'and nobody is told about a customer the transfer does not carry');
+    // The card does not say "not approved" and offers no name button: a forged tap names nobody.
+    const b = newBot();
+    await tap(b, EMP, `trf:ncy:${transfer.requestId}:CUST-20260301-042`);
+    assert.equal((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON.customer, undefined);
+    // Filed as a contact again, this time the write lands: now the transfer is marked and its people are told, once.
+    await tap(newBot(), ADMIN, `ctg:${request.requestId}:p`);
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+    assert.deepEqual((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON.customerPending, { name: NAME, state: 'refused' });
+    toldOnce(`👤 *${ref}*: *${NAME}* was not approved`);
+    assert.ok(!customerRows().some((r) => r[1] === NAME), 'no customer was created');
   } finally {
     contactsRepository.append = real;
+  }
+});
+
+test('somebody opens the transfer while its customer is being decided, or after a decision stopped half-way: nobody is told early, everyone once when the request closes', async () => {
+  // A. The transfer is opened between the decision's note and its own read of the transfers.
+  let { request, transfer } = await sendWithNewCustomer();
+  let ref = shortTransferRef(transfer.requestId);
+  const realAll = approvalQueueRepository.getAllWithRowIndex;
+  const realUpdate = approvalQueueRepository.updateActionJSON;
+  const view = newBot();
+  let armed = false; let fired = false;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    const r = await realUpdate(id, patch);
+    const note = patch && patch[transferService.CUSTOMER_OUTCOME];
+    if (note && note.state === 'approved') armed = true;
+    return r;
+  };
+  approvalQueueRepository.getAllWithRowIndex = async (...a) => {
+    if (armed && !fired) { fired = true; await tap(view, 'musa', `trf:info:${transfer.requestId}`); }
+    return realAll.apply(approvalQueueRepository, a);
+  };
+  try {
+    await tap(newBot(), ADMIN, `approve:${request.requestId}`);
+  } finally {
+    approvalQueueRepository.getAllWithRowIndex = realAll;
+    approvalQueueRepository.updateActionJSON = realUpdate;
+  }
+  assert.equal(fired, true, 'the transfer was opened in between');
+  assert.equal(view.callsTo('sendMessage').length, 0, 'the view told nobody while the request was still open');
+  toldOnce(`👤 *${ref}*: *${NAME}* is now a customer`);
+
+  // B. The transfer's own write AND the request's status write are refused; the transfer is opened; Approve again.
+  reset();
+  ({ request, transfer } = await sendWithNewCustomer());
+  ref = shortTransferRef(transfer.requestId);
+  const realStatus = approvalQueueRepository.updateStatus;
+  let refuseT = 1; let refuseS = 1;
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    if (refuseT && id === transfer.requestId && patch && 'customerPending' in patch) { refuseT -= 1; throw new Error('Sheets write refused'); }
+    return realUpdate(id, patch);
+  };
+  approvalQueueRepository.updateStatus = async (...a) => {
+    if (refuseS) { refuseS -= 1; throw new Error('Sheets write refused'); }
+    return realStatus.apply(approvalQueueRepository, a);
+  };
+  try {
+    await tap(newBot(), ADMIN, `approve:${request.requestId}`).catch(() => {});
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'pending');
+    const v2 = newBot();
+    await tap(v2, 'musa', `trf:info:${transfer.requestId}`);
+    assert.equal(v2.callsTo('sendMessage').length, 0, 'opened while the request is open: nobody is told');
+    assert.equal(noticeBot.calls.length, 0);
+    await tap(newBot(), ADMIN, `approve:${request.requestId}`);
+    assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+    assert.equal(transferPurpose.customerState((await approvalQueueRepository.getByRequestId(transfer.requestId)).actionJSON), 'named');
+    toldOnce(`👤 *${ref}*: *${NAME}* is now a customer`);
+    assert.equal(customerRows().filter((r) => r[1] === NAME).length, 1);
+  } finally {
+    approvalQueueRepository.updateActionJSON = realUpdate;
+    approvalQueueRepository.updateStatus = realStatus;
   }
 });
 
