@@ -559,10 +559,13 @@ function totalBales(aj) {
  * keeps the pre-TRF-19 card exactly as it was.
  * @returns {{text:string, kb:object}}
  */
-function dispatcherCard(requestId, aj, receiverName, statusLine = '') {
+function dispatcherCard(requestId, aj, receiverName, statusLine = '', opts = {}) {
   const status = statusLine ? `${statusLine}\n` : '';
+  // TRF-25 §7 — an order sent knowingly while the same goods were open says
+  // so to the person who will pack it, straight under the title.
+  const second = aj.duplicateOf ? `⧉ Second order · same goods as ${shortTransferRef(aj.duplicateOf)}\n` : '';
   return {
-    text: `🚚 *Transfer ${shortTransferRef(requestId)} — please dispatch*\n${status}${headOf(aj)}\n${linesBlock(aj.lines)}\nReceiver: ${receiverName}\n\n_Accepting logs the actual bales you send. A load photo/PDF is required to complete the dispatch._`,
+    text: `🚚 *Transfer ${shortTransferRef(requestId)} — please dispatch*\n${second}${status}${headOf(aj)}${purposeBlock(aj, opts.row)}\n${linesBlock(aj.lines)}\nReceiver: ${receiverName}\n\n_Accepting logs the actual bales you send. A load photo/PDF is required to complete the dispatch._`,
     kb: { inline_keyboard: [[
       { text: '✅ Accept & dispatch', callback_data: `trf:acc:${requestId}` },
       { text: '❌ Decline', callback_data: `trf:dec:${requestId}` },
@@ -701,6 +704,10 @@ async function buildBaleBreakdown(requestId, row, opts = {}) {
   const where = aj.from && aj.to ? `${aj.from} → ${aj.to}` : (aj.from || '');
   let text = `📦 *${shortTransferRef(requestId)}* — ${bales.length} bale${bales.length === 1 ? '' : 's'}\n`;
   if (where) text += `_${where}_\n`;
+  // TRF-25 — the admins' approval card carries the customer and the date
+  // under the route (and a short load before it is approved); the bale
+  // peek that shares this builder passes nothing.
+  if (Array.isArray(opts.purposeLines) && opts.purposeLines.length) text += `${opts.purposeLines.join('\n')}\n`;
   text += saleDocReconcile.statusLines(opts.status, bales.length, { partial: !!unresolved.length });
 
   for (const [design, shades] of designs) {
@@ -845,7 +852,12 @@ async function buildAdminReviewCard(requestId, row, opts = {}) {
   // Package token: approve/send-back act on THIS package. A card from
   // before a send-back must never approve a re-logged package unseen.
   const tok = pkgToken(pending);
-  const { text } = await buildBaleBreakdown(requestId, row, opts);
+  const purposeLines = transferPurpose.linesOf(row, { seesName: opts.seesName !== false });
+  if (purposeLines.length) {
+    const sl = transferPurpose.shortLoggedLine(aj);
+    if (sl) purposeLines.push(sl);
+  }
+  const { text } = await buildBaleBreakdown(requestId, row, { ...opts, purposeLines });
   const head = `🛂 *Transfer ${shortTransferRef(requestId)} — awaiting your approval*\n`
     + `📅 Left the store: ${fmtDate(pending.leftOn)}\n`
     + `🙋 Logged by ${who}\n\n`;
@@ -930,7 +942,7 @@ async function handleReviewApprove(bot, query, requestId, tok) {
     // The dispatcher packed the physical load — bales dropped between
     // review and approval are exactly what they must hear about.
     await bot.sendMessage(dispatcher,
-      `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${aj.to}.${shortNote}${conflictNote}`,
+      `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${aj.to}.${noticeLines(aj, row)}${shortNote}${conflictNote}`,
       { parse_mode: 'Markdown' }).catch(() => {});
   }
   // The edited card stays useful: bale list, docs, and the detail expander —
@@ -973,7 +985,7 @@ async function handleReviewSendBack(bot, query, requestId, tok) {
   if (aj.dispatcher) {
     await bot.sendMessage(aj.dispatcher,
       `↩️ *${shortTransferRef(requestId)} sent back by admin* — nothing moved. `
-      + 'Open the transfer and log the bales again.',
+      + `Open the transfer and log the bales again.${noticeLines(aj, null)}`,
       { parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: [[{ text: '🚚 Open transfer', callback_data: `trf:card:${requestId}` }]] } })
       .catch(() => {});
@@ -1037,7 +1049,7 @@ function receiverCard(requestId, aj, statusLine = '', opts = {}) {
   const pend = transferService.pendingReport(aj);
   if (pend) {
     return {
-      text: `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${departedLine(aj)}\n${dispatchedBlock(aj)}${shortNote}${receiptLine(aj)}`
+      text: `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj)}${shortNote}${receiptLine(aj)}`
         + `\n\n🛂 _Receipt ${pend.n} (${baleListPreview(pend.bales || [])}) is with the admins to confirm — nothing to do until they decide. You will be told._`,
       kb: { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj)] },
     };
@@ -1069,7 +1081,7 @@ function receiverCard(requestId, aj, statusLine = '', opts = {}) {
     ? `\n\n✖ Receipt ${lastReport.n} was cancelled${lastReport.reason ? ` — ${mdEscape(lastReport.reason)}` : ''}`
     : '';
   return {
-    text: `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${departedLine(aj)}\n${dispatchedBlock(aj)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`,
+    text: `📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`,
     kb: { inline_keyboard: [[
       { text: '✅ Received', callback_data: `trf:rcv:${requestId}` },
       { text: '⚠️ Reject', callback_data: `trf:rej:${requestId}` },
@@ -1196,6 +1208,107 @@ function viewMoreKb(requestId) {
   return { inline_keyboard: [[{ text: '🔍 View details', callback_data: `trf:info:${requestId}` }]] };
 }
 
+/* ── TRF-25: what the transfer is for, for whom and by when ─────────────── */
+
+/**
+ * The transfer as a row with a status: the stored row when one is in hand,
+ * else an OPEN transfer (a builder given only the actionJSON is drawing a
+ * card for someone who still has to act).
+ */
+function liveRow(aj, row) {
+  return { status: 'pending', ...(row || {}), actionJSON: aj || {} };
+}
+
+/**
+ * The two lines that sit directly under the line naming the route (rule
+ * R1): `👤 For customer *X*` and `📅 Needed by *14-Dec-2026* · in 3d`. ''
+ * for a transfer raised before TRF-25, so its card is byte for byte as
+ * before. Names come escaped from transferPurpose.
+ * @param {object} aj the actionJSON the card prints
+ * @param {object} [row] the stored row (status, resolvedAt); absent = open
+ * @param {boolean} [seesName] false for a reader who is not on the transfer
+ * @returns {string} '' or '\n'-prefixed lines
+ */
+function purposeBlock(aj, row, seesName = true) {
+  const ls = transferPurpose.linesOf(liveRow(aj, row), { seesName });
+  return ls.length ? `\n${ls.join('\n')}` : '';
+}
+
+/**
+ * The one short line of a notice (R2), plus — for the notices of the person
+ * who raised it and of the admins — the short-load line (R6).
+ * @returns {string} '' or '\n'-prefixed lines
+ */
+function noticeLines(aj, row, { shortLoad = false, seesName = true } = {}) {
+  const out = [];
+  const sh = transferPurpose.shortOf(liveRow(aj, row), { seesName });
+  if (sh) out.push(sh);
+  if (shortLoad && sh) {
+    const sl = transferPurpose.shortSentLine(aj);
+    if (sl) out.push(sl);
+  }
+  return out.length ? `\n${out.join('\n')}` : '';
+}
+
+/**
+ * R3 — the RECEIVED notice of a transfer for a customer ends with the
+ * sentence that nothing is held. Only once the row is closed as received.
+ */
+function heldTail(aj, row) {
+  if (!row || String(row.status) !== 'approved') return '';
+  const h = transferPurpose.heldSentence(aj);
+  return h ? `\n\n${h}` : '';
+}
+
+/** A notice: first line, the short line(s), the waiting line, the held sentence. */
+function noticeText(requestId, aj, label, ctx, opts = {}) {
+  const status = ctx && ctx.status ? `\n${ctx.status}` : '';
+  return `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx && ctx.row, opts)}${status}${heldTail(aj, ctx && ctx.row)}`;
+}
+
+/** True when `readerId` may name the transfer's customer (never throws). */
+async function mayNameSafe(row, readerId) {
+  // A transfer that closed without arriving (declined, rejected) is for
+  // nobody any more: no customer is named on it.
+  if (row && String(row.status || '').toLowerCase() === 'rejected') return false;
+  try { return await transferAudience.mayName(row, readerId); } catch (_) { return false; }
+}
+
+/**
+ * A notice's buttons: `👤 Name the customer` above `🔍 View details` for a
+ * reader who may name a customer still to be named (spec §4), else today's
+ * single button.
+ */
+async function noticeKb(requestId, aj, row, readerId) {
+  const kb = viewMoreKb(requestId);
+  if (!transferPurpose.canBeNamed(aj || {})) return kb;
+  if (!(await mayNameSafe(liveRow(aj, row), readerId))) return kb;
+  return { inline_keyboard: [[{ text: '👤 Name the customer', callback_data: `trf:nc:${requestId}` }], ...kb.inline_keyboard] };
+}
+
+/**
+ * The buttons a transfer's own view gains (spec §4, §5): name the customer,
+ * then move the date. Checked again on every tap by their own handlers.
+ * @returns {Promise<Array<Array<object>>>}
+ */
+async function purposeRows(requestId, row, viewerId) {
+  const out = [];
+  const aj = (row && row.actionJSON) || {};
+  if (!transferPurpose.hasFacts(aj) || !viewerId) return out;
+  if (transferPurpose.canBeNamed(aj) && await mayNameSafe(row, viewerId)) {
+    out.push([{ text: '👤 Name the customer', callback_data: `trf:nc:${requestId}` }]);
+  }
+  let moves = false;
+  try { moves = transferAudience.mayMoveDate(row, viewerId); } catch (_) { moves = false; }
+  if (moves) {
+    out.push([{
+      text: transferPurpose.isDay(aj.expectedOn) ? '📅 Change needed-by date' : '📅 Add needed-by date',
+      callback_data: `trf:cd:${requestId}`,
+    }]);
+  }
+  return out;
+}
+
 /** Best-effort id→name map for the people on a transfer. */
 async function nameMap(ids) {
   const out = {};
@@ -1214,25 +1327,35 @@ async function nameMap(ids) {
  * @returns {Promise<string>} the line, or '' when it cannot be built
  */
 async function pushStatus(requestId, aj) {
+  return (await pushContext(requestId, aj)).status;
+}
+
+/**
+ * TRF-25 — pushStatus and the row it was built from: a notice needs the
+ * row's status and close time to say "on time" / "late" and whether the
+ * goods are here. `row` is null when the read failed (an open transfer).
+ * @returns {Promise<{status:string, row:object|null}>}
+ */
+async function pushContext(requestId, aj) {
   try {
     const row = await transferService.findTransfer(requestId);
     const live = row || { requestId, actionJSON: aj, status: 'pending' };
     const names = await nameMap([aj.dispatcher, aj.receiver, live.user]);
-    return waitingLine({ ...live, actionJSON: aj }, names);
+    return { status: waitingLine({ ...live, actionJSON: aj }, names), row: row ? { ...row, actionJSON: aj } : null };
   } catch (e) {
     logger.warn(`transferFlow: status line unavailable for ${requestId}: ${e.message}`);
-    return '';
+    return { status: '', row: null };
   }
 }
 
 /** Full detail card for the "View details" expansion. */
-async function detailCard(row) {
+async function detailCard(row, opts = {}) {
   const aj = await ensureLineBales(row.actionJSON);
   const names = await nameMap([aj.dispatcher, aj.receiver]);
   const out = [
     `🚚 *${row.requestId}* — ${stateLabel(row)}`,
     waitingLine(row, await nameMap([aj.dispatcher, aj.receiver, row.user])),
-    headOf(aj) + departedLine(aj),
+    headOf(aj) + purposeBlock(aj, row, opts.seesName !== false) + departedLine(aj),
     `Dispatcher: ${names[String(aj.dispatcher)]} · Receiver: ${names[String(aj.receiver)]}`,
     '',
     aj.dispatched && aj.dispatched.length ? dispatchedBlock(aj) : linesBlock(aj.lines),
@@ -1262,12 +1385,13 @@ async function detailCard(row) {
  * own DM stream could not say who each transfer was sitting with either.
  */
 async function notifyAdmins(bot, requestId, aj, label, excludeId) {
-  const status = await pushStatus(requestId, aj);
-  const text = `${shortCard(requestId, aj, label)}${status ? `\n${status}` : ''}`;
+  const ctx = await pushContext(requestId, aj);
+  // TRF-25 — the short line, and (R6) a load that left short says so.
+  const text = noticeText(requestId, aj, label, ctx, { shortLoad: true });
   for (const adminId of config.access.adminIds) {
     if (String(adminId) === String(excludeId)) continue;
     try {
-      await bot.sendMessage(adminId, text, { parse_mode: 'Markdown', reply_markup: viewMoreKb(requestId) });
+      await bot.sendMessage(adminId, text, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row, adminId) });
     } catch (_) { /* best-effort */ }
   }
 }
@@ -1278,10 +1402,35 @@ async function notifyRequester(bot, row, requestId, aj, label, actorId) {
   if (String(row.user) === String(actorId)) return;
   if (config.access.adminIds.includes(String(row.user))) return;
   try {
-    const status = await pushStatus(requestId, aj);
-    await bot.sendMessage(row.user, `${shortCard(requestId, aj, label)}${status ? `\n${status}` : ''}`,
-      { parse_mode: 'Markdown', reply_markup: viewMoreKb(requestId) });
+    const ctx = await pushContext(requestId, aj);
+    await bot.sendMessage(row.user, noticeText(requestId, aj, label, ctx, { shortLoad: true }),
+      { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row || row, row.user) });
   } catch (_) { /* best-effort */ }
+}
+
+/**
+ * TRF-25 (layout point 5) — the receiver who was told at Send that the goods
+ * were coming is told when they are not: the same notice the person who
+ * raised it gets. Same conditions as the heads-up.
+ */
+async function notifyHeadsUpReceiver(bot, row, requestId, aj, label, actorId) {
+  if (!headsUpDue(row, aj, actorId)) return;
+  try {
+    const ctx = await pushContext(requestId, aj);
+    await bot.sendMessage(aj.receiver, noticeText(requestId, aj, label, ctx),
+      { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row || row, aj.receiver) });
+  } catch (_) { /* best-effort */ }
+}
+
+/** True when the receiver of this transfer gets the heads-up at Send (and so hears of a decline). */
+function headsUpDue(row, aj, actorId) {
+  const a = aj || (row && row.actionJSON) || {};
+  const receiver = String(a.receiver || '');
+  if (!receiver || !transferPurpose.isForCustomer(a)) return false;
+  if (row && String(row.user || '') === receiver) return false;
+  if (String(actorId || '') === receiver) return false;
+  if (config.access.adminIds.map(String).includes(receiver)) return false;
+  return true;
 }
 
 /**
@@ -1293,9 +1442,21 @@ async function notifyRequester(bot, row, requestId, aj, label, actorId) {
  * @param {{requestId:string, user:string, createdAt?:string, actionJSON:object}} row the transfer just created
  * @param {string} actorId the person who sent it (never told again)
  */
-// eslint-disable-next-line no-unused-vars
 async function sendReceiverHeadsUp(bot, row, actorId) {
-  // TRF-25 (cards): filled in with the notices.
+  try {
+    const aj = (row && row.actionJSON) || {};
+    if (!row || !headsUpDue(row, aj, actorId)) return;
+    const requestId = row.requestId;
+    const ctx = await pushContext(requestId, aj);
+    const r = ctx.row || liveRow(aj, row);
+    const n = totalBales(aj);
+    const text = `🚚 *${shortTransferRef(requestId)}* is coming to ${transferPurpose.bold(aj.to || '?')} — ${n} bale(s) from ${transferPurpose.md(aj.from || '?')}`
+      + `${noticeLines(aj, r)}${ctx.status ? `\n${ctx.status}` : ''}`
+      + '\n\n_Nothing to do yet. Your card with ✅ Received comes when the goods are on the road._';
+    await bot.sendMessage(aj.receiver, text, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, r, aj.receiver) });
+  } catch (e) {
+    logger.warn(`transferFlow: receiver heads-up failed: ${e.message}`);
+  }
 }
 
 /**
@@ -1315,10 +1476,16 @@ async function showInfo(bot, query, requestId, expand) {
     return true;
   }
   const aj = row.actionJSON;
-  const text = expand ? await detailCard(row) : shortCard(requestId, aj, stateLabel(row));
+  // TRF-25 — the name is for the people on the transfer and the admins; an
+  // old button in anyone else's hands reads "For a customer".
+  const viewerId = String((query.from && query.from.id) || '');
+  const seesName = transferAudience.seesName(row, viewerId);
+  const text = expand
+    ? await detailCard(row, { seesName })
+    : `${shortCard(requestId, aj, stateLabel(row))}${noticeLines(aj, row, { seesName })}`;
   const kb = expand
-    ? { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj), [{ text: '◀ Less', callback_data: `trf:less:${requestId}` }]] }
-    : viewMoreKb(requestId);
+    ? { inline_keyboard: [...(await purposeRows(requestId, row, viewerId)), ...balesChipRow(requestId, aj), ...docRows(requestId, aj), [{ text: '◀ Less', callback_data: `trf:less:${requestId}` }]] }
+    : await noticeKb(requestId, aj, row, viewerId);
   await bot.editMessageText(text, {
     chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
     disable_web_page_preview: true, reply_markup: kb,
@@ -1567,6 +1734,8 @@ async function handleAction(bot, query, requestId, action) {
   }).catch(() => {});
   await notifyAdmins(bot, requestId, aj, label, userId);
   await notifyRequester(bot, row, requestId, aj, label, userId);
+  // TRF-25 — the receiver told at Send that the goods were coming hears they are not.
+  if (res.kind === 'declined') await notifyHeadsUpReceiver(bot, row, requestId, aj, label, userId);
   return true;
 }
 
@@ -2027,10 +2196,10 @@ async function completeReceipt(bot, session, userId) {
       && !config.access.adminIds.includes(dispatcher)
       && !(row && String(row.user) === dispatcher)) {
     try {
-      const status = await pushStatus(requestId, aj);
+      const ctx = await pushContext(requestId, aj);
       await bot.sendMessage(aj.dispatcher,
-        `${shortCard(requestId, aj, label)}${status ? `\n${status}` : ''}\n📦 This delivery: ${res.received.join(', ')}`,
-        { parse_mode: 'Markdown', reply_markup: viewMoreKb(requestId) });
+        `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx.row)}${ctx.status ? `\n${ctx.status}` : ''}\n📦 This delivery: ${res.received.join(', ')}${heldTail(aj, ctx.row)}`,
+        { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row, aj.dispatcher) });
     } catch (_) { /* best-effort */ }
   }
   // TRF-INT1 — the receive flipped fewer rows than dispatch logged: the
@@ -2469,7 +2638,8 @@ async function receiptReviewCard(requestId, row, names, viewerId) {
   const aj = await ensureLineBales(row.actionJSON);
   const pend = transferService.pendingReport(aj);
   const st = transferService.receiptState(aj);
-  const text = `🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${st.bales.length} bale(s)*\n`
+  const text = `🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${st.bales.length} bale(s)*`
+    + `${purposeBlock(aj, row)}\n`
     + `${waitingLine(row, names)}\n${departedLine(aj).replace(/^\n/, '')}${aj.dispatcher ? ` · dispatched by ${mdEscape(names[String(aj.dispatcher)] || String(aj.dispatcher))}` : ''}\n`
     + `🟡 ${st.received.length} of ${st.bales.length} received · 🚚 ${st.remaining.length} still on the road\n\n`
     + `${dispatchedBlock(aj)}${reportsBlock(aj, names)}`;
@@ -2575,18 +2745,23 @@ async function announceReceipt(bot, requestId, res, adminId) {
     ? (deliveries > 1 ? `received ✅ (all ${st.bales.length}, in ${deliveries} deliveries)` : 'received ✅')
     : `partly received 📦 (${st.received.length} of ${st.bales.length})`;
   const bales = (res.received || []).join(', ');
+  // TRF-25 (row B7) — the short line under the first line; once the goods
+  // are all here, the sentence that nothing is held.
+  const shortLine = noticeLines(aj, row ? { ...row, actionJSON: aj } : null);
   const receiverText = res.closed
-    ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}Every bale is received — the transfer is closed.`
-    : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*\n${bales} now live at *${mdEscape(aj.to)}* · ${st.remaining.length} still on the road (${baleListPreview(st.remaining)}).\n_Your card is updated — use it for the next delivery._`;
+    ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${shortLine}\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}Every bale is received — the transfer is closed.${heldTail(aj, row)}`
+    : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${shortLine}\n${bales} now live at *${mdEscape(aj.to)}* · ${st.remaining.length} still on the road (${baleListPreview(st.remaining)}).\n_Your card is updated — use it for the next delivery._`;
+  // The receiver's copy carries the card itself, whose two lines say it all.
+  const withCardText = receiverText.replace(shortLine, '');
   const targets = new Set([String(aj.receiver || ''), String(aj.dispatcher || '')]);
   targets.delete(String(adminId)); targets.delete('');
   for (const t of targets) {
     try {
       if (t === String(aj.receiver) && !res.closed) {
         const card = receiverCard(requestId, aj, await pushStatus(requestId, aj));
-        await bot.sendMessage(t, `${receiverText}\n\n${card.text}`, { parse_mode: 'Markdown', reply_markup: card.kb });
+        await bot.sendMessage(t, `${withCardText}\n\n${card.text}`, { parse_mode: 'Markdown', reply_markup: card.kb });
       } else {
-        await bot.sendMessage(t, receiverText, { parse_mode: 'Markdown', reply_markup: viewMoreKb(requestId) });
+        await bot.sendMessage(t, receiverText, { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, row, t) });
       }
     } catch (_) { /* best-effort */ }
   }
@@ -2758,7 +2933,7 @@ async function myQueueSection(userId) {
     const duty = transferRow.duty(t);
     const n = (aj.dispatched || []).reduce((s, d) => s + d.sent, 0) || totalBales(aj);
     lines.push(`   \`${shortTransferRef(t.requestId)}\` ${n} bale(s) · ${aj.from} → ${aj.to}`);
-    lines.push(`     ${duty.line}`);
+    lines.push(`     ${duty.line}${transferPurpose.tailOf(t)}`);
     rows.push([{
       text: transferRow.dutyLabel(t).slice(0, 60),
       callback_data: `trf:card:${t.requestId}`,
@@ -2816,7 +2991,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     const settledNames = await nameMap([aj.dispatcher, aj.receiver, row.user]);
     // The waiting line already carries the verdict, the person and the date
     // — repeating stateLabel() in the title would say it twice.
-    await editInPlace(`🚚 *${shortTransferRef(requestId)}*\n${waitingLine(row, settledNames)}\n${compactOf(aj)}`,
+    await editInPlace(`🚚 *${shortTransferRef(requestId)}*\n${waitingLine(row, settledNames)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}`,
       { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow] });
     return true;
   }
@@ -2831,7 +3006,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     } else {
       const names = await nameMap([aj.dispatcher, aj.receiver, row.user]);
       await editInPlace(
-        `🛂 *${shortTransferRef(requestId)} — awaiting admin approval*\n${waitingLine(row, names)}\n${compactOf(aj)}\n_Nothing moves until an admin approves. You will be told if it is sent back._`,
+        `🛂 *${shortTransferRef(requestId)} — awaiting admin approval*\n${waitingLine(row, names)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}\n_Nothing moves until an admin approves. You will be told if it is sent back._`,
         { inline_keyboard: [...balesChipRow(requestId, aj), navRow] });
     }
     return true;
@@ -2839,6 +3014,15 @@ async function showActionCard(bot, query, requestId, opts = {}) {
   const toDispatch = aj.stage !== 'in_transit';
   const allowed = toDispatch ? aj.dispatcher : aj.receiver;
   if (userId !== String(allowed) && !auth.isAdmin(userId)) {
+    // TRF-25 — the person who RAISED the transfer may follow it at every
+    // stage: they get the transfer's own view (no button of the holder's,
+    // only the name / date buttons that are theirs).
+    if (String(row.user || '') === userId) {
+      await bot.answerCallbackQuery(query.id).catch(() => {});
+      const kb = [...(await purposeRows(requestId, row, userId)), ...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow];
+      await editInPlace(await detailCard(row), { inline_keyboard: kb });
+      return true;
+    }
     await bot.answerCallbackQuery(query.id, { text: 'This card is for the assigned person only.', show_alert: true }).catch(() => {});
     return true;
   }
@@ -2863,9 +3047,9 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     : '';
   const status = `${waitingLine(row, names)}${standIn}`;
   if (toDispatch) {
-    card = dispatcherCard(requestId, aj, names[String(aj.receiver)], status);
+    card = dispatcherCard(requestId, aj, names[String(aj.receiver)], status, { row });
   } else {
-    card = receiverCard(requestId, await ensureLineBales(aj), status); // TRF-12
+    card = receiverCard(requestId, await ensureLineBales(aj), status, { row }); // TRF-12
   }
   await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, navRow] });
   return true;
@@ -2897,7 +3081,7 @@ async function showList(bot, chatId, userId, messageId) {
     const holder = pendRep ? 'an admin' : aj.stage === 'in_transit' ? names[String(aj.receiver)]
       : aj.stage === 'admin_review' ? 'an admin' : names[String(aj.dispatcher)];
     text += `\n\`${shortTransferRef(t.requestId)}\` ${compactOf(aj)} — ${badge}`
-      + `\n   _waiting on ${holder || '—'}${waitedFor(t.createdAt)}_`;
+      + `\n   _waiting on ${holder || '—'}${waitedFor(t.createdAt)}${transferPurpose.tailOf(t)}_`;
     // TRF-20 (3/8) — the row is the owner's one shape (services/transferRow);
     // the holder and the wait stay in the text block above the buttons.
     rows.push([{
