@@ -1,7 +1,9 @@
 # EDB-3 · Switch two bales on the stock sheet
 
-**PROPOSAL ONLY (15-Dec-2026). Nothing is built. Nothing in the bot was changed.**
-It waits for the owner's go and his answers in section 12.
+**FINAL PROPOSAL (15-Dec-2026), waiting for the owner's sign-off. Nothing is
+built. Nothing in the bot was changed.** The owner approved the card and asked
+for no separate Switch button the same day (his second message below); what is
+still his to answer is in section 12.
 
 ## The owner's words (15-Dec-2026)
 
@@ -18,6 +20,36 @@ bale number is used once.`):
 > proper logging(as of now). Since this is a sensitive operation, make sure
 > everything goes correctly."
 
+The same day, on the first proposal (which put a `🔁 Switch 759 and 756`
+button on the refusal screen):
+
+> "Instead of changing the content inside the bail and swapping the rows other
+> than the bail number, you can swap the bail number instead only, is it what
+> you are doing? No need to put the switch. Make it only possible when I am
+> trying to change the bail from its previous one. The card which you have
+> shown me, is okay. You can place it. Let me know your final proposal before
+> final sign-off and implementation"
+
+Read as:
+
+- **Yes, only the bale number is swapped.** On the stock sheet the write
+  touches column A (the bale number) of the rows of the two bales, and their
+  updated-at cell. No other cell of any row is changed, and no row is moved,
+  added or removed. Seen from each label, everything else on its rows (design,
+  shade, thans, lengths, price) then reads what the other bale's rows held:
+  that is the correction, and it is the same result as moving the contents.
+  Outside the stock sheet the approval also adds the history rows (and moves
+  the Current mark off the older ones), the request's own mark and one
+  AuditLog line (sections 5 and 7).
+- **No Switch button, no tile, no other way in.** The switch exists only
+  inside the bale-number step of ✏️ Edit Bale: changing a bale's number to a
+  number another bale carries IS the switch, and the card opens directly.
+  (Three number corrections through a spare number stay possible, as any
+  correction does. Once the switch exists that route should not be used: it
+  files each bale's history under the other number.)
+- **The switch card is approved as shown** (section 4).
+- Nothing is built before his sign-off.
+
 Every figure for bale 759 in the examples below is made up. The live sheet
 cannot be read from the agent's session.
 
@@ -30,7 +62,9 @@ description is crossed.
 
 A switch makes the sheet say, under each printed number, what is really inside
 that bale. It is done by exchanging column A (the bale number) between the rows
-of the two bales, in one write.
+of the two bales, in one write. Nothing else on the stock sheet is written: no
+other cell of those rows (only their updated-at cell is stamped), and no row is
+moved, added or removed.
 
 **The principle: what happened to a bale stays with its printed number.** Every
 door that moves stock finds the goods by the printed number: a sale, a
@@ -42,11 +76,13 @@ Exchanging column A moves the whole row. What travels with it:
 
 | Columns | What they are | After the exchange |
 |---|---|---|
-| B Indent, C CSNo, D Design, E Shade, F ThanNo, G Yards, N NetMtrs, O NetWeight, Q ProductType, W design_category | the contents (the packing list's facts) | right: they belong to the cloth |
+| B Indent, C CSNo, D Design, E Shade, F ThanNo, G Yards, N NetMtrs, O NetWeight, W design_category | the contents (the packing list's facts) | right: they belong to the cloth |
 | H Status, I Warehouse, L SoldTo, M SoldDate | what happened to the label | **wrong unless both bales are the same in all four**: this is why the rule of section 3 exists |
 | K DateReceived, T grn_id, V arrival_batch, S addedAt | how the label arrived | wrong unless both bales came in one container and one receipt |
 | J PricePerYard | the price of the cloth | travels with the cloth; the card prints both prices when they differ |
 | R bale_uid | the row's own id | travels with the row (it is one id per than, and the than counts may differ) |
+| A PackageNo, P UpdatedAt | the bale number, and the time of the last write | **the only two cells the switch writes** |
+| Q ProductType, U bin_location | retired, never written | not touched |
 
 So exchanging the numbers is exactly the same thing as exchanging the contents
 only while the two bales differ in nothing but their contents. Section 3 is
@@ -75,8 +111,8 @@ orders).
 
 ## 3 · The rule: when a switch is allowed
 
-A switch is allowed only when ALL of this holds. It is checked when the button
-is offered, at Send, and again at the second admin's approval on a fresh read.
+A switch is allowed only when ALL of this holds. It is checked when the number
+is typed, at Send, and again at the second admin's approval on a fresh read.
 
 1. Both numbers are in the sheet, they differ, and each is ONE bale. The
    typed number must be the other bale's number itself (`0756` = `756`), never
@@ -117,7 +153,8 @@ this door (section 11 says what can be done for it).
 
 ### What the screen says when a switch is not possible
 
-No button is drawn. One line under today's refusal names the first reason:
+The card is not opened. Today's refusal is shown as it is, and one line under
+it names the first reason:
 
 | Reason | The line |
 |---|---|
@@ -130,32 +167,50 @@ No button is drawn. One line under today's refusal names the first reason:
 | a waiting request | `A switch is not possible: request R-4F72 (sale) is waiting and names bale 756. Decide it first.` |
 | a number on two bales on the shelf | `A switch is not possible: two bales on the shelf carry the number 756 (Kano office, Lagos). It needs one bale on each number.` |
 | the same on the sheet | `A switch is not possible: 759 and 756 read the same on the sheet.` |
+| only a sold-out bale carries the number | `A switch is not possible: no bale on the shelf carries 756.` |
+| only the digits match | `A switch is not possible: 756 only matches P756 by its digits.` |
 | a sheet could not be read | `Could not check the sheet, the open requests and the bale history just now. Try again in a minute.` |
 
 ## 4 · The door: steps and cards (proposed)
 
-Inside ✏️ Edit Bale. No new tile, nothing new to type. Admins only, as today.
+Inside ✏️ Edit Bale, in its bale-number step, and nowhere else. No tile, no
+button of its own, nothing new to type. Admins only, as today.
 
-1. Open bale 759 and tap `🔢 Bale number`, or type `759 to 756`, as today.
-2. The number is in the sheet, so the screen refuses as today. When the whole
-   rule of section 3 passes for BOTH bales, the screen gains one button. A
-   switch is never started by typing alone.
+1. Open bale 759 and tap `🔢 Bale number`, or type `759 to 756`, exactly as
+   for a number correction today.
+2. What the typed number is decides what happens. The order is: read the
+   waiting requests and the stock sheet fresh (as today), then judge the
+   number:
+   - **a number no row of the sheet carries:** a number correction, as today
+     (EDB-2, unchanged; other changes on the card may ride with it, as today);
+   - **a number another bale carries, and the whole rule of section 3 passes
+     for BOTH bales:** the switch card of step 3 opens at once;
+   - **a number another bale carries, and the rule does not pass:** today's
+     refusal, with one line saying why a switch is not possible (section 3).
 
-```
-⚠️ 756 is already in the sheet: Kano office, design 9059,
-shade 4, container Dec26, on the shelf.
-A bale number is used once.
+   "Another bale carries it" means: a bale with a than on the shelf whose
+   number is the typed number itself (`0756` = `756`). The partner is found by
+   that key alone. Today's check (`baleEditService.numberProblem`) answers
+   "taken" before it looks at anything else, also for a number that only
+   shares the digits and for a sold-out bale, so the door cannot lean on it:
+   it judges the rule itself, for both bales, 759's own holds included.
 
-✏️ Bale 759 · bale number
-Now: 759
+   The bale history is read (strictly) only once the typed number is found on
+   another bale. A free number never waits on it. A history read that fails
+   shows the could-not-check line and opens no card.
 
-If the two bales are crossed on the sheet, switch them.
+   The step's own prompt changes by one sentence. Today: `Type the number
+   printed on the bale. It must not be in the sheet already.` Proposed: `Type
+   the number printed on the bale. If another bale here carries it, the bot
+   offers to switch the two.` Under a refusal the prompt is drawn without that
+   sentence. The entry screen's hint (`To correct the number itself, type
+   both: 6061 to 6016`) gains the same sentence.
 
-[🔁 Switch 759 and 756]
-[⬅ Back to card]
-```
-
-3. The switch card:
+3. The switch card (approved by the owner, 15-Dec-2026). One line is drawn
+   ABOVE it, because the card now opens straight from the typed number and
+   today's sentence "756 is already in the sheet" is no longer shown: `756 is
+   another bale here. Changing 759 to 756 switches the two.` The card itself
+   is unchanged. (This line is new since his approval: his word.)
 
 ```
 🔁 Switch two bales
@@ -190,9 +245,12 @@ Send a photo of bale 759: its label and the cloth inside.
    photo at a time: first bale 759.`), because the bot cannot tell which
    picture is which bale. The card shows `📷 759 ✅ · 📷 756 ❗` and offers
    `📷 Replace 759 photo`.
-5. `✅ Send for approval`. The rule is checked again. One request is raised
-   through the approval gate. It carries both bales' rows as they were read
-   and both photos. Both photos are sent to every other admin (as a photo or
+5. `✅ Send for approval`. The rule is checked again on a fresh read. One
+   request is raised through the approval gate. It carries both bales' rows
+   exactly as the switch card showed them, and both photos. If the fresh read
+   at Send finds either bale's rows different from those, nothing is sent and
+   the card is drawn again with `⚠️ The sheet changed since this card was
+   drawn. Check it and send again.` Both photos are sent to every other admin (as a photo or
    as a file, whichever way they were sent), then the card.
 6. The other admin's message:
 
@@ -234,9 +292,29 @@ A wrong switch is undone by the same switch again (two admins).
 
 Details of the door:
 
-- The button carries both numbers (`edb:sw:759:756`) and acts only for the
-  pair on screen now. A button left on an older message answers `This switch
-  card is out of date. Open ✏️ Edit Bale again.`
+- Typing the number opens the CARD, never the switch itself: nothing is sent
+  before both photos and ✅ Send, and nothing is written before the second
+  admin's approval. ⬅ Back to card returns to bale 759 with nothing changed.
+  This replaces the first draft's safeguard "a switch is never started by
+  typing alone" (the owner, 15-Dec: no separate button). A number typed by
+  mistake shows the other bale by name and asks for its photo.
+- `✅ Send for approval` on the switch card carries both numbers and acts only
+  for the pair the session holds now. A button left on an older message
+  answers `This switch card is out of date. Open ✏️ Edit Bale again.`
+- While a switch card is open, any other Edit Bale button, a picture the card
+  did not ask for, or a typed `759 to <another number>` first drops the switch
+  (its photos included) and then acts as today; a newly typed number is
+  judged afresh. A picture is taken for a switch bale only while the switch
+  card asks for it. (Every Edit Bale button acts on the session, whatever
+  message it sits on.)
+- A switch is sent on its own, and this is checked only once the rule has
+  passed. A shade, a length or an added than waiting on the card of bale 759
+  answers `Send or drop the other changes first. A switch is sent on its own.`
+  and opens no switch card. A number correction accepted earlier on this card
+  is dropped: the switch replaces it. A label photo already held is not used:
+  the switch asks for both of its own.
+- A plain bale edit's Send also refuses while a waiting switch names its bale.
+  Today that Send looks only for another edit of the same bale.
 - Both photos arrive on the flow's existing step `photo` (a field says which
   bale the next picture is for). This keeps the main controller untouched.
 - The switch session lives 60 minutes (two bales to walk to).
@@ -420,7 +498,7 @@ One reader is taught the switch in the same release (display only):
 Does not change: no sheet column, no new sheet, no Settings key, no change to
 the main controller or to `approvalEvents.js`. The number correction keeps its
 rule (a number that is in the sheet is refused); the switch is the one
-exception and only through its own button.
+exception: a number another bale carries, under the rule of section 3.
 
 **Sign-offs a build needs from the owner:**
 
@@ -445,7 +523,8 @@ exception and only through its own button.
    - rule 6d: the new kind `switch`, and the `renumber` row used for a design
      alone.
 
-Files: `src/flows/editBaleFlow.js` (the button, the card, two photos, Send);
+Files: `src/flows/editBaleFlow.js` (the number step, the card, two photos,
+Send);
 new `src/services/baleSwitch.js` (the rule for both bales, the plan, the
 apply, the witnesses, the read-back, the freeze helper);
 `src/services/baleEditService.js` (`requestNamesBale` and `numberProblem` learn
@@ -546,8 +625,17 @@ made-up stock and the repository's own stand-ins:
   changed the stock, and finds its rows by id alone, so the first freeze did
   not cover it (reproduced offline: the wrong number goes on the road).
   Section 6 now makes that dispatch name its bales first. All 22 are taken
-  into this text. **The corrections made after this check were not checked
-  again.**
+  into this text.
+- **A check of the owner's change of 15-Dec (no Switch button; the card opens
+  from the typed number): two reviewers, each finding checked by a third:**
+  13 findings (11 confirmed, 2 plausible, none refuted; none major after the
+  check; 10 minor, 3 nits) and 3 further points. All are taken into sections
+  1, 3 and 4: the request carries the rows the card showed; what happens to
+  other changes, an earlier correction and a held photo; older buttons and a
+  newly typed pair while a switch card waits; what "another bale carries it"
+  means, with two more refusal lines; the history read only when needed; the
+  prompt's wording. **The corrections made after this last check were not
+  checked again.**
 
 ## 11 · A pair with a sold than (not in this build)
 
@@ -569,7 +657,16 @@ than has gone. Then:
   customer was supplied, so both need the owner's rule first: which than the
   sale stays with, and whether the customer's yards are corrected.
 
-## 12 · Questions for the owner
+## 12 · What the owner has decided, and what is still his
+
+Decided by the owner (15-Dec-2026):
+
+- only the bale number is swapped (section 1);
+- no Switch button: the switch lives in the bale-number step of ✏️ Edit Bale
+  and opens from the typed number (section 4);
+- the switch card as shown (section 4, step 3).
+
+Still his. The final proposal is built on the recommended answer of each:
 
 1. **The rule of section 3** (both bales on the shelf, nothing ever sold from
    either, one store, one container, nothing waiting). Recommended: yes.
