@@ -1,0 +1,86 @@
+<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Switching two bales</title><style>
+@page { size: A4; margin: 8mm 8mm; }
+* { box-sizing: border-box; }
+body { margin:0; font-family:"DejaVu Sans","Segoe UI",Arial,sans-serif; color:#16202a; font-size:8.4pt; line-height:1.3; background:#fff; }
+h1 { font-size:19pt; margin:.6mm 0 1.2mm; letter-spacing:-.4px; }
+.brand { font-size:7.4pt; letter-spacing:2.2px; text-transform:uppercase; color:#7d8b99; font-weight:700; }
+.when { font-size:8.6pt; color:#31404e; padding:1.6mm 2.6mm; background:#fffaf0; border:1.6px solid #b8860b; border-radius:2.4mm; margin-bottom:2.4mm; }
+.cols { display:flex; gap:3mm; }
+.cols.low { margin-top:1.6mm; border-top:1px solid #e2e8ee; padding-top:1.8mm; }
+.col { flex:1; min-width:0; }
+.col.wide { flex:2; }
+.sh { font-size:10pt; font-weight:700; color:#0e2a47; margin:0 0 1mm; }
+.sh.plain { border-bottom:2px solid #0e2a47; padding-bottom:.6mm; }
+.n { display:inline-block; width:5.6mm; height:5.6mm; line-height:5.6mm; text-align:center; border-radius:2.8mm; background:#0e2a47; color:#fff; font-size:8.6pt; margin-right:1.6mm; }
+.st { color:#31404e; margin:0 0 1.4mm; }
+code { background:#eef3f8; border-radius:1mm; padding:0 .8mm; font-family:"DejaVu Sans Mono",monospace; font-size:8.2pt; }
+.path { background:#eef3f8; border:1px solid #d3dde7; border-radius:1.2mm; padding:0 1.2mm; font-weight:600; white-space:nowrap; }
+.btn { display:inline-block; background:#eef3f8; border:1px solid #cfdae4; border-radius:1.2mm; padding:0 1mm; font-size:8pt; font-weight:600; white-space:nowrap; }
+.pics { display:flex; gap:1.4mm; }
+.pics .tg { flex:1; }
+.pair { display:flex; gap:2mm; }
+.pair .tg { flex:1; max-width:none; }
+.good { margin-top:1.8mm; font-size:8.5pt; background:#eef6ff; border-left:3px solid #1d6fa5; padding:1.6mm 2.6mm; border-radius:0 2mm 2mm 0; }
+.tg { background:#0e1621; border-radius:2.4mm; padding:1.2mm; margin-bottom:1.2mm; page-break-inside:avoid; }
+.tgwho { color:#8fa3b5; font-size:6.6pt; margin:0 0 .6mm .4mm; }
+.bubble { background:#182533; border-radius:2mm; padding:1.4mm 1.9mm .8mm; }
+.bubble.me { background:#2b5278; }
+.pic { background:#3a4b5c; color:#c9d6e2; text-align:center; font-size:7pt; padding:2.4mm 0; border-radius:1.4mm; margin-bottom:.8mm; }
+.txt { color:#e9eef3; font-size:6.7pt; line-height:1.27; overflow-wrap:anywhere; }
+.txt b { color:#fff; }
+.txt i { color:#8fa3b5; }
+.txt code { background:#0e1621; color:#a9c7e4; font-size:6.7pt; }
+.time { text-align:right; color:#6d8298; font-size:5.8pt; margin-top:.3mm; }
+.krow { display:flex; gap:.9mm; margin-top:.8mm; }
+.kbtn { flex:1; background:#22303f; color:#e9eef3; text-align:center; font-size:6.4pt; padding:.7mm .4mm; border-radius:1.2mm; }
+</style></head><body>
+<div class="brand">AtFactoryPrice · Black Panther bot · for admins</div>
+<h1>🔁 Switching two bales</h1>
+<div class="when"><b>When to use it.</b> The labels on two bales are right, but the bot lists under each number what is really inside the other bale.
+A switch exchanges the two numbers, so each label reads its own cloth again. Example: bales 759 and 756 at Kano office.
+Every card below is the bot's own, drawn by its code.</div>
+
+<div class="cols">
+ <div class="col">
+  <div class="sh"><span class="n">1</span>Type the other number</div>
+  <div class="st">Open <span class="path">📦 Inventory</span>, then <span class="path">✏️ Edit Bale</span>, then type <code>759 to 756</code>. If the bot can switch the two, this card opens at once. Check both lines under <b>After the switch</b>.</div>
+  <div class="tg"><div class="bubble me"><div class="txt">759 to 756</div><div class="time">10:01</div></div></div>
+  <div class="tg"><div class="bubble"><div class="txt">🔁 Switch two bales<br>🏭 Kano office · 🚢 Dec26<br><br>On the sheet now<br>759 · 9059 · shade 7 · 5 thans · 150 yd<br>756 · 9059 · shade 4 · 6 thans · 172 yd<br><br>After the switch<br>759 · 9059 · shade 4 · 6 thans · 172 yd<br>756 · 9059 · shade 7 · 5 thans · 150 yd<br><br>Nothing was ever sold from either bale.<br>Stock totals do not change.<br><br>📷 759 ❗ · 📷 756 ❗<br>Send a photo of bale 759: its label and the cloth inside.</div><div class="time">10:01</div></div><div class="krow"><div class="kbtn">⬅ Back to card</div><div class="kbtn">❌ Cancel</div></div></div>
+ </div>
+ <div class="col">
+  <div class="sh"><span class="n">2</span>One photo of each bale</div>
+  <div class="st">Show its label together with the cloth inside. One at a time: first 759, then 756. A wrong one? Tap <span class="btn">📷 Replace 759 photo</span>.</div>
+  <div class="sh"><span class="n">3</span>Tap <span class="btn">✅ Send for approval</span></div>
+  <div class="st">It appears once both photos are in (📷 759 ✅ · 📷 756 ✅). Nothing changes yet.</div>
+  <div class="tg"><div class="bubble"><div class="txt">🔁 Switch two bales<br>🏭 Kano office · 🚢 Dec26<br><br>On the sheet now<br>759 · 9059 · shade 7 · 5 thans · 150 yd<br>756 · 9059 · shade 4 · 6 thans · 172 yd<br><br>After the switch<br>759 · 9059 · shade 4 · 6 thans · 172 yd<br>756 · 9059 · shade 7 · 5 thans · 150 yd<br><br>Nothing was ever sold from either bale.<br>Stock totals do not change.<br><br>📷 759 ✅ · 📷 756 ✅</div><div class="time">10:03</div></div><div class="krow"><div class="kbtn">✅ Send for approval</div></div><div class="krow"><div class="kbtn">📷 Replace 759 photo</div><div class="kbtn">📷 Replace 756 photo</div></div><div class="krow"><div class="kbtn">⬅ Back to card</div><div class="kbtn">❌ Cancel</div></div></div>
+  <div class="tg"><div class="bubble"><div class="txt">⏳ <b>Submitted for approval</b><br><br>🔁 Switch bales <b>759</b> and <b>756</b> · Kano office<br>759 will read 9059 · shade 4 · 6 thans · 172 yd<br>756 will read 9059 · shade 7 · 5 thans · 150 yd<br>Request: R-4F72<br><br>A second admin must approve — you cannot approve your own. Nothing changes until they do.</div><div class="time">10:04</div></div><div class="krow"><div class="kbtn">🏠 Back to menu</div></div></div>
+ </div>
+ <div class="col">
+  <div class="sh"><span class="n">4</span>Another admin approves</div>
+  <div class="st">Every other admin gets both photos, then the card. Check each photo against the lines under After the switch: the shade, and the number of thans. Then <span class="btn">✅ Approve</span> or <span class="btn">❌ Reject</span>. You cannot approve your own.</div>
+  <div class="pics"><div class="tg"><div class="tgwho">Musa&#x27;s phone</div><div class="bubble"><div class="pic">📷 photo</div><div class="txt">📷 Bale 759: its label and the cloth, for the switch of 759 and 756</div><div class="time">10:04</div></div></div><div class="tg"><div class="bubble"><div class="pic">📷 photo</div><div class="txt">📷 Bale 756: its label and the cloth, for the switch of 759 and 756</div><div class="time">10:04</div></div></div></div>
+  <div class="tg"><div class="bubble"><div class="txt">🔔 <b>Approval required</b> · R-4F72<br>From: Krishna<br><br>🔁 Switch two bales<br>🏭 Kano office · 🚢 Dec26<br><br>On the sheet now<br>759 · 9059 · shade 7 · 5 thans · 150 yd<br>756 · 9059 · shade 4 · 6 thans · 172 yd<br><br>After the switch<br>759 · 9059 · shade 4 · 6 thans · 172 yd<br>756 · 9059 · shade 7 · 5 thans · 150 yd<br><br>📷 Two photos above: bale 759, bale 756.<br>Checked again at approval: nothing is changed if either bale<br>was sold from, moved or edited since this was sent.<br><br><i>All bale switch operations require 2nd admin approval.</i></div><div class="time">10:04</div></div><div class="krow"><div class="kbtn">✅ Approve</div><div class="kbtn">❌ Reject</div></div></div>
+ </div>
+</div>
+
+<div class="cols low">
+ <div class="col">
+  <div class="sh plain">What happens then</div>
+  <div class="st">The two numbers are exchanged. The admins are told, and the store's dispatch and warehouse people get one line.</div>
+  <div class="tg"><div class="tgwho">Every other admin</div><div class="bubble"><div class="txt">🔁 Bales 759 and 756 were switched on the sheet · R-4F72<br>759 is now 9059 · shade 4 · 6 thans · 172 yd<br>756 is now 9059 · shade 7 · 5 thans · 150 yd<br>Asked by Krishna · approved by Musa</div><div class="time">10:06</div></div></div>
+  <div class="tg"><div class="tgwho">Abdul, dispatch at Kano office</div><div class="bubble"><div class="txt">🔁 Bales 759 and 756: the records were corrected.<br>759 is 9059 · shade 4 · 6 thans · 172 yd<br>756 is 9059 · shade 7 · 5 thans · 150 yd<br>The labels on the bales stay as they are.</div><div class="time">10:06</div></div></div>
+ </div>
+ <div class="col wide">
+  <div class="sh plain">When the bot says no</div>
+  <div class="st">No card opens. The bot says why under its answer. Two examples:</div>
+  <div class="pair"><div class="tg"><div class="tgwho">A than of 756 was sold</div><div class="bubble"><div class="txt">⚠️ 756 is already in the sheet: Kano office, design 9059, shade 4, container Dec26, on the shelf. A bale number is used once.<br>A switch is not possible: a than of 756 was sold. It needs two bales nothing was ever sold from.<br><br>✏️ <b>Bale 759</b> — bale number<br>Now: <b>759</b><br><br>Type the number printed on the bale.</div><div class="time">10:04</div></div><div class="krow"><div class="kbtn">⬅ Back to card</div></div></div><div class="tg"><div class="tgwho">A waiting sale names 756</div><div class="bubble"><div class="txt">⚠️ 756 is already in the sheet: Kano office, design 9059, shade 4, container Dec26, on the shelf. A bale number is used once.<br>A switch is not possible: request R-9B31 (sale bale) is waiting and names bale 756. Decide it first.<br><br>✏️ <b>Bale 759</b> — bale number<br>Now: <b>759</b><br><br>Type the number printed on the bale.</div><div class="time">10:04</div></div><div class="krow"><div class="kbtn">⬅ Back to card</div></div></div></div>
+  <div class="st">It also says no when a bale is on its way to another store, when the two are in different stores, came in different containers or on different receipts, or when the two bales already read the same.</div>
+ </div>
+</div>
+
+<div class="good"><b>Good to know.</b>
+ Only admins can do it, and a second admin must approve.
+ While the request waits, both bales are held: no sale, transfer or edit of either until it is approved or rejected.
+ Send the photos one at a time, never together.
+ A wrong switch is undone by doing the same switch again.</div>
+</body></html>
