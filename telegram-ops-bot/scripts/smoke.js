@@ -8492,6 +8492,60 @@ function runS53() {
   }
 }
 
+/* ── S55 · EDB-3: the list of who may change stock ─────────────────────
+ * A bale switch (specs/EDB-3_BALE_SWITCH.md §6) freezes both bales while it
+ * waits, and the freeze is read from the waiting requests alone. It holds on
+ * ONE condition: whatever changes stock names its bales on its own request
+ * BEFORE it changes stock. Every caller below was checked against that
+ * condition; a new caller of a stock-changing stockEngine function must be
+ * checked too, so it cannot appear without being added here. */
+function runS55() {
+  const ROOT = path.join(__dirname, '..');
+  const CHANGERS = [
+    'sellThan', 'sellPackage', 'sellItems', 'returnThan', 'returnPackage', 'restartSaleRows',
+    'transition', 'intakeBale', 'intakeThans', 'renameWarehouse',
+  ];
+  const ALLOWED = new Set([
+    path.join('services', 'stockEngine.js'),           // the one door itself
+    path.join('services', 'inventoryService.js'),      // approved requests: the freeze is checked once, before any action runs
+    path.join('services', 'transferService.js'),       // dispatch parks its picks first; receipt and reject act on bales on the road
+    path.join('services', 'transferRepair.js'),        // the admins' repair of a transfer row it names
+    path.join('controllers', 'telegramController.js'), // /revert_packages: sold rows only (a bale in a switch has none)
+  ]);
+  const alt = CHANGERS.join('|');
+  // `stockEngine.x(` and `require('./stockEngine').x(` / `require('../services/stockEngine').x(`
+  const call = new RegExp(`(?:\\bstockEngine|require\\(\\s*['"][./a-zA-Z_/]*stockEngine(?:\\.js)?['"]\\s*\\))\\s*\\.\\s*(${alt})\\s*\\(`, 'g');
+  const offenders = [];
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const p = path.join(dir, name);
+      const st = fs.statSync(p);
+      if (st.isDirectory()) { walk(p); continue; }
+      if (!name.endsWith('.js')) continue;
+      const rel = path.relative(path.join(ROOT, 'src'), p);
+      if (ALLOWED.has(rel)) continue;
+      // Strip line comments — prose naming a function is fine; calls are not.
+      const text = fs.readFileSync(p, 'utf8')
+        .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+      for (const m of text.matchAll(call)) offenders.push(`${rel} → ${m[1]}`);
+      // An alias or a destructured import would hide the call from the
+      // pattern above; stockEngine exports nothing but these functions, so
+      // requiring it at all (bar its `_internals`) is a caller.
+      const req = /require\(\s*['"][./a-zA-Z_/]*stockEngine(?:\.js)?['"]\s*\)(?!\s*\.\s*_internals)/g;
+      if (req.test(text) && !offenders.some((o) => o.startsWith(`${rel} →`))) offenders.push(`${rel} → require('stockEngine')`);
+    }
+  };
+  walk(path.join(ROOT, 'src'));
+  if (!offenders.length) {
+    pass(`S55 EDB-3: stock is changed only by the ${ALLOWED.size} files on the list (a waiting bale switch can hold every one)`);
+  } else {
+    fail('S55', `stock changed from a file not on the EDB-3 list: ${[...new Set(offenders)].join(', ')}. `
+      + 'Whatever changes stock must name its bales on its own request BEFORE it changes stock, or a waiting bale '
+      + 'switch cannot hold them (specs/EDB-3_BALE_SWITCH.md section 6). Make the new caller do that, check it, '
+      + 'then add its file to the list in runS55 (scripts/smoke.js).');
+  }
+}
+
 function runS51() {
   // ---- S51 ST-1 Part A: tappable Sell Bale flow (specs/ST-1_TAPPABLE_SALE.md) ----
   const sbSrc = fs.readFileSync(path.join(__dirname, '../src/flows/sellBaleFlow.js'), 'utf8');
@@ -8586,6 +8640,7 @@ function runS51() {
   try { runS52(); } catch (e) { fail('S52 unexpected error', e.message); }
   try { runS53(); } catch (e) { fail('S53 unexpected error', e.message); }
   try { await runS54(); } catch (e) { fail('S54 unexpected error', e.message); }
+  try { runS55(); } catch (e) { fail('S55 unexpected error', e.message); }
 
   const total  = results.length;
   const warned = results.filter((r) => r.warned).length;

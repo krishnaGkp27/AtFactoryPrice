@@ -31,7 +31,13 @@
  *   C9 every sold row's SoldDate normalises — ISC-1 §2a, the hand-edit
  *      alarm (AGGREGATED: a total plus a few examples, never per row);
  *   C10 every real bale_uid sits on exactly one row — ISC-1 §2e;
- *   C11 one spelling per shade inside a design — ISC-1 §2c (`4-5` vs `4-5.`).
+ *   C11 one spelling per shade inside a design — ISC-1 §2c (`4-5` vs `4-5.`);
+ *   C12 a bale switch (EDB-3) that is REJECTED or still WAITING while the
+ *      sheet or the bale history shows it written;
+ *   C13 one `switch` history row per bale per request — two (two bot
+ *      processes during a deploy) are reported;
+ *   C14 an open transfer whose rows (by row id) no longer carry a number the
+ *      transfer names — the stock changed under the load (EDB-3 §6).
  *
  * A CHECKER MUST NOT ACCUSE LEGITIMATE STATES (SEN-1b adversarial
  * review, 07-Aug-2026 — 17 confirmed findings fixed before deploy):
@@ -455,6 +461,133 @@ function checkShadeSpellings({ inventory }) {
   return [...byDesign].map(([design, groups]) => `${design}: one shade spelled two ways — ${groups.join('; ')}`);
 }
 
+/* ── EDB-3 (specs/EDB-3_BALE_SWITCH.md §5, §6, §9) — the bale switch. A
+ * switch exchanges the bale number (Inventory column A) between the rows of
+ * two bales in ONE write, under the request's own done mark. These three
+ * report the states that write must never leave, and that a deploy (two bot
+ * processes) or a hand edit can. Read-only, like every check here. */
+
+const SWITCH_ACTION = 'switch_bales';
+const SWITCH_KIND = 'switch';
+const numKeyOf = (v) => require('./baleRenumber')._internals.numKey(v);
+const pairOf = (aj) => [String((aj && aj.a && aj.a.packageNo) || '').trim(), String((aj && aj.b && aj.b.packageNo) || '').trim()];
+const pairKey = (aj) => `${String((aj && aj.warehouse) || '').trim().toUpperCase()}|${pairOf(aj).map(numKeyOf).sort().join('~')}`;
+
+/**
+ * C12 — a switch request that ended REJECTED, or still waits, although the
+ * switch is written: the request's done mark, a `switch` history row written
+ * for it, or every stored row now carrying the partner's number
+ * (baleSwitch.witnesses). The rows witness alone is not this request's when
+ * an APPROVED switch of the same pair has its own mark or history row (the
+ * same exchange, approved under another request). A write younger than the
+ * grace window may still be closing its request.
+ */
+function checkSwitchesSettled({ inventory, movements, queueRows, now }) {
+  const baleSwitch = require('./baleSwitch');
+  const switches = (queueRows || []).filter((q) => (q.actionJSON || {}).action === SWITCH_ACTION);
+  if (!switches.length) return [];
+  const own = (q) => {
+    const w = baleSwitch.witnesses({ aj: q.actionJSON || {}, fresh: inventory, moves: movements, requestId: q.requestId });
+    return { w, mine: w.mark || w.history };
+  };
+  const approvedPairs = new Set();
+  for (const q of switches) {
+    if (String(q.status || '').toLowerCase() !== 'approved') continue;
+    if (own(q).mine) approvedPairs.add(pairKey(q.actionJSON));
+  }
+  const findings = [];
+  for (const q of switches) {
+    const status = String(q.status || '').toLowerCase();
+    if (status !== 'pending' && status !== 'rejected') continue;
+    const aj = q.actionJSON || {};
+    const { w, mine } = own(q);
+    const done = mine || (w.rows && !approvedPairs.has(pairKey(aj)));
+    if (!done) continue;
+    const user = `approval:${q.requestId}`;
+    const written = (movements || []).filter((m) => m && String(m.kind || '').toLowerCase() === SWITCH_KIND && String(m.user || '').trim() === user);
+    if (status === 'pending' && (isRecent(aj.apply && aj.apply.doneAt, now) || written.some((m) => isRecent(m.timestamp, now)))) continue;
+    const [A, B] = pairOf(aj);
+    const how = [w.mark && 'its done mark', w.history && 'its history rows', w.rows && 'the rows carry the switched numbers'].filter(Boolean).join(', ');
+    findings.push(status === 'pending'
+      ? `Bale switch ${q.requestId} (${A} ⇄ ${B} @ ${aj.warehouse || '?'}) is still waiting, but it is already written (${how}). Open it and tap ✅ Approve once: it closes the request and changes nothing twice.`
+      : `Bale switch ${q.requestId} (${A} ⇄ ${B} @ ${aj.warehouse || '?'}) was REJECTED, but the switch is written (${how}). Check bales ${A} and ${B} on the sheet; a switch is undone by the same switch again.`);
+  }
+  return findings;
+}
+
+/**
+ * C13 — two `switch` history rows of one request for one bale. The write is
+ * one all-or-nothing batch, so two rows mean the switch was approved in two
+ * bot processes at once (spec §9): the bales were switched once, but the
+ * bale has two Current rows (C4 says so too). Readers count the two as one.
+ */
+function checkSwitchRowsOnce({ movements }) {
+  const groups = new Map();
+  for (const m of movements || []) {
+    if (!m || String(m.kind || '').toLowerCase() !== SWITCH_KIND) continue;
+    const user = String(m.user || '').trim();
+    if (!user) continue;
+    const k = `${user}|${upper(m.design)}|${numKeyOf(m.baleNo)}|${upper(m.container)}`;
+    if (!groups.has(k)) groups.set(k, { m, rows: [] });
+    groups.get(k).rows.push(m.rowIndex);
+  }
+  const findings = [];
+  for (const { m, rows } of groups.values()) {
+    if (rows.length < 2) continue;
+    const req = String(m.user).trim().replace(/^approval:/i, '');
+    findings.push(`Bale ${m.baleNo} (${m.design}${m.container ? ` · ${m.container}` : ''}) has ${rows.length} switch rows of request ${req} (rows ${rows.join(', ')}) — the switch was logged twice; it happened once. Keep Current on one of them.`);
+  }
+  return findings;
+}
+
+/**
+ * C14 — an open transfer whose rows no longer carry a number it names. A
+ * transfer stores the printed numbers it moves (`bales`) and the rows it
+ * moves (`baleUids`, one per than); the park of a dispatch in progress
+ * (`pendingDispatch`) stores the same pair. Each row, found by its id, must
+ * carry one of those numbers: one that does not had its number changed
+ * under the load (a bale switch, a correction, a hand edit). A row not found
+ * at all is C3's business; a row changed within the grace window may be
+ * mid-write.
+ */
+function checkTransferNumbers({ inventory, pending, now }) {
+  const byUid = new Map();
+  for (const r of inventory || []) {
+    const u = String(r.baleUid || '').trim();
+    if (u && !byUid.has(u)) byUid.set(u, r);
+  }
+  const findings = [];
+  for (const q of pending || []) {
+    const aj = q.actionJSON || {};
+    if (aj.action !== 'transfer_stock') continue;
+    const claims = [
+      { bales: aj.bales, uids: aj.baleUids },
+      ...(aj.pendingDispatch ? [{ bales: aj.pendingDispatch.bales, uids: aj.pendingDispatch.baleUids }] : []),
+    ];
+    const odd = new Map(); // number the row carries now → rows
+    const named = new Set();
+    for (const c of claims) {
+      const bales = (Array.isArray(c.bales) ? c.bales : []).map((b) => String(b).trim()).filter(Boolean);
+      const uids = (Array.isArray(c.uids) ? c.uids : []).map((u) => String(u).trim()).filter(Boolean);
+      if (!bales.length || !uids.length) continue;
+      bales.forEach((b) => named.add(b));
+      const want = new Set(bales.map(numKeyOf));
+      for (const u of uids) {
+        const r = byUid.get(u);
+        if (!r || isRecent(r.updatedAt, now)) continue;
+        if (want.has(numKeyOf(r.packageNo))) continue;
+        const k = String(r.packageNo).trim() || '(blank)';
+        if (!odd.has(k)) odd.set(k, []);
+        if (!odd.get(k).includes(r.rowIndex)) odd.get(k).push(r.rowIndex);
+      }
+    }
+    if (!odd.size) continue;
+    const carry = [...odd].map(([n, rows]) => `${n} (row${rows.length === 1 ? '' : 's'} ${rows.join(', ')})`).join('; ');
+    findings.push(`Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) names bale(s) ${[...named].join(', ')}, but rows it moves now carry ${carry} — a bale number changed under an open transfer. Check those rows before the load is received.`);
+  }
+  return findings;
+}
+
 /* ───────────────────────────── orchestration ───────────────────────────── */
 
 /**
@@ -476,6 +609,9 @@ const CHECKS = [
   { id: 'C9', title: 'Every sale carries a readable date', run: checkSoldDatesReadable },
   { id: 'C10', title: 'Every bale_uid is unique', run: checkUidsUnique },
   { id: 'C11', title: 'One spelling per shade inside a design', run: checkShadeSpellings },
+  { id: 'C12', title: 'Every written bale switch is approved', run: checkSwitchesSettled },
+  { id: 'C13', title: 'One switch row per bale per request', run: checkSwitchRowsOnce },
+  { id: 'C14', title: 'Open transfers carry the numbers they name', run: checkTransferNumbers },
 ];
 
 /** How many checks one run performs. */
@@ -651,6 +787,7 @@ module.exports = {
     checkCurrentFlags, checkSoldToResolves, checkDuplicateLiveNumbers,
     checkRequestIdUniqueness, checkPendingSalesAlreadySold, baleKey, isIsoDay, isRecent,
     checkSoldDatesReadable, checkUidsUnique, checkShadeSpellings, checkCount, // ISC-1 C9–C11
+    checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers, // EDB-3 C12–C14
     BMV_CUTOFF, DM_LINES_PER_CHECK, GRACE_MS, C9_EXAMPLES,
   },
 };
