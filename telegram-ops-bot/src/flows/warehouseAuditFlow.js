@@ -26,6 +26,9 @@
  *   wai:than:<thanNo>         cycle presence mark on the current bale
  *   wai:recon                 show session reconciliation summary
  *   wai:noop                  no-op (header rows)
+ *   wai:au                    AUD-D2 — the store's audit report unit (admins)
+ *   wai:auask:<t|b>:<tag>     AUD-D2 — ask to move the store to thans / bales
+ *                             (tag = auditUnit.storeTag: the store the card was drawn for)
  */
 
 const sessionStore        = require('../utils/sessionStore');
@@ -529,6 +532,8 @@ async function renderChecklist(bot, chatId, userId) {
     }
     rows.push([{ text: '\u{1F4C4} Offline count sheet', callback_data: 'wai:tmpl' },
       { text: '\u2795 Add designs', callback_data: 'wai:xd' }]);
+    // AUD-D2 — the unit this store's audit report arrives in (admins).
+    if (auth.isAdmin(userId)) rows.push(await auditUnitRow(session));
     const upRow = upFromChecklistRow(session);
     if (upRow) rows.push(upRow);
     rows.push(closeRow());
@@ -565,6 +570,8 @@ async function renderChecklist(bot, chatId, userId) {
   // ones included, because quantities drift with every sale.
   rows.push([{ text: '📄 Full sheet — ALL designs', callback_data: 'wai:tmplf' }]);
   if (auth.isAdmin(userId)) rows.push([{ text: '🔬 Deep inspect (bale/than level)', callback_data: 'wai:inspect' }]);
+  // AUD-D2 — the unit this store's audit report arrives in (admins).
+  if (auth.isAdmin(userId)) rows.push(await auditUnitRow(session));
   const up = upFromChecklistRow(session);
   if (up) rows.push(up);
   rows.push(closeRow());
@@ -573,6 +580,171 @@ async function renderChecklist(bot, chatId, userId) {
     + `Reconciled ${done}/${list.length} designs\n\n`
     + 'Tap a design and enter what you PHYSICALLY count.\n'
     + 'Poor network in the store? Use 📄 Offline count sheet.', rows);
+}
+
+/* ───────────────────── AUD-D2: the audit report unit ───────────────────── */
+
+/**
+ * AUD-D2 (owner, 05-Dec-2026) — the admins' row on the store screen:
+ * `📐 Audit report: in bales`. The unit the store's audit delta card arrives
+ * in: the city rule (Lagos bales, Kano thans) or the store's own Settings
+ * row (services/auditUnit). Never throws: when the Settings sheet cannot be
+ * read the row names no unit (`📐 Audit report`) and still opens the card.
+ */
+async function auditUnitRow(session) {
+  let label = '📐 Audit report';
+  try { label = `📐 Audit report: in ${(await auditUnitNow(session.warehouse)).unit}`; } catch (_) { /* unit not known right now */ }
+  return [{ text: label, callback_data: 'wai:au' }];
+}
+
+/**
+ * The unit in force for a store, for the admins' row and card. THROWS when
+ * the Settings sheet cannot be read: a screen an admin acts on never shows
+ * the city's rule as the unit in force when it does not know (the delta
+ * card itself keeps the lenient read and always goes out).
+ */
+async function auditUnitNow(store) {
+  await settingsRepository.getAllStrict(); // the read every answer below rests on
+  return require('../services/auditUnit').resolveStrict(store, { city: await locationOf(store) });
+}
+
+/**
+ * The unit card: what the store's audit report arrives in now, why, and the
+ * one thing an admin can do about it — ASK. Nothing changes here: a
+ * different admin approves the request (risk/evaluate `set_audit_unit`), and
+ * only then is the store's Settings row written.
+ */
+async function renderAuditUnit(bot, chatId, userId, notice = '') {
+  const session = sessionStore.get(userId);
+  if (!session || !session.warehouse) return;
+  const auditUnit = require('../services/auditUnit');
+  const cards = require('../services/approvalCards');
+  const store = session.warehouse;
+  let now;
+  try { now = await auditUnitNow(store); } catch (e) {
+    logger.warn(`warehouseAuditFlow.renderAuditUnit: Settings unavailable — ${e.message}`);
+    await render(bot, chatId, userId,
+      `📐 ${store} · audit report\n⚠️ The settings could not be read right now, so the unit in force is not known and nothing can be asked. Try again in a minute.`,
+      [[{ text: '🔄 Try again', callback_data: 'wai:au' }], backRow('⬅ Back')]);
+    return;
+  }
+  const city = now.city;
+  const to = auditUnit.other(now.unit);
+  const ruleWords = city ? `the ${city} rule` : 'the rule';
+  const lines = [
+    `📐 ${store} · audit report`,
+    `Now: ${now.unit.toUpperCase()} (${now.source === 'store' ? 'set for this store' : ruleWords})`,
+  ];
+  const rows = [];
+  let open = null;
+  let queueRead = true;
+  try { open = await auditUnit.findOpen(store); } catch (e) {
+    queueRead = false;
+    logger.warn(`warehouseAuditFlow.renderAuditUnit: queue unavailable — ${e.message}`);
+  }
+  if (!queueRead) {
+    // Not "nothing is waiting": a second request for one store is never
+    // raised on a list that could not be read.
+    lines.push('⚠️ The waiting requests could not be read right now, so nothing can be asked. Try again in a minute.');
+    rows.push([{ text: '🔄 Try again', callback_data: 'wai:au' }]);
+  } else if (open) {
+    let who = open.user;
+    try { who = await cards.resolveUserLabel(open.user, bot); } catch (_) { /* id */ }
+    const mine = String(open.user) === String(userId);
+    lines.push(`⏳ A change to ${String(open.unit || to).toUpperCase()} is waiting for another admin · ${cards.shortRequestRef(open.requestId)} · asked by ${mine ? 'you' : who}`);
+    lines.push(mine ? 'Nothing changes until another admin approves it.' : 'Approve or reject it in 🛂 Approvals.');
+    if (mine) rows.push(require('../services/approvalGate').receiptRow(open.requestId));
+  } else if (!auditUnit.approversFor(userId).length) {
+    // Nobody else can tap Approve: a request would wait for ever.
+    lines.push('🔐 Changing it needs two admins, and there is no other admin to approve.');
+  } else {
+    lines.push(`Change to: ${to.toUpperCase()}${now.source === 'store' && to === now.rule ? ` (${ruleWords})` : ''}`);
+    lines.push('Only the audit report changes.');
+    lines.push('Two admins: you ask, another admin approves.');
+    rows.push([{ text: `✅ Ask to change to ${to}`, callback_data: `wai:auask:${to === 'thans' ? 't' : 'b'}:${auditUnit.storeTag(store)}` }]);
+  }
+  if (notice) lines.push('', notice);
+  rows.push(backRow('⬅ Back'));
+  await render(bot, chatId, userId, lines.join('\n'), rows);
+}
+
+/**
+ * ✅ Ask to change to <unit>: raise the `set_audit_unit` request through the
+ * approval gate and send its card to every OTHER admin. Writes no setting.
+ * The tap names the unit AND the store it was drawn for: a card drawn
+ * before the store was moved cannot ask for the wrong direction, and a card
+ * left on screen from an earlier visit cannot ask for the store the admin
+ * is looking at now.
+ */
+async function askAuditUnit(bot, chatId, userId, code) {
+  const session = sessionStore.get(userId);
+  if (!session || session.step !== 'audit_unit' || !session.warehouse) return;
+  if (!auth.isAdmin(userId)) return;
+  const auditUnit = require('../services/auditUnit');
+  const cards = require('../services/approvalCards');
+  const store = session.warehouse;
+  const [unitCode, tag] = String(code || '').split(':');
+  if (unitCode !== 't' && unitCode !== 'b') return;
+  if (tag !== auditUnit.storeTag(store)) {
+    await renderAuditUnit(bot, chatId, userId, `That button was for another store. Nothing was asked. This card is for ${store}.`);
+    return;
+  }
+  const to = unitCode === 't' ? 'thans' : 'bales';
+  let now;
+  // Settings unreadable: nothing is asked, and the card says so (the card
+  // itself may read them again and come back whole: the line stays).
+  try { now = await auditUnitNow(store); } catch (_) {
+    await renderAuditUnit(bot, chatId, userId, '⚠️ The settings could not be read just now. Nothing was asked. Tap again in a minute.');
+    return;
+  }
+  const city = now.city;
+  if (now.unit === to) {
+    await renderAuditUnit(bot, chatId, userId, `The audit report of ${store} is already in ${to}. Nothing was asked.`);
+    return;
+  }
+  if (!auditUnit.approversFor(userId).length) { await renderAuditUnit(bot, chatId, userId); return; }
+  let requesterName = String(userId);
+  try { requesterName = await cards.resolveUserLabel(userId, bot); } catch (_) { /* id */ }
+  let raised;
+  try {
+    // APG-1 — raised through the gate (a double tap is one request). ONE
+    // open request per store, whoever asks: two admins asking at the same
+    // instant are taken one at a time, and the waiting list is read here,
+    // under that lock, before anything is raised. The gate's own twin check
+    // is not enough for this rule: it lets a request through when the list
+    // cannot be read, and its valve (APPROVAL_TWIN_GUARD) can be off. A
+    // list that cannot be read raises nothing (findOpen throws).
+    raised = await require('../utils/asyncMutex').runExclusive(`audit-unit-ask:${auditUnit.normStore(store)}`,
+      async () => {
+        if (await auditUnit.findOpen(store)) return { ok: false, refused: 'twin' };
+        return require('../services/approvalGate').raise({
+          userId, bot,
+          actionJSON: auditUnit.payloadFor({ store, from: now.unit, to, city, requesterName }),
+          riskReason: auditUnit.RISK_REASON,
+          auditMeta: { store, unit: to },
+        });
+      });
+  } catch (e) {
+    logger.error(`warehouseAuditFlow.askAuditUnit: raise failed: ${e.message}`);
+    await renderAuditUnit(bot, chatId, userId, '⚠️ The request could not be raised. Nothing was asked. Try again in a minute.');
+    return;
+  }
+  if (!raised.ok) {
+    // An open request for this store: the card names it.
+    await renderAuditUnit(bot, chatId, userId, raised.refused === 'twin' ? '' : '⚠️ The request could not be raised. Nothing was asked.');
+    return;
+  }
+  const ref = cards.shortRequestRef(raised.requestId);
+  if (!raised.created) { await renderAuditUnit(bot, chatId, userId, `⏳ Already asked · ${ref}.`); return; }
+  let reached = 0;
+  try {
+    const res = await require('../events/approvalEvents').notifyAdminsApprovalRequest(
+      bot, raised.requestId, requesterName, auditUnit.approvalSummary(raised.actionJSON), auditUnit.RISK_REASON, String(userId));
+    reached = (res && res.sent) || 0;
+  } catch (e) { logger.warn(`warehouseAuditFlow.askAuditUnit: admin card for ${raised.requestId} failed: ${e.message}`); }
+  await renderAuditUnit(bot, chatId, userId, reached
+    ? `✅ Asked · ${ref}. Sent to ${reached} admin${reached === 1 ? '' : 's'} for approval.`
+    : `⚠️ Asked · ${ref}, but the card reached no other admin. They can approve it from 🛂 Approvals.`);
 }
 
 /**
@@ -874,18 +1046,24 @@ async function handleBatchText(bot, msg) {
   if (parsed.entries.length) {
     let who = String(userId);
     try { who = await require('../services/approvalCards').resolveUserLabel(userId, bot); } catch (_) { /* id fallback */ }
-    // AUD-D1 — the card arrives in the THANS view with the one cycling chip;
-    // the batch is remembered for the chip and rebuilt from StockTakes after
-    // a restart. buildDeltaReport (the pre-D1 card) is kept for its pins.
+    // AUD-D1 — the card with the one cycling chip; the batch is remembered
+    // for the chip and rebuilt from StockTakes after a restart.
+    // buildDeltaReport (the pre-D1 card) is kept for its pins.
+    // AUD-D2 (owner, 05-Dec-2026) — the card ARRIVES in the store's audit
+    // unit: a Lagos store in bales, a Kano store in thans, one store moved
+    // by two admins (services/auditUnit). Only the arriving view: the count
+    // and the match / recount decision above never depend on it.
     const views = require('../services/auditDeltaViews');
+    const auditUnit = require('../services/auditUnit');
     const batch = {
       warehouse: parsed.warehouse, auditorId: userId, auditorLabel: who, day: views.lagosDay(), deltas,
       matched: matched.length, unknown: unknown.length, locked: locked.length,
     };
     const key = views.remember(batch);
-    const report = views.buildCard('t', batch);
+    const view = auditUnit.viewFor((await auditUnit.resolve(parsed.warehouse, { city: location })).unit);
+    const report = views.buildCard(view, batch);
     for (const adminId of config.access.adminIds) {
-      try { await bot.sendMessage(adminId, report, { reply_markup: views.keyboard('t', key) }); } catch (e) {
+      try { await bot.sendMessage(adminId, report, { reply_markup: views.keyboard(view, key) }); } catch (e) {
         logger.warn(`audit delta report to ${adminId} failed: ${e.message}`);
       }
     }
@@ -1324,6 +1502,12 @@ async function stepBack(bot, chatId, userId) {
       sessionStore.set(userId, session);
       await renderChecklist(bot, chatId, userId);
       break;
+    case 'audit_unit':
+      // AUD-D2: the unit card returns to the store's checklist.
+      session.step = 'checklist';
+      sessionStore.set(userId, session);
+      await renderChecklist(bot, chatId, userId);
+      break;
     case 'pick_shade':
       session.step = 'pick_design';
       session.shade = '';
@@ -1580,6 +1764,25 @@ async function handleCallback(bot, query) {
     return true;
   }
 
+  // AUD-D2 — the store's audit report unit. Admins only: the card says how
+  // the admins' own report is drawn, and its one button raises a request a
+  // DIFFERENT admin approves. From the checklist, or redrawn in place.
+  if (data === 'wai:au') {
+    if (!auth.isAdmin(userId)) return true;
+    // From the store screen (also while its ➕ Add designs prompt waits: the
+    // row is still on screen then), or redrawn in place.
+    if (!['checklist', 'audit_unit', 'await_extra_designs'].includes(session.step)) return true;
+    if (!session.warehouse) return true;
+    session.step = 'audit_unit';
+    sessionStore.set(userId, session);
+    await renderAuditUnit(bot, chatId, userId);
+    return true;
+  }
+  if (data.startsWith('wai:auask:')) {
+    await askAuditUnit(bot, chatId, userId, data.slice('wai:auask:'.length));
+    return true;
+  }
+
   // WAU-3 — the checkbox/submit path is retired (replaced by the blind
   // tap-pad; wai:ck now opens the pad, handled above). Deep inspect
   // reveals book quantities, so it is ADMIN-ONLY in the blind flow.
@@ -1755,6 +1958,16 @@ async function handleText(bot, msg) {
     return true;
   }
 
+  if (session.step === 'audit_unit') {
+    // AUD-D2 — the unit card works by its buttons, and every state of it
+    // has ⬅ Back. Typed words change nothing here: design numbers typed for
+    // an ➕ Add designs prompt left open are NOT added either, and say so.
+    await bot.sendMessage(chatId,
+      '📐 This card works by its buttons. Nothing typed here is added or changed.\n'
+      + '⬅ Back on the card returns to the store. A filled count sheet (first line "AUDIT …") is still read.');
+    return true;
+  }
+
   await bot.sendMessage(chatId,
     '🔍 You are in a stock audit, so I am not reading this as a command.\n\n'
     + 'Enter counts by tapping a design on the audit card, or send the filled '
@@ -1775,6 +1988,7 @@ module.exports = {
     renderBaleList, renderBaleChoice, renderThanCard, renderReconciliation,
     stepBack, loadBales, markIcon, getAuditMode, baleAuditState, chunkButtons,
     auditWarehouses, onboardingCount, splitDesignTokens,
+    auditUnitRow, renderAuditUnit, askAuditUnit,
     SESSION_TYPE, AUDIT_MODE_THAN, AUDIT_MODE_BALE, AUDIT_MODE_KEY_PREFIX,
   },
 };
