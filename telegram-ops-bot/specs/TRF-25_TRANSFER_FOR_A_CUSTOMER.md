@@ -1,7 +1,8 @@
 # TRF-25: a transfer that says why, for whom and by when
 
-**BUILT 12-Dec-2026, tested offline only, NOT DEPLOYED: it goes live on the
-owner's word.** The owner signed off the layout by role and the four
+**SHIPPED 15-Dec-2026** (built 12-Dec-2026; deployed on the owner's word
+"Also deploy the previous proposal on transfer"; before the deploy it was
+tested offline only). The owner signed off the layout by role and the four
 decisions on 12-Dec-2026 ("Go ahead with your recommendation for now and
 close this transfer development thread"). Section 17 at the end is the build:
 what was built, what was decided while building, how it was checked, and the
@@ -2409,7 +2410,10 @@ Decided in the last 7 days.
 Built on the owner's sign-off of 12-Dec-2026: the layout by role with its six
 points, and the four decisions as recommended (1 the new customer inside the
 transfer, 2 b the employee's marked second order, 3 the five defaults, 4 go).
-Tested offline only. Not deployed: it goes live on the owner's word.
+Tested offline only before it went live. Deployed on 15-Dec-2026 on the
+owner's word ("Also deploy the previous proposal on transfer"): `main` was
+fast-forwarded to the transfer's three commits and one note commit, after the
+full gate was run again that day on the code that went live.
 
 ### What was built
 
@@ -2752,7 +2756,7 @@ Everything in sections 2 to 7 and 16:
 - **What was not checked.** Nothing has run on a phone, on live Telegram or
   on the live sheet. The guides' cards are the bot's own, drawn offline.
 
-### The owner's live check (after "deploy")
+### The owner's live check (it is live since 15-Dec-2026)
 
 Use made-up small quantities of a real design; every step below writes a real
 transfer request, so decline the ones you do not want to move.
