@@ -897,6 +897,12 @@ function docPeeks(aj) {
 }
 
 /** FIX-EDBPHOTO — one chip per attachment: entry 0 keeps the plain callback. */
+/** The peek kind of one `abx:doc:<idx>[:<n>]` tap: `doc` for the first attachment, `doc:<n>` for a later one. */
+function docKindOf(data) {
+  const n = parseInt(String(data).slice('abx:doc:'.length).split(':')[1], 10);
+  return Number.isInteger(n) && n > 0 ? `doc:${n}` : 'doc';
+}
+
 function docPeekChips(aj, idx) {
   return docPeeks(aj).map((p, n) => ({ text: p.label, callback_data: n ? `abx:doc:${idx}:${n}` : `abx:doc:${idx}` }));
 }
@@ -1260,7 +1266,9 @@ async function handleCallback(bot, query) {
   // the earlier bill, tapping 🔬 replaces the earlier verdict, and the two
   // stay up together — the verdict names the bill rows to look at, so the
   // bill must still be on screen. Every other tap sweeps everything.
-  const peekKind = data.startsWith('abx:doc:') ? 'doc' : ((data.startsWith('abx:chk:') || data.startsWith('abx:rck:')) ? 'chk' : null);
+  // EDB-3 — a request with two pictures (a bale switch): each chip replaces
+  // only its OWN earlier copy, so both pictures can be on screen together.
+  const peekKind = data.startsWith('abx:doc:') ? docKindOf(data) : ((data.startsWith('abx:chk:') || data.startsWith('abx:rck:')) ? 'chk' : null);
   try {
     await require('../services/ephemeralDocs').sweep(bot, userId, peekKind ? { kind: peekKind } : {});
   } catch (_) { /* best-effort */ }
@@ -1344,7 +1352,7 @@ async function handleCallback(bot, query) {
       } catch (e2) { logger.warn(`approvalsInbox: bill send failed for ${item.requestId}: ${e2.message}`); }
     }
     if (sent && sent.message_id) {
-      require('../services/ephemeralDocs').track(bot, userId, cid, sent.message_id, 'doc');
+      require('../services/ephemeralDocs').track(bot, userId, cid, sent.message_id, docKindOf(data));
     }
     return true;
   }

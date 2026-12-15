@@ -2793,30 +2793,30 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {
-    // EDB-3 — an executor that said a second run changes nothing: the
-    // request is finished by a plain Approve, whatever stopped this write.
-    // (The wording below names "Mark as done", which only a sale is offered.)
-    if (afterApplyHint) {
-      // A write can land although its answer was lost. Then the request IS
-      // closed, and "tap Approve again" would only answer "already
-      // resolved": nobody would ever be told what was done. So the request
-      // is read back; marked approved, the approval carries on as usual.
-      let landed = false;
-      try {
-        const back = await approvalQueueRepository.getByRequestId(requestId);
-        landed = !!back && String(back.status || '').trim().toLowerCase() === 'approved';
-      } catch (e2) {
-        logger.warn(`approval ${requestId}: status write failed (${e && e.message}) and the request could not be read back (${e2.message})`);
-      }
-      if (!landed) {
-        const quota = !!(e && e.code === 'SHEETS_QUOTA');
-        const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
-        const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
-        done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
-        done.cause = e;
-        throw done;
-      }
+    // EDB-3 — a write can land although its answer was lost. Then the
+    // request IS closed: "tap Approve again" would only answer "already
+    // resolved", and what an executor left for the moment the request is
+    // closed (afterClosed: the notices) would never run. So the request is
+    // read back; marked approved, the approval carries on as usual.
+    let landed = false;
+    try {
+      const back = await approvalQueueRepository.getByRequestId(requestId);
+      landed = !!back && String(back.status || '').trim().toLowerCase() === 'approved';
+    } catch (e2) {
+      logger.warn(`approval ${requestId}: status write failed (${e && e.message}) and the request could not be read back (${e2.message})`);
+    }
+    if (landed) {
       logger.warn(`approval ${requestId}: the status write answered with an error (${e && e.message}) but the request reads approved; carried on`);
+    } else if (afterApplyHint) {
+      // An executor that said a second run changes nothing: the request is
+      // finished by a plain Approve, whatever stopped this write. (The
+      // wording further down names "Mark as done", which only a sale is offered.)
+      const quota = !!(e && e.code === 'SHEETS_QUOTA');
+      const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
+      done.cause = e;
+      throw done;
     } else if (e && e.code === 'SHEETS_QUOTA') {
       // QTA-1 — by now the action IS applied and booked; only the row's status
       // is unwritten. "Tap again" would be read as "re-run": say what is true.

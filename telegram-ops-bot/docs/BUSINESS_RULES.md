@@ -122,17 +122,25 @@ what, why (incident), where enforced.
   1. each number is ONE bale (the number itself, never a number that only
      shares its digits); an old bale of another design or container with
      nothing left on the shelf is another bale and stops nothing, a second
-     bale on the shelf or on the road under the same number does;
+     bale on the shelf or on the road under the same number does, **and so
+     does an old bale that has the design of the bale about to take its
+     number, in the same container** (the two would be one bale to every
+     reader afterwards);
   2. every than of both is on the shelf, and **nothing was ever sold from
      either**: no sold row, no buyer, and no `sale`, `return`, `correction`
      or `restart` row in the bale's history (read per bale: rows under an
-     earlier number of the same bale count, another bale's rows do not);
+     earlier number of the same bale count, another bale's rows do not).
+     The history is matched by number and container, never by design: a
+     design corrected later leaves no link, so a sale on record under the
+     bale's earlier design counts, unless another bale on the sheet carries
+     that design and number;
   3. both are in one store, with all their rows;
   4. both are from one container and one receipt (with no receipt named,
-     one received date);
+     one received date; a row that names no receipt is placed by its date);
   5. no request that is still waiting names either bale, and no open
-     transfer does;
-  6. the two do not read the same.
+     transfer does (a transfer names its bales at its source and at its
+     destination);
+  6. the two do not read the same (design, shades, lengths, prices).
   The designs, the than counts and the lengths may differ.
 - **Why it is stricter than a correction.** What happened to a bale stays
   with its printed number: every door finds goods by the label. A
@@ -146,7 +154,8 @@ what, why (incident), where enforced.
 - **Two photos, always** (each bale's label with its cloth), whatever
   Settings `EDIT_BALE_PHOTO_REQUIRED` says. **Two different admins**: one
   asks, a different one approves, and the approval itself refuses a pair
-  that is not two different Railway `ADMIN_IDS` admins.
+  that is not two different Railway `ADMIN_IDS` admins. An admin by the
+  Users sheet alone cannot ask for a switch: the door says so.
 - **Done once, never twice.** A switch done twice puts the bales back, so
   the approval first looks for proof that it already ran (the request's own
   mark, the history row written for this request, or every row already
@@ -162,14 +171,18 @@ what, why (incident), where enforced.
   changes stock names its bales on its own request BEFORE it changes
   stock.** (An admin's own transfer dispatch now does: it records its
   picked numbers on its row before it moves anything, and a move found by
-  row id refuses a row whose number is no longer the number picked.)
+  row id refuses a row whose number is no longer the number picked.) A
+  dispatch asks the freeze before it writes anything to a picked row, and
+  the dispatcher's picker marks a held bale (`🔒`) and does not tick it.
+  A new file that writes stock must be added to the smoke list S55.
 - **The history stays with the printed number.** Unlike a correction, a
   switch does not send a bale's history after its rows: every row written
   under 759 stays with 759 (rule 6d, kind `switch`).
 - Each number is copied in the form the sheet stores it (`0756` stays
   `0756`).
-- Enforced: `services/baleSwitch.js` (`ruleProblem`, `judge`,
-  `applyApproved`, `witnesses`, `freezeProblem`, `frozenProblem`),
+- Enforced: `services/baleSwitch.js` (`ruleProblem`, `soldOnRecord`, `judge`,
+  `applyApproved`, `witnesses`, `freezeProblem`, `frozenProblem`,
+  `frozenNumbers`),
   `flows/editBaleFlow.js`, `risk/evaluate.js` (`switch_bales`: ALWAYS +
   DUAL), `services/inventoryService.js`, `services/transferService.js`.
   Spec: `specs/EDB-3_BALE_SWITCH.md`.

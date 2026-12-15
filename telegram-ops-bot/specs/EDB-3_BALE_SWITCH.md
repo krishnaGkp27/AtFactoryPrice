@@ -5,6 +5,10 @@ and deploy it. This text is the contract of the build.** The owner approved the
 card and asked for no separate Switch button in his second message, and for no
 line above the card in his third.
 
+**BUILT and SHIPPED on 15-Dec-2026.** The sections below are corrected to what
+was built; section 16 lists where the build differs from the text the owner
+signed, what the reviews of the build found, and what was not done.
+
 ## The owner's words (15-Dec-2026)
 
 On ✏️ Edit Bale refusing the typed number 756 for bale 759 (`⚠️ 756 is already in
@@ -145,7 +149,11 @@ is typed, at Send, and again at the second admin's approval on a fresh read.
    sheet holds for it, in every store (`baleEditService.numberScope`). An old
    bale of another design or container that carries the same number and has
    no than on the shelf is another bale: it is not touched and does not stop
-   the switch. Two bales on the shelf with one number do.
+   the switch. Two bales on the shelf with one number do. **And so does an
+   old bale that has the design of the bale about to take its number, in the
+   same container** (759 holds design 9060, and an old, sold-out bale 756 of
+   design 9060 is on the sheet): after a switch the two would be filed as one
+   bale, and the old bale's sale would read as the live bale's.
 2. Every than of both bales is on the shelf, and **nothing was ever sold from
    either bale**: no row is sold, on the road or carries a buyer, and the bale
    history holds no row of kind `sale`, `return`, `correction` (a sale put
@@ -154,13 +162,32 @@ is typed, at Send, and again at the second admin's approval on a fresh read.
    number of the bale count, another bale's rows under the same number do
    not. `renumber` and `switch` rows never refuse, so an earlier number
    correction is allowed and a switch can be undone.
+   **The history is matched by number and container, not by design**
+   (`baleSwitch.soldOnRecord`): ✏️ Edit Bale can correct a design and writes
+   no history row for it, so a sale on record under the bale's earlier design
+   counts (`a than of 759 was sold (on record under design 9059)`). A sale on
+   record under another design does not count when the sheet holds another
+   bale of that design and number (it is that bale's). A history row with no
+   container is this bale's, unless another bale of the same design and
+   number still has a than sold.
 3. Both bales are in the same store, with all their rows.
 4. Both bales are from the same container, and from the same receipt. When
-   neither names a receipt, they have the same received date.
+   neither names a receipt, they have the same received date. A row that
+   names no receipt is placed by its received date (the date of a row that
+   names the receipt); an empty receipt cell is never counted as a second
+   receipt.
 5. No request that is still waiting names either bale (a sale, a return, a
    transfer at any open stage, a one-bale price change, another bale edit or
-   switch), and no open transfer names either.
-6. The two bales do not read the same (a switch would change nothing).
+   switch), and no open transfer names either. A transfer names its bales at
+   its source AND at its destination: a bale an open transfer has already
+   delivered is still named by it (`baleEditService.requestNamesBale`).
+6. The two bales do not read the same in design, shades, lengths and prices
+   (a switch would change nothing a card shows).
+
+Who may ask: an admin whose id is in Railway `ADMIN_IDS`. An admin by the
+Users sheet alone can open ✏️ Edit Bale but is told at the number step that a
+switch is asked by an admin on the bot's own admin list (the approval accepts
+no other asker).
 
 The two designs may differ. The than counts and the lengths may differ. A bale
 that was moved between stores earlier may be switched (sections 7 and 9 say
@@ -184,14 +211,20 @@ it names the first reason:
 | Reason | The line |
 |---|---|
 | something was sold | `A switch is not possible: a than of 759 was sold. It needs two bales nothing was ever sold from.` |
+| a sale on record under the bale's earlier design | `A switch is not possible: a than of 759 was sold (on record under design 9059). It needs two bales nothing was ever sold from.` |
+| an old bale of the same number has the design this bale holds | `A switch is not possible: another bale 756 of design 9060 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.` |
 | on the road | `A switch is not possible: bale 759 is on the road (transfer 12Dec·03). Switch after it is received.` |
 | an open transfer | `A switch is not possible: transfer 12Dec·03 is open and names bale 759.` |
+| an open transfer whose dispatch was started and did not finish | `A switch is not possible: transfer 12Dec·03 is open and names bale 759: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.` |
+| one bale with thans in two stores | `A switch is not possible: bale 756 has thans in two stores (Kano office, Lagos). It needs both bales in one store.` |
 | two stores | `A switch is not possible: 759 is at Lagos and 756 at Kano office. It needs both bales in one store.` |
 | two containers | `A switch is not possible: 759 is from Dec26 and 756 from Dec26B.` |
 | two receipts, or two received dates | `A switch is not possible: 759 and 756 came in on two receipts.` |
 | a waiting request | `A switch is not possible: request R-4F72 (sale) is waiting and names bale 756. Decide it first.` |
 | a number on two bales on the shelf | `A switch is not possible: two bales on the shelf carry the number 756 (Kano office, Lagos). It needs one bale on each number.` |
-| the same on the sheet | `A switch is not possible: 759 and 756 read the same on the sheet.` |
+| the same on the sheet | `A switch is not possible: 759 and 756 read the same on the sheet: design, shades, lengths and prices.` |
+| a number stored in two forms | `A switch is not possible: the number of bale 759 is stored in two forms on the sheet (rows 2, 3). Make them the same in the sheet first.` |
+| the person is an admin by the Users sheet alone | `A switch is not possible: it can only be asked by an admin on the bot's own admin list (Railway ADMIN_IDS).` |
 | only a sold-out bale carries the number | `A switch is not possible: no bale on the shelf carries 756.` |
 | only the digits match | `A switch is not possible: 756 only matches P756 by its digits.` |
 | a sheet could not be read | `Could not check the sheet, the open requests and the bale history just now. Try again in a minute.` |
@@ -227,8 +260,9 @@ button of its own, nothing new to type. Admins only, as today.
    The step's own prompt changes by one sentence. Today: `Type the number
    printed on the bale. It must not be in the sheet already.` Proposed: `Type
    the number printed on the bale. If another bale here carries it, the bot
-   offers to switch the two.` Under a refusal the prompt is drawn without that
-   sentence. The entry screen's hint (`To correct the number itself, type
+   offers to switch the two.` Under a refusal of the number (it is taken, or
+   held) the prompt is drawn without that sentence; a number that could not
+   be read as a number keeps it. The entry screen's hint (`To correct the number itself, type
    both: 6061 to 6016`) gains the same sentence.
 
 3. The switch card (approved by the owner, 15-Dec-2026). Nothing is drawn
@@ -300,9 +334,12 @@ was sold from, moved or edited since this was sent.
 [✅ Approve]  [❌ Reject]
 ```
 
-   In 🛂 Approvals the card carries one chip per photo. The hourly reminder
-   sends both photos again as files, as it does for a sale's bill, then the
-   card. The asker cannot approve it.
+   The last sentence of the card is ONE line (the break above is this page's
+   width). In 🛂 Approvals the card says `Two photos below` and carries one
+   chip per photo; both pictures can be open together (a chip replaces only
+   its own earlier copy). The hourly reminder and 🔔 Remind approvers send
+   both photos again, in the form they were sent, BEFORE the card. The asker
+   cannot approve it.
 7. After the approval every admin is told:
 
 ```
@@ -311,6 +348,13 @@ was sold from, moved or edited since this was sent.
 756 is now 9059 · shade 7 · 5 thans · 150 yd
 Asked by Krishna · approved by Musa
 ```
+
+   When one admin's Approve wrote the switch and another's closed the request
+   (section 5, step 3), the last line reads `Asked by Krishna · approved by
+   Musa · closed by Office`, and the Approver cell names both. When the mark
+   that names the writer was lost, nobody is called the approver: `Asked by
+   Krishna · closed by Office` and `The approval that wrote it is not named
+   on the request.`
 
    The store's dispatch and warehouse people (the people the supply request
    offers for that store, admins left out) get one line each, which does not
@@ -336,12 +380,18 @@ Details of the door:
 - `✅ Send for approval` on the switch card carries both numbers and acts only
   for the pair the session holds now. A button left on an older message
   answers `This switch card is out of date. Open ✏️ Edit Bale again.`
-- While a switch card is open, any other Edit Bale button, a picture the card
-  did not ask for, or a typed `759 to <another number>` first drops the switch
-  (its photos included) and then acts as today; a newly typed number is
-  judged afresh. A picture is taken for a switch bale only while the switch
-  card asks for it. (Every Edit Bale button acts on the session, whatever
-  message it sits on.)
+- While a switch card is open, any other Edit Bale button or a typed `759 to
+  <another number>` first drops the switch (its photos included) and then
+  acts as today; a newly typed number is judged afresh. A picture is taken
+  for a switch bale only while the switch card asks for it; a further picture
+  when both are held changes nothing, and the card says `📷 Both photos are
+  held. To change one, tap Replace 759 photo or Replace 756 photo first.`
+  (Every Edit Bale button acts on the session, whatever message it sits on.)
+- ✅ Send sends what its own tap saw: if the pair is typed again or a photo is
+  replaced while Send is still reading, nothing is sent from the older tap
+  and the newer card stands.
+- A bale whose rows hold its number in two forms (a number on some rows, text
+  on others) is refused when the number is typed, and again at Send.
 - A switch is sent on its own, and this is checked only once the rule has
   passed. A shade, a length or an added than waiting on the card of bale 759
   answers `Send or drop the other changes first. A switch is sent on its own.`
@@ -368,8 +418,12 @@ looks for proof that it already ran, before it looks at anything else.
 At the second admin's approval, in this order:
 
 0. The asker and the approver must be two different admins from Railway
-   `ADMIN_IDS` (the `auditUnit.pairProblem` pattern). Else: `Nothing was
+   `ADMIN_IDS` (as the backup release does, `offsiteBackup.releasePair`). Else: `Nothing was
    changed: a switch needs a second admin.` A sole admin cannot switch alone.
+   When it is the ASKER who is not on that list (a request raised before the
+   door checked it): `Nothing was changed: the person who asked for this
+   switch is not on the bot's own admin list (Railway ADMIN_IDS). Reject
+   this request; an admin on that list raises the switch again.`
 1. Locks, in this order and never taken twice: the request's own lock (the
    executor's), `bulk_receive_goods`, `dispatch-wh:<the store>` (the lock a
    transfer dispatch from that store holds), `withDetails(request)`,
@@ -428,11 +482,15 @@ At the second admin's approval, in this order:
    once more. If any row is not as it was written, or a request naming either
    number appeared meanwhile, every admin is told with the rows. Nothing is
    undone by the bot.
-10. The AuditLog line is written, the request is marked approved (its last
-    write), and the admins are told. If one of these fails, the next
-    ✅ Approve finds a witness, writes nothing to stock, and finishes them.
-    The approving admin's message for that case says `Applied. Tap ✅ Approve
-    again from 🛂 Approvals: it closes the request and changes nothing twice.`
+10. The request is marked approved (its last write), and the admins are
+    told. (As built, the AuditLog line rides in the one write of step 7.) If
+    the status write fails, the request is read back: when it reads approved
+    (the write landed and only its answer was lost) the approval carries on,
+    for every kind of request. Else the next ✅ Approve finds a witness,
+    writes nothing to stock, and finishes. The approving admin's message for
+    that case says `Applied. Only the request could not be marked approved
+    (…). Tap ✅ Approve again from 🛂 Approvals: it closes the request and
+    changes nothing twice.`
 
 A request that is already done cannot be rejected (`This switch is already
 saved. Tap ✅ Approve to close it.`): the reject path looks for the same three
@@ -469,7 +527,7 @@ Who names its bales today, checked against the code:
 | What changes stock | Names its bales before the change? | In the build |
 |---|---|---|
 | a sale, a return, a revert, a bale edit, a one-bale price change | yes, from the moment it is raised; its request is marked approved by its LAST write, after its stock write | the check, once, in `inventoryService.executeApprovedActionInner`, before any action runs, on the waiting list it has just read (a switch does not hold itself) |
-| a transfer dispatch sent for an admin's review | yes: the picked bales are parked on the row (`pendingDispatch`) before anything flips | the check when the pick is parked, and again when the admin approves it |
+| a transfer dispatch sent for an admin's review | yes: the picked bales are parked on the row (`pendingDispatch`) before anything flips | the check FIRST, before the dispatch writes an id to a picked row or parks anything, and again when the admin approves it |
 | **a transfer dispatch by an admin (pick and flip in one step)** | **no: today the row gets its bale numbers only AFTER the flip, and the flip finds its rows by id alone** | **it parks its picked numbers on its row first (the same field), then checks, then reads the stock and flips; and a flip by id refuses a row whose number is no longer the number picked (`Stock changed while dispatching`)** |
 | a transfer receipt, a partial receipt, the return of a rejected load | they act only on bales on the road, which rule 2 excludes, and the row names them | the check, for completeness |
 | a design-wide price change, a design's category | name no bale; they write a cell that belongs to the cloth and stays on its row | nothing: harmless at any moment |
@@ -481,6 +539,19 @@ A smoke check keeps this list closed: every call of a stock-changing function
 of `stockEngine`, written `stockEngine.x(` or `require('./stockEngine').x(`,
 must sit in a file on an explicit list, so a new caller cannot appear without
 its check.
+
+**Seen before the work is done.** The dispatcher's bale picker reads the
+waiting switches of its store when it opens: a held bale is drawn `🔒 759`,
+its tick is not taken, and the card says `🔒 759: in a bale switch that waits
+for an admin (R-4F72). It cannot be loaded until the switch is decided.` A
+switch raised after the picker opened is caught when the dispatch is sent
+(`Nothing was moved: bale 759 is in a bale switch that is still waiting
+(R-4F72). It is free once an admin has approved or rejected the switch.`).
+
+**A row that had no id of its own.** A legacy row is read as a stand-in for
+its position (`BAL-LEGACY-<row>`), and a dispatch or the back-fill script may
+give it a real id later. A switch that waits on such rows compares them by
+position and by their other cells: an id that appeared since changes nothing.
 
 If a sale and a switch both wait on one bale, an admin rejects one of them.
 The right one to reject is the sale: it was picked from the crossed
@@ -635,13 +706,30 @@ timeout; every card on a bot that refuses what Telegram refuses.
 - **Two photographs of one label cannot be told apart by the bot.** It refuses
   only the same file sent twice. The second admin checks each photo's label
   against the bale its caption names.
+- **A design corrected with ✏️ Edit Bale leaves no history row** (older than
+  this build; section 11 names it). The switch's own "nothing was ever sold"
+  test does not lean on the design (rule 2). The other readers of the bale
+  history (`/movement`, the customer's supply ledger, Data Health) still lose
+  such a bale's earlier rows at the design change.
+- **An old bale known to the history alone.** When the sheet no longer holds
+  a bale's rows (deleted by hand) and its history carries no sale, rows of
+  its number in the same container are read as the label's own earlier rows
+  after a switch.
+- **A status write that fails twice** (the write lands, its answer is lost,
+  and the read-back fails too): the request is closed, the approving admin
+  is told to tap Approve again, and that tap answers "already resolved". The
+  switch is written and logged; only the notices to the other admins and to
+  the store's people were not sent.
+- **🔔 Remind approvers** re-sends a switch's two photos; it does not re-send
+  a plain bale edit's label (the hourly reminder does).
 - **Not covered:** a pair with a sold than (section 11); a bale in two stores;
   two bales of two containers.
 
-## 10 · How it was checked
+## 10 · How the proposal was checked
 
-Nothing is built and nothing ran on a phone or on the live sheet. Offline, with
-made-up stock and the repository's own stand-ins:
+(Before the build. The build's own checks are in section 16.) Nothing ran on a
+phone or on the live sheet. Offline, with made-up stock and the repository's
+own stand-ins:
 
 - **Investigation (four helpers):** the owner's refusal reproduced word for
   word; the spare-number route run through the real door; two `renumber` rows
@@ -726,38 +814,38 @@ The points, as the final proposal put them to him:
 
 ## 13 · Found on the way (older than this proposal)
 
+Fixed in this build: the first three points below (the label photo in its own
+commit, FIX-EDBPHOTO; the status word; the lock). The fourth waits for the
+owner's word.
+
 - **A label photo sent as a File reaches no admin.** ✏️ Edit Bale stores it,
   but the other admin is sent the picture only when it came as a photo. And a
   bale edit's photo is never shown in 🛂 Approvals or in the hourly reminder
   (the card only says `📎 Label photo attached`). Reproduced offline. Fix:
   send the label through `approvalCards.forwardAttachmentsToAdmins` for both
   kinds, add the photo chip to the inbox, forward it again with the reminder.
-  None of these files needs the owner's word. Until then: send the label as an
-  ordinary photo.
+  None of these files needs the owner's word. FIXED: a label sent either way
+  reaches the other admin, opens from a chip in 🛂 Approvals, and is sent
+  again with the hourly reminder.
 - **The refusal says "on the shelf" for a bale with a sold than or a than on
   the road** (`baleEditService.statusWord` answers "on the shelf" whenever any
-  row is available).
+  row is available). FIXED: `partly sold`, `partly on the road`.
 - **A plain bale edit and a number correction read the stock and then write
   with no lock against a sale approved in between.** For them the effect is
   small (the than keeps its own bale). The freeze of section 6 does not cover
-  them; putting them under the lock (section 5) narrows it.
+  them; putting them under the lock (section 5) narrows it. DONE: every bale
+  edit and the single receipt run under the `bulk_receive_goods` lock.
 - **↩️ Revert this sale, for a sale whose goods were already returned and then
   sold again, un-sells the later sale** when no number correction ever touched
   the bale (that path has no buyer or day test; the corrected path has).
   Reproduced offline. A fix changes the revert, so it needs the owner's word.
 
-## 14 · Until it is built: bales 759 and 756 today
+## 14 · Bales 759 and 756
 
-- **Same number of thans in both, nothing sold:** two ✏️ Edit Bale requests,
-  one per bale (the shade, and the lengths where they differ). Each needs its
-  label photo, sent as an ordinary photo, and the second admin. Clean for
-  every field a screen shows (checked offline); the carton number and the net
-  figures stay under the wrong label, and no bot screen shows them today.
-- **Different numbers of thans, nothing sold:** wait for this build, or use
-  the spare-number route with care: raise the three corrections one at a
-  time, each only after the one before is approved; nobody sells or moves
-  either bale until the third is approved; the first step asks for a photo of
-  a label that does not exist.
+- **Nothing sold from either, both on the shelf in one store:** ✏️ Edit Bale →
+  type `759 to 756` → a photo of each bale (its label and its cloth) →
+  ✅ Send for approval → the other admin approves. The door says at the first
+  step whether the two can be switched, and why not.
 - **A than already sold:** section 11.
 
 ## 15 · Build plan and size
@@ -774,3 +862,87 @@ Five commits, each with its tests, then independent review:
 
 About 35 to 50 hours of work including two review rounds: 5 to 6 working
 days. Nothing goes live without the owner's word.
+
+## 16 · As built (15-Dec-2026)
+
+Built in the five commits of section 15 and shipped on the owner's word of the
+same day ("All other looks good. Go ahead with the deployment."). Shipped
+alone: the audit-report unit (AUD-D2) and the other waiting work are not part
+of it.
+
+### Where the build differs from the text the owner signed
+
+Each is a build decision; none changes what the owner approved on the card.
+
+- **No line above the card** (his third message). The store people's line
+  after a switch does not speak of the sheet either (`🔁 Bales 759 and 756:
+  the records were corrected.`): how the records are kept is internal.
+- **The audit line rides in the one write** (section 5 planned it after the
+  write): the numbers, the history rows, the audit line and the request's
+  mark land together or not at all.
+- **The notices go out after the request is closed** (`afterClosed`), so
+  nobody is told of a switch whose request still waits.
+- **No freeze check at a transfer's receipt or at the return of a rejected
+  load** (section 6 listed it "for completeness"): both act only on bales on
+  the road, which a switch never holds.
+- **Three more refusals than the signed table:** a bale whose number is
+  stored in two forms; one bale with thans in two stores (it is one bale, the
+  reason is the two stores); more than one bale of the same design and
+  container under one number.
+- **The rule gained two clauses in the review of the build** (section 3,
+  rules 1 and 2): an old bale of the same number that has the design of the
+  bale about to take that number stops the switch; and the "nothing was ever
+  sold" test goes by number and container, not by design.
+- **The reminder and 🔔 Remind approvers send the two pictures BEFORE the
+  card** (the card says "Two photos above"); in 🛂 Approvals the card says
+  "below" and the two chips keep both pictures on screen together.
+- **A switch is asked by an admin in Railway `ADMIN_IDS`**, said at the door.
+- **The dispatcher's picker marks a held bale** (`🔒 759`) and does not tick
+  it; the freeze is asked before a dispatch writes anything to a picked row.
+- **A status write whose answer is lost** is read back, for every kind of
+  request: when the request reads approved the approval carries on (the
+  transfer's "a new customer was decided" notice now goes out at once in
+  that case; its own fallback stays for a read-back that fails too).
+- **Nightly checks C12 to C15** (Data Health): a switch written while its
+  request waits or was rejected (a rejected one only on its own mark or
+  history rows); two `switch` rows of one request; an open transfer whose
+  rows carry another number; a dispatch an admin started that did not finish.
+- **The smoke list (S55)** covers the callers of `stockEngine` and the files
+  that call the stock sheet's own writing functions.
+- **Left as it is, on purpose:** a number that could not be read as a number
+  keeps the prompt's sentence about a switch (section 4).
+
+### What the reviews of the build found
+
+Offline only: nothing has run on a phone, on live Telegram or on the live
+sheet. Made-up stock, people and requests.
+
+- **Commits 1 and 2** (the label photo; the freeze's ground): each built, then
+  read by an independent reviewer. No major fault. A flip that lands and then
+  answers with an error keeps the transfer's note of its bales (so they stay
+  held); the wording of the park's failure was corrected.
+- **The switch, round 1** (four reviewers: the write, the rule, the freeze,
+  the door; each finding attacked by a second reviewer): 26 findings, all
+  confirmed or plausible, none refuted. Two were major, both in the rule and
+  both closed with tests: a sale recorded under a bale's earlier design was
+  not seen (a design corrected with ✏️ Edit Bale leaves no history row), and
+  a switch could give a bale the identity of an old sold bale of the same
+  number. Neither can happen now. The others were minor: who is told and
+  with which words on rare failure paths, the dispatcher's picker, the two
+  photos in 🛂 Approvals, a Send that raced a re-typed pair.
+- **Faults planted in the code to test the tests**, and a last narrow check
+  of the corrections: see the project note (CLAUDE.md, the EDB-3 row) for
+  the counts of this build.
+
+### Not done, the owner's word
+
+- **A pair with a sold than** (section 11).
+- **↩️ Revert this sale** on goods returned and sold again (section 13).
+- **A design-only ✏️ Edit Bale writes no history row** (sections 9 and 11):
+  the switch does not lean on it, the other history readers do.
+- **The generic lines of `approvalEvents.js`** when an approval is refused
+  (`Approved but execution failed:`, `was approved but could not be
+  completed`, the raw request id in that line): the request still waits.
+- **A closed transfer's bale list after a switch** (section 9).
+- **🔔 Remind approvers does not re-send a plain bale edit's label.**
+- **A direct swap of a pair with thans in two stores, or of two containers.**

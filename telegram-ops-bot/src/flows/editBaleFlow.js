@@ -463,6 +463,17 @@ async function acceptNumber(bot, chatId, userId, raw) {
       all, pending, typed: n.value, askerId: userId,
       self: { packageNo: session.packageNo, warehouse: session.warehouse, baleKey: session.baleKey },
     });
+    // A bale whose rows hold its number in two forms can never be switched:
+    // said now, not after two photos and ✅ Send.
+    if (sw.ok) {
+      try {
+        const forms = await baleSwitch.storedForms(sw.a, sw.b);
+        if (!forms.ok) sw = { ok: false, code: 'forms', line: `A switch is not possible: ${forms.reason}` };
+      } catch (e) {
+        logger.warn(`editBaleFlow.acceptNumber: stored numbers not read — ${e.message}`);
+        sw = { ok: false, code: 'unreadable', line: baleSwitch.UNREADABLE_LINE };
+      }
+    }
   }
   // The reads above are awaited: a ❌ Cancel, ⬅ Back or another bale tapped
   // meanwhile replaced the session. Write only to the session as it is NOW,
@@ -505,6 +516,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
 /* ── EDB-3: switch two bales ─────────────────────────────────────────── */
 
 const OUT_OF_DATE = 'This switch card is out of date. Open ✏️ Edit Bale again.';
+/** Every change to a switch being prepared (a new card, a photo, a replace) gets a new revision: ✅ Send sends only what its own tap saw. */
+let _swRev = 0;
+const nextRev = () => { _swRev += 1; return _swRev; };
 
 /** Forget a switch that was being prepared (its photos included); the bale's own card is as it was. */
 function dropSwitch(session) {
@@ -535,6 +549,7 @@ async function openSwitch(bot, chatId, userId, sw) {
     aj: baleSwitch.payloadFor({ a: sw.a, b: sw.b, photos: [], userId }),
     ask: sw.a.label,
     uniq: {},
+    rev: nextRev(),
   };
   session.ttlMs = SWITCH_TTL_MS;
   sessionStore.set(userId, session);
@@ -548,8 +563,10 @@ async function showSwitch(bot, chatId, userId, note = '') {
   const { aj, ask } = session.sw;
   const A = aj.a.packageNo;
   const B = aj.b.packageNo;
-  // A picture is taken for a switch bale only while the card asks for one.
-  session.step = ask ? 'photo' : 'switch';
+  // The main controller hands this flow a picture only at step `photo`, so
+  // the switch card stays on it. Whose picture it is, or that none is asked
+  // for (both are held), is the switch's own `ask`.
+  session.step = 'photo';
   sessionStore.set(userId, session);
   let text = mdEscape(baleSwitch.doorCard(aj, ask));
   if (note) text += `\n\n${note}`;
@@ -565,7 +582,14 @@ async function showSwitch(bot, chatId, userId, note = '') {
 /** A picture for the bale the switch card asks for. One at a time; the same file twice is refused. */
 async function switchPhoto(bot, chatId, userId, msg) {
   const session = sessionStore.get(userId);
-  if (!session || !session.sw || !session.sw.ask) return false;
+  if (!session || !session.sw) return false;
+  if (!session.sw.ask) {
+    // Both photos are held: a further picture is taken for neither bale.
+    const held = session.sw.aj;
+    await showSwitch(bot, chatId, userId,
+      `📷 Both photos are held. To change one, tap *Replace ${mdEscape(held.a.packageNo)} photo* or *Replace ${mdEscape(held.b.packageNo)} photo* first.`);
+    return true;
+  }
   const sw = session.sw;
   const { aj, ask } = sw;
   const other = baleEdit.numberKey(ask) === baleEdit.numberKey(aj.a.packageNo) ? aj.b.packageNo : aj.a.packageNo;
@@ -598,6 +622,7 @@ async function switchPhoto(bot, chatId, userId, msg) {
   aj.photos.sort((x, y) => (baleEdit.numberKey(x.bale) === baleEdit.numberKey(aj.a.packageNo) ? 0 : 1) - (baleEdit.numberKey(y.bale) === baleEdit.numberKey(aj.a.packageNo) ? 0 : 1));
   sw.uniq[baleEdit.numberKey(ask)] = uniq;
   sw.ask = hasPhoto(aj, other) ? '' : other;
+  sw.rev = nextRev();
   sessionStore.set(userId, session);
   await showSwitch(bot, chatId, userId);
   return true;
@@ -614,6 +639,7 @@ async function submitSwitch(bot, chatId, userId, a, b) {
   if (!session || !session.sw || !samePair(session.sw.aj, a, b)) { await bot.sendMessage(chatId, OUT_OF_DATE); return; }
   if (session._submitting) return;
   const held = session.sw.aj;
+  const rev = session.sw.rev;
   const A = held.a.packageNo;
   const B = held.b.packageNo;
   if (!hasPhoto(held, A) || !hasPhoto(held, B)) {
@@ -641,6 +667,9 @@ async function submitSwitch(bot, chatId, userId, a, b) {
   }
   const now = sessionStore.get(userId);
   if (!now || now.type !== SESSION_TYPE || !now.sw || !samePair(now.sw.aj, a, b)) return;
+  // The pair typed again, or a photo replaced, while this was reading: the
+  // card on screen is a newer one. Nothing is sent from the older tap.
+  if (now.sw.rev !== rev) return;
   if (!judged.ok) { await showSwitch(bot, chatId, userId, `⚠️ ${mdEscape(judged.line)}`); return; }
   if (!forms.ok) { await showSwitch(bot, chatId, userId, `⚠️ ${mdEscape(`A switch is not possible: ${forms.reason}`)}`); return; }
   // The request carries the rows exactly as the card showed them.
@@ -949,6 +978,7 @@ async function handleCallback(bot, query) {
       return true;
     }
     session.sw.ask = baleEdit.numberKey(n) === baleEdit.numberKey(aj.a.packageNo) ? aj.a.packageNo : aj.b.packageNo;
+    session.sw.rev = nextRev();
     sessionStore.set(userId, session);
     await showSwitch(bot, chatId, userId);
     return true;

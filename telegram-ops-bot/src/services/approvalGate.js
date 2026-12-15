@@ -409,6 +409,14 @@ async function nudge({ bot, requestId, byUserId, now = Date.now() }) {
   if (!card) card = registry.describe(aj);
   const kb = approvalCards.keyboardForRequest(requestId, aj);
   const note = `🔔 ${label} asks for a decision · waiting ${ageWords(row.createdAt, now) || 'a while'} · reminder ${nudges.length + 1}`;
+  // EDB-3 — a bale switch's card says "Two photos above": the two pictures
+  // go before it here too, as at Send and on the hourly reminder.
+  if (aj.action === 'switch_bales') {
+    try {
+      const pics = require('./baleSwitch').photosOf(aj).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }));
+      if (pics.length) await approvalCards.forwardAttachmentsToAdmins(bot, requestId, pics, undefined, { only: targets });
+    } catch (e) { logger.warn(`approvalGate: switch photos for ${requestId} not re-sent: ${e.message}`); }
+  }
   await require('../events/approvalEvents').notifyAdminsApprovalRequest(
     bot, requestId, label, card, row.riskReason || 'Pending approval', undefined,
     { prependNote: note, excludeIds: admins.filter((a) => !targets.includes(a)), ...(kb ? { keyboard: kb } : {}) });

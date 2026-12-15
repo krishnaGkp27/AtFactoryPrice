@@ -127,7 +127,7 @@ test('2c. a flip that LANDED and then answered with an error: the row keeps nami
     const aj = await ajOf();
     assert.equal(inv(fake).filter((r) => r[7] === 'in_transit').length, 2, 'the flip did land');
     assert.deepEqual(aj.pendingDispatch && aj.pendingDispatch.bales, ['701'], 'the park stays: it is the only record of them on the row');
-    assert.deepEqual(baleEditService.requestNamesBale(aj, '701'), { warehouses: ['Lagos'] });
+    assert.deepEqual(baleEditService.requestNamesBale(aj, '701'), { warehouses: ['Lagos', 'Kano office'] }, 'named at its source and at its destination (the rows on the road already carry the destination)');
   } finally { undo(); }
 });
 

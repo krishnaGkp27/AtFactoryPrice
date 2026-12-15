@@ -983,23 +983,56 @@ test('a transfer opened between the request closing and its closing step: its pe
   }
 });
 
-test('an approval whose status write lands and then answers with an error: nobody was told, and the next person who opens the transfer tells everyone once', async () => {
+test('an approval whose status write lands and then answers with an error: the request is read back, the approval carries on, and everyone is told once by the closing step', async () => {
+  // EDB-3 — a write can land although its answer was lost. The executor reads
+  // the request back: marked approved, the approval is finished as usual.
+  reset();
+  const { request, transfer } = await sendWithNewCustomer();
+  const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* is now a customer`;
+  const realStatus = approvalQueueRepository.updateStatus;
+  let once = 1;
+  approvalQueueRepository.updateStatus = async (...a) => {
+    const r = await realStatus.apply(approvalQueueRepository, a);
+    if (once && a[0] === request.requestId) { once -= 1; throw new Error('timeout after write'); }
+    return r;
+  };
+  const adminBot = newBot();
+  try { await tap(adminBot, ADMIN, `approve:${request.requestId}`); } finally { approvalQueueRepository.updateStatus = realStatus; }
+  assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
+  assert.doesNotMatch(textOf(lastTo(adminBot, ADMIN)), /could not be marked approved|execution failed/, 'the approving admin is not sent to tap again');
+  assert.deepEqual(toldBy([noticeBot], line), ONCE([EMP, 'abdul', 'musa', '888', ADMIN]), 'told by the closing step, at once');
+  // Whoever opens the transfer afterwards tells nobody, and the reminder owes nothing.
+  const later = newBot();
+  await tap(later, 'abdul', `trf:info:${transfer.requestId}`);
+  await tap(later, '888', `trf:lcard:${transfer.requestId}`);
+  assert.equal(later.callsTo('sendMessage').length, 0, 'told once');
+  assert.equal(await S('services/transferReminder').sweepDecisions(newBot()), 0);
+});
+
+test('an approval whose status write lands, answers with an error AND cannot be read back: nobody was told, and the next person who opens the transfer tells everyone once', async () => {
   for (const open of ['trf:info', 'trf:lcard', 'reminder']) {
     reset();
     const { request, transfer } = await sendWithNewCustomer();
     const line = `👤 *${shortTransferRef(transfer.requestId)}*: *${NAME}* is now a customer`;
     const realStatus = approvalQueueRepository.updateStatus;
+    const realGet = approvalQueueRepository.getByRequestId;
     let once = 1;
+    let failRead = 0;
     approvalQueueRepository.updateStatus = async (...a) => {
       const r = await realStatus.apply(approvalQueueRepository, a);
-      if (once && a[0] === request.requestId) { once -= 1; throw new Error('timeout after write'); }
+      if (once && a[0] === request.requestId) { once -= 1; failRead = 1; throw new Error('timeout after write'); }
       return r;
+    };
+    // The read-back right after the failed status write fails too.
+    approvalQueueRepository.getByRequestId = async (...a) => {
+      if (failRead && a[0] === request.requestId) { failRead -= 1; throw new Error('read failed'); }
+      return realGet.apply(approvalQueueRepository, a);
     };
     const adminBot = newBot();
     try {
       await tap(adminBot, ADMIN, `approve:${request.requestId}`).catch(() => {});
       await tap(adminBot, ADMIN, `approve:${request.requestId}`).catch(() => {});
-    } finally { approvalQueueRepository.updateStatus = realStatus; }
+    } finally { approvalQueueRepository.updateStatus = realStatus; approvalQueueRepository.getByRequestId = realGet; }
     assert.equal((await approvalQueueRepository.getByRequestId(request.requestId)).status, 'approved');
     assert.match(textOf(lastTo(adminBot, ADMIN)), /already approved/, 'the second Approve is told it is already done');
     assert.equal(noticeBot.callsTo('sendMessage').length, 0, `${open}: the closing step never ran, so nobody was told`);

@@ -289,6 +289,16 @@ test('3. the inbox: listed in Stock intake with the dual badge; the card is the 
     ['sendPhoto', 'PH-759', '📷 Bale 759 — R-4F72'],
     ['sendDocument', 'DOC-756', '📷 Bale 756 — R-4F72'],
   ], 'each in the form it was sent, no refused attempt first');
+  // Both pictures stay on screen together: the second chip does not take the first one down.
+  assert.equal(bot.callsTo('deleteMessage').length, 0, 'the first photo is still there when the second arrives');
+  // The same chip again replaces only its own earlier copy.
+  await inbox.handleCallback(bot, cb('abx:doc:0:1', '888'));
+  assert.equal(bot.callsTo('deleteMessage').length, 1, 'only the earlier copy of bale 756 comes down');
+  assert.equal(bot.calls.filter((c) => c.method === 'sendPhoto' || c.method === 'sendDocument').length, 3);
+  // Any other inbox tap sweeps every peek, as before.
+  await inbox.handleCallback(bot, cb('abx:back', '888'));
+  assert.equal(bot.callsTo('deleteMessage').length, 3, 'both pictures come down when the admin leaves the card');
+  await inbox.handleCallback(bot, cb('abx:i:0', '888'));
 
   // approved → the decided record
   const ok = bound(createFakeBot());
@@ -350,6 +360,21 @@ test('4. the reminder: both pictures, then the card, to the admins who have not 
 });
 
 /* ── 5 · 📨 My Requests ──────────────────────────────────────────────── */
+
+test('4b. 🔔 Remind approvers: the two pictures go before the card here too, to the admins who have not signed', async () => {
+  world();
+  await raiseDirect();
+  const bot = createFakeBot();
+  const res = await src('services/approvalGate').nudge({ bot, requestId: RID, byUserId: '777' });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const to = (id) => bot.calls.filter((c) => String(c.args.chatId) === id);
+  for (const admin of ['888', '999']) {
+    const seq = to(admin).map((c) => c.method);
+    assert.deepEqual(seq, ['sendPhoto', 'sendDocument', 'sendMessage'], `${admin}: both pictures, then the card that says "above"`);
+    assert.match(to(admin)[2].args.text, /📷 Two photos above: bale 759, bale 756/);
+  }
+  assert.equal(to('777').length, 0, 'never the asker');
+});
 
 test('5. My Requests: the asker\'s waiting row names the switch in one line and opens its status card', async () => {
   world();

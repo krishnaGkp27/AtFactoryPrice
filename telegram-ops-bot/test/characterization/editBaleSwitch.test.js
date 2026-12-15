@@ -120,7 +120,7 @@ async function readyToSend(bot) {
   await typeAtEntry(bot, '759 to 756');
   await controller.handleFileMessage(bot, photo('PH759', 'U759'));
   await controller.handleFileMessage(bot, doc('DOC756', 'U756'));
-  assert.equal(session().step, 'switch');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', '']);
 }
 
 /* ── 1 · the card opens from the typed number ────────────────────────── */
@@ -343,7 +343,7 @@ test('5 · two photos, 759 then 756; marks; Replace; Send appears once both are 
     ['⬅ Back to card|edb:card', '❌ Cancel|edb:cancel'],
   ]);
   assert.doesNotMatch(lastCard(bot).args.text, /Send a photo/);
-  assert.equal(session().step, 'switch');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', '']);
 
   // Replace 756 with both held: the card asks for 756 again; both photos are
   // still held, so Send stays, and only 759 can be replaced from here.
@@ -357,7 +357,7 @@ test('5 · two photos, 759 then 756; marks; Replace; Send appears once both are 
   ]);
   await controller.handleFileMessage(bot, photo('PH756', 'U756b'));
   assert.deepEqual(session().sw.aj.photos, [{ bale: '759', file_id: 'PH759b', kind: 'photo' }, { bale: '756', file_id: 'PH756', kind: 'photo' }]);
-  assert.equal(session().step, 'switch');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', '']);
 });
 
 test('5 · the same picture twice is refused, also as a forwarded copy (another file_id, same file_unique_id)', async () => {
@@ -426,7 +426,7 @@ test('6 · a bare number typed gets the hint and the card stays', async () => {
   await controller.handleMessage(bot, msg('756'));
   assert.equal(lastCard(bot).args.text, `${switchCard({ marks: '📷 759 ✅ · 📷 756 ✅', ask: '' })}\n\nTo change the number again, type 759 to 6016, or tap ⬅ Back to card.`);
   assert.equal(session().sw.aj.photos.length, 2, 'the photos are kept');
-  assert.equal(session().step, 'switch');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', '']);
 });
 
 test('6 · Back to card returns to bale 759 with nothing changed; an old plain Send sends nothing; Cancel ends', async () => {
@@ -478,7 +478,7 @@ test('7 · Send after the switch was dropped, Send for another pair, Replace wit
   assert.equal(bot.callsTo('sendMessage').pop().args.text, OUT_OF_DATE);
   await controller.handleCallbackQuery(bot, cb('edb:sws:756:759', '777'));
   assert.equal(bot.callsTo('sendMessage').pop().args.text, OUT_OF_DATE);
-  assert.equal(session().step, 'switch', 'the card the session holds is untouched');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', ''], 'the card the session holds is untouched');
   // Dropped (Back to card), then the old Send.
   await controller.handleCallbackQuery(bot, cb('edb:card', '777'));
   const n0 = bot.callsTo('sendMessage').length;
@@ -594,7 +594,7 @@ test('8c · a request naming 756 appeared before Send: nothing sent, the reason 
   assert.equal(lastCard(bot).args.text, `${switchCard({ marks: '📷 759 ✅ · 📷 756 ✅', ask: '' })}\n\n⚠️ A switch is not possible: request R-4F72 (sale bale) is waiting and names bale 756. Decide it first.`);
   assert.equal(queueRows().length, 1, 'only the sale');
   assert.equal(bot.callsTo('sendPhoto').length + bot.callsTo('sendDocument').length, 0);
-  assert.equal(session().step, 'switch');
+  assert.deepEqual([session().step, session().sw.ask], ['photo', '']);
 });
 
 test('8d · the queue or the stock cannot be read at Send: the could-not-check line, nothing sent', async () => {
@@ -647,6 +647,80 @@ test('8f · Send forged with a photo missing sends nothing', async () => {
   assert.equal(queueRows().length, 0);
   assert.equal(bot.callsTo('sendPhoto').length, 0);
   assert.equal(session().step, 'photo');
+});
+
+/* ── 9b · review round 1: the door ───────────────────────────────────── */
+
+test('9b · the pair typed again while ✅ Send is still reading: nothing is sent from the older tap, the new card stands', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const queueRepo = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+  const real = queueRepo.getAllPending;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let first = true;
+  queueRepo.getAllPending = async (...a) => { if (first) { first = false; await gate; } return real(...a); };
+  try {
+    const sending = controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+    await new Promise((r) => setImmediate(r));
+    // while Send waits on its read, the admin types the pair again: a fresh card, no photos
+    await controller.handleMessage(bot, msg('759 to 756'));
+    assert.equal(session().sw.aj.photos.length, 0);
+    release();
+    await sending;
+  } finally { queueRepo.getAllPending = real; }
+  assert.equal(queueRows().length, 0, 'the older tap sent nothing');
+  assert.equal(bot.callsTo('sendPhoto').length + bot.callsTo('sendDocument').length, 0);
+  assert.equal(lastCard(bot).args.text, switchCard(), 'the card on screen is the new one, asking for both photos');
+});
+
+test('9b · 📷 Replace tapped while ✅ Send is still reading: the old photo is not sent', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const queueRepo = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+  const real = queueRepo.getAllPending;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let first = true;
+  queueRepo.getAllPending = async (...a) => { if (first) { first = false; await gate; } return real(...a); };
+  try {
+    const sending = controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+    await new Promise((r) => setImmediate(r));
+    await controller.handleCallbackQuery(bot, cb('edb:swp:759', '777'));
+    release();
+    await sending;
+  } finally { queueRepo.getAllPending = real; }
+  assert.equal(queueRows().length, 0);
+  assert.equal(session().sw.ask, '759', 'the card asks for the new photo of 759');
+});
+
+test('9b · a third picture when both are held: taken for neither bale, the card says how to change one', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const held = JSON.stringify(session().sw.aj.photos);
+  await controller.handleFileMessage(bot, photo('PH-EXTRA', 'U-EXTRA'));
+  assert.equal(lastCard(bot).args.text, `${switchCard({ marks: '📷 759 ✅ · 📷 756 ✅', ask: '' })}\n\n📷 Both photos are held. To change one, tap *Replace 759 photo* or *Replace 756 photo* first.`);
+  assert.equal(JSON.stringify(session().sw.aj.photos), held, 'both photos as they were');
+  assert.ok(!bot.allText().includes('Upload receipt'), 'not answered with the receipt hint');
+  assert.ok(flat(lastCard(bot).args.opts.reply_markup).some((b) => b.callback_data === 'edb:sws:759:756'), 'Send is still offered');
+});
+
+test('9b · a bale whose number is stored in two forms is refused when the number is typed, not after two photos', async () => {
+  seed();
+  // row 3 (than 2 of 759) holds its number as text, the others as a number
+  const inventoryRepo = require(path.join(SRC, 'repositories/inventoryRepository'));
+  const real = inventoryRepo.storedBaleNumbers;
+  inventoryRepo.storedBaleNumbers = async () => new Map([[2, 759], [3, '759'], [4, 759], [5, 759], [6, 759], [7, 756], [8, 756], [9, 756], [10, 756], [11, 756], [12, 756]]);
+  try {
+    const bot = createFakeBot();
+    await typeAtEntry(bot, '759 to 756');
+    assert.equal(lastCard(bot).args.text, refusal(TODAY_756, 'A switch is not possible: the number of bale 759 is stored in two forms on the sheet (rows 2, 3). Make them the same in the sheet first.'));
+    assert.equal(session().sw, undefined);
+    assert.ok(!bot.allText().includes('🔁 Switch two bales'));
+  } finally { inventoryRepo.storedBaleNumbers = real; }
 });
 
 /* ── 10 · Telegram's legacy Markdown ─────────────────────────────────── */

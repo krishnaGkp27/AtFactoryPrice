@@ -376,6 +376,11 @@ function requestNamesBale(aj, number) {
     const n = normaliseNumber(a.edits.number);
     if (n.ok) see(n.value, a.warehouse);
   }
+  // A transfer's bales sit at its source until they are received and at its
+  // destination after (a row on the road already carries the destination):
+  // both are the transfer's stores, so a bale an open transfer has already
+  // delivered is still named by it.
+  if (hit && a.action === 'transfer_stock' && str(a.to)) whs.add(str(a.to));
   return hit ? { warehouses: [...whs] } : false;
 }
 

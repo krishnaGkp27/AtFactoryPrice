@@ -210,6 +210,10 @@ test('requestNamesBale reads the real request shapes', () => {
   assert.ok(svc.requestNamesBale({ action: 'transfer_stock', receivedBales: ['6061'] }, '6061'));
   assert.ok(svc.requestNamesBale({ action: 'transfer_stock', receiptReports: [{ n: 1, bales: ['6061'] }] }, '6061'));
   assert.deepEqual(svc.requestNamesBale({ action: 'transfer_stock', from: 'Kano office', lines: [{ bales: ['6061'] }] }, '6061'), { warehouses: ['Kano office'] });
+  // A transfer's bales sit at its source until received and at its destination after: both are its stores.
+  assert.deepEqual(svc.requestNamesBale({ action: 'transfer_stock', from: 'Lagos', to: 'Kano office', bales: ['6061', '800'], receivedBales: ['6061'] }, '6061'), { warehouses: ['Lagos', 'Kano office'] });
+  assert.equal(svc.requestNamesBale({ action: 'transfer_stock', from: 'Lagos', to: 'Kano office', bales: ['800'] }, '6061'), false, 'a transfer that does not name the bale names no store');
+  assert.deepEqual(svc.requestNamesBale({ action: 'sale_bundle', warehouse: 'Lagos', to: 'Kano office', items: [{ packageNo: '6061' }] }, '6061'), { warehouses: ['Lagos'] }, 'only a transfer has a destination');
   // receive_goods (goodsReceiptFlow: bales are objects)
   assert.ok(svc.requestNamesBale({ action: 'receive_goods', warehouse: 'Lagos', bales: [{ packageNo: '6061', thanNo: 1 }] }, '6061'));
   // a single-number request, and packageNos

@@ -260,17 +260,16 @@ function soldOnRecord(x, { moves, current, all, own }) {
 
 /**
  * Does a waiting request name this bale (number, and its store when the
- * request states one)? A transfer's bales sit at its source until they are
- * received and at its destination after: both are the transfer's stores, so
- * a bale an open transfer has already delivered is still named by it.
+ * request states one)? A transfer states both its stores
+ * (`baleEditService.requestNamesBale`), so a bale an open transfer has
+ * already delivered is still named by it.
  */
 function namesBale(aj, bale) {
   const n = baleEdit.requestNamesBale(aj, bale.label);
   if (!n) return false;
-  const named = aj.action === 'transfer_stock' ? [...n.warehouses, str(aj.to)].filter(Boolean) : n.warehouses;
-  if (!named.length) return true;
+  if (!n.warehouses.length) return true;
   const stores = new Set(storesOf(bale.rows).map(upper));
-  return named.some((w) => stores.has(upper(w)));
+  return n.warehouses.some((w) => stores.has(upper(w)));
 }
 
 const others = (pending, selfRequestId) => (pending || []).filter((p) => p && p.actionJSON

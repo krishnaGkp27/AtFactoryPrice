@@ -1730,14 +1730,17 @@ function shortReason(reason) {
  * @param {string} requestId
  * @param {Array<{fileId:string,kind?:'photo'|'document',caption?:string}>} attachments
  * @param {string|undefined} excludeId
+ * @param {{only?:Array<string|number>}} [opts] `only`: send to these admins alone (a reminder's audience)
  */
-async function forwardAttachmentsToAdmins(bot, requestId, attachments, excludeId) {
+async function forwardAttachmentsToAdmins(bot, requestId, attachments, excludeId, opts = {}) {
   let sent = 0;
+  const only = Array.isArray(opts && opts.only) ? new Set(opts.only.map(String)) : null;
   for (const att of attachments || []) {
     if (!att || !att.fileId) continue;
     const caption = att.caption || `📷 Sales bill for request ${requestId}`;
     for (const adminId of config.access.adminIds) {
       if (excludeId && String(adminId) === String(excludeId)) continue;
+      if (only && !only.has(String(adminId))) continue;
       const asDoc = att.kind === 'document';
       try {
         if (asDoc) await bot.sendDocument(adminId, att.fileId, { caption });
