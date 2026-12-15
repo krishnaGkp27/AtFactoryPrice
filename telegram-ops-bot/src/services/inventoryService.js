@@ -973,6 +973,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // could not be marked approved (a plain Approve finishes it). Null for
   // every other action.
   let afterApplyHint = null;
+  // EDB-3 — admins who signed by an Approve that did the work but could not
+  // close the request: named on the Approver cell before the closing admin.
+  let stampSigners = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
   // Collected (not thrown) and returned so approvalEvents can warn the
@@ -2750,6 +2753,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     closingNote = res.note;
     afterApplyHint = baleSwitch.AFTER_APPLY_HINT;
     afterClosed = res.afterClosed || null;
+    // An earlier Approve wrote the switch and this one only closes the
+    // request: the Approver cell names both, the one who wrote it first.
+    if (res.writtenBy) stampSigners = [res.writtenBy];
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2780,8 +2786,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
 
   // APR-1 — the final tap is the deciding signature; labelFor merges it with
   // any first signature parked in ActionJSON, so a dual approval names BOTH.
-  const approverLabel = await require('./approverStamp')
-    .labelFor({ actionJSON: aj, actorId: approvedBy });
+  const approverLabel = await require('./approverStamp').labelFor({
+    actionJSON: stampSigners ? { ...aj, approvals: [...(Array.isArray(aj.approvals) ? aj.approvals : []), ...stampSigners] } : aj,
+    actorId: approvedBy,
+  });
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {

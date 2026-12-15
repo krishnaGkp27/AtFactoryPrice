@@ -1592,7 +1592,10 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     if (aj.action === 'edit_bale') return buildEditBaleCard(aj);
     // EDB-3 — a bale switch: both bales now and after, the same card the
     // other admin was sent (🛂 Approvals and the reminder rebuild it here).
-    if (aj.action === 'switch_bales') return require('./baleSwitch').approvalSummary(aj, { decided: opts.decided });
+    // (The inbox passes who raised it: there the two photos open from the chips under the card.)
+    if (aj.action === 'switch_bales') {
+      return require('./baleSwitch').approvalSummary(aj, { decided: opts.decided, chips: Object.prototype.hasOwnProperty.call(opts, 'requester') });
+    }
     // REV-1 — a revert raised from the tap door says WHICH sale it undoes.
     // A row raised by the old typed line carries only an id and falls
     // through to the generic card, as before.

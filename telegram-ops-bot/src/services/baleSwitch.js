@@ -472,14 +472,18 @@ function doorCard(aj, ask = '') {
   return t;
 }
 
-/** The card the other admin is sent, and its copy in 🛂 Approvals and the reminder. Plain text. */
-function approvalSummary(aj, { decided = false } = {}) {
+/**
+ * The card the other admin is sent, and its copy in 🛂 Approvals and the
+ * reminder. Plain text. `chips`: the card sits in 🛂 Approvals, where the two
+ * photos open from the chips under it (in a chat they are the messages above).
+ */
+function approvalSummary(aj, { decided = false, chips = false } = {}) {
   const v = blocks(aj, decided ? { before: 'When it was sent', after: 'The switch asked for' } : {});
   let t = `🔁 Switch two bales\n${v.text}`;
   if (v.withPrice) t += '\n\nThe price stays with the cloth.';
   if (decided) return t;
   const n = (aj.photos || []).length;
-  t += `\n\n${n >= 2 ? `📷 Two photos above: bale ${v.A}, bale ${v.B}.` : '⚠️ The two photos are missing.'}`;
+  t += `\n\n${n >= 2 ? `📷 Two photos ${chips ? 'below' : 'above'}: bale ${v.A}, bale ${v.B}.` : '⚠️ The two photos are missing.'}`;
   t += '\nChecked again at approval: nothing is changed if either bale\nwas sold from, moved or edited since this was sent.';
   return t;
 }
@@ -523,19 +527,26 @@ function waitingSwitches(pending, exceptRequestId) {
  */
 function freezeProblem({ pending, requestId, aj } = {}) {
   if (!aj || aj.action === ACTION || RECEIVE_ACTIONS.has(aj.action)) return null;
-  for (const sw of waitingSwitches(pending, requestId)) {
-    for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
-      const label = str(stored && stored.packageNo);
-      if (!label) continue;
-      const n = baleEdit.requestNamesBale(aj, label);
-      if (!n) continue;
-      const store = upper(sw.actionJSON.warehouse);
-      if (n.warehouses.length && store && !n.warehouses.some((w) => upper(w) === store)) continue;
-      return {
-        requestId: sw.requestId,
-        message: `Nothing was changed: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). Decide the switch first, then approve this again.`,
-      };
+  try {
+    for (const sw of waitingSwitches(pending, requestId)) {
+      for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
+        const label = str(stored && stored.packageNo);
+        if (!label) continue;
+        const n = baleEdit.requestNamesBale(aj, label);
+        if (!n) continue;
+        const store = upper(sw.actionJSON.warehouse);
+        if (n.warehouses.length && store && !n.warehouses.some((w) => upper(w) === store)) continue;
+        return {
+          requestId: sw.requestId,
+          message: `Nothing was changed: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). Decide the switch first, then approve this again.`,
+        };
+      }
     }
+  } catch (e) {
+    // This runs in front of EVERY approval: a waiting row it cannot read
+    // (a cell edited by hand) must not stop them all. Such a switch cannot
+    // be approved either (its own approval refuses a request it cannot read).
+    logger.error(`baleSwitch.freezeProblem: could not be worked out for ${requestId} — ${e.message}`);
   }
   return null;
 }
@@ -783,6 +794,8 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
     const writer = str(req.apply && req.apply.by);
     return {
       ok: true,
+      // The admin whose Approve wrote the switch, when this tap only closes it.
+      writtenBy: writer && writer !== String(approvedBy) ? writer : '',
       note: `🔁 Bales ${A} and ${B} were already switched by an earlier approval. This tap closed the request and changed nothing again.`,
       afterClosed: () => tellAfterClose({ aj: req, requestId, requestedBy, approvedBy: writer || approvedBy, closedBy: writer && writer !== String(approvedBy) ? approvedBy : '' }),
     };

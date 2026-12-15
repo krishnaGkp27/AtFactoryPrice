@@ -235,9 +235,12 @@ test('2b. a switch written by an Approve that could not close the request: Rejec
     assert.deepEqual(invRows(), after, 'the bales are not switched back');
     assert.equal(fake._store.get('BaleMovements').length, moves, 'no second history row');
     assert.equal(queueRow()[4], 'approved');
-    assert.deepEqual(textsTo(close, '999'), [`✅ Request ${RID} approved by Office. Changes applied.\n🔁 Bales 759 and 756 were already switched by an earlier approval. This tap closed the request and changed nothing again.`]);
+    // The Approver cell and the reply name both: the admin whose Approve wrote
+    // the switch, then the one whose tap closed the request.
+    assert.deepEqual(textsTo(close, '999'), [`✅ Request ${RID} approved by Musa + Office. Changes applied.\n🔁 Bales 759 and 756 were already switched by an earlier approval. This tap closed the request and changed nothing again.`]);
     assert.deepEqual(textsTo(close, '888'), [`🔁 Bales 759 and 756 were switched on the sheet · R-4F72\n${NOW_LINES}\nAsked by Krishna · approved by Musa · closed by Office`]);
     assert.deepEqual(textsTo(close, '31'), [STORE_LINE]);
+    assert.equal(queueRow()[7], 'Musa + Office', 'the Approver cell names who wrote it and who closed it');
     assert.equal(fake._store.get('AuditLog').slice(1).filter((r) => r[1] === 'switch_bales').length, 1);
   } finally { approvalQueueRepository.updateStatus = realStatus; }
 });
@@ -269,7 +272,9 @@ test('3. the inbox: listed in Stock intake with the dual badge; the card is the 
   assert.deepEqual(kbRows(lastRendered(bot))[0], [`🟢 ${today} · bale switch · Krishna|abx:i:0`]);
   await inbox.handleCallback(bot, cb('abx:i:0', '888'));
   const item = lastRendered(bot);
-  assert.equal(item.args.text, `${baleSwitch.approvalSummary(aj)}\n\n_Requested by Krishna · today · R-4F72_`);
+  // In 🛂 Approvals the two photos open from the chips under the card: "below".
+  assert.equal(item.args.text, `${baleSwitch.approvalSummary(aj, { chips: true })}\n\n_Requested by Krishna · today · R-4F72_`);
+  assert.match(item.args.text, /📷 Two photos below: bale 759, bale 756\./);
   assert.equal(baleSwitch.approvalSummary(aj), `${BLOCKS('On the sheet now', 'After the switch')}\n\n📷 Two photos above: bale 759, bale 756.\nChecked again at approval: nothing is changed if either bale\nwas sold from, moved or edited since this was sent.`);
   assert.deepEqual(kbRows(item), [
     [`✅ Approve|abx:ok:${RID}`, `❌ Reject|abx:no:${RID}`],
