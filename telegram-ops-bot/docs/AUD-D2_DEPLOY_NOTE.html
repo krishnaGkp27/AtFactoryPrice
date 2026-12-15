@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>AUD-D2 · What changes at the deploy</title>
+<style>
+@page { size: A4; margin: 8mm 10mm 7mm 10mm; }
+@font-face { font-family: "Emoji"; src: local("Noto Color Emoji");
+  unicode-range: U+1F000-1FAFF, U+2600-27BF, U+2B00-2BFF, U+2300-23FF, U+FE0F, U+200D; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: "Emoji", "DejaVu Sans", Arial, sans-serif; color: #17212b; font-size: 8.5pt; line-height: 1.36; }
+header { display: flex; justify-content: space-between; align-items: flex-end; gap: 6mm;
+  border-bottom: 0.7mm solid #0f5c55; padding-bottom: 2.2mm; margin-bottom: 2.6mm; }
+.eyebrow { font-size: 7.4pt; letter-spacing: .09em; text-transform: uppercase; color: #0f5c55; font-weight: bold; }
+h1 { margin: .6mm 0 0 0; font-size: 16.5pt; line-height: 1.12; letter-spacing: -.01em; white-space: nowrap; }
+.status { font-size: 8pt; text-align: right; background: #fff4d6; border: .3mm solid #e2b93b; border-radius: 1.6mm;
+  padding: 1.6mm 2.6mm; white-space: nowrap; }
+main { display: grid; grid-template-columns: 1.05fr .95fr; gap: 5mm; align-items: start; }
+footer { display: grid; grid-template-columns: 1.16fr .84fr; gap: 5mm; align-items: start;
+  border-top: .3mm solid #c9d3dc; margin-top: 2.4mm; padding-top: .4mm; }
+h2 { font-size: 10pt; margin: 2.5mm 0 1.1mm 0; color: #0b3f3b; }
+h2 .n { display: inline-block; min-width: 4.4mm; height: 4.4mm; line-height: 4.4mm; text-align: center; font-size: 7.6pt;
+  background: #0f5c55; color: #fff; border-radius: 50%; position: relative; top: -.3mm; margin-right: 1.5mm; }
+h2 .soft { font-weight: normal; color: #5a6b7a; font-size: 8pt; }
+ul, ol { margin: 0; padding-left: 4.4mm; }
+li { margin: 0 0 .9mm 0; }
+p.tight { margin: 0; }
+code { font-family: "Emoji", "DejaVu Sans Mono", monospace; font-size: .92em; background: #eef2f6; border-radius: .8mm; padding: 0 .5mm; white-space: nowrap; }
+.btn { display: inline-block; border: .25mm solid #9db4c7; background: #f3f8fc; border-radius: 1.2mm; padding: 0 1.2mm;
+  font-size: .94em; white-space: nowrap; }
+.phone { border: .3mm solid #c9d3dc; border-radius: 2mm; background: #f7f9fb; padding: 1.5mm 2mm 1.8mm 2mm; margin-bottom: 2mm;
+  break-inside: avoid; }
+.cap { font-size: 7.1pt; text-transform: uppercase; letter-spacing: .07em; color: #5a6b7a; font-weight: bold; margin-bottom: 1mm; }
+.msg { white-space: pre-wrap; font-size: 7.25pt; line-height: 1.33; background: #fff; border: .25mm solid #dde4ea; border-radius: 1.6mm;
+  padding: 1.4mm 1.9mm; }
+.krow { display: flex; gap: 1mm; margin-top: 1mm; }
+.key { flex: 1; text-align: center; font-size: 7.4pt; border: .25mm solid #9db4c7; background: #eaf2f9; border-radius: 1.2mm; padding: .7mm 1mm; }
+.note { font-size: 7.3pt; color: #44525f; margin-top: 1.1mm; line-height: 1.3; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 2mm; }
+.pair .phone { margin-bottom: 0; }
+.half .msg { font-size: 7.1pt; }
+.fine { margin: 2.2mm 0 0 0; font-size: 7.6pt; color: #44525f; border-top: .3mm solid #c9d3dc; padding-top: 1.5mm; }
+</style></head><body>
+<header>
+  <div>
+    <div class="eyebrow">AUD-D2 · the audit report in the store's unit</div>
+    <h1>What changes when you say “deploy”</h1>
+  </div>
+  <div class="status"><b>Not live yet.</b> Built and tested offline.<br>Waiting for your go · 08-Dec-2026</div>
+</header>
+<main>
+  <section class="left">
+<h2><span class="n">1</span>What you will see <span class="soft">(admins only)</span></h2>
+<ul>
+  <li>The 📊 Audit delta card of a <b>Lagos</b> store arrives in <b>bales</b>. A <b>Kano</b> store's card still arrives in <b>thans</b>.</li>
+  <li>Each design reads as it is held (see the card): sealed bales in B, bales with loose thans as B + t. A bale opened since the last count is never forced into bales.</li>
+  <li>The card keeps its one chip and still cycles the three views.</li>
+  <li>On every card: bales come before thans on the Store line, a zero part is not printed (<code>12B</code>, never <code>12B + 0t</code>), a long list of bale sizes is folded, and the card always fits one Telegram message (a very long card used to be refused and reach nobody).</li>
+</ul>
+
+<h2><span class="n">2</span>New: two admins can move one store</h2>
+<ul>
+  <li>Where: 🔍 Warehouse Audit, the city, the store, then the admins' button <span class="btn">📐 Audit report: in bales</span> and <span class="btn">✅ Ask to change to thans</span>.</li>
+  <li>One admin asks. A <b>different</b> admin approves. Your own Approve is refused.</li>
+  <li>Nothing changes until the approval. Then every admin is told.</li>
+  <li>One request per store at a time, listed in 🛂 Approvals under 🏭 Warehouse &amp; labels.</li>
+</ul>
+
+<h2><span class="n">3</span>What does not change</h2>
+<p class="tight">The count itself · the match or recount decision · what the auditor is told (no book figure) · the 🚩 flag card · 📐 Display Units · every sale, stock and report screen · every sheet's columns.</p>
+
+<h2><span class="n">4</span>What is written</h2>
+<p class="tight">The Ask writes only the request (ApprovalQueue and AuditLog sheets). The approval writes one row in the Settings sheet, <code>AUDIT_UNIT.IDUMOTA = thans</code>, marks the request approved and adds its AuditLog lines. No new sheet, column or database table.</p>
+</section>
+  <section class="right"><div class="phone "><div class="cap">Your card for IDUMOTA · example counts</div><div class="msg">📊 Audit delta — IDUMOTA · counted by Abdul · 08-Dec-2026
+Counted vs book · sealed bales + loose thans, as counted
+
+9045 · 📉 1t short
+   book 12B → counted 11B + 4t
+   1 bale opened (5t) · 4t found · recount asked
+
+9060 · 📉 1B short
+   book 10B → counted 9B · recount asked
+
+44200 · 📈 2t over
+   book 6B + 4t → counted 6B + 6t · recount asked
+
+Store: 📉 1B short · 📉 1t short · 📈 2t over · net 📈 1t
+
+✅ 1 matched the book exactly</div><div class="krow"><span class="key">🔁 Show both</span></div><div class="note">Only designs that differ from the book are listed. The net is per unit: here 1B short, and the loose thans 1t over in all.</div></div><div class="phone "><div class="cap">The switch, on the store's audit screen</div><div class="msg">📐 IDUMOTA · audit report
+Now: BALES (the Lagos rule)
+Change to: THANS
+Only the audit report changes.
+Two admins: you ask, another admin approves.</div><div class="krow"><span class="key">✅ Ask to change to thans</span></div><div class="krow"><span class="key">⬅ Back</span></div></div><div class="pair"><div class="phone half"><div class="cap">What the other admin is sent</div><div class="msg">🔔 <b>Approval required</b> · R-4F72
+From: Krishna
+
+📐 Audit report unit
+IDUMOTA: bales → thans</div><div class="krow"><span class="key">✅ Approve</span><span class="key">❌ Reject</span></div></div><div class="phone half"><div class="cap">What every other admin is told</div><div class="msg">📐 Audit report unit changed · R-4F72
+IDUMOTA: bales → thans
+Asked by Krishna · approved by Musa
+Only the audit report of this store changes.</div></div></div></section>
+</main>
+<footer>
+  <section>
+<h2><span class="n">5</span>Your check after the deploy <span class="soft">(about 10 minutes)</span></h2>
+<ol>
+  <li>Open 🔍 Warehouse Audit, Lagos, IDUMOTA: the button reads <span class="btn">📐 Audit report: in bales</span>. Kano office reads <span class="btn">📐 Audit report: in thans</span>.</li>
+  <li>On IDUMOTA tap that button, then <span class="btn">✅ Ask to change to thans</span>. Musa is sent the request, you are not. Settings has no new row yet.</li>
+  <li>In 🛂 Approvals tap ✅ Approve on your own request: refused. Musa approves: Settings gains one row and every admin is told. Open IDUMOTA again: the button reads <span class="btn">📐 Audit report: in thans</span>.</li>
+  <li>Musa asks it back to bales and you approve. The same row then says <code>bales</code>.</li>
+  <li>At Abdul's next real AUDIT message for IDUMOTA (not a tap-pad count), the card's second line ends <code>sealed bales + loose thans, as counted</code>. Send no made-up count: it is a real audit, and a design that differs twice in one day is flagged 🚩 and locked until an admin clears it.</li>
+</ol>
+</section>
+  <section>
+<h2><span class="n">6</span>Before you say go</h2>
+<ul>
+  <li>This deploy carries only this change. Nothing to set up first.</li>
+  <li>A row typed by hand in the Settings sheet is followed too: protect those rows.</li>
+  <li>Tested offline only: 4,441 tests pass; five review rounds found no major fault. Your check is its first real run.</li>
+  <li>If an approval answers with an error, even one that begins “Approved but execution failed”, the request is still waiting in 🛂 Approvals. Approve again a minute later, or send me a screenshot.</li>
+  <li>To go back: the switch moves a store back. To remove the whole change, tell me: I put back today's version (reject any waiting request first).</li>
+</ul>
+</section>
+</footer>
+<p class="fine">The cards on this page are the bot's own, captured offline with made-up stock and counts.
+Full record: <code>telegram-ops-bot/specs/AUD-D2_AUDIT_REPORT_UNIT.md</code>.
+<b>Your go is the word “deploy”. Nothing is live until then.</b></p>
+</body></html>

@@ -70,6 +70,8 @@ const ACTION_LABELS = {
   catalog_entry: '📥 catalogue entry',
   // EDB-3 — the numbers of two bales exchanged on the stock sheet.
   switch_bales: 'bale switch',
+  // AUD-D2 — the unit a store's audit report arrives in, moved by two admins.
+  set_audit_unit: '📐 audit report unit',
   sale_bundle: 'sale bale',
   revert_sale_bundle: 'revert sale bale',
   sell_package: 'sell bale',
@@ -1633,6 +1635,9 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     // card the admins were sent (🛂 Approvals and the reminder rebuild it from
     // the row). The record of a decided one also lists what was left as it was.
     if (aj.action === 'catalog_entry') return require('./catalogueEntry').approvalSummary(aj, { decided: opts.decided });
+    // AUD-D2 — the unit a store's audit report arrives in: which store, and
+    // from what to what. The same two lines the admins were sent.
+    if (aj.action === 'set_audit_unit') return require('./auditUnit').approvalSummary(aj);
     // PL-3c — a bulk receive. The card an admin is SENT lists the totals and
     // the designs; this copy (🛂 Approvals, the hourly reminder) showed the
     // store, the container and the supplier only, and it is the one an admin

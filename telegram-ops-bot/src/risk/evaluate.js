@@ -65,6 +65,8 @@ const WRITE_ACTIONS = [
   'release_backup',
   // EDB-3 — switching two bales on the stock sheet (see ALWAYS list below).
   'switch_bales',
+  // AUD-D2 — the unit a store's audit report arrives in (see ALWAYS list below).
+  'set_audit_unit',
 ];
 
 // Actions that ALWAYS go through the approval queue, regardless of whether
@@ -196,6 +198,15 @@ const ALWAYS_APPROVAL_ACTIONS = [
   // own, so the number-correction path (edit_bale) never sees a switch.
   // Tap-flow only — never in the intentParser enum.
   'switch_bales',
+  // AUD-D2 (owner, 05-Dec-2026: "Make a thumb rule which will only get
+  // toggled for any store by two admin approvals"; on the layout shown to
+  // him, which named this new request type: "Go with all your
+  // recommendations") — moving ONE store's audit report between bales and
+  // thans (Settings AUDIT_UNIT.<store>). One admin asks, a DIFFERENT admin
+  // approves; it changes the view the admins' audit delta card arrives in
+  // and nothing else. Tap-flow only (🔍 Warehouse Audit → the store) —
+  // never in the intentParser enum.
+  'set_audit_unit',
 ];
 
 /**
@@ -263,6 +274,12 @@ const DUAL_ADMIN_ACTIONS = [
   // refuses a pair that is not two different ADMIN_IDS admins, so the
   // sole-admin self-approval the queue otherwise allows switches nothing.
   'switch_bales',
+  // AUD-D2 — two admins behind a store's audit report unit. Only an admin
+  // can raise one, so the requester is the first admin and one OTHER admin
+  // approves; the executor (services/auditUnit.applyApproved) refuses a
+  // pair that is not two different admins, so the sole-admin self-approval
+  // the queue otherwise allows does not move a store either.
+  'set_audit_unit',
 ];
 
 /**
@@ -375,6 +392,7 @@ function formatAction(action) {
     set_reminder_config: 'reminder on/off/cadence change',
     release_backup: 'backup release', // BKP-3
     switch_bales: 'bale switch', // EDB-3
+    set_audit_unit: 'audit report unit change', // AUD-D2
   };
   return map[action] || action.replace(/_/g, ' ');
 }
