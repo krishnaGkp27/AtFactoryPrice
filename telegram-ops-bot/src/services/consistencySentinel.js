@@ -591,6 +591,27 @@ function checkTransferNumbers({ inventory, pending, now }) {
   return findings;
 }
 
+/**
+ * C15 — a dispatch that was started and did not finish. An admin's own
+ * dispatch notes its bales on the transfer (`pendingDispatch`, marked
+ * `direct`) before it moves them, and takes the note off when the load is
+ * on the road or the dispatch is refused. A note still there after the
+ * grace window means the bot stopped in between. No card draws such a
+ * note, yet the transfer holds those bales against a bale switch and a
+ * number correction until it is dispatched again or declined.
+ */
+function checkUnfinishedDispatch({ pending, now }) {
+  const findings = [];
+  for (const q of pending || []) {
+    const aj = q.actionJSON || {};
+    const pd = aj.action === 'transfer_stock' ? aj.pendingDispatch : null;
+    if (!pd || !pd.direct || isRecent(pd.submittedAt, now)) continue;
+    const bales = (Array.isArray(pd.bales) ? pd.bales : []).map((b) => String(b).trim()).filter(Boolean);
+    findings.push(`Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of bale(s) ${bales.join(', ') || '?'} that was started and did not finish. Check where those bales are, then dispatch the transfer again or decline it: until then they cannot be switched or renumbered.`);
+  }
+  return findings;
+}
+
 /* ───────────────────────────── orchestration ───────────────────────────── */
 
 /**
@@ -615,6 +636,7 @@ const CHECKS = [
   { id: 'C12', title: 'Every written bale switch is approved', run: checkSwitchesSettled },
   { id: 'C13', title: 'One switch row per bale per request', run: checkSwitchRowsOnce },
   { id: 'C14', title: 'Open transfers carry the numbers they name', run: checkTransferNumbers },
+  { id: 'C15', title: 'No dispatch is left half done', run: checkUnfinishedDispatch },
 ];
 
 /** How many checks one run performs. */
@@ -790,7 +812,7 @@ module.exports = {
     checkCurrentFlags, checkSoldToResolves, checkDuplicateLiveNumbers,
     checkRequestIdUniqueness, checkPendingSalesAlreadySold, baleKey, isIsoDay, isRecent,
     checkSoldDatesReadable, checkUidsUnique, checkShadeSpellings, checkCount, // ISC-1 C9–C11
-    checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers, // EDB-3 C12–C14
+    checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers, checkUnfinishedDispatch, // EDB-3 C12–C15
     BMV_CUTOFF, DM_LINES_PER_CHECK, GRACE_MS, C9_EXAMPLES,
   },
 };

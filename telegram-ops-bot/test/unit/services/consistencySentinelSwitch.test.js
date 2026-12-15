@@ -62,7 +62,7 @@ usersRepository.findByUserId = async (id) => ({ user_id: String(id), name: { 777
 src('services/usageTracker').track = () => {};
 
 const sentinel = src('services/consistencySentinel');
-const { checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers } = sentinel._internals;
+const { checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers, checkUnfinishedDispatch } = sentinel._internals;
 const PHOTOS = [{ bale: '759', file_id: 'PH-759', kind: 'photo' }, { bale: '756', file_id: 'PH-756', kind: 'photo' }];
 
 /** Raise a waiting switch of 759 and 756 straight onto the queue. */
@@ -214,6 +214,19 @@ test('C14: the park of a dispatch in progress is checked too; a row just written
 });
 
 /* ── the run ── */
+
+test('C15: a dispatch an admin started and that did not finish is named once the grace window is over; a package waiting for review is not', () => {
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  const tr = (pendingDispatch, extra = {}) => ({ requestId: 'TR-20261212-003', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', pendingDispatch, ...extra } });
+  const old = '2026-12-15T09:00:00.000Z';
+  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ direct: true, bales: ['759', '760'], submittedAt: old })], now }), [
+    'Transfer TR-20261212-003 (Kano office → Lagos) carries a dispatch of bale(s) 759, 760 that was started and did not finish. Check where those bales are, then dispatch the transfer again or decline it: until then they cannot be switched or renumbered.',
+  ]);
+  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ direct: true, bales: ['759'], submittedAt: '2026-12-15T11:58:00.000Z' })], now }), [], 'a dispatch in progress');
+  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ bales: ['759'], submittedAt: old }, { stage: 'admin_review' })], now }), [], 'a dispatcher\'s package waits for an admin: that is a card, not a leftover');
+  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr(null), { requestId: 'X', actionJSON: { action: 'sale_bundle', pendingDispatch: { direct: true } } }], now }), []);
+  assert.deepEqual(checkUnfinishedDispatch({}), []);
+});
 
 test('runAll: a failed read still aborts the whole run (no check reads a sheet of its own)', async () => {
   const w = world();

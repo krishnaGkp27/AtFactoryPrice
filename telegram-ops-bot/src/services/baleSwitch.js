@@ -363,7 +363,15 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId } = {}) {
   }
   for (const x of both) {
     const t = transferNaming(pending, x, selfRequestId);
-    if (t) return no('transfer', `${refOf(t)} is open and names bale ${x.label}.`, { wait: true, requestId: t.requestId });
+    if (t) {
+      // An admin's own dispatch notes its bales on the transfer before it
+      // moves them. A note left behind (the bot stopped in between) is drawn
+      // by no card: say what frees the bale.
+      const unfinished = !!(t.actionJSON.pendingDispatch && t.actionJSON.pendingDispatch.direct);
+      return no('transfer', unfinished
+        ? `${refOf(t)} is open and names bale ${x.label}: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.`
+        : `${refOf(t)} is open and names bale ${x.label}.`, { wait: true, requestId: t.requestId });
+    }
   }
 
   // 3 · one store.
@@ -495,6 +503,16 @@ function payloadFor({ a, b, photos, userId }) {
 /** Too large for the request's cell? (Two very long bales.) */
 const tooLarge = (aj) => JSON.stringify(aj || {}).length > MAX_REQUEST_CHARS;
 
+/**
+ * Does a live row still carry the id it was stored with? A legacy row has no
+ * id of its own: it is read as a stand-in for its position
+ * (`BAL-LEGACY-<row>`), and any door may give it a real id later (a
+ * transfer's dispatch, the back-fill script). Such a row is compared by its
+ * position and its other cells; an id that appeared since changes nothing.
+ */
+const sameUid = (live, stored) => str(live.baleUid) === str(stored.baleUid)
+  || str(stored.baleUid) === `BAL-LEGACY-${stored.rowIndex}`;
+
 /** Are a bale's rows on the sheet exactly the rows a card or a request holds? Null when they are. */
 function notAsStored(stored, live) {
   const want = rowsOf(stored);
@@ -504,7 +522,7 @@ function notAsStored(stored, live) {
   for (const s of want) {
     const l = byIndex.get(String(s.rowIndex));
     if (!l) return `than ${s.thanNo} is no longer on row ${s.rowIndex}`;
-    const same = str(l.baleUid) === str(s.baleUid) && (Number(l.thanNo) || 0) === s.thanNo && (Number(l.yards) || 0) === s.yards
+    const same = sameUid(l, s) && (Number(l.thanNo) || 0) === s.thanNo && (Number(l.yards) || 0) === s.yards
       && statusOf(l) === s.status && numKey(l.packageNo) === numKey(s.packageNo) && upper(l.design) === upper(s.design)
       && shadeWords.sameShade(l.shade, s.shade) && upper(l.warehouse) === upper(s.warehouse)
       && upper(l.arrivalBatch) === upper(s.arrivalBatch) && str(l.grnId) === str(s.grnId);
@@ -665,13 +683,47 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
       if (label && keys.has(numKey(label))) {
         return {
           requestId: sw.requestId,
-          message: `Nothing was ${verb}: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). Decide the switch first.`,
+          message: `Nothing was ${verb}: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). It is free once an admin has approved or rejected the switch.`,
         };
       }
     }
   }
   return null;
 }
+
+/**
+ * The bale numbers that waiting switches hold in one store, for a screen on
+ * which a person picks bales: the hold is then seen BEFORE the work is done
+ * (a truck loaded, a photo taken). `{<number key>: 'R-4F72'}`; read it with
+ * `heldRef`. A failed read gives none: the stock change itself asks again
+ * (`frozenProblem`) and refuses on a failed read.
+ * @param {string} store
+ * @returns {Promise<Object<string,string>>}
+ */
+async function frozenNumbers(store) {
+  const out = {};
+  let pending;
+  try {
+    pending = await require('../repositories/approvalQueueRepository').getAllPending();
+  } catch (e) {
+    logger.warn(`baleSwitch.frozenNumbers: queue read failed — ${e.message}`);
+    return out;
+  }
+  try {
+    for (const sw of waitingSwitches(pending, null)) {
+      const st = upper(sw.actionJSON.warehouse);
+      if (st && str(store) && st !== upper(store)) continue;
+      for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
+        const k = numKey(stored && stored.packageNo);
+        if (k) out[k] = require('./approvalCards').shortRequestRef(sw.requestId);
+      }
+    }
+  } catch (e) { logger.warn(`baleSwitch.frozenNumbers: ${e.message}`); }
+  return out;
+}
+
+/** The reference of the waiting switch that holds this number, or ''. */
+const heldRef = (held, number) => (held && held[numKey(number)]) || '';
 
 /* ── the approval ────────────────────────────────────────────────────── */
 
@@ -709,7 +761,7 @@ function witnesses({ aj, fresh, moves, requestId }) {
   const byIndex = new Map((fresh || []).map((r) => [String(r.rowIndex), r]));
   const carries = (stored, partner) => rowsOf(stored).length > 0 && rowsOf(stored).every((s) => {
     const l = byIndex.get(String(s.rowIndex));
-    return !!l && str(l.baleUid) === str(s.baleUid) && (Number(l.thanNo) || 0) === s.thanNo
+    return !!l && sameUid(l, s) && (Number(l.thanNo) || 0) === s.thanNo
       && (Number(l.yards) || 0) === s.yards && upper(l.design) === upper(s.design)
       && shadeWords.sameShade(l.shade, s.shade) && upper(l.arrivalBatch) === upper(s.arrivalBatch)
       && numKey(l.packageNo) === numKey(partner);
@@ -1098,7 +1150,7 @@ module.exports = {
   // cards
   describe, line, approvalSummary, oneLine, photosOf, nowLines, storeNotice,
   // the rule and the freeze
-  baleFor, ruleProblem, freezeProblem, frozenProblem, waitingSwitches,
+  baleFor, ruleProblem, freezeProblem, frozenProblem, frozenNumbers, heldRef, waitingSwitches,
   // the approval
   pairProblem, witnesses, applyApproved, rejectable,
   _internals: { historyPlan, auditPayload, sameReading, shadeText, identityOf, sameIdentity, tellAfterClose, readBack },

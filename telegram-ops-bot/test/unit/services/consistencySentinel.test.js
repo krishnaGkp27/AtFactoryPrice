@@ -512,7 +512,7 @@ test('runAll carries C9–C11 on the same snapshot, after C8, and they tick when
     // The number of checks is counted from the list runAll runs — the one
     // figure the 🩺 tile ("Running N…") and the DM chip ("Show all N") share.
     assert.equal(sentinel.CHECK_TOTAL, out.checks.length, 'CHECK_TOTAL is the length of the list that ran');
-    assert.deepEqual(ids, ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10', 'C11', 'C12', 'C13', 'C14'], 'same checks, same order (EDB-3 adds C12–C14 last)');
+    assert.deepEqual(ids, ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10', 'C11', 'C12', 'C13', 'C14', 'C15'], 'same checks, same order (EDB-3 adds C12–C15 last)');
     assert.deepEqual([byId.C12.findings, byId.C13.findings, byId.C14.findings], [[], [], []], 'the EDB-3 checks tick when there is no switch and no transfer');
     assert.deepEqual(Object.keys(byId.C1), ['id', 'title', 'findings'], 'a plain check keeps its shape');
     assert.deepEqual(Object.keys(byId.C9), ['id', 'title', 'count', 'findings'], 'the aggregated check keeps its count');

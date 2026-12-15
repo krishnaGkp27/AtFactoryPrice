@@ -113,7 +113,7 @@ const TR = (extra = {}) => ({
 const addTransfer = (aj = TR()) => fake._store.get('ApprovalQueue').push([TRID, '4242', JSON.stringify(aj), 'transfer', 'pending', new Date().toISOString(), '', '']);
 const onRoad = () => fake._store.get('Inventory').slice(1).filter((r) => r[7] === 'in_transit').map((r) => `${r[0]}#${r[5]}@${r[17]}`);
 
-const FROZEN_MOVE = 'Nothing was moved: bale 759 is in a bale switch that is still waiting (R-4F72). Decide the switch first.';
+const FROZEN_MOVE = 'Nothing was moved: bale 759 is in a bale switch that is still waiting (R-4F72). It is free once an admin has approved or rejected the switch.';
 
 /* ── 6a · a plain Edit Bale of a frozen bale ─────────────────────────── */
 
@@ -221,7 +221,78 @@ test('6d. a dispatcher\'s package and an admin\'s direct dispatch picking 759 ar
   assert.deepEqual(direct, { ok: false, message: FROZEN_MOVE });
   assert.deepEqual(onRoad(), []);
   assert.equal(ajOf(TRID).stage, 'requested');
-  assert.equal(ajOf(TRID).pendingDispatch, null, 'the direct park was taken off again');
+  assert.equal(ajOf(TRID).pendingDispatch, undefined, 'the freeze is asked first: nothing was parked');
+});
+
+test('6d. bales with no id of their own: a refused dispatch writes nothing to their rows, and the switch is still approved', async () => {
+  // Legacy rows hold no bale_uid; a dispatch gives its picked rows a real id
+  // BEFORE it moves them. A dispatch the freeze refuses must not do that to
+  // a frozen bale, or the waiting switch would find it "not as it was sent".
+  world(STOCK().map((r) => { const x = [...r]; x[17] = ''; return x; }));
+  const idCells = () => fake._store.get('Inventory').slice(1).map((r) => String(r[17] || ''));
+  await raiseSwitch();
+  addTransfer();
+  assert.deepEqual(await transferService.dispatch(TRID, '777', [['759']]), { ok: false, message: FROZEN_MOVE });
+  assert.deepEqual(await transferService.submitForAdminReview(TRID, '4242', [['759']]), { ok: false, message: FROZEN_MOVE });
+  assert.ok(idCells().every((c) => c === ''), 'no id was written to any row');
+  const res = await inventoryService.executeApprovedAction(RID, '888');
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(colA().slice(0, 11), ['756', '756', '756', '756', '756', '759', '759', '759', '759', '759', '759']);
+});
+
+test('6d. bales with no id of their own that are given one while the switch waits (the back-fill script) are still the same rows', async () => {
+  world(STOCK().map((r) => { const x = [...r]; x[17] = ''; return x; }));
+  await raiseSwitch();
+  fake._store.get('Inventory').slice(1).forEach((r, i) => { r[17] = `BAL-BACKFILL-${i}`; });
+  inventoryRepository.invalidateCache();
+  const res = await inventoryService.executeApprovedAction(RID, '888');
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(colA().slice(0, 11), ['756', '756', '756', '756', '756', '759', '759', '759', '759', '759', '759']);
+  // a row that really changed is still caught
+  world(STOCK().map((r) => { const x = [...r]; x[17] = ''; return x; }));
+  await raiseSwitch();
+  fake._store.get('Inventory')[2][6] = '28';
+  inventoryRepository.invalidateCache();
+  const no = await inventoryService.executeApprovedAction(RID, '888');
+  assert.deepEqual([no.ok, no.message], [false, 'Nothing was changed: bale 759 is not as it was when this was sent (than 2 on row 3 changed). Reject this request. A new switch shows the bales as they are now.']);
+});
+
+test('6d. the dispatcher\'s picker marks a bale a waiting switch holds, says why, and does not tick it', async () => {
+  world();
+  await raiseSwitch();
+  addTransfer(TR({ lines: [{ design: '9059', shade: '7', qty: 1 }, { design: '9059', shade: '9', qty: 1 }] }));
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  let card = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = () => card.args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+  assert.deepEqual(chips(), ['🔒 759']);
+  assert.match(card.args.text, /\n🔒 759: in a bale switch that waits for an admin \(R-4F72\)\. It cannot be loaded until the switch is decided\.$/m);
+  const before = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'the held bale is not ticked');
+  assert.equal(bot.calls.filter((c, i) => i >= before && (c.method === 'sendMessage' || c.method === 'editMessageText')).length, 0, 'the card already says why');
+  // the next line holds a free bale: no mark, no note, and it ticks
+  await controller.handleCallbackQuery(bot, cb('trf:bl:nx', '777'));
+  card = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  assert.deepEqual(chips(), ['760']);
+  assert.doesNotMatch(card.args.text, /🔒/);
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[1].sel, ['760']);
+  sessionStore.clear('777');
+});
+
+test('6d. with no switch waiting the picker reads as before (no mark, no note)', async () => {
+  world();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  const card = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  assert.deepEqual(card.args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text), ['759']);
+  assert.doesNotMatch(card.args.text, /🔒/);
+  assert.deepEqual(sessionStore.get('777').held, {});
+  sessionStore.clear('777');
 });
 
 test('6d. a package parked BEFORE the switch: its approval is refused and the package stays; the switch is refused while it waits', async () => {

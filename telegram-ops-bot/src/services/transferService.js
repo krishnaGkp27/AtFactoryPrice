@@ -1010,6 +1010,14 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   if (!picked.length) {
     return { ok: false, message: 'No stock left for any line — decline the transfer instead.' };
   }
+  // EDB-3 — while a bale switch waits, both its bales are frozen. Asked of
+  // the waiting requests themselves, so it holds across a restart. Asked
+  // FIRST, before the id write below touches a row: a dispatch that is
+  // refused leaves a frozen bale's rows exactly as the waiting switch
+  // stored them (a package that names a frozen bale is not parked either).
+  const frozenBySwitch = () => require('./baleSwitch').frozenProblem(picked, aj.from, { verb: 'moved' });
+  const heldFirst = await frozenBySwitch();
+  if (heldFirst) return { ok: false, message: heldFirst.message };
   // Persist real uids BEFORE storing them (legacy synthetic uids are
   // rowIndex-derived and would not survive a later backfill).
   const uidByRow = await inventoryRepository.ensureRowUids(pickedRows);
@@ -1021,13 +1029,7 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   // (picks + resolved preview + departure date) parks on the row for an
   // admin to approve; approval re-runs this function without stageOnly, so
   // the flip re-resolves against live stock (TRF-INT1) at approval time.
-  // EDB-3 — while a bale switch waits, both its bales are frozen. Asked of
-  // the waiting requests themselves, so it holds across a restart.
-  const frozenBySwitch = () => require('./baleSwitch').frozenProblem(picked, aj.from, { verb: 'moved' });
   if (opts.stageOnly) {
-    // A package that names a frozen bale is not parked: the dispatcher is told now.
-    const held = await frozenBySwitch();
-    if (held) return { ok: false, message: held.message };
     const patch = {
       stage: STAGES.ADMIN_REVIEW,
       pendingDispatch: {

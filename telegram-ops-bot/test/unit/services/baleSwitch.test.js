@@ -271,6 +271,11 @@ test('judge refuses, naming the first reason (spec section 3)', async (t) => {
     part.actionJSON.to = 'IDUMOTA';
     assert.equal((await judged(w, '756', null, [part])).ok, true);
   });
+  await t.test('a transfer whose own dispatch was started and did not finish: the line says what frees the bale', async () => {
+    const w = world();
+    const left = { requestId: 'TR-20261212-005', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', pendingDispatch: { direct: true, bales: ['759'], baleUids: ['x'], submittedAt: '2026-12-12T09:00:00.000Z' } } };
+    assert.equal(await refusal(w, '756', null, [left]), 'A switch is not possible: transfer 12Dec·05 is open and names bale 759: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.');
+  });
   await t.test('two stores', async () => {
     const w = world({ inventory: [...bale('759', [30, 30], { wh: 'Lagos' }), ...B756] });
     assert.equal(await refusal(w), 'A switch is not possible: 759 is at Lagos and 756 at Kano office. It needs both bales in one store.');
@@ -839,7 +844,7 @@ test('frozenProblem: a stock change that is not an approval asks the waiting req
   assert.equal(await w.baleSwitch.frozenProblem(['900', '901'], 'Kano office'), null);
   assert.deepEqual(await w.baleSwitch.frozenProblem(['900', '0756'], 'Kano office'), {
     requestId: '4F72-AAAA',
-    message: 'Nothing was moved: bale 756 is in a bale switch that is still waiting (R-4F72). Decide the switch first.',
+    message: 'Nothing was moved: bale 756 is in a bale switch that is still waiting (R-4F72). It is free once an admin has approved or rejected the switch.',
   });
   assert.equal(await w.baleSwitch.frozenProblem(['756'], 'Lagos'), null, 'another store');
   assert.equal(await w.baleSwitch.frozenProblem([], 'Kano office'), null);
@@ -849,6 +854,21 @@ test('frozenProblem: a stock change that is not an approval asks the waiting req
     assert.deepEqual(await w.baleSwitch.frozenProblem(['900'], 'Kano office', { verb: 'received' }),
       { message: 'Nothing was received: the open requests could not be checked just now. Try again in a minute.' });
   } finally { w.queueRepo.getAllPending = saved; }
+});
+
+test('frozenNumbers: the numbers a waiting switch holds in one store, for a screen that picks bales', async () => {
+  const w = world();
+  assert.deepEqual(await w.baleSwitch.frozenNumbers('Kano office'), {});
+  await raise(w);
+  const held = await w.baleSwitch.frozenNumbers('Kano office');
+  assert.equal(w.baleSwitch.heldRef(held, '759'), 'R-4F72');
+  assert.equal(w.baleSwitch.heldRef(held, '0756'), 'R-4F72', '0756 and 756 are one number');
+  assert.equal(w.baleSwitch.heldRef(held, '760'), '');
+  assert.equal(w.baleSwitch.heldRef(null, '759'), '');
+  assert.deepEqual(await w.baleSwitch.frozenNumbers('Lagos'), {}, 'another store');
+  const saved = w.queueRepo.getAllPending;
+  w.queueRepo.getAllPending = async () => { throw new Error('quota'); };
+  try { assert.deepEqual(await w.baleSwitch.frozenNumbers('Kano office'), {}, 'a failed read marks nothing: the dispatch itself asks again and refuses'); } finally { w.queueRepo.getAllPending = saved; }
 });
 
 test('the forced order "the switch reads, a sale lands, the switch writes" cannot happen: whoever looks second sees the other', async () => {

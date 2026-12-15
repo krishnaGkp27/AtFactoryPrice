@@ -2598,9 +2598,14 @@ async function startDispatchPicker(bot, chatId, userId, row, messageId) {
       choice: true, // every line must be seen and ticked by a human
     };
   });
+  // EDB-3 — a bale named by a waiting bale switch cannot leave the store
+  // until an admin has decided the switch. Read once, when the picker opens,
+  // so the dispatcher sees it BEFORE the truck is loaded (the dispatch itself
+  // asks again when it is sent, and refuses the whole load).
+  const held = await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
   sessionStore.set(userId, {
     type: SESSION_TYPE, step: 'dispatch_pick',
-    requestId: row.requestId, from: aj.from, to: aj.to,
+    requestId: row.requestId, from: aj.from, to: aj.to, held,
     // TRF-16 — the date the goods physically leave the store. Defaults to
     // today, so the common case costs no taps; the dispatcher changes it
     // when he is logging a load that left earlier.
@@ -2638,7 +2643,7 @@ async function showBalePicker(bot, chatId, userId) {
   const selSet = new Set(line.sel);
   const visible = line.cands.slice(0, BALE_CHIPS_MAX);
   const chips = visible.map((pkg, i) => ({
-    text: `${selSet.has(pkg) ? '✅ ' : ''}${pkg}`, callback_data: `trf:bl:t:${i}`,
+    text: `${selSet.has(pkg) ? '✅ ' : heldBy(session, pkg) ? '🔒 ' : ''}${pkg}`, callback_data: `trf:bl:t:${i}`,
   }));
   const rows = chunk(chips, 3);
   if (line.cands.length >= SEARCH_MIN) {
@@ -2666,8 +2671,21 @@ async function showBalePicker(bot, chatId, userId) {
   await render(bot, chatId, userId,
     `🚚 *${session.requestId}* — line ${session.idx + 1} of ${session.pl.length}\n`
     + `${line.design} · ${shadeLabel(line.shade)} — pick ${line.qty} bale(s)   _(${line.cands.length} in stock)_\n`
-    + `Selected: *${line.sel.length}/${line.qty}*${orderedNote}${moreNote}`,
+    + `Selected: *${line.sel.length}/${line.qty}*${orderedNote}${heldNote(session, line.cands)}${moreNote}`,
     rows);
+}
+
+/** EDB-3 — the waiting bale switch that holds this bale in the picker's store ('' = none). */
+function heldBy(session, pkg) {
+  return require('../services/baleSwitch').heldRef(session && session.held, pkg);
+}
+
+/** EDB-3 — one line under a picker that lists a held bale: which, why, until when. */
+function heldNote(session, pkgs) {
+  const list = (pkgs || []).filter((p) => heldBy(session, p));
+  if (!list.length) return '';
+  const refs = [...new Set(list.map((p) => heldBy(session, p)))];
+  return `\n🔒 ${mdEscape(`${list.join(', ')}: in a bale switch that waits for an admin (${refs.join(', ')}). It cannot be loaded until the switch is decided.`)}`;
 }
 
 /** TRF-7 — prompt for a partial bale number to search this line. */
@@ -2695,7 +2713,7 @@ async function showBaleSearchResults(bot, chatId, userId) {
   sessionStore.set(userId, session);
   const selSet = new Set(line.sel);
   const rows = chunk(matches.map((pkg, j) => ({
-    text: `${selSet.has(pkg) ? '✅' : '⬜'} ${pkg}`, callback_data: `trf:bl:m:${j}`,
+    text: `${selSet.has(pkg) ? '✅' : heldBy(session, pkg) ? '🔒' : '⬜'} ${pkg}`, callback_data: `trf:bl:m:${j}`,
   })), 3);
   let note = '';
   if (!matches.length) {
@@ -2711,7 +2729,7 @@ async function showBaleSearchResults(bot, chatId, userId) {
   ]);
   await render(bot, chatId, userId,
     `🔎 *"${session._q}"* — ${matches.length} match(es) · ${line.design}/${shadeWord(line.shade)}\n`
-    + `Selected: *${line.sel.length}/${line.qty}*${note}\n\nTap to tick / untick:`,
+    + `Selected: *${line.sel.length}/${line.qty}*${note}${heldNote(session, matches)}\n\nTap to tick / untick:`,
     rows);
 }
 
@@ -4701,6 +4719,7 @@ async function handleCallback(bot, query) {
       const pkg = (session._matches || [])[parseInt(rest.slice(2), 10)];
       if (pkg !== undefined) {
         const at = line.sel.indexOf(pkg);
+        if (at < 0 && heldBy(session, pkg)) return true;  // EDB-3 — held by a waiting bale switch: the card says so
         if (at >= 0) line.sel.splice(at, 1);              // untick
         else if (line.sel.length < line.qty) line.sel.push(pkg); // tick
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest
@@ -4715,6 +4734,7 @@ async function handleCallback(bot, query) {
       const pkg = line.cands[parseInt(rest.slice(2), 10)];
       if (pkg !== undefined) {
         const at = line.sel.indexOf(pkg);
+        if (at < 0 && heldBy(session, pkg)) return true;  // EDB-3 — held by a waiting bale switch: the card says so
         if (at >= 0) line.sel.splice(at, 1);              // deselect
         else if (line.sel.length < line.qty) line.sel.push(pkg); // add
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest
