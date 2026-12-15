@@ -231,6 +231,12 @@ test('numberProblem: the rule first, then a request asking for the number, then 
   assert.equal(taken.message, '6016 is already in the sheet: Lagos, design 9006, shade 6, container Jul26, sold. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '9006' }).message, '9006 is already in the sheet: Lagos, design 9006, shade 6, container Jul26, on the shelf. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '6061' }).code, 'taken', 'the other bale 6061 (IDUMOTA) holds the old number');
+  // The status word says where ALL the rows under the number are, not the best of them.
+  const part = (statuses) => svc.numberProblem({ ...base, to: '8800', allRows: [...all, ...statuses.map((status, i) => ({ rowIndex: 200 + i, packageNo: '8800', warehouse: 'Lagos', design: 'Z', status }))] }).message;
+  assert.equal(part(['available', 'sold']), '8800 is already in the sheet: Lagos, design Z, partly sold. A bale number is used once.');
+  assert.equal(part(['available', 'in_transit']), '8800 is already in the sheet: Lagos, design Z, partly on the road. A bale number is used once.');
+  assert.equal(part(['in_transit', 'sold']), '8800 is already in the sheet: Lagos, design Z, on the road. A bale number is used once.');
+  assert.equal(part(['available', '']), '8800 is already in the sheet: Lagos, design Z, on the shelf. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '7777' }), null);
   // P7777 in the sheet counts: the typed doors compare digits only.
   const withP = [...all, { rowIndex: 99, packageNo: 'P7777', warehouse: 'Lagos', design: 'Z', status: 'available' }];

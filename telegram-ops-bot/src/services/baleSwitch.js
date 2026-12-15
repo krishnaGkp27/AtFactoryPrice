@@ -56,6 +56,9 @@ const RECEIVE_ACTIONS = new Set(['receive_goods', 'bulk_receive_goods']);
 const MAX_REQUEST_CHARS = 40000;
 
 const AGAIN = 'Tap ✅ Approve again in a minute, from 🛂 Approvals.';
+/** Who may ask for a switch and approve one: an id in Railway ADMIN_IDS, nothing typed into a sheet. */
+const onAdminList = (id) => (config.access.adminIds || []).map(String).includes(String(id == null ? '' : id));
+const NOT_ON_LIST = `it can only be asked by an admin on the bot's own admin list (Railway ADMIN_IDS).`;
 /** What the approving admin is told when the switch is written but the request could not be closed. */
 const AFTER_APPLY_HINT = 'Tap ✅ Approve again from 🛂 Approvals: it closes the request and changes nothing twice.';
 const UNREADABLE_LINE = 'Could not check the sheet, the open requests and the bale history just now. Try again in a minute.';
@@ -177,8 +180,16 @@ function baleFor(allRows, number, hint = null) {
   } else {
     const shelf = groups.filter((g) => g.some((r) => statusOf(r) === 'available'));
     if (!shelf.length) return { ok: false, code: 'no_shelf' };
-    if (shelf.length > 1) return { ok: false, code: 'two_bales', shelf: true, stores: storesOf(shelf.flat()) };
     home = shelf[0];
+    if (shelf.length > 1) {
+      // One bale with thans in two stores is ONE bale: the rule's "one store"
+      // then gives the reason. Two bales are two only when their rows do not join.
+      const joined = baleEdit.numberScope(allRows, { packageNo: home[0].packageNo, warehouse: home[0].warehouse, baleKey: baleKey(home[0]) });
+      const inJoin = new Set(joined.rows.map((r) => String(r.rowIndex)));
+      if (!shelf.every((g) => g.every((r) => inJoin.has(String(r.rowIndex))))) {
+        return { ok: false, code: 'two_bales', shelf: true, stores: storesOf(shelf.flat()) };
+      }
+    }
   }
   const scope = baleEdit.numberScope(allRows, {
     packageNo: home[0].packageNo, warehouse: home[0].warehouse, baleKey: baleKey(home[0]),
@@ -206,15 +217,60 @@ function sameIdentity(cur, id) {
   return !c1 || !c2 || c1 === c2;
 }
 
+/**
+ * Was a than of this bale ever sold, by the bale history?
+ *
+ * The history files a row under design | number | container as they read
+ * THAT day, and a design corrected later with ✏️ Edit Bale leaves no link
+ * to the old one. So the number and the container decide here, not the
+ * design: a sale on record under this number in this container counts,
+ * unless ANOTHER bale on the sheet explains it (rows outside the two bales
+ * that carry the row's design and this number).
+ *
+ * A legacy row with no container (or a bale with none) cannot be placed by
+ * container: it is this bale's, unless another bale of the same design and
+ * number still has a than sold.
+ *
+ * @returns {null|{design:string}} `design` is '' when the sale is on record
+ *   under the bale's own design, else the design it is on record under
+ */
+function soldOnRecord(x, { moves, current, all, own }) {
+  const id = identityOf(x.rows);
+  const C = upper(id.container);
+  const N = numKey(id.baleNo);
+  const outside = (all || []).filter((r) => !own.has(String(r.rowIndex)) && str(r.packageNo) && numKey(r.packageNo) === N);
+  for (const m of moves || []) {
+    if (!m || !SOLD_KINDS.has(lower(m.kind))) continue;
+    const cur = current(m);
+    if (numKey(cur.baleNo) !== N) continue;
+    const c = upper(cur.container);
+    if (c && C && c !== C) continue; // another container: another bale
+    const siblings = outside.filter((r) => upper(r.design) === upper(cur.design)
+      && (!c || !upper(r.arrivalBatch) || upper(r.arrivalBatch) === c));
+    if (upper(cur.design) === upper(id.design)) {
+      if ((c && C) || !siblings.some((r) => statusOf(r) === 'sold')) return { design: '' };
+      continue;
+    }
+    if (!siblings.length) return { design: str(cur.design) };
+  }
+  return null;
+}
+
 /* ── the rule ────────────────────────────────────────────────────────── */
 
-/** Does a waiting request name this bale (number, and its store when the request states one)? */
+/**
+ * Does a waiting request name this bale (number, and its store when the
+ * request states one)? A transfer's bales sit at its source until they are
+ * received and at its destination after: both are the transfer's stores, so
+ * a bale an open transfer has already delivered is still named by it.
+ */
 function namesBale(aj, bale) {
   const n = baleEdit.requestNamesBale(aj, bale.label);
   if (!n) return false;
-  if (!n.warehouses.length) return true;
+  const named = aj.action === 'transfer_stock' ? [...n.warehouses, str(aj.to)].filter(Boolean) : n.warehouses;
+  if (!named.length) return true;
   const stores = new Set(storesOf(bale.rows).map(upper));
-  return n.warehouses.some((w) => stores.has(upper(w)));
+  return named.some((w) => stores.has(upper(w)));
 }
 
 const others = (pending, selfRequestId) => (pending || []).filter((p) => p && p.actionJSON
@@ -252,12 +308,32 @@ const no = (code, reason, extra = {}) => ({ code, reason, ...extra });
  * @param {{label:string, rows:Array<object>}} p.b  the bale that carries the typed number
  * @param {Array<object>} p.pending  approvalQueueRepository.getAllPending()
  * @param {Array<object>} p.moves    baleMovementsRepository.getAllStrict()
+ * @param {Array<object>} [p.all]    every Inventory row (for `taken`, below)
  * @param {string} [p.selfRequestId] the switch's own request, at approval
  */
-function ruleProblem({ a, b, pending, moves, selfRequestId } = {}) {
+function ruleProblem({ a, b, pending, moves, all, selfRequestId } = {}) {
   const both = [a, b];
   if (!a || !b || !(a.rows || []).length || !(b.rows || []).length) return no('absent', 'one of the two bales is not on the sheet.');
   if (numKey(a.label) === numKey(b.label)) return no('same_number', `${a.label} is the number this bale has now.`);
+  const current = baleRenumber.resolver(moves || []);
+  const own = new Set([...a.rows, ...b.rows].map((r) => String(r.rowIndex)));
+
+  // 1 · the number a bale takes is not already ANOTHER bale of its design.
+  // An old, sold-out bale of another design under the same number stops
+  // nothing (baleFor). But when that old bale has the design of the bale that
+  // is about to take the number, the two would be filed as one bale from then
+  // on (design | number | container): its sale would read as this bale's.
+  if (upper(identityOf(a.rows).design) !== upper(identityOf(b.rows).design)) {
+    for (const [x, y] of [[a, b], [b, a]]) {
+      const id = { ...identityOf(x.rows), baleNo: y.label };
+      const row = (all || []).find((r) => !own.has(String(r.rowIndex)) && str(r.packageNo)
+        && sameIdentity({ design: r.design, baleNo: r.packageNo, container: r.arrivalBatch }, id));
+      const where = row ? [str(row.warehouse), statusOf(row) === 'available' ? '' : statusOf(row).replace('_', ' ')].filter(Boolean).join(', ') : '';
+      if (row) {
+        return no('taken', `another bale ${y.label} of design ${id.design || '?'} is already on the sheet${where ? ` (${where})` : ''}. After a switch the two would read as one bale.`);
+      }
+    }
+  }
 
   // 2 · every than on the shelf, nothing ever sold.
   const soldReason = (x) => `a than of ${x.label} was sold. It needs two bales nothing was ever sold from.`;
@@ -277,10 +353,13 @@ function ruleProblem({ a, b, pending, moves, selfRequestId } = {}) {
   }
   // The history, per bale, through the reader that follows an earlier number
   // of the same bale and leaves another bale's rows where they are.
-  const current = baleRenumber.resolver(moves || []);
   for (const x of both) {
-    const id = identityOf(x.rows);
-    if ((moves || []).some((m) => m && SOLD_KINDS.has(lower(m.kind)) && sameIdentity(current(m), id))) return no('sold', soldReason(x));
+    const rec = soldOnRecord(x, { moves, current, all, own });
+    if (rec) {
+      return no('sold', rec.design
+        ? `a than of ${x.label} was sold (on record under design ${rec.design}). It needs two bales nothing was ever sold from.`
+        : soldReason(x));
+    }
   }
   for (const x of both) {
     const t = transferNaming(pending, x, selfRequestId);
@@ -302,10 +381,13 @@ function ruleProblem({ a, b, pending, moves, selfRequestId } = {}) {
   if (ca.length !== 1 || cb.length !== 1 || upper(ca[0]) !== upper(cb[0])) {
     return no('containers', `${a.label} is from ${ca.filter(Boolean).join(' and ') || 'no container'} and ${b.label} from ${cb.filter(Boolean).join(' and ') || 'no container'}.`);
   }
-  const receipts = distinct([...a.rows, ...b.rows].map((r) => r.grnId));
-  const named = receipts.filter(Boolean);
-  const dates = distinct([...a.rows, ...b.rows].map((r) => r.dateReceived));
-  if (named.length ? receipts.length !== 1 : dates.length !== 1) {
+  // A row that names no receipt is placed by its received date: the date of
+  // a row that names the receipt, or, when no row names one, one date for all.
+  const pair = [...a.rows, ...b.rows];
+  const named = distinct(pair.map((r) => r.grnId)).filter(Boolean);
+  const datesNamed = new Set(pair.filter((r) => str(r.grnId)).map((r) => str(r.dateReceived)));
+  const datesBlank = distinct(pair.filter((r) => !str(r.grnId)).map((r) => r.dateReceived));
+  if (named.length > 1 || (named.length ? datesBlank.some((d) => !datesNamed.has(str(d))) : datesBlank.length !== 1)) {
     return no('receipts', `${a.label} and ${b.label} came in on two receipts.`);
   }
 
@@ -316,7 +398,7 @@ function ruleProblem({ a, b, pending, moves, selfRequestId } = {}) {
   }
 
   // 6 · the two do not read the same.
-  if (sameReading(describe(a.rows), describe(b.rows))) return no('same', `${a.label} and ${b.label} read the same on the sheet.`);
+  if (sameReading(describe(a.rows), describe(b.rows))) return no('same', `${a.label} and ${b.label} read the same on the sheet: design, shades, lengths and prices.`);
   return null;
 }
 
@@ -331,11 +413,13 @@ function ruleProblem({ a, b, pending, moves, selfRequestId } = {}) {
  * @param {string} p.typed           the typed number (normalised)
  * @param {{packageNo:string, warehouse:string, baleKey:string}} p.self the bale on the card
  * @param {() => Promise<Array<object>>} [p.loadMoves] default: the strict history read
+ * @param {string|number} [p.askerId] the person at the door; when given, they must be able to ask
  * @returns {Promise<{ok:true, a:{label:string, rows:Array<object>}, b:{label:string, rows:Array<object>}}
  *   | {ok:false, code:string, line:string}>} `line` is the one sentence shown
  */
-async function judge({ all, pending, typed, self, loadMoves } = {}) {
+async function judge({ all, pending, typed, self, loadMoves, askerId } = {}) {
   const fail = (code, reason) => ({ ok: false, code, line: `A switch is not possible: ${reason}` });
+  if (askerId !== undefined && !onAdminList(askerId)) return fail('asker', NOT_ON_LIST);
   const mine = baleFor(all, self.packageNo, { warehouse: self.warehouse, baleKey: self.baleKey });
   if (!mine.ok && mine.code === 'absent') return fail('changed', `bale ${str(self.packageNo)} is not on the sheet as this card shows it. Open ✏️ Edit Bale again.`);
   const twoBales = (number, res) => (res.shelf
@@ -364,7 +448,7 @@ async function judge({ all, pending, typed, self, loadMoves } = {}) {
     logger.warn(`baleSwitch.judge: history read failed — ${e.message}`);
     return { ok: false, code: 'unreadable', line: UNREADABLE_LINE };
   }
-  const problem = ruleProblem({ a, b, pending, moves });
+  const problem = ruleProblem({ a, b, pending, moves, all });
   if (problem) return fail(problem.code, problem.reason);
   return { ok: true, a, b };
 }
@@ -484,7 +568,7 @@ function approvalSummary(aj, { decided = false, chips = false } = {}) {
   if (decided) return t;
   const n = (aj.photos || []).length;
   t += `\n\n${n >= 2 ? `📷 Two photos ${chips ? 'below' : 'above'}: bale ${v.A}, bale ${v.B}.` : '⚠️ The two photos are missing.'}`;
-  t += '\nChecked again at approval: nothing is changed if either bale\nwas sold from, moved or edited since this was sent.';
+  t += '\nChecked again at approval: nothing is changed if either bale was sold from, moved or edited since this was sent.';
   return t;
 }
 
@@ -591,12 +675,19 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
 
 /* ── the approval ────────────────────────────────────────────────────── */
 
-/** Two different admins from Railway ADMIN_IDS stand behind a switch. Null when they do. */
+/**
+ * Two different admins from Railway ADMIN_IDS stand behind a switch. Null
+ * when they do; else the sentence says which side fails (an asker who is an
+ * admin by the Users sheet alone can never be approved: say so, do not
+ * send every approver looking for "a second admin").
+ */
 function pairProblem(askerId, approverId) {
-  const admins = new Set((config.access.adminIds || []).map(String));
   const a = String(askerId || '');
   const b = String(approverId || '');
-  if (!a || !b || a === b || !admins.has(a) || !admins.has(b)) return 'Nothing was changed: a switch needs a second admin.';
+  if (!a || !onAdminList(a)) {
+    return `Nothing was changed: the person who asked for this switch is not on the bot's own admin list (Railway ADMIN_IDS). Reject this request; an admin on that list raises the switch again.`;
+  }
+  if (!b || a === b || !onAdminList(b)) return 'Nothing was changed: a switch needs a second admin.';
   return null;
 }
 
@@ -791,13 +882,15 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
       } catch (e) { logger.warn(`baleSwitch: ${requestId} done mark not restored — ${e.message}`); }
     }
     logger.info(`switch_bales: ${requestId} was already written (${['mark', 'history', 'rows'].filter((w) => seen[w]).join(', ')}); closed by ${approvedBy}, nothing written to stock`);
+    // The admin whose Approve wrote the switch (the mark names them). A
+    // restored mark names nobody: then nobody is called the approver.
     const writer = str(req.apply && req.apply.by);
+    const closer = writer === String(approvedBy) ? '' : String(approvedBy || '');
     return {
       ok: true,
-      // The admin whose Approve wrote the switch, when this tap only closes it.
-      writtenBy: writer && writer !== String(approvedBy) ? writer : '',
+      writtenBy: writer && closer ? writer : '',
       note: `🔁 Bales ${A} and ${B} were already switched by an earlier approval. This tap closed the request and changed nothing again.`,
-      afterClosed: () => tellAfterClose({ aj: req, requestId, requestedBy, approvedBy: writer || approvedBy, closedBy: writer && writer !== String(approvedBy) ? approvedBy : '' }),
+      afterClosed: () => tellAfterClose({ aj: req, requestId, requestedBy, approvedBy: writer, closedBy: closer }),
     };
   }
 
@@ -829,7 +922,7 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
   if (!forms.ok) return refuse(`Nothing was changed: ${forms.reason}`);
 
   // 6 · the rule, again, on these reads.
-  const problem = ruleProblem({ a: { label: A, rows: liveA.rows }, b: { label: B, rows: liveB.rows }, pending, moves, selfRequestId: requestId });
+  const problem = ruleProblem({ a: { label: A, rows: liveA.rows }, b: { label: B, rows: liveB.rows }, pending, moves, all: fresh, selfRequestId: requestId });
   if (problem) {
     return refuse(`Nothing was changed: ${problem.reason}${problem.wait ? ' Then tap ✅ Approve here again, or reject this request.' : ' Reject this request.'}`, { code: problem.code });
   }
@@ -945,10 +1038,14 @@ async function tellAfterClose({ aj, requestId, requestedBy, approvedBy, closedBy
   const asker = String(requestedBy || aj.requestedBy || '');
   try {
     const [askName, appName, closeName] = await Promise.all([label(asker), label(approvedBy), label(closedBy)]);
+    const who = [`Asked by ${askName || 'an admin'}`];
+    if (approvedBy) who.push(`approved by ${appName || 'an admin'}`);
+    if (closedBy) who.push(`closed by ${closeName || 'an admin'}`);
     const text = [
       `🔁 Bales ${A} and ${B} were switched on the sheet · ${cards.shortRequestRef(requestId)}`,
       ...nowLines(aj),
-      `Asked by ${askName || 'an admin'} · approved by ${appName || 'an admin'}${closeName ? ` · closed by ${closeName}` : ''}`,
+      who.join(' · '),
+      ...(approvedBy ? [] : ['The approval that wrote it is not named on the request.']),
     ].join('\n');
     // The asker and the admin whose tap closed it read the same facts on their own messages.
     await adminNotice.tell(text, { except: [asker, closedBy || approvedBy].filter(Boolean) });

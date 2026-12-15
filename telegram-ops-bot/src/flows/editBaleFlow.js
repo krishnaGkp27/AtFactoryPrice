@@ -460,7 +460,7 @@ async function acceptNumber(bot, chatId, userId, raw) {
   let sw = null;
   if (problem && problem.code === 'taken') {
     sw = await baleSwitch.judge({
-      all, pending, typed: n.value,
+      all, pending, typed: n.value, askerId: userId,
       self: { packageNo: session.packageNo, warehouse: session.warehouse, baleKey: session.baleKey },
     });
   }
@@ -629,7 +629,7 @@ async function submitSwitch(bot, chatId, userId, a, b) {
     pending = await approvalQueueRepository.getAllPending();
     all = await inventoryRepository.getAll(true);
     judged = await baleSwitch.judge({
-      all, pending, typed: B,
+      all, pending, typed: B, askerId: userId,
       self: { packageNo: session.packageNo, warehouse: session.warehouse, baleKey: session.baleKey },
     });
     if (judged.ok) forms = await baleSwitch.storedForms(judged.a, judged.b);

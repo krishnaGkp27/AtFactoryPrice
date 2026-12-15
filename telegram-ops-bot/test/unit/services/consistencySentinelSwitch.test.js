@@ -134,11 +134,25 @@ test('C12: a rejected twin of an APPROVED switch of the same pair is not accused
   await raise(w, '4F72AAAA');
   assert.equal((await w.inventoryService.executeApprovedAction('4F72AAAA', '888')).ok, true);
   assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [], 'the rows are the approved request\'s, not the twin\'s');
-  // the same twin, with nothing approved to explain the rows, IS named
+  // A rejected request is accused only on its OWN mark or history rows. The
+  // rows alone cannot tell its write from any other way the numbers were
+  // exchanged (three number corrections do the same), so the twin stays clean.
   setStatus(w, '4F72AAAA', 'rejected');
   const out = checkSwitchesSettled(await ctxOf(w));
-  assert.equal(out.length, 2);
-  assert.match(out[0], /^Bale switch 9B11AAAA .* was REJECTED, but the switch is written \(the rows carry the switched numbers\)/);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^Bale switch 4F72AAAA .* was REJECTED, but the switch is written \(its done mark, its history rows, the rows carry the switched numbers\)/);
+});
+
+test('C12: the numbers exchanged another way (no mark, no history row of the request): a rejected switch is clean, a waiting one is named', async () => {
+  const w = world();
+  await raise(w, '9B11AAAA', 'rejected');
+  await raise(w, '4F72AAAA');
+  // three number corrections by hand: every row keeps its id and now carries the partner's number
+  for (const r of w.fake._store.get('Inventory').slice(1)) r[0] = r[0] === '759' ? '756' : '759';
+  w.inventoryRepository.invalidateCache();
+  const out = checkSwitchesSettled(await ctxOf(w));
+  assert.equal(out.length, 1, 'the rejected request is not accused; the waiting one is (its Approve would only close it)');
+  assert.match(out[0], /^Bale switch 4F72AAAA \(759 ⇄ 756 @ Kano office\) is still waiting, but it is already written \(the rows carry the switched numbers\)\./);
 });
 
 test('C12–C14 tolerate an empty snapshot', () => {

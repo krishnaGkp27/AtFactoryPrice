@@ -275,7 +275,7 @@ test('3. the inbox: listed in Stock intake with the dual badge; the card is the 
   // In 🛂 Approvals the two photos open from the chips under the card: "below".
   assert.equal(item.args.text, `${baleSwitch.approvalSummary(aj, { chips: true })}\n\n_Requested by Krishna · today · R-4F72_`);
   assert.match(item.args.text, /📷 Two photos below: bale 759, bale 756\./);
-  assert.equal(baleSwitch.approvalSummary(aj), `${BLOCKS('On the sheet now', 'After the switch')}\n\n📷 Two photos above: bale 759, bale 756.\nChecked again at approval: nothing is changed if either bale\nwas sold from, moved or edited since this was sent.`);
+  assert.equal(baleSwitch.approvalSummary(aj), `${BLOCKS('On the sheet now', 'After the switch')}\n\n📷 Two photos above: bale 759, bale 756.\nChecked again at approval: nothing is changed if either bale was sold from, moved or edited since this was sent.`);
   assert.deepEqual(kbRows(item), [
     [`✅ Approve|abx:ok:${RID}`, `❌ Reject|abx:no:${RID}`],
     ['📷 Bale 759|abx:doc:0', '📷 Bale 756|abx:doc:0:1'],

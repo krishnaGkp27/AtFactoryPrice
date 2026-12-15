@@ -163,7 +163,7 @@ test('2 · a number no row carries is an ordinary number correction: the label p
 
 const SOLD_LINE = (n) => `A switch is not possible: a than of ${n} was sold. It needs two bales nothing was ever sold from.`;
 const REFUSALS = [
-  { name: 'a than of 756 sold', inventory: () => [...B759(), ...B756().map((r) => (r[5] === '3' ? inv('756', 3, 30, { shade: '4', status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r))], line: SOLD_LINE('756') },
+  { name: 'a than of 756 sold', inventory: () => [...B759(), ...B756().map((r) => (r[5] === '3' ? inv('756', 3, 30, { shade: '4', status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r))], today: TODAY_756.replace('on the shelf', 'partly sold'), line: SOLD_LINE('756') },
   { name: 'a than of 759 sold', inventory: () => [...B759().map((r) => (r[5] === '2' ? inv('759', 2, 30, { status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r)), ...B756()], line: SOLD_LINE('759') },
   { name: '759 was sold and returned (history: return)', moves: [move('759', 'return')], line: SOLD_LINE('759') },
   { name: '756 was sold and put back (history: sale)', moves: [move('756', 'sale', { shade: '4' })], line: SOLD_LINE('756') },
@@ -175,7 +175,9 @@ const REFUSALS = [
   { name: 'only a sold-out bale carries 756', inventory: () => [...B759(), ...B756({ status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' })], today: TODAY_756.replace('on the shelf', 'sold'), line: 'A switch is not possible: no bale on the shelf carries 756.' },
   { name: 'only the digits match (P756)', inventory: () => [...B759(), ...bale('P756', [30, 30, 30, 30, 30, 22], { shade: '4' })], line: 'A switch is not possible: 756 only matches P756 by its digits.' },
   { name: 'two bales on the shelf carry 756', inventory: () => [...B759(), ...B756(), ...bale('756', [30, 30], { shade: '2', design: '9060', wh: 'Lagos', uid: undefined }).map((r, i) => { r[17] = `BAL-L-756-${i}`; return r; })], line: 'A switch is not possible: two bales on the shelf carry the number 756 (Kano office, Lagos). It needs one bale on each number.' },
-  { name: 'the two read the same', inventory: () => [...B759(), ...bale('756', [30, 30, 30, 30, 30], { shade: '7' })], today: TODAY_756.replace('shade 4', 'shade 7'), line: 'A switch is not possible: 759 and 756 read the same on the sheet.' },
+  { name: 'the two read the same', inventory: () => [...B759(), ...bale('756', [30, 30, 30, 30, 30], { shade: '7' })], today: TODAY_756.replace('shade 4', 'shade 7'), line: 'A switch is not possible: 759 and 756 read the same on the sheet: design, shades, lengths and prices.' },
+  // An old, sold-out bale 756 of the design that 759 holds: after a switch the two would be one bale to every reader.
+  { name: 'an old sold bale 756 of the design 759 holds', inventory: () => [...B759({ design: '9060' }), ...B756(), ...bale('756', [35, 35], { design: '9060', wh: 'Lagos', status: 'sold', soldTo: 'Ahmad', soldDate: '2026-11-20' }).map((r, i) => { r[17] = `BAL-OLD-756-${i}`; return r; })], line: 'A switch is not possible: another bale 756 of design 9060 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.' },
 ];
 
 for (const r of REFUSALS) {
@@ -194,6 +196,44 @@ for (const r of REFUSALS) {
     }
   });
 }
+
+test('3 · an admin by the Users sheet alone: told at the door that a switch is asked by an admin on the bot\'s own list; nothing is raised', async () => {
+  const md = require('../helpers/telegramMarkdown');
+  const auth = require(path.join(SRC, 'middlewares/auth'));
+  const realAll = usersRepository.getAll;
+  usersRepository.getAll = async () => [{ user_id: '555', name: 'Sheet Admin', role: 'admin', status: 'active' }];
+  await auth.invalidate();
+  try {
+    assert.equal(auth.isAdmin('555'), true, 'the Users sheet makes 555 an admin for the door');
+    seed();
+    const moves = require(path.join(SRC, 'repositories/baleMovementsRepository'));
+    const orig = moves.getAllStrict;
+    let reads = 0;
+    moves.getAllStrict = async (...a) => { reads += 1; return orig(...a); };
+    const bot = md.strict(createFakeBot());
+    try {
+      sessionStore.clear('555');
+      await controller.handleCallbackQuery(bot, cb('act:edit_bale', '555'));
+      await controller.handleMessage(bot, msg('759 to 756', '555'));
+    } finally { moves.getAllStrict = orig; }
+    assert.equal(md.parse(lastCard(bot).args.text).text, [
+      '⚠️ 756 is already in the sheet: Kano office, design 9059, shade 4, container Dec26, on the shelf. A bale number is used once.',
+      'A switch is not possible: it can only be asked by an admin on the bot\'s own admin list (Railway ADMIN_IDS).',
+      '',
+      '✏️ Bale 759 — bale number',
+      'Now: 759',
+      '',
+      'Type the number printed on the bale.',
+    ].join('\n'));
+    assert.equal(reads, 0, 'the bale history is not read for a person who may not ask');
+    assert.ok(!bot.allText().includes('🔁 Switch two bales'));
+    assert.equal(queueRows().length, 0);
+  } finally {
+    usersRepository.getAll = realAll;
+    await auth.invalidate();
+    sessionStore.clear('555');
+  }
+});
 
 test('3 · the bale history cannot be read: only the could-not-check line, no card', async () => {
   seed();
@@ -469,8 +509,7 @@ const ADMIN_SUMMARY = [
   '756 · 9059 · shade 7 · 5 thans · 150 yd',
   '',
   '📷 Two photos above: bale 759, bale 756.',
-  'Checked again at approval: nothing is changed if either bale',
-  'was sold from, moved or edited since this was sent.',
+  'Checked again at approval: nothing is changed if either bale was sold from, moved or edited since this was sent.',
 ].join('\n');
 
 test('8a · Send: one switch_bales request with the rows the card showed; both pictures to every other admin before the card', async () => {

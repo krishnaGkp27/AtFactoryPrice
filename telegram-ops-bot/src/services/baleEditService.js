@@ -397,9 +397,14 @@ function receiptBales(aj) {
   }
 }
 
+/** Where the rows that carry a number are: `on the shelf`, `partly sold`, `partly on the road`, `on the road`, `sold`. */
 function statusWord(rows) {
   const st = new Set((rows || []).map((r) => str(r.status).toLowerCase() || 'available'));
-  if (st.has('available')) return 'on the shelf';
+  if (st.has('available')) {
+    if (st.has('sold')) return 'partly sold';
+    if (st.has('in_transit')) return 'partly on the road';
+    return 'on the shelf';
+  }
   if (st.has('in_transit')) return 'on the road';
   if (st.has('sold')) return 'sold';
   return '';

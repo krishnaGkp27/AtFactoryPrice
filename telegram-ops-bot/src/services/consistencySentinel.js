@@ -501,7 +501,10 @@ function checkSwitchesSettled({ inventory, movements, queueRows, now }) {
     if (status !== 'pending' && status !== 'rejected') continue;
     const aj = q.actionJSON || {};
     const { w, mine } = own(q);
-    const done = mine || (w.rows && !approvedPairs.has(pairKey(aj)));
+    // The rows alone cannot tell this request's write from any other way the
+    // numbers were exchanged (three number corrections do the same): they
+    // accuse a request that still WAITS, never one that was rejected.
+    const done = mine || (status === 'pending' && w.rows && !approvedPairs.has(pairKey(aj)));
     if (!done) continue;
     const user = `approval:${q.requestId}`;
     const written = (movements || []).filter((m) => m && String(m.kind || '').toLowerCase() === SWITCH_KIND && String(m.user || '').trim() === user);

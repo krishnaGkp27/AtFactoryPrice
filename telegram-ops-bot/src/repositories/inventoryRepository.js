@@ -586,15 +586,6 @@ async function firstGapRow() {
 }
 
 /**
- * TRF-INT1 — persist REAL uids for rows about to travel on a transfer. The
- * read-time synthetic uid of a legacy row is rowIndex-derived: storing it on
- * a transfer and matching later would break the moment a backfill writes a
- * different uid into column R. Writing the uid FIRST makes the stored
- * reference permanent. Returns rowIndex → uid for every given row.
- * @param {Array<object>} rows parsed inventory rows (from getAll)
- * @returns {Promise<Map<number,string>>}
- */
-/**
  * EDB-3 — column A (the bale number) as the sheet STORES it, by sheet row.
  * `getAll` reads what a cell shows; this reads what it holds: a number cell
  * comes back a number, a text cell (`0746`) a string. A bale switch copies
@@ -630,6 +621,15 @@ function baleNumberOps(cells, now) {
   return ops;
 }
 
+/**
+ * TRF-INT1 — persist REAL uids for rows about to travel on a transfer. The
+ * read-time synthetic uid of a legacy row is rowIndex-derived: storing it on
+ * a transfer and matching later would break the moment a backfill writes a
+ * different uid into column R. Writing the uid FIRST makes the stored
+ * reference permanent. Returns rowIndex → uid for every given row.
+ * @param {Array<object>} rows parsed inventory rows (from getAll)
+ * @returns {Promise<Map<number,string>>}
+ */
 async function ensureRowUids(rows) {
   const out = new Map();
   const updates = [];
