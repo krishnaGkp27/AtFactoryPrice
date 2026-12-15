@@ -166,6 +166,16 @@ async function sweepPending(bot, { now = Date.now() } = {}) {
         // are left out (they were just told); everyone else as usual.
         const carded = _widenCarded.get(String(q.requestId));
         const justCarded = carded && now - carded.at < windowMs ? [...carded.ids] : [];
+        // EDB-3 (spec section 4, step 6) — a bale switch's two pictures go
+        // BEFORE its card, as at Send: the card says "Two photos above".
+        const switchPics = q.actionJSON && q.actionJSON.action === 'switch_bales'
+          ? require('./baleSwitch').photosOf(q.actionJSON).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }))
+          : [];
+        let switchPicsSent = false;
+        if (switchPics.length && !justCarded.length) {
+          await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId, switchPics, excludeId);
+          switchPicsSent = true;
+        }
         let groupsSent = 0;
         for (const g of groups) {
           const extra = justCarded.length
@@ -206,11 +216,10 @@ async function sweepPending(bot, { now = Date.now() } = {}) {
             [{ fileId: q.actionJSON.label_file_id, kind: lKind, caption: `📎 Label of bale ${q.actionJSON.packageNo || '?'} for request ${q.requestId}` }], excludeId);
         }
         // EDB-3 — a bale switch's two pictures (each bale's label with its
-        // cloth) are what the second admin checks the card against.
-        if (q.actionJSON && q.actionJSON.action === 'switch_bales') {
-          const pics = require('./baleSwitch').photosOf(q.actionJSON)
-            .map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }));
-          if (pics.length) await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId, pics, excludeId);
+        // cloth) are what the second admin checks the card against; sent
+        // above, ahead of the card, unless the card went to nobody new.
+        if (switchPics.length && !switchPicsSent) {
+          await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId, switchPics, excludeId);
         }
         _remindedAt.set(q.requestId, now);
         sent += 1;
