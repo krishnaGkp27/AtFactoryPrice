@@ -864,9 +864,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   let paymentNote = null;
   // BKP-3 — the same closing line for an action that is not a payment.
   let closingNote = null;
-  // TRF-25 — a step an executor leaves for the moment the request IS marked
-  // approved: it runs then, never before, and its failure fails nothing.
-  // Null for every other action.
+  // AUD-D2 — for an executor whose second run changes nothing: what the
+  // approving admin is told when the action was applied but the request
+  // could not be marked approved (a plain Approve finishes it), and a step
+  // to run once the request IS marked approved. Null for every other action.
+  let afterApplyHint = null;
   let afterClosed = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
@@ -2703,6 +2705,20 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
+  } else if (aj.action === 'set_audit_unit') {
+    // AUD-D2 (owner, 05-Dec-2026: "a thumb rule which will only get toggled
+    // for any store by two admin approvals") — the unit one store's audit
+    // report arrives in. services/auditUnit refuses unless two DIFFERENT
+    // admins stand behind it (the queue's own guard lets a sole admin
+    // approve their own request), writes the store's own Settings row and
+    // nothing else, and tells every admin. A sheet that cannot be written
+    // changes nothing and the request waits.
+    const auditUnit = require('./auditUnit');
+    const res = await auditUnit.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = auditUnit.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2738,6 +2754,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {
+    // AUD-D2 — an executor that said a second run changes nothing: the
+    // request is finished by a plain Approve, whatever stopped this write.
+    // (The wording below names "Mark as done", which only a sale is offered.)
+    if (afterApplyHint) {
+      const quota = !!(e && e.code === 'SHEETS_QUOTA');
+      const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
+      done.cause = e;
+      throw done;
+    }
     // QTA-1 — by now the action IS applied and booked; only the row's status
     // is unwritten. "Tap again" would be read as "re-run": say what is true.
     if (e && e.code === 'SHEETS_QUOTA') {
@@ -2762,7 +2789,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     }
     throw e;
   }
-  // TRF-25 — the request is marked approved: only now is it closed. A step
+  // AUD-D2 — the request is marked approved: only now is it closed. A step
   // an executor left for this moment never fails the approval it follows.
   if (typeof afterClosed === 'function') {
     try { await afterClosed(); } catch (e) { logger.warn(`afterClosed for ${requestId} failed: ${e.message}`); }
@@ -2822,6 +2849,13 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // request itself stayed open) cannot be rejected: ✅ Approve closes it.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // AUD-D2 — a store's audit report unit that an Approve of this request has
+  // already WRITTEN (the Approve could not finish, so the request stayed
+  // open) is not undone by a rejection: ✅ Approve closes and announces it.
+  if (aj.action === 'set_audit_unit') {
+    const can = await require('./auditUnit').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
   // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
