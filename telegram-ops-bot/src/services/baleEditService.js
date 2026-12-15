@@ -185,12 +185,18 @@ async function verifySnapshot(aj, rows = null) {
  * thans. Returns {ok, message?, plan, updated, appended}.
  */
 async function apply(aj, approvedBy, opts = {}) {
-  // EDB-2 — a change of the bale number runs on its own path, under the
-  // same lock as a container upload: the two can never both read a number
-  // as free and both write it.
-  if (buildPlan(aj.snapshot, aj.edits).number) {
-    return mutex.runExclusive('bulk_receive_goods', () => applyNumber(aj, approvedBy, opts));
-  }
+  // EDB-2 — a change of the bale number runs under the same lock as a
+  // container upload: the two can never both read a number as free and both
+  // write it. EDB-3 — a plain edit takes it too: a bale switch writes
+  // Inventory column A by row number, so no edit may add a than row (or
+  // rewrite a row) while it writes. The lock is NOT re-entrant: it is taken
+  // here, once, and nothing below takes it again.
+  return mutex.runExclusive('bulk_receive_goods', () => applyLocked(aj, approvedBy, opts));
+}
+
+/** `apply` with the `bulk_receive_goods` lock already held. */
+async function applyLocked(aj, approvedBy, opts = {}) {
+  if (buildPlan(aj.snapshot, aj.edits).number) return applyNumber(aj, approvedBy, opts);
   const v = await verifySnapshot(aj);
   if (!v.ok) {
     return { ok: false, message: `Bale ${aj.packageNo} changed since this edit was proposed — ${v.reason}. Open ✏️ Edit Bale again and re-check it against the label.` };
@@ -591,7 +597,8 @@ async function auditNumber(aj, approvedBy, plan, from, to, renamed, ident, extra
 
 /**
  * EDB-2 — apply an edit that changes the bale number. Runs under the
- * `bulk_receive_goods` lock (see `apply`). Reads the queue, then the sheet
+ * `bulk_receive_goods` lock, taken by `apply` (never here: it is not
+ * re-entrant). Reads the queue, then the sheet
  * (a request that finishes between the two reads is seen by one of them),
  * re-checks the rule and the holds, renames every row of the bale in ONE
  * write, records the correction in the bale's history, then adds the new

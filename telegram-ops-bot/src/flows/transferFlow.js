@@ -1645,7 +1645,9 @@ async function sendAdminReviewCards(bot, requestId) {
 async function packageTokenCurrent(requestId, tok) {
   const row = await transferService.findTransfer(requestId);
   const pending = row && row.actionJSON && row.actionJSON.pendingDispatch;
-  if (!pending) return true; // stage guard downstream gives the precise message
+  // EDB-3 — a direct park (an admin's own dispatch, for the moment of its
+  // flip) is no package: the stage guard downstream answers, as with none.
+  if (!pending || pending.direct) return true; // stage guard downstream gives the precise message
   return String(tok || '') === pkgToken(pending);
 }
 

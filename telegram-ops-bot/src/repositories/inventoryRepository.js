@@ -1183,6 +1183,14 @@ async function getDistinctDesigns() {
  *   opts.warehouse  — legacy fallback scope for transfers dispatched before
  *                     uids were stored: match printed number + status ONLY
  *                     inside this warehouse.
+ *   opts.expect     — EDB-3, with opts.uids: uid -> the bale number the
+ *                     caller picked that row under (object or Map). A row
+ *                     whose number is no longer that one is NOT flipped: a
+ *                     bale switch exchanges column A between two bales' rows
+ *                     while the uid stays with the cloth, so a flip by id
+ *                     alone would send the other label on the road. Numbers
+ *                     compare by `stockImportService.baleKey` (0746 = 746);
+ *                     a uid with no expectation is not checked.
  * Reads FRESH (cache bypassed): deciding what to flip from a stale snapshot
  * is how two transactions claim one bale. Returns the rows actually updated —
  * callers MUST check it against what they expected to move.
@@ -1192,10 +1200,21 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
   const uidSet = Array.isArray(opts.uids) && opts.uids.length ? new Set(opts.uids.map(String)) : null;
   if (!set.size && !uidSet) return [];
   const whScope = opts.warehouse ? upper(opts.warehouse) : null;
+  let expect = null;
+  if (uidSet && opts.expect) {
+    expect = opts.expect instanceof Map ? opts.expect : new Map(Object.entries(opts.expect));
+    if (!expect.size) expect = null;
+  }
+  const keyOf = expect ? require('../services/stockImportService').baleKey : null;
   const all = await getAll(true);
   const rows = all.filter((r) => {
     if (r.status !== fromStatus) return false;
-    if (uidSet) return uidSet.has(String(r.baleUid));
+    if (uidSet) {
+      if (!uidSet.has(String(r.baleUid))) return false;
+      if (expect && expect.has(String(r.baleUid))
+        && keyOf(r.packageNo) !== keyOf(expect.get(String(r.baleUid)))) return false;
+      return true;
+    }
     if (!set.has(String(r.packageNo))) return false;
     if (whScope && upper(r.warehouse) !== whScope) return false;
     return true;

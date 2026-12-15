@@ -391,7 +391,9 @@ function shortSentLine(aj) {
 function shortLoggedLine(aj) {
   const a = aj || {};
   const pd = a.pendingDispatch && typeof a.pendingDispatch === 'object' ? a.pendingDispatch : null;
-  if (!pd) return '';
+  // EDB-3 — an admin's direct dispatch parks its bales for the moment of its
+  // flip (`direct`): that is not a package logged for the admins.
+  if (!pd || pd.direct) return '';
   const ds = Array.isArray(pd.dispatched) ? pd.dispatched : null;
   const asked = ds ? (ds.reduce((s, d) => s + (Number(d && d.requested) || 0), 0) || askedCount(a)) : askedCount(a);
   let logged;

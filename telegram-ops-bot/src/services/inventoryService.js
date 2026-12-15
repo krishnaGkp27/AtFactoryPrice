@@ -381,6 +381,100 @@ async function _linkPendingAccount(telegramId, linkSpec, approvedBy) {
 }
 
 /**
+ * The single `receive_goods` executor (📥 Receive Goods): a receipt header
+ * and its bales go into the Inventory sheet.
+ *
+ * EDB-3 — called by `executeApprovedActionInner` under the one
+ * `bulk_receive_goods` lock, like a container upload: a bale switch writes
+ * Inventory column A by row number, so nothing may add rows while it
+ * writes. Nothing inside takes that lock again (it is not re-entrant).
+ *
+ * @param {{aj: object, item: object, requestId: string, approvedBy: string}} ctx
+ * @returns {Promise<{ok: false, message: string}|{ok: true, bundleReport: object}>}
+ */
+async function runSingleReceive({ aj, item, requestId, approvedBy }) {
+  // P2 — write GRN header, then append bales via inventoryRepository so
+  // server-generated bale_uid + addedAt are stamped per row, then drop a
+  // Stock_Ledger line per bale for the audit trail.
+  const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
+  const balesIn = Array.isArray(aj.bales) ? aj.bales : [];
+  // TRF-INT3 (owner rule 1) — an incoming bale number colliding with a
+  // LIVE bale (available / in_transit) in this warehouse is refused: no
+  // proof of no-collision → no row. Only the clashing lines are dropped;
+  // a number whose previous bale is fully SOLD may return.
+  const pk = (v) => String(v ?? '').trim();
+  const conflicts = await inventoryRepository.liveBaleConflicts(balesIn.map((b) => b.packageNo), aj.warehouse);
+  const collisionLines = [...conflicts.values()].map((c) =>
+    `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}${c.dateReceived ? `, received ${c.dateReceived}` : ''}) — NOT added`);
+  const bales = balesIn.filter((b) => !conflicts.has(pk(b.packageNo)));
+  if (!bales.length) {
+    return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${collisionLines.join('\n')}` };
+  }
+  const totalYards = bales.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
+  const grn = await goodsReceiptsRepo.append({
+    warehouse: aj.warehouse,
+    supplier: aj.supplier || '',
+    supplier_id: aj.supplier_id || '',
+    po_id: aj.po_id || '',
+    received_by: item.user,
+    total_bales: bales.length,
+    total_yards: totalYards,
+    photo_file_id: aj.photo_file_id || '',
+    notes: aj.notes || '',
+  });
+  const baleRows = bales.map((b) => ({
+    packageNo: b.packageNo,
+    design: b.design || aj.design,
+    // BUNDLE-SALE C1 — poly-colour bales pass a per-than shade.
+    // Fall back to the top-level shade when the receive flow set one
+    // (existing mono-colour case stays untouched).
+    shade: b.shade || aj.shade,
+    thanNo: b.thanNo || 1, yards: parseFloat(b.yards) || 0,
+    warehouse: aj.warehouse, pricePerYard: b.pricePerYard || 0,
+    dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
+    // ISC-1 R9 — Inventory columns Q / U are retired: the fields stay in
+    // the row shape for readers, the cells are never written.
+    productType: '',
+    grnId: grn.grn_id,
+    binLocation: '',
+    // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
+    arrivalBatch: aj.arrivalBatch || '',
+  }));
+  const persisted = await stockEngine.intakeBale(baleRows, { event: 'intake', approvalId: requestId, adminId: approvedBy });
+  await transactionsRepository.append({
+    user: item.user, action: 'receive_goods', design: aj.design, color: aj.shade,
+    qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
+    saleRefId: grn.grn_id,
+  });
+  // P4 linkage — when the GRN was raised against a PO, push the
+  // received qty into the PO's lines + recompute status so the
+  // Procurement Plan view advances automatically. Best-effort: any
+  // failure here is logged but doesn't roll back the GRN.
+  let poUpdate = null;
+  if (aj.po_id) {
+    try {
+      const procurementRepo = require('../repositories/procurementOrdersRepository');
+      poUpdate = await procurementRepo.applyReceived(aj.po_id, [{
+        design: aj.design, shade: aj.shade,
+        qty_bales: persisted.length, qty_yards: totalYards,
+      }]);
+      await procurementRepo.recomputeStatus(aj.po_id);
+    } catch (e) {
+      // Surface via audit only — the receive itself already succeeded.
+      await auditLogRepository.append('po_receive_link_failed',
+        { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
+    }
+  }
+  // bundleReport is normally reserved for sale_bundle partials; reusing
+  // it as a generic carrier so approvalEvents can surface the GRN
+  // details in the success card.
+  return { ok: true, bundleReport: { grnId: grn.grn_id, baleCount: persisted.length, totalYards,
+                   poId: aj.po_id || '', poUpdate,
+                   // TRF-INT3 — colliding lines the gate refused (owner rule 1).
+                   collisions: collisionLines } };
+}
+
+/**
  * The `bulk_receive_goods` executor: a whole file of stock (CSV / packing
  * list) goes into the Inventory sheet under one receipt.
  *
@@ -1684,85 +1778,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       };
     }
   } else if (aj.action === 'receive_goods') {
-    // P2 — write GRN header, then append bales via inventoryRepository so
-    // server-generated bale_uid + addedAt are stamped per row, then drop a
-    // Stock_Ledger line per bale for the audit trail.
-    const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
-    const balesIn = Array.isArray(aj.bales) ? aj.bales : [];
-    // TRF-INT3 (owner rule 1) — an incoming bale number colliding with a
-    // LIVE bale (available / in_transit) in this warehouse is refused: no
-    // proof of no-collision → no row. Only the clashing lines are dropped;
-    // a number whose previous bale is fully SOLD may return.
-    const pk = (v) => String(v ?? '').trim();
-    const conflicts = await inventoryRepository.liveBaleConflicts(balesIn.map((b) => b.packageNo), aj.warehouse);
-    const collisionLines = [...conflicts.values()].map((c) =>
-      `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}${c.dateReceived ? `, received ${c.dateReceived}` : ''}) — NOT added`);
-    const bales = balesIn.filter((b) => !conflicts.has(pk(b.packageNo)));
-    if (!bales.length) {
-      return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${collisionLines.join('\n')}` };
-    }
-    const totalYards = bales.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
-    const grn = await goodsReceiptsRepo.append({
-      warehouse: aj.warehouse,
-      supplier: aj.supplier || '',
-      supplier_id: aj.supplier_id || '',
-      po_id: aj.po_id || '',
-      received_by: item.user,
-      total_bales: bales.length,
-      total_yards: totalYards,
-      photo_file_id: aj.photo_file_id || '',
-      notes: aj.notes || '',
-    });
-    const baleRows = bales.map((b) => ({
-      packageNo: b.packageNo,
-      design: b.design || aj.design,
-      // BUNDLE-SALE C1 — poly-colour bales pass a per-than shade.
-      // Fall back to the top-level shade when the receive flow set one
-      // (existing mono-colour case stays untouched).
-      shade: b.shade || aj.shade,
-      thanNo: b.thanNo || 1, yards: parseFloat(b.yards) || 0,
-      warehouse: aj.warehouse, pricePerYard: b.pricePerYard || 0,
-      dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
-      // ISC-1 R9 — Inventory columns Q / U are retired: the fields stay in
-      // the row shape for readers, the cells are never written.
-      productType: '',
-      grnId: grn.grn_id,
-      binLocation: '',
-      // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
-      arrivalBatch: aj.arrivalBatch || '',
-    }));
-    const persisted = await stockEngine.intakeBale(baleRows, { event: 'intake', approvalId: requestId, adminId: approvedBy });
-    await transactionsRepository.append({
-      user: item.user, action: 'receive_goods', design: aj.design, color: aj.shade,
-      qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
-      saleRefId: grn.grn_id,
-    });
-    // P4 linkage — when the GRN was raised against a PO, push the
-    // received qty into the PO's lines + recompute status so the
-    // Procurement Plan view advances automatically. Best-effort: any
-    // failure here is logged but doesn't roll back the GRN.
-    let poUpdate = null;
-    if (aj.po_id) {
-      try {
-        const procurementRepo = require('../repositories/procurementOrdersRepository');
-        poUpdate = await procurementRepo.applyReceived(aj.po_id, [{
-          design: aj.design, shade: aj.shade,
-          qty_bales: persisted.length, qty_yards: totalYards,
-        }]);
-        await procurementRepo.recomputeStatus(aj.po_id);
-      } catch (e) {
-        // Surface via audit only — the receive itself already succeeded.
-        await auditLogRepository.append('po_receive_link_failed',
-          { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
-      }
-    }
-    // bundleReport is normally reserved for sale_bundle partials; reusing
-    // it as a generic carrier so approvalEvents can surface the GRN
-    // details in the success card.
-    bundleReport = { grnId: grn.grn_id, baleCount: persisted.length, totalYards,
-                     poId: aj.po_id || '', poUpdate,
-                     // TRF-INT3 — colliding lines the gate refused (owner rule 1).
-                     collisions: collisionLines };
+    // EDB-3 — under the lock every container upload holds (see runSingleReceive).
+    const out = await mutex.runExclusive('bulk_receive_goods',
+      () => runSingleReceive({ aj, item, requestId, approvedBy }));
+    if (!out || out.ok === false) return out;
+    bundleReport = out.bundleReport;
   } else if (aj.action === 'bulk_receive_goods') {
     // PL-3c — the work is `runBulkReceive` (below `executeApprovedAction`),
     // and it runs under ONE lock for every bulk receive, whatever the

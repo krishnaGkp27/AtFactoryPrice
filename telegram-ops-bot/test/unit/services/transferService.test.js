@@ -132,8 +132,13 @@ test('dispatch: logs actual bales per line, flips in_transit @ dest', async () =
     { design: 'Rose', shade: 'Red', requested: 2, sent: 2, bales: ['P1', 'P2'] },
     { design: 'Lily', shade: 'Blue', requested: 2, sent: 1, bales: ['P4'] },
   ]);
-  assert.equal(calls.ajPatches[0].patch.stage, 'in_transit');
-  assert.deepEqual(calls.ajPatches[0].patch.bales, ['P1', 'P2', 'P4']);
+  // EDB-3 — an admin's direct dispatch first names its bales on its row
+  // (pendingDispatch, direct, stage unchanged); the flip's patch follows.
+  assert.equal(calls.ajPatches[0].patch.pendingDispatch.direct, true);
+  assert.equal(calls.ajPatches[0].patch.stage, undefined);
+  assert.equal(calls.ajPatches[1].patch.stage, 'in_transit');
+  assert.deepEqual(calls.ajPatches[1].patch.bales, ['P1', 'P2', 'P4']);
+  assert.equal(calls.ajPatches[1].patch.pendingDispatch, null);
 });
 
 test('dispatch: fails when NO line has stock; refuses wrong stage', async () => {
