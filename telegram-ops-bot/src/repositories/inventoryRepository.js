@@ -594,6 +594,42 @@ async function firstGapRow() {
  * @param {Array<object>} rows parsed inventory rows (from getAll)
  * @returns {Promise<Map<number,string>>}
  */
+/**
+ * EDB-3 — column A (the bale number) as the sheet STORES it, by sheet row.
+ * `getAll` reads what a cell shows; this reads what it holds: a number cell
+ * comes back a number, a text cell (`0746`) a string. A bale switch copies
+ * each bale's number in the form it is stored, so `0746` never becomes 746.
+ * @returns {Promise<Map<number, number|string>>} sheet row → the stored cell ('' when empty)
+ */
+async function storedBaleNumbers() {
+  const rows = await sheets.readRangeUnformatted(SHEET, 'A2:A');
+  const out = new Map();
+  (rows || []).forEach((r, i) => out.set(i + 2, Array.isArray(r) && r.length && r[0] != null ? r[0] : ''));
+  return out;
+}
+
+/**
+ * EDB-3 — the cells of a bale-number switch, as operations for
+ * sheetsClient.atomicWrite: column A and the updated-at cell of each row.
+ * A builder only: nothing is written here, so it may be called inside any
+ * lock. Each value is stored exactly as given (a number stays a number,
+ * text stays text).
+ * @param {Array<{rowIndex:number, value:number|string}>} cells
+ * @param {string} now ISO time for the updated-at cell
+ * @returns {Array<{sheet:string, row:number, col:number, values:Array<Array>}>}
+ */
+function baleNumberOps(cells, now) {
+  const ops = [];
+  for (const c of cells || []) {
+    const row = Number(c && c.rowIndex);
+    if (!Number.isInteger(row) || row < 2) throw new Error('baleNumberOps: a row number is missing.');
+    if (c.value === '' || c.value === null || c.value === undefined) throw new Error('baleNumberOps: a bale number is missing.');
+    ops.push({ sheet: SHEET, row, col: 1, values: [[c.value]] });
+    ops.push({ sheet: SHEET, row, col: 16, values: [[now]] });
+  }
+  return ops;
+}
+
 async function ensureRowUids(rows) {
   const out = new Map();
   const updates = [];
@@ -1367,6 +1403,8 @@ module.exports = {
   ensureRowUids,
   liveBaleConflicts,
   firstGapRow, // PL-3b
+  storedBaleNumbers, // EDB-3
+  baleNumberOps, // EDB-3
   appendThans,
   appendBale,
   backfillLegacyBales, // ISC-1 2c

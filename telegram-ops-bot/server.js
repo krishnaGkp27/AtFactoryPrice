@@ -27,6 +27,9 @@ const bot = config.telegram.token ? new TelegramBot(config.telegram.token) : nul
 // it send the one line the people on a transfer get when the request of its
 // new customer is decided (services/transferNotice). Unbound, it is logged.
 require('./src/services/transferNotice').bind(bot);
+// EDB-3 — the same for a line to every admin, and to a store's people
+// (services/adminNotice): a bale switch tells them once it is written.
+require('./src/services/adminNotice').bind(bot);
 
 /**
  * MNU-1 — teach the anchor tracker about every message the bot sends.

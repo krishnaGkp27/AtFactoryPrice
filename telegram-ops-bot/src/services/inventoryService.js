@@ -937,6 +937,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   const item = pending.find((p) => p.requestId === requestId);
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   const aj = item.actionJSON || {};
+  // EDB-3 — while a bale switch waits, both its bales are frozen: a request
+  // that names either of them changes nothing until the switch is decided.
+  // Checked once, here, on the waiting list just read, before any action
+  // runs (a switch does not hold itself; a receipt names no bale on the shelf).
+  const frozen = require('./baleSwitch').freezeProblem({ pending, requestId, aj });
+  if (frozen) return { ok: false, message: frozen.message };
   // Fix B — captured by the sale_bundle branch so the caller can surface
   // partially-applied sales.
   let bundleReport = null;
@@ -962,6 +968,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // approved: it runs then, never before, and its failure fails nothing.
   // Null for every other action.
   let afterClosed = null;
+  // EDB-3 — for an executor whose second run changes nothing: what the
+  // approving admin is told when the action was applied but the request
+  // could not be marked approved (a plain Approve finishes it). Null for
+  // every other action.
+  let afterApplyHint = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
   // Collected (not thrown) and returned so approvalEvents can warn the
@@ -2723,6 +2734,22 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
+  } else if (aj.action === 'switch_bales') {
+    // EDB-3 (owner, 15-Dec-2026: "switch the two bales with their bale
+    // number … Since this is a sensitive operation, make sure everything
+    // goes correctly") — the numbers of two bales exchanged on the stock
+    // sheet. services/baleSwitch looks first for proof that this request's
+    // switch was already written (a second run would put the bales back),
+    // refuses unless two DIFFERENT admins stand behind it, checks the whole
+    // rule again on fresh reads, and sends the numbers, the history rows,
+    // the audit line and the request's own mark as ONE write: it lands whole
+    // or not at all. A failure leaves the request waiting with nothing changed.
+    const baleSwitch = require('./baleSwitch');
+    const res = await baleSwitch.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = baleSwitch.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2758,6 +2785,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {
+    // EDB-3 — an executor that said a second run changes nothing: the
+    // request is finished by a plain Approve, whatever stopped this write.
+    // (The wording below names "Mark as done", which only a sale is offered.)
+    if (afterApplyHint) {
+      const quota = !!(e && e.code === 'SHEETS_QUOTA');
+      const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
+      done.cause = e;
+      throw done;
+    }
     // QTA-1 — by now the action IS applied and booked; only the row's status
     // is unwritten. "Tap again" would be read as "re-run": say what is true.
     if (e && e.code === 'SHEETS_QUOTA') {
@@ -2842,6 +2880,14 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // request itself stayed open) cannot be rejected: ✅ Approve closes it.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // EDB-3 — a bale switch that an Approve of this request has already
+  // WRITTEN (the Approve could not finish, so the request stayed open) is
+  // not undone by a rejection, and a second switch would put the bales
+  // back: ✅ Approve closes it.
+  if (aj.action === 'switch_bales') {
+    const can = await require('./baleSwitch').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
   // TRF-25 (decision 1) — the request of a transfer's new customer cannot be

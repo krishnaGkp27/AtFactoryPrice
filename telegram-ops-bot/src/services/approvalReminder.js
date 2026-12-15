@@ -205,6 +205,13 @@ async function sweepPending(bot, { now = Date.now() } = {}) {
           await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId,
             [{ fileId: q.actionJSON.label_file_id, kind: lKind, caption: `📎 Label of bale ${q.actionJSON.packageNo || '?'} for request ${q.requestId}` }], excludeId);
         }
+        // EDB-3 — a bale switch's two pictures (each bale's label with its
+        // cloth) are what the second admin checks the card against.
+        if (q.actionJSON && q.actionJSON.action === 'switch_bales') {
+          const pics = require('./baleSwitch').photosOf(q.actionJSON)
+            .map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }));
+          if (pics.length) await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId, pics, excludeId);
+        }
         _remindedAt.set(q.requestId, now);
         sent += 1;
       } catch (e) {

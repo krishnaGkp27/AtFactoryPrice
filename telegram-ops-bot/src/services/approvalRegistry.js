@@ -111,6 +111,24 @@ const ENTRIES = Object.freeze({
       return [`bale ${aj.packageNo} → ${to}`, aj.design || '', aj.warehouse || ''].filter(Boolean).join(' · ');
     },
   },
+  // EDB-3 (owner, 15-Dec-2026) — the numbers of two bales exchanged on the
+  // stock sheet, two admins. One open request per pair, whoever asks: the
+  // door's own rule already refuses a bale that any waiting request names,
+  // and this refuses the same pair raised twice at the same instant.
+  switch_bales: {
+    icon: '🔁',
+    label: 'Bale switch',
+    twin: {
+      key: (aj) => {
+        const k = (b) => String((b && b.packageNo) || '').replace(/\s+/g, '').replace(/^0+(?=\d)/, '').toLowerCase();
+        const pair = [k(aj && aj.a), k(aj && aj.b)].sort();
+        const store = String((aj && aj.warehouse) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return pair[0] && pair[1] ? `switch:${store}:${pair.join('+')}` : null;
+      },
+      policy: 'refuse', scope: 'open', anyRequester: true,
+    },
+    oneLine: (aj) => `${(aj && aj.a && aj.a.packageNo) || '?'} ⇄ ${(aj && aj.b && aj.b.packageNo) || '?'} · ${(aj && aj.warehouse) || '?'}`,
+  },
   // CAT-E1 (owner, 04-Dec-2026) — an employee's catalogue entry: counts and
   // customer lines, entered by typing or as a sheet, one admin approves. The
   // same lines sent again while the first request is open are refused at the

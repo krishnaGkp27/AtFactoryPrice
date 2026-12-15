@@ -1021,7 +1021,13 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   // (picks + resolved preview + departure date) parks on the row for an
   // admin to approve; approval re-runs this function without stageOnly, so
   // the flip re-resolves against live stock (TRF-INT1) at approval time.
+  // EDB-3 — while a bale switch waits, both its bales are frozen. Asked of
+  // the waiting requests themselves, so it holds across a restart.
+  const frozenBySwitch = () => require('./baleSwitch').frozenProblem(picked, aj.from, { verb: 'moved' });
   if (opts.stageOnly) {
+    // A package that names a frozen bale is not parked: the dispatcher is told now.
+    const held = await frozenBySwitch();
+    if (held) return { ok: false, message: held.message };
     const patch = {
       stage: STAGES.ADMIN_REVIEW,
       pendingDispatch: {
@@ -1064,6 +1070,16 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
       logger.warn(`transferService: dispatch park for ${requestId} could not be removed — ${e.message}`);
     }
   };
+  // EDB-3 — everything else waits for a bale switch. This dispatch's bales
+  // are named on its own row by now (the park above, or the dispatcher's
+  // package), and a waiting switch has been waiting since it was sent: of
+  // the two, whichever looks second sees the other. So the check comes
+  // AFTER the park and BEFORE the flip.
+  const held = await frozenBySwitch();
+  if (held) {
+    await unpark();
+    return { ok: false, message: held.message };
+  }
   // EDB-3 — a flip by id also checks the number each row carried when it
   // was picked: a row whose number changed since (a bale switch exchanges
   // the numbers between two bales' rows) is not flipped, and is reported as

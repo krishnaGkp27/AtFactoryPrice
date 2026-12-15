@@ -55,4 +55,25 @@ async function appendMany(events) {
   await sheets.appendRows(SHEET, rows);
 }
 
-module.exports = { append, appendMany, ensureHeader };
+/**
+ * EDB-3 — one audit row as an operation for sheetsClient.atomicWrite, so the
+ * line is saved together with the change it records (all of it, or none).
+ * A builder only; the caller makes sure the header is there (ensureHeader).
+ * @param {string} eventType
+ * @param {*} payload
+ * @param {string} [user]
+ * @param {string} [now] ISO time (default: now)
+ */
+function appendOp(eventType, payload, user, now) {
+  return {
+    sheet: SHEET,
+    append: [[
+      now || new Date().toISOString(),
+      String(eventType),
+      typeof payload === 'string' ? payload : JSON.stringify(payload || {}),
+      String(user ?? ''),
+    ]],
+  };
+}
+
+module.exports = { append, appendMany, ensureHeader, appendOp };

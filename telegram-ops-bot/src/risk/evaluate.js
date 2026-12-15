@@ -63,6 +63,8 @@ const WRITE_ACTIONS = [
   'set_reminder_config',
   // BKP-3 — releasing a backup on demand (see ALWAYS list below).
   'release_backup',
+  // EDB-3 — switching two bales on the stock sheet (see ALWAYS list below).
+  'switch_bales',
 ];
 
 // Actions that ALWAYS go through the approval queue, regardless of whether
@@ -183,6 +185,17 @@ const ALWAYS_APPROVAL_ACTIONS = [
   // admin raises and a DIFFERENT admin approves; nothing on a sheet changes.
   // Tap-flow only (the 💾 Backup tile) — never in the intentParser enum.
   'release_backup',
+  // EDB-3 (owner, 15-Dec-2026: "I need to switch the two bales with their
+  // bale number since the content inside the bale for them is incorrect …
+  // Since this is a sensitive operation, make sure everything goes
+  // correctly"; on the final proposal, which named this new request type:
+  // "All other looks good. Go ahead") — the numbers of two bales exchanged
+  // on the stock sheet (Inventory column A of both bales' rows, nothing
+  // else). One admin asks from inside ✏️ Edit Bale's number step, a
+  // DIFFERENT admin approves against a photo of each bale. A type of its
+  // own, so the number-correction path (edit_bale) never sees a switch.
+  // Tap-flow only — never in the intentParser enum.
+  'switch_bales',
 ];
 
 /**
@@ -244,6 +257,12 @@ const DUAL_ADMIN_ACTIONS = [
   // pair that is not two different ADMIN_IDS admins (the sole-admin
   // self-approval the queue otherwise allows does not apply to a backup).
   'release_backup',
+  // EDB-3 — two admins behind a bale switch. Only an admin can raise one
+  // (✏️ Edit Bale is admin-only), so the requester is the first admin and
+  // one OTHER admin approves; the executor (services/baleSwitch.applyApproved)
+  // refuses a pair that is not two different ADMIN_IDS admins, so the
+  // sole-admin self-approval the queue otherwise allows switches nothing.
+  'switch_bales',
 ];
 
 /**
@@ -355,6 +374,7 @@ function formatAction(action) {
     update_contact_info: 'contact detail update',
     set_reminder_config: 'reminder on/off/cadence change',
     release_backup: 'backup release', // BKP-3
+    switch_bales: 'bale switch', // EDB-3
   };
   return map[action] || action.replace(/_/g, ' ');
 }
