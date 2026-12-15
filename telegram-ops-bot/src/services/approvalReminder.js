@@ -198,6 +198,13 @@ async function sweepPending(bot, { now = Date.now() } = {}) {
           await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId,
             [{ fileId: q.actionJSON.return_photo_file_id, kind: rKind, caption: `📷 Returned goods for request ${q.requestId}` }], excludeId);
         }
+        // FIX-EDBPHOTO — a bale edit's label picture, the evidence for the
+        // edit, is re-sent beside its card the same way.
+        if (q.actionJSON && q.actionJSON.label_file_id) {
+          const lKind = q.actionJSON.label_file_kind === 'document' ? 'document' : 'photo';
+          await approvalCards.forwardAttachmentsToAdmins(bot, q.requestId,
+            [{ fileId: q.actionJSON.label_file_id, kind: lKind, caption: `📎 Label of bale ${q.actionJSON.packageNo || '?'} for request ${q.requestId}` }], excludeId);
+        }
         _remindedAt.set(q.requestId, now);
         sent += 1;
       } catch (e) {

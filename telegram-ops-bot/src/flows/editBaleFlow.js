@@ -642,9 +642,18 @@ async function submit(bot, chatId, userId) {
       summary += ` · every than of the bale: ${allNum.length} rows${nStores > 1 ? ` in ${nStores} stores` : ''}`;
       if (leftStores.length) summary += ` · another bale ${plan.number.from} at ${leftStores.join(', ')} keeps its number`;
     }
+    const labelCaption = `📎 Label of bale ${session.packageNo} — the evidence for this edit`;
     const opts = session.photoKind === 'photo' && session.photoFileId
-      ? { previewPhoto: session.photoFileId, previewCaption: `📎 Label of bale ${session.packageNo} — the evidence for this edit` }
+      ? { previewPhoto: session.photoFileId, previewCaption: labelCaption }
       : {};
+    // FIX-EDBPHOTO — a label sent as a File carries a DOCUMENT file_id, which
+    // the card's photo preview cannot send: before this it reached no admin.
+    // It goes to every OTHER admin ahead of the card (the forwarder falls back
+    // to the other sender when Telegram refuses the stored kind).
+    if (session.photoKind === 'document' && session.photoFileId) {
+      await approvalCards.forwardAttachmentsToAdmins(bot, requestId,
+        [{ fileId: session.photoFileId, kind: 'document', caption: labelCaption }], String(userId));
+    }
     await require('../events/approvalEvents').notifyAdminsApprovalRequest(bot, requestId,
       await approvalCards.resolveUserLabel(userId, bot), summary,
       risk.reason || 'dual_admin_required', String(userId), opts);

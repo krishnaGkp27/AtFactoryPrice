@@ -867,13 +867,34 @@ async function renderItems(bot, chatId, userId, opts = {}) {
  * @returns {{fileId:string, label:string, asPhoto:boolean}|null}
  */
 function docPeek(aj) {
-  if (!aj) return null;
-  if (aj.sale_doc_file_id) return { fileId: aj.sale_doc_file_id, label: '📄 Sales bill', asPhoto: aj.sale_doc_type === 'photo' };
-  if (aj.return_photo_file_id) return { fileId: aj.return_photo_file_id, label: '📎 Returned goods', asPhoto: aj.return_photo_type !== 'document' };
-  if (aj.bill_file_id) return { fileId: aj.bill_file_id, label: '📄 Bill', asPhoto: aj.bill_file_type !== 'document' };
+  return docPeeks(aj)[0] || null;
+}
+
+/**
+ * FIX-EDBPHOTO — every attachment a request card can show, in chip order.
+ * One chip per entry: entry 0 keeps `abx:doc:<idx>`, entry n ≥ 1 rides
+ * `abx:doc:<idx>:<n>`. A list (not one) so a request carrying two pictures
+ * (the EDB-3 bale switch: one label per bale) needs no second mechanism.
+ * The four older attachments stay mutually exclusive, first one wins, so
+ * every request that showed one chip still shows exactly that chip.
+ * @returns {Array<{fileId:string, label:string, asPhoto:boolean}>}
+ */
+function docPeeks(aj) {
+  if (!aj) return [];
+  const out = [];
+  if (aj.sale_doc_file_id) out.push({ fileId: aj.sale_doc_file_id, label: '📄 Sales bill', asPhoto: aj.sale_doc_type === 'photo' });
+  else if (aj.return_photo_file_id) out.push({ fileId: aj.return_photo_file_id, label: '📎 Returned goods', asPhoto: aj.return_photo_type !== 'document' });
+  else if (aj.bill_file_id) out.push({ fileId: aj.bill_file_id, label: '📄 Bill', asPhoto: aj.bill_file_type !== 'document' });
   // PRS-1 — a prospect's business card.
-  if (aj.card_file_id) return { fileId: aj.card_file_id, label: '📇 Business card', asPhoto: aj.card_file_type !== 'document' };
-  return null;
+  else if (aj.card_file_id) out.push({ fileId: aj.card_file_id, label: '📇 Business card', asPhoto: aj.card_file_type !== 'document' });
+  // EDB-1 — a bale edit's label picture (a photo, or an image sent as a File).
+  if (aj.label_file_id) out.push({ fileId: aj.label_file_id, label: '📎 Label photo', asPhoto: aj.label_file_kind !== 'document' });
+  return out;
+}
+
+/** FIX-EDBPHOTO — one chip per attachment: entry 0 keeps the plain callback. */
+function docPeekChips(aj, idx) {
+  return docPeeks(aj).map((p, n) => ({ text: p.label, callback_data: n ? `abx:doc:${idx}:${n}` : `abx:doc:${idx}` }));
 }
 
 /**
@@ -947,7 +968,7 @@ async function renderItem(bot, chatId, userId, idx) {
       // PAY-2 §2 G — an approved payment is not a paid one: the record says
       // where the money stands, read from the PaymentRequests row.
       const payLine = await paymentStatusLine(live, bot);
-      const peek = docPeek(live.actionJSON || {});
+      const peekChips = docPeekChips(live.actionJSON || {}, idx);
       // DEC-1 — a record is only a record if it says WHO decided. Column H
       // (APR-1) carries the name; a transfer's 'approved' means the receiver
       // confirmed arrival, so it is worded as received, never as an approval.
@@ -970,7 +991,7 @@ async function renderItem(bot, chatId, userId, idx) {
       await render(bot, chatId, userId,
         `${escCard(card)}\n\n${st === 'approved' ? '✅' : '❌'} _Already ${verdict}${byWhom}${when} — no action needed._${payLine}${revertLine}`,
         [
-          ...(peek ? [[{ text: peek.label, callback_data: `abx:doc:${idx}` }]] : []),
+          ...(peekChips.length ? [peekChips] : []),
           ...revertRows,
           backRow('⬅ Back to list'), closeRow(),
         ]);
@@ -1054,8 +1075,7 @@ async function renderItem(bot, chatId, userId, idx) {
   // same chip too.
   const docAj = item.actionJSON || {};
   const peekRow = [];
-  const peek = docPeek(docAj);
-  if (peek) peekRow.push({ text: peek.label, callback_data: `abx:doc:${idx}` });
+  peekRow.push(...docPeekChips(docAj, idx));
   // VRF-4 — the full bill-check verdict on demand, beside the bill it
   // judged. Offered only when the row carries per-bale detail: a check that
   // ran before VRF-4 persisted counts alone, and a chip that could only
@@ -1289,11 +1309,14 @@ async function handleCallback(bot, query) {
   // SAB-1 — deliver the sales bill for the card being viewed.
   if (data.startsWith('abx:doc:')) {
     const session0 = sessionStore.get(userId);
-    const idx = parseInt(data.slice('abx:doc:'.length), 10);
+    // FIX-EDBPHOTO — `abx:doc:<idx>[:<n>]`: no n = the first attachment.
+    const [idxPart, nPart] = data.slice('abx:doc:'.length).split(':');
+    const idx = parseInt(idxPart, 10);
+    const n = nPart === undefined ? 0 : parseInt(nPart, 10);
     const item = session0 && Array.isArray(session0._items) ? session0._items[idx] : null;
     // RET-4 — the same chip delivers the return card's photo of the goods;
     // PAY-2 — and a payment request's bill.
-    const peek = item ? docPeek(item.actionJSON || {}) : null;
+    const peek = item && Number.isInteger(n) && n >= 0 ? (docPeeks(item.actionJSON || {})[n] || null) : null;
     if (!peek) {
       try { await bot.answerCallbackQuery(query.id, { text: 'No bill attached to this request.', show_alert: true }); } catch (_) { /* answered above */ }
       return true;
@@ -1514,6 +1537,7 @@ module.exports = {
     categoryOf, ageDays, ageDot, CATEGORIES, TRANSFER_ACTIONS, STALE_DAYS,
     saleGoods, // SELL-T3e
     docPeek, // PRS-1 — the one attachment a card can show
+    docPeeks, // FIX-EDBPHOTO — every attachment a card can show
     // DEC-1
     recentDecided, decidedChip, decidedAt, DECIDED_MAX,
     _resetResolvedCache: () => { _resolvedCache = { at: 0, rows: null }; },
