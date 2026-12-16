@@ -136,6 +136,32 @@ test('6a. a plain Edit Bale of 759 while the switch waits: Send is refused with 
   assert.ok(!bot.calls.some((c) => c.method === 'sendMessage' && /Approval required/.test(c.args.text || '')));
 });
 
+test('6a. a switch that waits in ANOTHER store does not hold a plain edit of this store\'s bale of the same number', async () => {
+  // Lagos holds its own 759 and 756 (another design); the switch waits there. Kano's 759 is edited.
+  const lagos = (pkg, lengths, shade) => bale(pkg, lengths, { shade, wh: 'Lagos', design: '9100', batch: 'Jul26' });
+  world([...STOCK(), ...lagos('759', [20, 20], '1'), ...lagos('756', [20, 20, 20], '2')]);
+  const all = await inventoryRepository.getAll(true);
+  const pick = (pkg) => ({ label: pkg, rows: all.filter((r) => r.packageNo === pkg && r.warehouse === 'Lagos') });
+  const aj = baleSwitch.payloadFor({ a: pick('759'), b: pick('756'), photos: [{ bale: '759', file_id: 'P1', kind: 'photo' }, { bale: '756', file_id: 'P2', kind: 'photo' }], userId: '888' });
+  assert.equal(aj.warehouse, 'Lagos');
+  fake._store.get('ApprovalQueue').push([RID, '888', JSON.stringify(aj), 'dual', 'pending', new Date().toISOString(), '', '']);
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('759'));
+  // two bales carry 759: the door asks which store; Kano office is the one being edited
+  const pickStore = allButtons(bot).filter((b) => /Kano office/.test(b.text)).pop();
+  if (pickStore) await controller.handleCallbackQuery(bot, cb(pickStore.callback_data, '777'));
+  const r1 = rowOf('759', 1);
+  await controller.handleCallbackQuery(bot, cb(`edb:t:${r1}`, '777'));
+  await controller.handleCallbackQuery(bot, cb(`edb:y:${r1}:25`, '777'));
+  await controller.handleCallbackQuery(bot, cb('edb:photo', '777'));
+  await controller.handleFileMessage(bot, { from: { id: '777' }, chat: { id: '777' }, photo: [{ file_id: 'LBL-759' }] });
+  await controller.handleCallbackQuery(bot, cb('edb:send', '777'));
+  assert.doesNotMatch(lastText(bot), /bale switch\) is waiting and names bale 759/);
+  assert.deepEqual(queue().map((r) => JSON.parse(r[2]).action), ['switch_bales', 'edit_bale'], 'the plain edit was raised');
+});
+
 /* ── 6b · number corrections ─────────────────────────────────────────── */
 
 test('6b. a number correction of 759 is held by the waiting switch; another bale cannot take 756 or 759, and no switch card opens', async () => {
@@ -279,6 +305,63 @@ test('6d. the dispatcher\'s picker marks a bale a waiting switch holds, says why
   assert.doesNotMatch(card.args.text, /🔒/);
   await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
   assert.deepEqual(sessionStore.get('777').pl[1].sel, ['760']);
+  sessionStore.clear('777');
+});
+
+test('6d. a held bale tapped after the switch was decided is ticked like any other; while it still waits, or when the queue cannot be read, it is not', async () => {
+  const open = async () => {
+    world();
+    await raiseSwitch();
+    addTransfer();
+    const bot = createFakeBot();
+    sessionStore.clear('777');
+    await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+    return bot;
+  };
+  const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+
+  // the switch is rejected while the picker is open: the next tap reads the holds again
+  let bot = await open();
+  assert.deepEqual(chips(bot), ['🔒 759']);
+  rowById(RID)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759'], 'free again: ticked');
+  assert.deepEqual(chips(bot), ['✅ 759']);
+  assert.doesNotMatch(card(bot).args.text, /🔒/, 'the note is gone');
+
+  // still waiting: the tap changes nothing
+  bot = await open();
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, []);
+  assert.deepEqual(chips(bot), ['🔒 759']);
+
+  // the waiting requests cannot be read at the tap: a failed read lifts nothing
+  bot = await open();
+  rowById(RID)[4] = 'rejected';
+  const real = approvalQueueRepository.getAllPending;
+  approvalQueueRepository.getAllPending = async () => { throw new Error('quota'); };
+  try { await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777')); } finally { approvalQueueRepository.getAllPending = real; }
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'not ticked on a read that failed');
+  assert.equal(baleSwitch.heldRef(sessionStore.get('777').held, '759'), 'R-4F72', 'the hold as last read is kept');
+  sessionStore.clear('777');
+});
+
+test('6d. the picker\'s search marks a held bale too and does not tick it', async () => {
+  world();
+  await raiseSwitch();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  await controller.handleCallbackQuery(bot, cb('trf:bl:sr', '777'));
+  await controller.handleMessage(bot, msg('75'));
+  const results = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const matches = results.args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:m:/.test(b.callback_data));
+  assert.deepEqual(matches.map((b) => b.text), ['🔒 759']);
+  assert.match(results.args.text, /🔒 759: in a bale switch that waits for an admin \(R-4F72\)\. It cannot be loaded until the switch is decided\./);
+  await controller.handleCallbackQuery(bot, cb(matches[0].callback_data, '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'not ticked from the search either');
   sessionStore.clear('777');
 });
 

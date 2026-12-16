@@ -241,6 +241,28 @@ test('judge refuses, naming the first reason (spec section 3)', async (t) => {
     const old = bale('756', [25, 25], { shade: '4', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-756-${i}`; return r; });
     assert.equal((await judged(world({ inventory: [...B759, ...B756, ...old], moves: [sale('')] }))).ok, true, 'the March bale 756, still sold, explains the row');
   });
+  await t.test('TWO designs: a sale with no container is never passed to another bale (the design link would carry it along)', async () => {
+    // Kano, Dec26: 759 is 9059 and 756 is 9060. In Lagos an old March bale 759 of 9059 is sold out, and its sale row names no container.
+    const pair = () => [...bale('759', [30, 30], { design: '9059', shade: '7' }), ...bale('756', [40, 40, 40], { design: '9060', shade: '2' })];
+    const old = () => bale('759', [25, 25], { design: '9059', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-759-${i}`; return r; });
+    const legacy = move('759', 'sale', { design: '9059', thans: 2, batch: '', from: 'available @ Lagos', to: 'sold @ Lagos' });
+    const w = world({ inventory: [...pair(), ...old()], moves: [legacy] });
+    assert.equal(await refusal(w), 'A switch is not possible: a sale of a bale 759 is on record with no container named, and cannot be told from this bale\'s. It needs two bales nothing was ever sold from.');
+    // With ONE design no link row is written, so the sold March bale may explain the row.
+    const one = world({ inventory: [...bale('759', [30, 30], { design: '9059', shade: '7' }), ...bale('756', [40, 40, 40], { design: '9059', shade: '2' }), ...old()], moves: [legacy] });
+    assert.equal((await judged(one)).ok, true);
+    // At approval: the legacy row and the old bale appear after Send; nothing is changed.
+    const late = world({ inventory: pair() });
+    await raise(late);
+    late.fake._store.get('Inventory').push(...old());
+    late.fake._store.get('BaleMovements').push(legacy);
+    late.inventoryRepository.invalidateCache();
+    const before = late.invRows().map((r) => [...r]);
+    const res = await late.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+    assert.deepEqual([res.ok, res.message], [false, 'Nothing was changed: a sale of a bale 759 is on record with no container named, and cannot be told from this bale\'s. It needs two bales nothing was ever sold from. Reject this request.']);
+    assert.deepEqual(late.invRows(), before);
+    assert.equal(late.moveRows().length, 1, 'no history row was written');
+  });
   await t.test('another bale that carried the number once does not count: its rows moved on with a correction', async () => {
     // 759 was once the number of a bale that is 801 today; the sale was that bale's.
     const w = world({ moves: [
@@ -274,7 +296,13 @@ test('judge refuses, naming the first reason (spec section 3)', async (t) => {
   await t.test('a transfer whose own dispatch was started and did not finish: the line says what frees the bale', async () => {
     const w = world();
     const left = { requestId: 'TR-20261212-005', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', pendingDispatch: { direct: true, bales: ['759'], baleUids: ['x'], submittedAt: '2026-12-12T09:00:00.000Z' } } };
-    assert.equal(await refusal(w, '756', null, [left]), 'A switch is not possible: transfer 12Dec·05 is open and names bale 759: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.');
+    assert.equal(await refusal(w, '756', null, [left]), 'A switch is not possible: transfer 12Dec·05 is open and names bale 759: its dispatch was started and did not finish. 🩺 Data Health says what to do with that transfer.');
+    // the same note a few seconds old is a dispatch in progress, not a stopped one
+    left.actionJSON.pendingDispatch.submittedAt = new Date().toISOString();
+    assert.equal(await refusal(w, '756', null, [left]), 'A switch is not possible: transfer 12Dec·05 is being dispatched right now and names bale 759. Try again in a few minutes.');
+    // a dispatcher's package waiting for an admin is an ordinary open transfer
+    const parked = { requestId: 'TR-20261212-006', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'admin_review', pendingDispatch: { bales: ['759'], submittedAt: new Date().toISOString() } } };
+    assert.equal(await refusal(w, '756', null, [parked]), 'A switch is not possible: transfer 12Dec·06 is open and names bale 759.');
   });
   await t.test('two stores', async () => {
     const w = world({ inventory: [...bale('759', [30, 30], { wh: 'Lagos' }), ...B756] });
@@ -900,4 +928,221 @@ test('the read-back tells every admin when a row is not as it was written', asyn
   const alarm = sent.filter((s) => /^⚠️ Check the switch/.test(s[1]));
   assert.deepEqual(alarm.map((s) => s[0]).sort(), ['777', '888', '999']);
   assert.match(alarm[0][1], /^⚠️ Check the switch of bales 759 and 756 · R-4F72\nThe sheet does not read as it was written:\nrow 3: expected 756, the sheet shows 999\nNothing was undone by the bot\.$/);
+});
+
+
+/* ── pins added after the fault-planting check (15-Dec-2026) ─────────────
+ * 246 single faults were planted in the build, one at a time. These tests
+ * pin the checks no test had isolated: each fails when its one check is
+ * removed. */
+
+const allowed = async (w, self) => { const j = await judged(w, '756', self); assert.equal(j.ok, true, JSON.stringify(j.line)); };
+const refused = async (w, re, self) => { const j = await judged(w, '756', self); assert.equal(j.ok, false, 'expected a refusal'); assert.match(j.line, re); };
+
+test('pins · the rule, one check at a time', async (t) => {
+  await t.test('another LIVE bale under the OPENED number stops it, on the shelf or on the road', async () => {
+    for (const status of ['available', 'in_transit']) {
+      await refused(world({ inventory: [...B759, ...B756, ...bale('759', [25], { design: '9100', wh: 'Lagos', batch: 'Jul26', status })] }),
+        /^A switch is not possible: two bales on the shelf carry the number 759 \(Kano office, Lagos\)\. It needs one bale on each number\.$/);
+    }
+  });
+  await t.test('the OPENED bale with thans in two stores', async () => {
+    const a = [inv('759', 1, 30), inv('759', 2, 30), inv('759', 3, 30), inv('759', 4, 30, { wh: 'Lagos' }), inv('759', 5, 30, { wh: 'Lagos' })];
+    await refused(world({ inventory: [...a, ...B756] }), /^A switch is not possible: bale 759 has thans in two stores \(Kano office, Lagos\)\. It needs both bales in one store\.$/);
+  });
+  await t.test('a sold bale of the same design and container in another store whose thans clash: the two cannot be told apart', async () => {
+    await refused(world({ inventory: [...B759, ...B756, ...bale('759', [30, 30, 30, 30, 30], { wh: 'Lagos', status: 'sold', soldTo: 'X', soldDate: '2026-12-02' }).map((r, i) => { r[17] = `BAL-L-759-${i}`; return r; })] }),
+      /^A switch is not possible: the sheet holds more than one bale 759 of the same design and container \(Kano office, Lagos\)\. It needs one bale on each number\.$/);
+  });
+  await t.test('an old sold bale of the same number, in the same store and EARLIER in the sheet, stops nothing', async () => {
+    const w = world({ inventory: [...bale('759', [25, 25], { design: '7000', batch: 'Jul26', status: 'sold', soldTo: 'X', soldDate: '2026-08-01' }).map((r, i) => { r[17] = `BAL-O-759-${i}`; return r; }), ...B759, ...B756] });
+    const row = (await w.inventoryRepository.getAll(true)).find((r) => r.packageNo === '759' && r.status === 'available');
+    await allowed(w, { packageNo: '759', warehouse: row.warehouse, baleKey: src('services/baleIdentity').baleKey(row) });
+  });
+  await t.test('two bales that differ only in design, or only in price, may be switched', async () => {
+    await allowed(world({ inventory: [...bale('759', [30, 30], { design: '9059' }), ...bale('756', [30, 30], { design: '9060' })] }));
+    await allowed(world({ inventory: [...bale('759', [30, 30]), ...bale('756', [30, 30], { price: 1500 })] }));
+  });
+  await t.test('a buyer alone, or a sale date alone, on a row that reads available counts as sold', async () => {
+    await refused(world({ inventory: [...B759.slice(0, 4), inv('759', 5, 30, { soldTo: 'ABBA' }), ...B756] }), /a than of 759 was sold/);
+    await refused(world({ inventory: [...B759.slice(0, 4), inv('759', 5, 30, { soldDate: '2026-12-10' }), ...B756] }), /a than of 759 was sold/);
+  });
+  await t.test('a than in any other state is not on the shelf', async () => {
+    await refused(world({ inventory: [...B759.slice(0, 4), inv('759', 5, 30, { status: 'reserved' }), ...B756] }), /^A switch is not possible: a than of 759 is not on the shelf \(reserved\)\.$/);
+  });
+  await t.test('a return logged with no container counts; a waiting request that states no store names the bale', async () => {
+    await refused(world({ moves: [move('759', 'return', { batch: '', thans: 1 })] }), /a than of 759 was sold/);
+    const w = world();
+    const j = await judged(w, '756', null, [{ requestId: '4F72-PRICE', actionJSON: { action: 'update_price', filters: { packageNo: '756' } } }]);
+    assert.deepEqual([j.ok, j.code], [false, 'open_request']);
+  });
+  await t.test('one bale names its receipt and the other names none: one received date lets it pass, two do not', async () => {
+    await allowed(world({ inventory: [...B759, ...bale('756', [30, 30], { shade: '4', grn: '' })] }));
+    await refused(world({ inventory: [...B759, ...bale('756', [30, 30], { shade: '4', grn: '', date: '2026-11-28' })] }), /came in on two receipts/);
+  });
+  await t.test('the opened bale is gone from the sheet: said, not thrown', async () => {
+    const w = world();
+    const self = SELF(w);
+    w.fake._store.get('Inventory').splice(1, 5);
+    w.inventoryRepository.invalidateCache();
+    const j = await w.baleSwitch.judge({ all: await w.inventoryRepository.getAll(true), pending: [], typed: '756', self });
+    assert.deepEqual([j.ok, j.line], [false, 'A switch is not possible: bale 759 is not on the sheet as this card shows it. Open ✏️ Edit Bale again.']);
+  });
+});
+
+test('pins · the approval, one check at a time', async (t) => {
+  await t.test('a stored cell that is not the bale\'s own number stops the write (a row shifted between the two reads)', async () => {
+    const w = world();
+    await raise(w);
+    const orig = w.inventoryRepository.storedBaleNumbers;
+    w.inventoryRepository.storedBaleNumbers = async () => { const m = await orig(); for (const i of [2, 3, 4, 5, 6]) m.set(i, 760); return m; };
+    try {
+      const res = await w.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+      assert.deepEqual([res.ok, res.message], [false, 'Nothing was changed: bale 759 is not as the sheet showed it a moment ago.']);
+    } finally { w.inventoryRepository.storedBaleNumbers = orig; }
+    assert.ok(!colA(w).includes('760'));
+    assert.deepEqual(colA(w).slice(0, 5), ['759', '759', '759', '759', '759']);
+  });
+  for (const [name, col, val] of [['shade', 4, '9'], ['than number', 5, '9'], ['id', 17, 'BAL-X'], ['receipt', 19, 'GRN-9']]) {
+    await t.test(`a ${name} edited by hand between Send and approval changes nothing`, async () => {
+      const w = world();
+      await raise(w);
+      w.fake._store.get('Inventory')[8][col] = val; // sheet row 9: than 3 of bale 756
+      w.inventoryRepository.invalidateCache();
+      const res = await w.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+      assert.equal(res.ok, false, res.note);
+      assert.match(res.message, /^Nothing was changed: bale 756 is not as it was when this was sent \(/, name);
+      assert.deepEqual(colA(w).slice(0, 5), ['759', '759', '759', '759', '759']);
+    });
+  }
+  await t.test('a request that names two bales but stores no rows is not "already saved": it can be rejected', async () => {
+    const w = world();
+    const r = await w.baleSwitch.rejectable({ requestId: 'Q', aj: { action: 'switch_bales', a: { packageNo: '759', rows: [] }, b: { packageNo: '756', rows: [] } } });
+    assert.equal(r.ok, true);
+  });
+  await t.test('only ONE bale carrying the partner\'s number is not proof that the switch ran', async () => {
+    const w = world();
+    const aj = await raise(w);
+    for (const r of w.fake._store.get('Inventory').slice(1, 6)) r[0] = '756';
+    w.inventoryRepository.invalidateCache();
+    const fresh = await w.inventoryRepository.getAll(true);
+    assert.equal(w.baleSwitch.witnesses({ aj, fresh, moves: [], requestId: '4F72-AAAA' }).rows, false);
+  });
+  await t.test('the audit line says which number each bale\'s rows now carry, and who approved', async () => {
+    const w = world();
+    await raise(w);
+    const res = await w.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+    assert.equal(res.ok, true, res.message);
+    const row = w.auditRows().find((r) => r[1] === 'switch_bales');
+    const p = JSON.parse(row[2]);
+    assert.deepEqual([p.a.number, p.a.nowNumbered, p.b.number, p.b.nowNumbered], ['759', '756', '756', '759']);
+    assert.deepEqual([p.requestedBy, p.approvedBy], ['777', '888']);
+    assert.equal(row[3], '888', 'the User column of the audit row');
+  });
+  await t.test('right after the switch a cached read shows the new numbers, also when the read-back could not read', async () => {
+    const w = world();
+    await raise(w);
+    await w.inventoryRepository.getAll();
+    const realAll = w.inventoryRepository.getAll;
+    let calls = 0;
+    // reads inside the approval: 1 = the fresh read of step 2, 2 = the read-back of step 9 (made to fail)
+    w.inventoryRepository.getAll = async (...a) => { calls += 1; if (calls === 2) throw new Error('read failed'); return realAll.apply(w.inventoryRepository, a); };
+    let res;
+    try { res = await w.inventoryService.executeApprovedAction('4F72-AAAA', '888'); } finally { w.inventoryRepository.getAll = realAll; }
+    assert.equal(res.ok, true, res.message);
+    const rows = await w.inventoryRepository.getAll();
+    assert.equal(rows.filter((r) => r.packageNo === '759').length, 6, 'the cache was cleared by the write itself');
+  });
+  await t.test('the write waits for the container upload lock (a receipt cannot add a row while a switch writes by row number)', async () => {
+    const w = world();
+    await raise(w);
+    const mutex = src('utils/asyncMutex');
+    let release;
+    const held = mutex.runExclusive('bulk_receive_goods', () => new Promise((r) => { release = r; }));
+    const approving = w.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(colA(w).slice(0, 5), ['759', '759', '759', '759', '759'], 'nothing is written while the lock is held');
+    release();
+    await held;
+    const res = await approving;
+    assert.equal(res.ok, true, res.message);
+    assert.deepEqual(colA(w).slice(0, 5), ['756', '756', '756', '756', '756']);
+  });
+  await t.test('a request raised while the switch was being written is named to the admins; a waiting receipt is not', async () => {
+    for (const [action, expectWarn] of [['sale_bundle', true], ['receive_goods', false]]) {
+      const w = world();
+      await raise(w);
+      const sheets = src('repositories/sheetsClient');
+      const realWrite = sheets.atomicWrite;
+      sheets.atomicWrite = async (...a) => {
+        const out = await realWrite.apply(sheets, a);
+        // lands between the one write and the read-back
+        w.fake._store.get('ApprovalQueue').push(['9B31-BBBB', '4242', JSON.stringify(action === 'sale_bundle'
+          ? { action, warehouse: 'Kano office', items: [{ packageNo: '756', thanNo: 1 }] }
+          : { action, warehouse: 'Kano office', bales: [{ packageNo: '756' }] }), 'x', 'pending', new Date().toISOString(), '', '']);
+        return out;
+      };
+      const sent = [];
+      src('services/adminNotice').bind({ async sendMessage(id, text) { sent.push([String(id), text]); } });
+      try {
+        const res = await w.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+        assert.equal(res.ok, true, res.message);
+      } finally { sheets.atomicWrite = realWrite; src('services/adminNotice').bind(null); }
+      const warned = sent.filter((x) => /^⚠️ Check the switch of bales 759 and 756 · R-4F72/.test(x[1]));
+      assert.equal(warned.length > 0, expectWarn, action);
+      if (expectWarn) assert.match(warned[0][1], /Raised while it was being written: R-9B31\. Check what it names before you approve it\.\nNothing was undone by the bot\.$/);
+    }
+  });
+  await t.test('a request id that sits on TWO rows is never read back as closed (an older row may read approved)', async () => {
+    const w = world();
+    const aj = await raise(w);
+    // an older duplicate of the same id, already approved, ABOVE the waiting one
+    w.fake._store.get('ApprovalQueue').splice(1, 0, ['4F72-AAAA', '777', JSON.stringify(aj), 'x', 'approved', '2026-12-01T10:00:00.000Z', '2026-12-01T11:00:00.000Z', 'Musa']);
+    const realStatus = w.queueRepo.updateStatus;
+    w.queueRepo.updateStatus = async () => { throw new Error('socket hang up'); };
+    try {
+      await assert.rejects(() => w.inventoryService.executeApprovedAction('4F72-AAAA', '888'),
+        (e) => { assert.match(e.message, /^Applied\. Only the request could not be marked approved \(socket hang up\)\. Tap ✅ Approve again/); return true; });
+    } finally { w.queueRepo.updateStatus = realStatus; }
+    assert.equal(w.auditRows().filter((r) => r[1] === 'approval_approved').length, 0, 'not carried on as approved');
+  });
+});
+
+test('pins · the request\'s size, the duplicate rule, and a receipt beside a waiting switch', async (t) => {
+  await t.test('tooLarge: a request that would not fit the approvals cell', () => {
+    const { baleSwitch } = world();
+    const pad = (n) => ({ a: { packageNo: '759', rows: [] }, b: { packageNo: '756', rows: [] }, note: 'x'.repeat(n) });
+    assert.equal(baleSwitch.tooLarge(pad(39000)), false);
+    assert.equal(baleSwitch.tooLarge(pad(41000)), true);
+    assert.equal(baleSwitch.tooLarge(null), false);
+  });
+  await t.test('the duplicate rule: one key per pair and store, either order, 0759 = 759; another store is another pair; whoever asks', () => {
+    world();
+    const entry = src('services/approvalRegistry').entryFor('switch_bales');
+    const k = entry.twin.key;
+    const a = k({ action: 'switch_bales', a: { packageNo: '759' }, b: { packageNo: '756' }, warehouse: 'Kano office' });
+    assert.ok(a);
+    assert.equal(k({ action: 'switch_bales', a: { packageNo: '756' }, b: { packageNo: '0759' }, warehouse: ' kano  office' }), a);
+    assert.notEqual(k({ action: 'switch_bales', a: { packageNo: '759' }, b: { packageNo: '756' }, warehouse: 'Lagos' }), a);
+    assert.notEqual(k({ action: 'switch_bales', a: { packageNo: '759' }, b: { packageNo: '760' }, warehouse: 'Kano office' }), a);
+    assert.equal(entry.twin.anyRequester, true);
+    assert.equal(entry.twin.policy, 'refuse');
+  });
+  await t.test('a single Receive Goods whose every bale number is live already is refused and stays waiting', async () => {
+    const w = world();
+    w.fake._store.get('ApprovalQueue').push(['RG-1', '777', JSON.stringify({ action: 'receive_goods', warehouse: 'Kano office', design: '9059', shade: '7', bales: [{ packageNo: '759', yards: 30 }] }), 'x', 'pending', '2026-12-15T10:00:00.000Z', '', '']);
+    const before = w.invRows().length;
+    const res = await w.inventoryService.executeApprovedAction('RG-1', '888');
+    assert.equal(res.ok, false);
+    assert.equal(w.queueRows()[0][4], 'pending');
+    assert.equal(w.invRows().length, before, 'nothing added');
+  });
+  await t.test('while a switch waits, a receipt is not held by it: it adds rows and names no bale on the shelf', async () => {
+    const w = world();
+    await raise(w);
+    const receipt = { action: 'receive_goods', warehouse: 'Kano office', design: '9059', shade: '7', bales: [{ packageNo: '900', yards: 30 }, { packageNo: '759', yards: 30 }] };
+    assert.equal(w.baleSwitch.freezeProblem({ pending: await w.queueRepo.getAllPending(), requestId: 'RG-2', aj: receipt }), null);
+    const sale = { action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '759', thanNo: 1 }] };
+    assert.match(w.baleSwitch.freezeProblem({ pending: await w.queueRepo.getAllPending(), requestId: 'S-1', aj: sale }).message, /bale 759 is in a bale switch that is still waiting \(R-4F72\)/);
+  });
 });

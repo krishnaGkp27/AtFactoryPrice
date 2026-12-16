@@ -600,14 +600,31 @@ function checkTransferNumbers({ inventory, pending, now }) {
  * note, yet the transfer holds those bales against a bale switch and a
  * number correction until it is dispatched again or declined.
  */
-function checkUnfinishedDispatch({ pending, now }) {
+function checkUnfinishedDispatch({ inventory, pending, now }) {
   const findings = [];
   for (const q of pending || []) {
     const aj = q.actionJSON || {};
     const pd = aj.action === 'transfer_stock' ? aj.pendingDispatch : null;
     if (!pd || !pd.direct || isRecent(pd.submittedAt, now)) continue;
     const bales = (Array.isArray(pd.bales) ? pd.bales : []).map((b) => String(b).trim()).filter(Boolean);
-    findings.push(`Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of bale(s) ${bales.join(', ') || '?'} that was started and did not finish. Check where those bales are, then dispatch the transfer again or decline it: until then they cannot be switched or renumbered.`);
+    // What to do depends on where the bales are. The note is KEPT on purpose
+    // when the move may have landed with a lost answer: then the load is on
+    // the road while the transfer still reads "waiting for dispatch", and a
+    // second dispatch or a decline would leave those rows named by nothing.
+    const uids = new Set((Array.isArray(pd.baleUids) ? pd.baleUids : []).map((u) => String(u).trim()).filter(Boolean));
+    const rows = (inventory || []).filter((r) => uids.has(String(r.baleUid || '').trim()));
+    const state = (r) => String(r.status || '').trim().toLowerCase() || 'available';
+    const onRoad = rows.some((r) => state(r) === 'in_transit');
+    const onShelf = rows.length > 0 && rows.length >= uids.size
+      && rows.every((r) => state(r) === 'available' && upper(r.warehouse) === upper(aj.from));
+    const head = `Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of bale(s) ${bales.join(', ') || '?'} that was started and did not finish.`;
+    if (onRoad) {
+      findings.push(`${head} The bales ARE on the road, but the transfer still reads "waiting for dispatch". Do not dispatch it again and do not decline it: tell the developer, the transfer needs a repair.`);
+    } else if (onShelf) {
+      findings.push(`${head} The bales are still on the shelf at ${aj.from || '?'}. Dispatch the transfer again or decline it: until then they cannot be switched or renumbered.`);
+    } else {
+      findings.push(`${head} Where those bales are could not be told from the sheet. Do not decline the transfer before that is known: tell the developer.`);
+    }
   }
   return findings;
 }

@@ -696,6 +696,80 @@ test('9b · 📷 Replace tapped while ✅ Send is still reading: the old photo i
   assert.equal(session().sw.ask, '759', 'the card asks for the new photo of 759');
 });
 
+test('9b · ⬅ Back to card tapped while ✅ Send is still reading: nothing is raised', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const queueRepo = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+  const real = queueRepo.getAllPending;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let first = true;
+  queueRepo.getAllPending = async (...a) => { if (first) { first = false; await gate; } return real.apply(queueRepo, a); };
+  try {
+    const sending = controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+    await new Promise((r) => setImmediate(r));
+    await controller.handleCallbackQuery(bot, cb('edb:card', '777'));
+    release();
+    await sending;
+  } finally { queueRepo.getAllPending = real; }
+  assert.equal(queueRows().length, 0, 'nothing raised after Back');
+  assert.equal(session().sw, undefined);
+  assert.equal(bot.callsTo('sendPhoto').length + bot.callsTo('sendDocument').length, 0);
+});
+
+test('9b · the gate finds the same pair already waiting (two admins sent it at the same moment): the card says so and Send works again', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const real = gate.raise;
+  let calls = 0;
+  gate.raise = async (...a) => { calls += 1; if (calls === 1) return { ok: false, twin: { requestId: '9b31cccc-0000-4000-8000-000000000009' } }; return real.apply(gate, a); };
+  try {
+    await controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+    assert.equal(lastCard(bot).args.text, `${switchCard({ marks: '📷 759 ✅ · 📷 756 ✅', ask: '' })}\n\n⚠️ A switch of these two bales is already waiting for approval (R-9B31). Decide it first.`);
+    assert.equal(queueRows().length, 0);
+    assert.ok(!session()._submitting, 'Send is not left stuck');
+    await controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+  } finally { gate.raise = real; }
+  assert.equal(queueRows().length, 1, 'the second Send went through');
+});
+
+test('9b · 📷 Replace for a number that is neither bale of this card answers out of date', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  await controller.handleCallbackQuery(bot, cb('edb:swp:999', '777'));
+  assert.equal(bot.callsTo('sendMessage').pop().args.text, OUT_OF_DATE);
+  assert.equal(session().sw.ask, '', 'no photo is asked for');
+});
+
+test('9b · a number that turns out to be stored in two forms by the time of Send: nothing is sent', async () => {
+  seed();
+  const bot = createFakeBot();
+  await readyToSend(bot);
+  const inventoryRepo = require(path.join(SRC, 'repositories/inventoryRepository'));
+  const real = inventoryRepo.storedBaleNumbers;
+  inventoryRepo.storedBaleNumbers = async () => new Map([[2, 759], [3, 759], [4, 759], [5, 759], [6, 759], [7, 756], [8, '756'], [9, 756], [10, 756], [11, 756], [12, 756]]);
+  try { await controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777')); } finally { inventoryRepo.storedBaleNumbers = real; }
+  assert.equal(lastCard(bot).args.text, `${switchCard({ marks: '📷 759 ✅ · 📷 756 ✅', ask: '' })}\n\n⚠️ A switch is not possible: the number of bale 756 is stored in two forms on the sheet (rows 7, 8). Make them the same in the sheet first.`);
+  assert.equal(queueRows().length, 0);
+});
+
+test('9b · two very long bales do not fit one request: said at Send, nothing raised', async () => {
+  seed({ inventory: [...bale('759', Array.from({ length: 150 }, () => 30), { shade: '7' }), ...bale('756', Array.from({ length: 151 }, () => 30), { shade: '4' })] });
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb('act:edit_bale', '777'));
+  await controller.handleMessage(bot, msg('759 to 756'));
+  await controller.handleFileMessage(bot, photo('PH759', 'U759'));
+  await controller.handleFileMessage(bot, photo('PH756', 'U756'));
+  await controller.handleCallbackQuery(bot, cb('edb:sws:759:756', '777'));
+  assert.match(lastCard(bot).args.text, /⚠️ These two bales hold too many thans for one request\. Tell the developer\.$/);
+  assert.equal(queueRows().length, 0);
+});
+
 test('9b · a third picture when both are held: taken for neither bale, the card says how to change one', async () => {
   seed();
   const bot = createFakeBot();

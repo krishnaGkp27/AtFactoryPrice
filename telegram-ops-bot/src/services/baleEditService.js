@@ -447,11 +447,15 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
       warehouse: str(hits[0].warehouse), design: str(hits[0].design), shade: str(hits[0].shade), arrivalBatch: str(hits[0].arrivalBatch),
     };
     const atPlace = hits.filter((r) => upper(r.warehouse) === upper(place.warehouse));
+    // The status is said of the ONE bale the sentence names: two bales of a
+    // number in one store (an old sold one, a live one) are not "partly sold".
+    const named = atPlace.filter((r) => upper(r.design) === upper(place.design)
+      && upper(r.arrivalBatch) === upper(place.arrivalBatch));
     const parts = [place.warehouse || '',
       place.design ? `design ${place.design}` : '',
       place.shade ? `shade ${place.shade}` : '',
       place.arrivalBatch ? `container ${place.arrivalBatch}` : '',
-      statusWord(atPlace)].filter(Boolean);
+      statusWord(named.length ? named : atPlace)].filter(Boolean);
     return { code: 'taken', message: `${to} is already in the sheet${parts.length ? `: ${parts.join(', ')}` : ''}. A bale number is used once.` };
   }
 

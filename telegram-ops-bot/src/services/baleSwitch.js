@@ -52,6 +52,8 @@ const KIND = 'switch';
 /** History kinds that mean a than left the bale for a customer at some time. */
 const SOLD_KINDS = new Set(['sale', 'return', 'correction', 'restart']);
 const RECEIVE_ACTIONS = new Set(['receive_goods', 'bulk_receive_goods']);
+/** How long a dispatch's own note of its bales counts as a dispatch in progress (the nightly checks' grace). */
+const DISPATCH_GRACE_MS = 5 * 60 * 1000;
 /** The request's own cell on the approvals sheet holds at most 50,000 characters. */
 const MAX_REQUEST_CHARS = 40000;
 
@@ -229,12 +231,18 @@ function sameIdentity(cur, id) {
  *
  * A legacy row with no container (or a bale with none) cannot be placed by
  * container: it is this bale's, unless another bale of the same design and
- * number still has a than sold.
+ * number still has a than sold. That exception holds for a pair of ONE
+ * design only. With two designs the switch writes a design link for each
+ * label, and the history reader sends a row with no container along with
+ * it: the other bale's sale would be refiled under the design this label
+ * reads after the switch. So with two designs such a row always refuses
+ * (`unplaced`).
  *
- * @returns {null|{design:string}} `design` is '' when the sale is on record
- *   under the bale's own design, else the design it is on record under
+ * @returns {null|{design:string, unplaced?:boolean}} `design` is '' when the
+ *   sale is on record under the bale's own design, else the design it is on
+ *   record under; `unplaced` = it could be another bale's, and cannot be told
  */
-function soldOnRecord(x, { moves, current, all, own }) {
+function soldOnRecord(x, { moves, current, all, own, twoDesigns }) {
   const id = identityOf(x.rows);
   const C = upper(id.container);
   const N = numKey(id.baleNo);
@@ -248,7 +256,10 @@ function soldOnRecord(x, { moves, current, all, own }) {
     const siblings = outside.filter((r) => upper(r.design) === upper(cur.design)
       && (!c || !upper(r.arrivalBatch) || upper(r.arrivalBatch) === c));
     if (upper(cur.design) === upper(id.design)) {
-      if ((c && C) || !siblings.some((r) => statusOf(r) === 'sold')) return { design: '' };
+      if (c && C) return { design: '' };
+      const explained = siblings.some((r) => statusOf(r) === 'sold');
+      if (!explained) return { design: '' };
+      if (twoDesigns) return { design: '', unplaced: true };
       continue;
     }
     if (!siblings.length) return { design: str(cur.design) };
@@ -309,20 +320,22 @@ const no = (code, reason, extra = {}) => ({ code, reason, ...extra });
  * @param {Array<object>} p.moves    baleMovementsRepository.getAllStrict()
  * @param {Array<object>} [p.all]    every Inventory row (for `taken`, below)
  * @param {string} [p.selfRequestId] the switch's own request, at approval
+ * @param {number} [p.now]           the clock, for a dispatch in progress
  */
-function ruleProblem({ a, b, pending, moves, all, selfRequestId } = {}) {
+function ruleProblem({ a, b, pending, moves, all, selfRequestId, now = Date.now() } = {}) {
   const both = [a, b];
   if (!a || !b || !(a.rows || []).length || !(b.rows || []).length) return no('absent', 'one of the two bales is not on the sheet.');
   if (numKey(a.label) === numKey(b.label)) return no('same_number', `${a.label} is the number this bale has now.`);
   const current = baleRenumber.resolver(moves || []);
   const own = new Set([...a.rows, ...b.rows].map((r) => String(r.rowIndex)));
+  const twoDesigns = upper(identityOf(a.rows).design) !== upper(identityOf(b.rows).design);
 
   // 1 · the number a bale takes is not already ANOTHER bale of its design.
   // An old, sold-out bale of another design under the same number stops
   // nothing (baleFor). But when that old bale has the design of the bale that
   // is about to take the number, the two would be filed as one bale from then
   // on (design | number | container): its sale would read as this bale's.
-  if (upper(identityOf(a.rows).design) !== upper(identityOf(b.rows).design)) {
+  if (twoDesigns) {
     for (const [x, y] of [[a, b], [b, a]]) {
       const id = { ...identityOf(x.rows), baleNo: y.label };
       const row = (all || []).find((r) => !own.has(String(r.rowIndex)) && str(r.packageNo)
@@ -353,8 +366,11 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId } = {}) {
   // The history, per bale, through the reader that follows an earlier number
   // of the same bale and leaves another bale's rows where they are.
   for (const x of both) {
-    const rec = soldOnRecord(x, { moves, current, all, own });
+    const rec = soldOnRecord(x, { moves, current, all, own, twoDesigns });
     if (rec) {
+      if (rec.unplaced) {
+        return no('sold', `a sale of a bale ${x.label} is on record with no container named, and cannot be told from this bale's. It needs two bales nothing was ever sold from.`);
+      }
       return no('sold', rec.design
         ? `a than of ${x.label} was sold (on record under design ${rec.design}). It needs two bales nothing was ever sold from.`
         : soldReason(x));
@@ -364,12 +380,18 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId } = {}) {
     const t = transferNaming(pending, x, selfRequestId);
     if (t) {
       // An admin's own dispatch notes its bales on the transfer before it
-      // moves them. A note left behind (the bot stopped in between) is drawn
-      // by no card: say what frees the bale.
-      const unfinished = !!(t.actionJSON.pendingDispatch && t.actionJSON.pendingDispatch.direct);
-      return no('transfer', unfinished
-        ? `${refOf(t)} is open and names bale ${x.label}: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.`
-        : `${refOf(t)} is open and names bale ${x.label}.`, { wait: true, requestId: t.requestId });
+      // moves them (`pendingDispatch`, marked `direct`). For a few seconds
+      // that note is a dispatch in progress. One left behind (the bot
+      // stopped in between) is drawn by no card, and what to do with it
+      // depends on where the bales are: Data Health (C15) looks and says.
+      const pd = t.actionJSON.pendingDispatch;
+      const direct = !!(pd && pd.direct);
+      const at = direct ? Date.parse(String(pd.submittedAt || '')) : NaN;
+      const running = direct && Number.isFinite(at) && (now - at) < DISPATCH_GRACE_MS;
+      let reason = `${refOf(t)} is open and names bale ${x.label}.`;
+      if (running) reason = `${refOf(t)} is being dispatched right now and names bale ${x.label}. Try again in a few minutes.`;
+      else if (direct) reason = `${refOf(t)} is open and names bale ${x.label}: its dispatch was started and did not finish. 🩺 Data Health says what to do with that transfer.`;
+      return no('transfer', reason, { wait: true, requestId: t.requestId });
     }
   }
 
@@ -697,15 +719,18 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
  * `heldRef`. A failed read gives none: the stock change itself asks again
  * (`frozenProblem`) and refuses on a failed read.
  * @param {string} store
+ * @param {{strict?:boolean}} [opts] `strict`: a failed read throws (for a
+ *   caller that must not take "could not read" for "nothing is held")
  * @returns {Promise<Object<string,string>>}
  */
-async function frozenNumbers(store) {
+async function frozenNumbers(store, { strict = false } = {}) {
   const out = {};
   let pending;
   try {
     pending = await require('../repositories/approvalQueueRepository').getAllPending();
   } catch (e) {
     logger.warn(`baleSwitch.frozenNumbers: queue read failed — ${e.message}`);
+    if (strict) throw e;
     return out;
   }
   try {

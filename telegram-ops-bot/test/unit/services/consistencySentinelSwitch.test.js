@@ -215,17 +215,43 @@ test('C14: the park of a dispatch in progress is checked too; a row just written
 
 /* ── the run ── */
 
-test('C15: a dispatch an admin started and that did not finish is named once the grace window is over; a package waiting for review is not', () => {
+test('C15: a dispatch an admin started and that did not finish is named once the grace window is over, with what to do for where the bales are', () => {
   const now = Date.parse('2026-12-15T12:00:00.000Z');
-  const tr = (pendingDispatch, extra = {}) => ({ requestId: 'TR-20261212-003', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', pendingDispatch, ...extra } });
   const old = '2026-12-15T09:00:00.000Z';
-  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ direct: true, bales: ['759', '760'], submittedAt: old })], now }), [
-    'Transfer TR-20261212-003 (Kano office → Lagos) carries a dispatch of bale(s) 759, 760 that was started and did not finish. Check where those bales are, then dispatch the transfer again or decline it: until then they cannot be switched or renumbered.',
+  const tr = (pendingDispatch, extra = {}) => ({ requestId: 'TR-20261212-003', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'requested', pendingDispatch, ...extra } });
+  const park = { direct: true, bales: ['759', '760'], baleUids: ['U1', 'U2', 'U3'], submittedAt: old };
+  const row = (uid, status, warehouse) => ({ baleUid: uid, status, warehouse, packageNo: '759' });
+  const HEAD = 'Transfer TR-20261212-003 (Kano office → Lagos) carries a dispatch of bale(s) 759, 760 that was started and did not finish.';
+  // still on the shelf at the source: dispatch again or decline
+  assert.deepEqual(checkUnfinishedDispatch({ inventory: [row('U1', 'available', 'Kano office'), row('U2', '', 'kano office'), row('U3', 'available', 'Kano office')], pending: [tr(park)], now }), [
+    `${HEAD} The bales are still on the shelf at Kano office. Dispatch the transfer again or decline it: until then they cannot be switched or renumbered.`,
   ]);
-  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ direct: true, bales: ['759'], submittedAt: '2026-12-15T11:58:00.000Z' })], now }), [], 'a dispatch in progress');
-  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr({ bales: ['759'], submittedAt: old }, { stage: 'admin_review' })], now }), [], 'a dispatcher\'s package waits for an admin: that is a card, not a leftover');
-  assert.deepEqual(checkUnfinishedDispatch({ pending: [tr(null), { requestId: 'X', actionJSON: { action: 'sale_bundle', pendingDispatch: { direct: true } } }], now }), []);
+  // the move landed (its answer was lost): a second dispatch or a decline would leave rows on the road that nothing names
+  const road = checkUnfinishedDispatch({ inventory: [row('U1', 'in_transit', 'Lagos'), row('U2', 'in_transit', 'Lagos'), row('U3', 'available', 'Kano office')], pending: [tr(park)], now });
+  assert.deepEqual(road, [`${HEAD} The bales ARE on the road, but the transfer still reads "waiting for dispatch". Do not dispatch it again and do not decline it: tell the developer, the transfer needs a repair.`]);
+  assert.doesNotMatch(road[0], /or decline it:/);
+  // a row is not where it should be, or cannot be found: nothing is advised but to ask
+  for (const inventory of [[row('U1', 'available', 'Kano office')], [row('U1', 'sold', 'Kano office'), row('U2', 'available', 'Kano office'), row('U3', 'available', 'Kano office')], [row('U1', 'available', 'Lagos'), row('U2', 'available', 'Kano office'), row('U3', 'available', 'Kano office')], []]) {
+    assert.deepEqual(checkUnfinishedDispatch({ inventory, pending: [tr(park)], now }), [
+      `${HEAD} Where those bales are could not be told from the sheet. Do not decline the transfer before that is known: tell the developer.`,
+    ]);
+  }
+  // not a leftover: a dispatch in progress, a dispatcher's package waiting for an admin, another request type
+  assert.deepEqual(checkUnfinishedDispatch({ inventory: [], pending: [tr({ ...park, submittedAt: '2026-12-15T11:58:00.000Z' })], now }), [], 'a dispatch in progress');
+  assert.deepEqual(checkUnfinishedDispatch({ inventory: [], pending: [tr({ bales: ['759'], submittedAt: old }, { stage: 'admin_review' })], now }), [], 'a dispatcher\'s package waits for an admin: that is a card, not a leftover');
+  assert.deepEqual(checkUnfinishedDispatch({ inventory: [], pending: [tr(null), { requestId: 'X', actionJSON: { action: 'sale_bundle', pendingDispatch: { direct: true } } }], now }), []);
   assert.deepEqual(checkUnfinishedDispatch({}), []);
+});
+
+test('C12: an approved switch with no mark and no history row of its own does not explain another request\'s rows', async () => {
+  const w = world();
+  await raise(w, '9B11AAAA', 'approved'); // approved by hand on the sheet: nothing was ever written for it
+  await raise(w, '4F72AAAA');
+  for (const r of w.fake._store.get('Inventory').slice(1)) r[0] = r[0] === '759' ? '756' : '759';
+  w.inventoryRepository.invalidateCache();
+  const out = checkSwitchesSettled(await ctxOf(w));
+  assert.equal(out.length, 1);
+  assert.match(out[0], /^Bale switch 4F72AAAA \(759 ⇄ 756 @ Kano office\) is still waiting, but it is already written \(the rows carry the switched numbers\)\./);
 });
 
 test('runAll: a failed read still aborts the whole run (no check reads a sheet of its own)', async () => {

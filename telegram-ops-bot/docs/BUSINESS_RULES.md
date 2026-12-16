@@ -133,7 +133,9 @@ what, why (incident), where enforced.
      The history is matched by number and container, never by design: a
      design corrected later leaves no link, so a sale on record under the
      bale's earlier design counts, unless another bale on the sheet carries
-     that design and number;
+     that design and number. A sale recorded with no container that may be
+     another bale's is passed over only when the two bales share one
+     design: with two designs it always refuses;
   3. both are in one store, with all their rows;
   4. both are from one container and one receipt (with no receipt named,
      one received date; a row that names no receipt is placed by its date);

@@ -8496,89 +8496,19 @@ function runS53() {
  * A bale switch (specs/EDB-3_BALE_SWITCH.md §6) freezes both bales while it
  * waits, and the freeze is read from the waiting requests alone. It holds on
  * ONE condition: whatever changes stock names its bales on its own request
- * BEFORE it changes stock. Every caller below was checked against that
- * condition; a new caller of a stock-changing stockEngine function must be
- * checked too, so it cannot appear without being added here. */
+ * BEFORE it changes stock. The scan, the two lists and why each file is on
+ * them live in scripts/stock-writers-scan.js (unit-tested on its own, so the
+ * guard cannot be switched off unnoticed). */
 function runS55() {
-  const ROOT = path.join(__dirname, '..');
-  const CHANGERS = [
-    'sellThan', 'sellPackage', 'sellItems', 'returnThan', 'returnPackage', 'restartSaleRows',
-    'transition', 'intakeBale', 'intakeThans', 'renameWarehouse',
-  ];
-  const ALLOWED = new Set([
-    path.join('services', 'stockEngine.js'),           // the one door itself
-    path.join('services', 'inventoryService.js'),      // approved requests: the freeze is checked once, before any action runs
-    path.join('services', 'transferService.js'),       // dispatch parks its picks first; receipt and reject act on bales on the road
-    path.join('services', 'transferRepair.js'),        // the admins' repair of a transfer row it names
-    path.join('controllers', 'telegramController.js'), // /revert_packages: sold rows only (a bale in a switch has none)
-  ]);
-  const alt = CHANGERS.join('|');
-  // `stockEngine.x(` and `require('./stockEngine').x(` / `require('../services/stockEngine').x(`
-  const call = new RegExp(`(?:\\bstockEngine|require\\(\\s*['"][./a-zA-Z_/]*stockEngine(?:\\.js)?['"]\\s*\\))\\s*\\.\\s*(${alt})\\s*\\(`, 'g');
-  const offenders = [];
-  const walk = (dir) => {
-    for (const name of fs.readdirSync(dir)) {
-      const p = path.join(dir, name);
-      const st = fs.statSync(p);
-      if (st.isDirectory()) { walk(p); continue; }
-      if (!name.endsWith('.js')) continue;
-      const rel = path.relative(path.join(ROOT, 'src'), p);
-      if (ALLOWED.has(rel)) continue;
-      // Strip line comments — prose naming a function is fine; calls are not.
-      const text = fs.readFileSync(p, 'utf8')
-        .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
-      for (const m of text.matchAll(call)) offenders.push(`${rel} → ${m[1]}`);
-      // An alias or a destructured import would hide the call from the
-      // pattern above; stockEngine exports nothing but these functions, so
-      // requiring it at all (bar its `_internals`) is a caller.
-      const req = /require\(\s*['"][./a-zA-Z_/]*stockEngine(?:\.js)?['"]\s*\)(?!\s*\.\s*_internals)/g;
-      if (req.test(text) && !offenders.some((o) => o.startsWith(`${rel} →`))) offenders.push(`${rel} → require('stockEngine')`);
-    }
-  };
-  walk(path.join(ROOT, 'src'));
-  // The stock sheet's own writing functions: the same condition holds for a
-  // file that writes Inventory rows without going through stockEngine.
-  const WRITERS = [
-    'markThanSold', 'markPackageSold', 'markItemsSold', 'markRowsAvailable', 'markThanAvailable', 'markPackageAvailable',
-    'transitionBales', 'appendBale', 'appendThans', 'applyBaleEdit', 'updatePrice', 'updateDesignCategory',
-    'ensureRowUids', 'renameWarehouse', 'baleNumberOps', 'backfillLegacyBales', 'dedupeBaleUids', 'backfillArrivalBatch',
-  ];
-  const REPO_ALLOWED = new Set([
-    path.join('repositories', 'inventoryRepository.js'),        // the sheet's own file
-    path.join('services', 'stockEngine.js'),                    // the one door
-    path.join('services', 'inventoryService.js'),               // a price change: a cell that belongs to the cloth
-    path.join('services', 'baleEditService.js'),                // an approved bale edit: its request names the bale
-    path.join('services', 'baleSwitch.js'),                     // the switch itself
-    path.join('services', 'transferService.js'),                // ids for picked rows, AFTER the freeze was asked
-    path.join('services', 'transferRepair.js'),                 // the admins' repair of a transfer row it names
-    path.join('repositories', 'designCategoriesRepository.js'), // a design's category: a cell that belongs to the cloth
-  ]);
-  const wAlt = WRITERS.join('|');
-  const repoCall = new RegExp(`(?:\\b(?:inventoryRepository|inventoryRepo|invRepo)|require\\(\\s*['"][./a-zA-Z_/]*inventoryRepository(?:\\.js)?['"]\\s*\\))\\s*\\.\\s*(${wAlt})\\s*\\(`, 'g');
-  // `const { applyBaleEdit } = require('…/inventoryRepository')` would hide the call from the pattern above.
-  const repoPick = new RegExp(`\\{([^}]*)\\}\\s*=\\s*require\\(\\s*['"][./a-zA-Z_/]*inventoryRepository(?:\\.js)?['"]\\s*\\)`, 'g');
-  const walkRepo = (dir) => {
-    for (const name of fs.readdirSync(dir)) {
-      const p = path.join(dir, name);
-      if (fs.statSync(p).isDirectory()) { walkRepo(p); continue; }
-      if (!name.endsWith('.js')) continue;
-      const rel = path.relative(path.join(ROOT, 'src'), p);
-      if (REPO_ALLOWED.has(rel)) continue;
-      const text = fs.readFileSync(p, 'utf8').split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n');
-      for (const m of text.matchAll(repoCall)) offenders.push(`${rel} → inventoryRepository.${m[1]}`);
-      for (const m of text.matchAll(repoPick)) {
-        for (const w of WRITERS) if (new RegExp(`\\b${w}\\b`).test(m[1])) offenders.push(`${rel} → inventoryRepository.${w}`);
-      }
-    }
-  };
-  walkRepo(path.join(ROOT, 'src'));
+  const stockWriters = require('./stock-writers-scan');
+  const offenders = stockWriters.scan(path.join(__dirname, '..', 'src'));
   if (!offenders.length) {
-    pass(`S55 EDB-3: stock is changed only by the ${ALLOWED.size} callers of stockEngine and the ${REPO_ALLOWED.size} files that write the stock sheet (a waiting bale switch can hold every one)`);
+    pass(`S55 EDB-3: stock is changed only by the ${Object.keys(stockWriters.ENGINE_ALLOWED).length} callers of stockEngine and the ${Object.keys(stockWriters.REPO_ALLOWED).length} files that write the stock sheet (a waiting bale switch can hold every one)`);
   } else {
-    fail('S55', `stock changed from a file not on the EDB-3 list: ${[...new Set(offenders)].join(', ')}. `
+    fail('S55', `stock changed from a file not on the EDB-3 list: ${offenders.join(', ')}. `
       + 'Whatever changes stock must name its bales on its own request BEFORE it changes stock, or a waiting bale '
       + 'switch cannot hold them (specs/EDB-3_BALE_SWITCH.md section 6). Make the new caller do that, check it, '
-      + 'then add its file to the list in runS55 (scripts/smoke.js).');
+      + 'then add its file to the list in scripts/stock-writers-scan.js.');
   }
 }
 

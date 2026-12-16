@@ -2798,10 +2798,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // resolved", and what an executor left for the moment the request is
     // closed (afterClosed: the notices) would never run. So the request is
     // read back; marked approved, the approval carries on as usual.
+    // Only a request id that sits on ONE row can be read back this way: with
+    // a duplicate id (TRID-1) an older row may read approved while this one
+    // does not.
     let landed = false;
     try {
-      const back = await approvalQueueRepository.getByRequestId(requestId);
-      landed = !!back && String(back.status || '').trim().toLowerCase() === 'approved';
+      const same = (await approvalQueueRepository.getAllWithRowIndex())
+        .filter((r) => String(r.requestId) === String(requestId));
+      landed = same.length === 1 && String(same[0].status || '').trim().toLowerCase() === 'approved';
     } catch (e2) {
       logger.warn(`approval ${requestId}: status write failed (${e && e.message}) and the request could not be read back (${e2.message})`);
     }

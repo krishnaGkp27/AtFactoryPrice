@@ -169,7 +169,10 @@ is typed, at Send, and again at the second admin's approval on a fresh read.
    record under another design does not count when the sheet holds another
    bale of that design and number (it is that bale's). A history row with no
    container is this bale's, unless another bale of the same design and
-   number still has a than sold.
+   number still has a than sold. That exception holds for a pair of ONE
+   design only: with two designs the switch writes a design link for each
+   label (section 7), and the history reader would send a row with no
+   container along with it, so such a sale always refuses.
 3. Both bales are in the same store, with all their rows.
 4. Both bales are from the same container, and from the same receipt. When
    neither names a receipt, they have the same received date. A row that
@@ -212,10 +215,12 @@ it names the first reason:
 |---|---|
 | something was sold | `A switch is not possible: a than of 759 was sold. It needs two bales nothing was ever sold from.` |
 | a sale on record under the bale's earlier design | `A switch is not possible: a than of 759 was sold (on record under design 9059). It needs two bales nothing was ever sold from.` |
+| two designs, and a sale with no container that may be another bale's | `A switch is not possible: a sale of a bale 759 is on record with no container named, and cannot be told from this bale's. It needs two bales nothing was ever sold from.` |
 | an old bale of the same number has the design this bale holds | `A switch is not possible: another bale 756 of design 9060 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.` |
 | on the road | `A switch is not possible: bale 759 is on the road (transfer 12Dec·03). Switch after it is received.` |
 | an open transfer | `A switch is not possible: transfer 12Dec·03 is open and names bale 759.` |
-| an open transfer whose dispatch was started and did not finish | `A switch is not possible: transfer 12Dec·03 is open and names bale 759: its dispatch was started and did not finish. Dispatch that transfer again, or decline it, first.` |
+| an open transfer that an admin is dispatching this minute | `A switch is not possible: transfer 12Dec·03 is being dispatched right now and names bale 759. Try again in a few minutes.` |
+| an open transfer whose dispatch was started and did not finish | `A switch is not possible: transfer 12Dec·03 is open and names bale 759: its dispatch was started and did not finish. 🩺 Data Health says what to do with that transfer.` (what to do depends on where the bales are: nightly check C15 looks and says) |
 | one bale with thans in two stores | `A switch is not possible: bale 756 has thans in two stores (Kano office, Lagos). It needs both bales in one store.` |
 | two stores | `A switch is not possible: 759 is at Lagos and 756 at Kano office. It needs both bales in one store.` |
 | two containers | `A switch is not possible: 759 is from Dec26 and 756 from Dec26B.` |
@@ -544,7 +549,9 @@ its check.
 waiting switches of its store when it opens: a held bale is drawn `🔒 759`,
 its tick is not taken, and the card says `🔒 759: in a bale switch that waits
 for an admin (R-4F72). It cannot be loaded until the switch is decided.` A
-switch raised after the picker opened is caught when the dispatch is sent
+tap on a held bale reads the holds once more, so a bale whose switch was
+decided meanwhile is ticked like any other (a read that fails lifts nothing).
+A switch raised after the picker opened is caught when the dispatch is sent
 (`Nothing was moved: bale 759 is in a bale switch that is still waiting
 (R-4F72). It is free once an admin has approved or rejected the switch.`).
 
@@ -902,13 +909,19 @@ Each is a build decision; none changes what the owner approved on the card.
 - **A status write whose answer is lost** is read back, for every kind of
   request: when the request reads approved the approval carries on (the
   transfer's "a new customer was decided" notice now goes out at once in
-  that case; its own fallback stays for a read-back that fails too).
+  that case; its own fallback stays for a read-back that fails too). Only a
+  request id that sits on ONE row is read back this way.
 - **Nightly checks C12 to C15** (Data Health): a switch written while its
   request waits or was rejected (a rejected one only on its own mark or
   history rows); two `switch` rows of one request; an open transfer whose
-  rows carry another number; a dispatch an admin started that did not finish.
+  rows carry another number; a dispatch an admin started that did not finish
+  (C15 looks where the bales are: still on the shelf, `Dispatch the transfer
+  again or decline it`; on the road, `Do not dispatch it again and do not
+  decline it: tell the developer, the transfer needs a repair`).
 - **The smoke list (S55)** covers the callers of `stockEngine` and the files
-  that call the stock sheet's own writing functions.
+  that call the stock sheet's own writing functions, under any local name.
+  It lives in `scripts/stock-writers-scan.js` and has its own unit test, so
+  the guard cannot be switched off unnoticed.
 - **Left as it is, on purpose:** a number that could not be read as a number
   keeps the prompt's sentence about a switch (section 4).
 
@@ -930,9 +943,26 @@ sheet. Made-up stock, people and requests.
   number. Neither can happen now. The others were minor: who is told and
   with which words on rare failure paths, the dispatcher's picker, the two
   photos in 🛂 Approvals, a Send that raced a re-typed pair.
-- **Faults planted in the code to test the tests**, and a last narrow check
-  of the corrections: see the project note (CLAUDE.md, the EDB-3 row) for
-  the counts of this build.
+- **The corrections, round 2** (three reviewers, each finding attacked by a
+  second reviewer): 8 points, none major. Six were closed with tests: with
+  two designs a sale recorded with no container could be refiled under the
+  wrong design by the switch's own design link (now refused); the picker
+  kept a bale locked after its switch was decided; the nightly check and the
+  door advised "dispatch again or decline" also when the load was already on
+  the road; a dispatch in progress was called a stopped one; the status word
+  spoke of two bales as one; the read-back trusted a request id found on two
+  rows. One was refuted by the code (the door is open to admins only), one
+  was a widening of the smoke list, done.
+- **Faults planted in the code to test the tests:** 246 single faults in the
+  first build, one at a time: 156 were caught by the tests. Of the 90 that
+  were not, about half could not change any outcome; for the others tests
+  were added (each check of the rule on its own, the approval's re-checks,
+  the witnesses, the audit line, the lock, the duplicate rule, a single
+  receipt whose every number is live, the smoke list itself). 22 more faults
+  were planted in the round-2 corrections: 21 caught, and a test was added
+  for the last. 44 tests were added in this step.
+- **Not checked by another reviewer:** the round-2 corrections themselves
+  (they were checked by their tests and by the planted faults).
 
 ### Not done, the owner's word
 
@@ -940,6 +970,12 @@ sheet. Made-up stock, people and requests.
 - **↩️ Revert this sale** on goods returned and sold again (section 13).
 - **A design-only ✏️ Edit Bale writes no history row** (sections 9 and 11):
   the switch does not lean on it, the other history readers do.
+- **A dispatch whose move landed but whose transfer was not updated** (the
+  answer was lost twice): the transfer keeps the note of its bales, Data
+  Health reports it every night, and the transfer row is repaired by hand.
+  A step that finishes such a dispatch by itself is not built.
+- **When the waiting requests cannot be read as the dispatcher's picker
+  opens**, nothing is marked; the dispatch itself asks again and refuses.
 - **The generic lines of `approvalEvents.js`** when an approval is refused
   (`Approved but execution failed:`, `was approved but could not be
   completed`, the raw request id in that line): the request still waits.

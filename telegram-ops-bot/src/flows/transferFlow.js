@@ -2680,6 +2680,24 @@ function heldBy(session, pkg) {
   return require('../services/baleSwitch').heldRef(session && session.held, pkg);
 }
 
+/**
+ * EDB-3 — is this bale still held? The holds were read when the picker
+ * opened, and the switch may have been approved or rejected since. A tap on
+ * a held bale reads them once more: a bale that is free again is ticked
+ * like any other. A read that fails lifts nothing.
+ */
+async function stillHeld(userId, session, pkg) {
+  let fresh;
+  try {
+    fresh = await require('../services/baleSwitch').frozenNumbers(session.from, { strict: true });
+  } catch (_) {
+    return true;
+  }
+  session.held = fresh;
+  sessionStore.set(userId, session);
+  return !!heldBy(session, pkg);
+}
+
 /** EDB-3 — one line under a picker that lists a held bale: which, why, until when. */
 function heldNote(session, pkgs) {
   const list = (pkgs || []).filter((p) => heldBy(session, p));
@@ -4719,7 +4737,9 @@ async function handleCallback(bot, query) {
       const pkg = (session._matches || [])[parseInt(rest.slice(2), 10)];
       if (pkg !== undefined) {
         const at = line.sel.indexOf(pkg);
-        if (at < 0 && heldBy(session, pkg)) return true;  // EDB-3 — held by a waiting bale switch: the card says so
+        // EDB-3 — held by a waiting bale switch: the card says so. Asked again
+        // at the tap, because the switch may have been decided since.
+        if (at < 0 && heldBy(session, pkg) && await stillHeld(userId, session, pkg)) return true;
         if (at >= 0) line.sel.splice(at, 1);              // untick
         else if (line.sel.length < line.qty) line.sel.push(pkg); // tick
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest
@@ -4734,7 +4754,9 @@ async function handleCallback(bot, query) {
       const pkg = line.cands[parseInt(rest.slice(2), 10)];
       if (pkg !== undefined) {
         const at = line.sel.indexOf(pkg);
-        if (at < 0 && heldBy(session, pkg)) return true;  // EDB-3 — held by a waiting bale switch: the card says so
+        // EDB-3 — held by a waiting bale switch: the card says so. Asked again
+        // at the tap, because the switch may have been decided since.
+        if (at < 0 && heldBy(session, pkg) && await stillHeld(userId, session, pkg)) return true;
         if (at >= 0) line.sel.splice(at, 1);              // deselect
         else if (line.sel.length < line.qty) line.sel.push(pkg); // add
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest
