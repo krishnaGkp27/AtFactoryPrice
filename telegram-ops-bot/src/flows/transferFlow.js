@@ -2684,7 +2684,9 @@ function heldBy(session, pkg) {
  * EDB-3 — is this bale still held? The holds were read when the picker
  * opened, and the switch may have been approved or rejected since. A tap on
  * a held bale reads them once more: a bale that is free again is ticked
- * like any other. A read that fails lifts nothing.
+ * like any other. A read that fails lifts nothing. `session` is the stored
+ * session the handler loaded: when another tap changed it during the read,
+ * the answer is "still held" and nothing is touched.
  */
 async function stillHeld(userId, session, pkg) {
   let fresh;
@@ -2693,6 +2695,10 @@ async function stillHeld(userId, session, pkg) {
   } catch (_) {
     return true;
   }
+  // The read took a moment. A tap handled meanwhile (❌ Cancel, the next
+  // line, the confirm step) has replaced or cleared the session: this older
+  // copy is not written back over it, and the tap on the held bale does nothing.
+  if (sessionStore.get(userId) !== session) return true;
   session.held = fresh;
   sessionStore.set(userId, session);
   return !!heldBy(session, pkg);

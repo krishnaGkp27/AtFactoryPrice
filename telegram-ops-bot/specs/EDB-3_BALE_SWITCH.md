@@ -5,7 +5,7 @@ and deploy it. This text is the contract of the build.** The owner approved the
 card and asked for no separate Switch button in his second message, and for no
 line above the card in his third.
 
-**BUILT and SHIPPED on 15-Dec-2026.** The sections below are corrected to what
+**BUILT on 15 and 16-Dec-2026 and DEPLOYED on 16-Dec-2026.** The sections below are corrected to what
 was built; section 16 lists where the build differs from the text the owner
 signed, what the reviews of the build found, and what was not done.
 
@@ -170,9 +170,15 @@ is typed, at Send, and again at the second admin's approval on a fresh read.
    bale of that design and number (it is that bale's). A history row with no
    container is this bale's, unless another bale of the same design and
    number still has a than sold. That exception holds for a pair of ONE
-   design only: with two designs the switch writes a design link for each
-   label (section 7), and the history reader would send a row with no
-   container along with it, so such a sale always refuses.
+   design only. With two designs a sale row that names NO container refuses
+   in two cases, each of which would leave a sale that cannot be told from
+   this label's: it is on record under the label's own design (the switch
+   writes a design link for each label, section 7, and the history reader
+   would send the row along with it), or under the design the label is
+   about to take (from then on it would read as this label's, and the pair
+   could not be switched back). A sale row that names its container is never
+   carried by the link, so for it the exception stands whatever the pair's
+   own container cell holds.
 3. Both bales are in the same store, with all their rows.
 4. Both bales are from the same container, and from the same receipt. When
    neither names a receipt, they have the same received date. A row that
@@ -215,7 +221,7 @@ it names the first reason:
 |---|---|
 | something was sold | `A switch is not possible: a than of 759 was sold. It needs two bales nothing was ever sold from.` |
 | a sale on record under the bale's earlier design | `A switch is not possible: a than of 759 was sold (on record under design 9059). It needs two bales nothing was ever sold from.` |
-| two designs, and a sale with no container that may be another bale's | `A switch is not possible: a sale of a bale 759 is on record with no container named, and cannot be told from this bale's. It needs two bales nothing was ever sold from.` |
+| two designs, and a sale with no container that may be another bale's (under the label's own design, or under the design it is about to take) | `A switch is not possible: a sale of a bale 759 is on record with no container named, and cannot be told from this bale's. It needs two bales nothing was ever sold from.` |
 | an old bale of the same number has the design this bale holds | `A switch is not possible: another bale 756 of design 9060 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.` |
 | on the road | `A switch is not possible: bale 759 is on the road (transfer 12Dec·03). Switch after it is received.` |
 | an open transfer | `A switch is not possible: transfer 12Dec·03 is open and names bale 759.` |
@@ -870,12 +876,12 @@ Five commits, each with its tests, then independent review:
 About 35 to 50 hours of work including two review rounds: 5 to 6 working
 days. Nothing goes live without the owner's word.
 
-## 16 · As built (15-Dec-2026)
+## 16 · As built (15 and 16-Dec-2026)
 
-Built in the five commits of section 15 and shipped on the owner's word of the
-same day ("All other looks good. Go ahead with the deployment."). Shipped
-alone: the audit-report unit (AUD-D2) and the other waiting work are not part
-of it.
+Built in the five commits of section 15 on the owner's word of 15-Dec-2026
+("All other looks good. Go ahead with the deployment."), reviewed, corrected
+and deployed on 16-Dec-2026. Deployed alone: the audit-report unit (AUD-D2)
+and the other waiting work are not part of it.
 
 ### Where the build differs from the text the owner signed
 
@@ -917,11 +923,19 @@ Each is a build decision; none changes what the owner approved on the card.
   rows carry another number; a dispatch an admin started that did not finish
   (C15 looks where the bales are: still on the shelf, `Dispatch the transfer
   again or decline it`; on the road, `Do not dispatch it again and do not
-  decline it: tell the developer, the transfer needs a repair`).
+  decline it: tell the developer, the transfer needs a repair`; on the road
+  with ANOTHER open transfer that picked them since, `Its bales went on the
+  road with transfer … since. Dispatch this transfer again or decline it`).
 - **The smoke list (S55)** covers the callers of `stockEngine` and the files
-  that call the stock sheet's own writing functions, under any local name.
-  It lives in `scripts/stock-writers-scan.js` and has its own unit test, so
-  the guard cannot be switched off unnoticed.
+  that call the stock sheet's own writing functions, under any local name
+  (a name bound later, a second name, a holder object, a destructure from
+  the name). It lives in `scripts/stock-writers-scan.js` and has its own
+  unit test, so the guard cannot be switched off unnoticed. Comments are
+  taken out by reading the code, so a `//` or `/*` inside a string or a
+  regular expression hides nothing; a test compares that reading with a
+  JavaScript parser on every file of `src` and `scripts`. It is a tripwire
+  for the ordinary forms, not a proof: it does not follow the module through
+  a function call into another file under a new name.
 - **Left as it is, on purpose:** a number that could not be read as a number
   keeps the prompt's sentence about a switch (section 4).
 
@@ -961,7 +975,22 @@ sheet. Made-up stock, people and requests.
   receipt whose every number is live, the smoke list itself). 22 more faults
   were planted in the round-2 corrections: 21 caught, and a test was added
   for the last. 44 tests were added in this step.
-- **Not checked by another reviewer:** the round-2 corrections themselves
+- **The round-2 corrections, last check** (16-Dec; two reviewers, each
+  finding attacked by a second reviewer): 6 points, none major, none that
+  moves stock or money. Five were closed with tests: with two designs a sale
+  with no container under the design the label is ABOUT to take was let
+  through (after the switch it read as the label's, and the pair could not
+  be switched back); a pair whose own container cell is empty was refused
+  for a sale that does name its container; the smoke list missed a
+  destructure from a bound name and a call written after a string holding
+  `//` or `/*`; the nightly check called bales "on the road" for a stalled
+  transfer when ANOTHER transfer had picked and sent them since; the
+  picker's re-read of a held bale could write an older session back over a
+  Cancel or a next-line tap made during the read. One is recorded as a
+  limit (below: a history row with no container that is not a sale).
+  20 more faults were planted in these corrections: 18 caught at once, one
+  that cannot change an outcome, and a test was added for the last.
+- **Not checked by another reviewer:** these last corrections themselves
   (they were checked by their tests and by the planted faults).
 
 ### Not done, the owner's word
@@ -981,4 +1010,16 @@ sheet. Made-up stock, people and requests.
   completed`, the raw request id in that line): the request still waits.
 - **A closed transfer's bale list after a switch** (section 9).
 - **🔔 Remind approvers does not re-send a plain bale edit's label.**
+- **A history row with no container that is not a sale** (a transfer, a
+  receipt), of an OLD bale with the same design and number as one of the
+  pair, when no history row of that old bale names a container: before the
+  switch it already read as either bale's; after a switch of two designs it
+  follows the label to its new design and keeps its `Current` mark (the
+  movement log takes that mark down by exact container, as for every other
+  movement). It changes no stock and no money. Refusing such a pair would be
+  a new reason the owner has not seen; his word.
+- **A tap on a bale that is still held** changes nothing and says nothing
+  more: the card already says why. **The nightly check stays cautious** when
+  a stalled transfer's bales were sold or received elsewhere (`could not be
+  told`), although a decline is harmless there.
 - **A direct swap of a pair with thans in two stores, or of two containers.**

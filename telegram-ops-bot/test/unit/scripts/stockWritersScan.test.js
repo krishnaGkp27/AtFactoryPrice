@@ -48,6 +48,70 @@ test('every form of calling a stock sheet writer is seen, under any local name',
   assert.deepEqual(repoCalls('async function f({ inventoryRepository }) { await inventoryRepository.markRowsAvailable(x); }'), ['markRowsAvailable'], 'an injected dependency under its usual name');
 });
 
+test('ordinary ways of reaching a writer are seen: a second name, a name bound later, a holder object, a destructure from the name', () => {
+  assert.deepEqual(repoCalls(`const inventoryRepository = ${REPO};\nconst { applyBaleEdit } = inventoryRepository;\napplyBaleEdit(x);`), ['applyBaleEdit'], 'destructured from the bound name');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst { markItemsSold: sell } = repo;\nsell(x);`), ['markItemsSold'], 'destructured from another local name, renamed');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nlet fn;\n({ appendBale: fn } = repo);`), ['appendBale'], 'destructured in an assignment');
+  assert.deepEqual(repoCalls(`let repo;\nrepo = ${REPO};\nrepo.applyBaleEdit(x);`), ['applyBaleEdit'], 'bound by a later assignment');
+  assert.deepEqual(repoCalls(`const deps = { inv: ${REPO} };\ndeps.inv.applyBaleEdit(x);`), ['applyBaleEdit'], 'held in an object');
+  assert.deepEqual(repoCalls(`this.stock = ${REPO};\nthis.stock.transitionBales(x);`), ['transitionBales'], 'held on this');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst again = repo;\nagain.updatePrice(x);`), ['updatePrice'], 'a second name for the first');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst box = { stock: repo };\nbox.stock.appendThans(x);`), ['appendThans'], 'the name put in an object');
+  assert.deepEqual(engineCalls("const stock = require('./stockEngine');\nconst { transition: move } = stock;\nmove(x);"), ['transition']);
+  // A read taken off the name is not a writer, and neither is a field read from a call's answer.
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst { getAll, findByPackage } = repo;`), []);
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst { updatePrice } = repo.getAll();`), []);
+});
+
+test('a // or /* inside a string, a template or a regular expression is not a comment: the call after it is seen', () => {
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst u = 'https://x.y'; repo.markItemsSold(x);`), ['markItemsSold'], 'after a URL on the same line');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst accept = 'image/*';\nrepo.transitionBales(x);\n/** doc */\nfunction f() {}`), ['transitionBales'], "after 'image/*', before the next doc comment");
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst accept = "a /* b";\nrepo.appendThans(x); /* real */`), ['appendThans']);
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nif (/\\/\\//.test(a)) repo.appendBale(x);`), ['appendBale'], 'after a regular expression that holds //');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst ok = /[/*]/.test(a); repo.applyBaleEdit(x); /* real */`), ['applyBaleEdit'], 'a slash and a star inside a character class');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst re = /[/]\\//; repo.applyBaleEdit(x);`), ['applyBaleEdit'], 'a slash inside a character class does not end the expression');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst t = \`see http://x \${repo.updatePrice(x)} /* not a comment\`;\nconst z = 1;`), ['updatePrice'], 'inside a template');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst half = total / 2; // then repo.markItemsSold(x)\nconst z = half / 3;`), [], 'a division is not a regular expression: the comment after it is still a comment');
+  assert.deepEqual(repoCalls(`const repo = ${REPO};\nconst s = 'it\\'s // fine'; // repo.appendBale(x)\n`), [], 'an escaped quote does not end the string');
+});
+
+test('codeOf takes out exactly the comments a JavaScript parser finds, on every file of src and scripts', (t) => {
+  let espree;
+  try { espree = require('espree'); } catch (_) { t.skip('the parser (a development dependency of the linter) is not installed'); return; }
+  const root = path.join(__dirname, '..', '..', '..');
+  const files = [path.join(root, 'server.js')];
+  // Other test files run at the same moment, and one of them puts a temporary
+  // file into src for an instant: a file that is gone again is passed over.
+  const gone = (fn) => {
+    try { return fn(); } catch (e) { if (e && e.code === 'ENOENT') return null; throw e; }
+  };
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const p = path.join(dir, name);
+      const stat = gone(() => fs.statSync(p));
+      if (!stat) continue;
+      if (stat.isDirectory()) walk(p);
+      else if (name.endsWith('.js')) files.push(p);
+    }
+  };
+  walk(path.join(root, 'src'));
+  walk(path.join(root, 'scripts'));
+  assert.ok(files.length > 300, `expected the whole tree, found ${files.length} files`);
+  for (const f of files) {
+    const text = gone(() => fs.readFileSync(f, 'utf8'));
+    if (text === null) continue;
+    const { comments } = espree.parse(text, { ecmaVersion: 'latest', comment: true, range: true, sourceType: 'script' });
+    let want = '';
+    let pos = 0;
+    for (const c of comments) {
+      want += text.slice(pos, c.range[0]) + (c.type === 'Block' ? ' ' : '');
+      pos = c.range[1];
+    }
+    want += text.slice(pos);
+    assert.equal(stockWriters.codeOf(text), want, path.relative(root, f));
+  }
+});
+
 test('reading the stock sheet, prose and another module are not callers', () => {
   assert.deepEqual(repoCalls(`const inventoryRepository = ${REPO};\nconst all = await inventoryRepository.getAll(true);\ninventoryRepository.invalidateCache();`), []);
   assert.deepEqual(repoCalls('// inventoryRepository.markItemsSold is the model\n/* see inventoryRepository.applyBaleEdit( */\nconst x = 1;'), []);
@@ -62,6 +126,8 @@ test('scan: a new file that changes stock is an offender until it is put on its 
     'flows/reader.js': `const inventoryRepository = ${REPO};\nmodule.exports = { all: () => inventoryRepository.getAll(true) };\n`,
     'services/newService.js': "const se = require('./stockEngine');\nmodule.exports = { go: () => se.sellItems([]) };\n",
     'services/hidden.js': "const stock = require('./stockEngine');\nconst { transition: move } = stock;\nmodule.exports = { move };\n",
+    // No call the scan can read: requiring the one door at all is reported.
+    'services/dynamic.js': "const stock = require('./stockEngine');\nmodule.exports = { run: (name, x) => stock[name](x) };\n",
     'services/internals.js': "const peek = require('./stockEngine')._internals;\nmodule.exports = { peek };\n",
     // On the lists: not offenders.
     'services/stockEngine.js': `const inventoryRepository = ${REPO};\nmodule.exports = { sellItems: (x) => inventoryRepository.markItemsSold(x) };\n`,
@@ -71,10 +137,31 @@ test('scan: a new file that changes stock is an offender until it is put on its 
   try {
     assert.deepEqual(stockWriters.scan(root), [
       'flows/newFlow.js → inventoryRepository.applyBaleEdit',
-      "services/hidden.js → require('stockEngine')",
+      "services/dynamic.js → require('stockEngine')",
+      'services/hidden.js → transition',
       'services/newService.js → sellItems',
     ]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scan: a file that vanishes while the tree is read is passed over, any other read error stops the scan', () => {
+  const root = tree({ 'flows/a.js': 'const x = 1;\n', 'flows/b.js': `const repo = ${REPO};\nrepo.applyBaleEdit({});\n` });
+  const realRead = fs.readFileSync;
+  try {
+    fs.readFileSync = (p, ...rest) => {
+      if (String(p).endsWith(`${path.sep}a.js`)) { const e = new Error('gone'); e.code = 'ENOENT'; throw e; }
+      return realRead(p, ...rest);
+    };
+    assert.deepEqual(stockWriters.scan(root), ['flows/b.js → inventoryRepository.applyBaleEdit']);
+    fs.readFileSync = (p, ...rest) => {
+      if (String(p).endsWith(`${path.sep}a.js`)) { const e = new Error('denied'); e.code = 'EACCES'; throw e; }
+      return realRead(p, ...rest);
+    };
+    assert.throws(() => stockWriters.scan(root), /denied/);
+  } finally {
+    fs.readFileSync = realRead;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('the two lists name files that exist, and every writer the stock sheet exports is watched', () => {

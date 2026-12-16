@@ -236,6 +236,29 @@ test('C15: a dispatch an admin started and that did not finish is named once the
       `${HEAD} Where those bales are could not be told from the sheet. Do not decline the transfer before that is known: tell the developer.`,
     ]);
   }
+  // ANOTHER open transfer picked the same bales since (a stalled note stops no dispatcher): they are on the road
+  // for that transfer, this one's move never landed, and the ordinary way out is open.
+  const other = (extra = {}) => ({ requestId: 'TR-20261213-001', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Abuja', stage: 'in_transit', bales: ['759', '760'], baleUids: ['U1', 'U2', 'U3'], ...extra } });
+  const allRoad = [row('U1', 'in_transit', 'Abuja'), row('U2', 'in_transit', 'Abuja'), row('U3', 'in_transit', 'Abuja')];
+  const taken = checkUnfinishedDispatch({ inventory: allRoad, pending: [tr(park), other()], now });
+  assert.deepEqual(taken, [`${HEAD} Its bales went on the road with transfer TR-20261213-001 since. Dispatch this transfer again or decline it: until then the bales it names cannot be switched or renumbered.`]);
+  assert.doesNotMatch(taken[0], /Do not dispatch it again/);
+  // part of the load went with the other transfer, the rest is still on the shelf
+  assert.deepEqual(checkUnfinishedDispatch({ inventory: [row('U1', 'in_transit', 'Abuja'), row('U2', 'available', 'Kano office'), row('U3', 'available', 'Kano office')], pending: [tr(park), other({ baleUids: ['U1'] })], now }), [
+    `${HEAD} Bale(s) 759 went on the road with transfer TR-20261213-001 since, the others are still on the shelf. Dispatch this transfer again or decline it: until then the bales it names cannot be switched or renumbered.`,
+  ]);
+  // a row on the road that the other transfer does NOT carry is this transfer's own: the repair sentence stands
+  for (const o of [other({ baleUids: ['U1'] }), other({ receivedUids: ['U1', 'U2', 'U3'] }), other({ stage: 'requested' }), { ...other(), actionJSON: { ...other().actionJSON, action: 'sale_bundle' } }]) {
+    const mine = checkUnfinishedDispatch({ inventory: allRoad, pending: [tr(park), o], now });
+    assert.match(mine[0], /The bales ARE on the road, but the transfer still reads "waiting for dispatch"\. Do not dispatch it again and do not decline it/, JSON.stringify(o.actionJSON));
+    assert.equal(mine.length, 1);
+  }
+  // with the other transfer carrying some rows, a row that is neither on the shelf nor on the road still cannot be told
+  assert.match(checkUnfinishedDispatch({ inventory: [row('U1', 'in_transit', 'Abuja'), row('U2', 'sold', 'Kano office'), row('U3', 'available', 'Kano office')], pending: [tr(park), other({ baleUids: ['U1'] })], now })[0],
+    /Where those bales are could not be told from the sheet/);
+  // the transfer's own id on the road list is not "another transfer"
+  const self = { requestId: 'TR-20261212-003', actionJSON: { action: 'transfer_stock', from: 'Kano office', to: 'Lagos', stage: 'in_transit', baleUids: ['U1', 'U2', 'U3'], pendingDispatch: park } };
+  assert.match(checkUnfinishedDispatch({ inventory: allRoad, pending: [self], now })[0], /The bales ARE on the road/);
   // not a leftover: a dispatch in progress, a dispatcher's package waiting for an admin, another request type
   assert.deepEqual(checkUnfinishedDispatch({ inventory: [], pending: [tr({ ...park, submittedAt: '2026-12-15T11:58:00.000Z' })], now }), [], 'a dispatch in progress');
   assert.deepEqual(checkUnfinishedDispatch({ inventory: [], pending: [tr({ bales: ['759'], submittedAt: old }, { stage: 'admin_review' })], now }), [], 'a dispatcher\'s package waits for an admin: that is a card, not a leftover');

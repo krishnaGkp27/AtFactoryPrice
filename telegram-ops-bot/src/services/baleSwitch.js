@@ -232,17 +232,26 @@ function sameIdentity(cur, id) {
  * A legacy row with no container (or a bale with none) cannot be placed by
  * container: it is this bale's, unless another bale of the same design and
  * number still has a than sold. That exception holds for a pair of ONE
- * design only. With two designs the switch writes a design link for each
- * label, and the history reader sends a row with no container along with
- * it: the other bale's sale would be refiled under the design this label
- * reads after the switch. So with two designs such a row always refuses
- * (`unplaced`).
+ * design only. With two designs a sale row that names NO container refuses
+ * (`unplaced`) in two cases, each of which would leave a sale that cannot be
+ * told from this label's:
+ *   - it is on record under the label's own design: the switch writes a
+ *     design link for each label, and the history reader sends a row with no
+ *     container along with it, so another bale's sale would be refiled under
+ *     the design this label reads after the switch;
+ *   - it is on record under the PARTNER's design (the design this label reads
+ *     after the switch): from then on it would read as this label's, and the
+ *     same pair could not be switched back.
+ * A row that names its container is never carried by the link (the reader
+ * leaves a row with a container where it is), so the sibling exception
+ * stands for it, whatever the pair's own container cell holds.
  *
+ * @param {string} [o.partnerDesign] the design this label reads after the switch
  * @returns {null|{design:string, unplaced?:boolean}} `design` is '' when the
  *   sale is on record under the bale's own design, else the design it is on
  *   record under; `unplaced` = it could be another bale's, and cannot be told
  */
-function soldOnRecord(x, { moves, current, all, own, twoDesigns }) {
+function soldOnRecord(x, { moves, current, all, own, twoDesigns, partnerDesign }) {
   const id = identityOf(x.rows);
   const C = upper(id.container);
   const N = numKey(id.baleNo);
@@ -259,10 +268,11 @@ function soldOnRecord(x, { moves, current, all, own, twoDesigns }) {
       if (c && C) return { design: '' };
       const explained = siblings.some((r) => statusOf(r) === 'sold');
       if (!explained) return { design: '' };
-      if (twoDesigns) return { design: '', unplaced: true };
+      if (twoDesigns && !c) return { design: '', unplaced: true };
       continue;
     }
     if (!siblings.length) return { design: str(cur.design) };
+    if (twoDesigns && !c && upper(cur.design) === upper(partnerDesign)) return { design: '', unplaced: true };
   }
   return null;
 }
@@ -365,8 +375,8 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId, now = Date.now(
   }
   // The history, per bale, through the reader that follows an earlier number
   // of the same bale and leaves another bale's rows where they are.
-  for (const x of both) {
-    const rec = soldOnRecord(x, { moves, current, all, own, twoDesigns });
+  for (const [x, y] of [[a, b], [b, a]]) {
+    const rec = soldOnRecord(x, { moves, current, all, own, twoDesigns, partnerDesign: identityOf(y.rows).design });
     if (rec) {
       if (rec.unplaced) {
         return no('sold', `a sale of a bale ${x.label} is on record with no container named, and cannot be told from this bale's. It needs two bales nothing was ever sold from.`);

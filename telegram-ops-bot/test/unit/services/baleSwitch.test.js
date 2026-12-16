@@ -263,6 +263,57 @@ test('judge refuses, naming the first reason (spec section 3)', async (t) => {
     assert.deepEqual(late.invRows(), before);
     assert.equal(late.moveRows().length, 1, 'no history row was written');
   });
+  await t.test('TWO designs: a sale with no container under the design the label is about to take refuses too (it would read as this label\'s, and the pair could not be switched back)', async () => {
+    // Kano, Dec26: 759 is 9059 and 756 is 9060. In Lagos an old March bale 759 of 9060 is sold out, and its sale row names no container.
+    const pair = () => [...bale('759', [30, 30], { design: '9059', shade: '7' }), ...bale('756', [40, 40, 40], { design: '9060', shade: '2' })];
+    const old = () => bale('759', [25, 25], { design: '9060', shade: '2', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-759-${i}`; return r; });
+    const legacy = (batch) => move('759', 'sale', { design: '9060', shade: '2', thans: 2, batch, from: 'available @ Lagos', to: 'sold @ Lagos' });
+    const LINE = 'a sale of a bale 759 is on record with no container named, and cannot be told from this bale\'s. It needs two bales nothing was ever sold from.';
+    assert.equal(await refusal(world({ inventory: [...pair(), ...old()], moves: [legacy('')] })), `A switch is not possible: ${LINE}`);
+    // The same from the other bale's side: the pair is refused whichever number the admin opened.
+    const mirrored = world({ inventory: [...pair(), ...old()], moves: [legacy('')] });
+    assert.equal(await refusal(mirrored, '759', SELF(mirrored, '756')), `A switch is not possible: ${LINE}`);
+    // A row that names its container is the March bale's own, before and after: nothing refuses.
+    assert.equal((await judged(world({ inventory: [...pair(), ...old()], moves: [legacy('Mar26')] }))).ok, true);
+    // With ONE design nothing changes for the labels' designs: the row stays the March bale's.
+    const oneDesign = [...bale('759', [30, 30], { design: '9059', shade: '7' }), ...bale('756', [40, 40, 40], { design: '9059', shade: '2' })];
+    assert.equal((await judged(world({ inventory: [...oneDesign, ...old()], moves: [legacy('')] }))).ok, true);
+    // At approval: the legacy row and the old bale appear after Send; nothing is changed.
+    const late = world({ inventory: pair() });
+    await raise(late);
+    late.fake._store.get('Inventory').push(...old());
+    late.fake._store.get('BaleMovements').push(legacy(''));
+    late.inventoryRepository.invalidateCache();
+    const before = late.invRows().map((r) => [...r]);
+    const res = await late.inventoryService.executeApprovedAction('4F72-AAAA', '888');
+    assert.deepEqual([res.ok, res.message], [false, `Nothing was changed: ${LINE} Reject this request.`]);
+    assert.deepEqual(late.invRows(), before);
+    assert.equal(late.moveRows().length, 1, 'no history row was written');
+  });
+  await t.test('TWO designs, the pair itself with no container: a sale that NAMES its container is the old bale\'s and refuses nothing', async () => {
+    // Legacy stock with an empty container cell: 759 is 9059, 756 is 9060. An old March bale 759 of 9059 is sold out, and its sale row names Mar26.
+    const pair = () => [...bale('759', [30, 30], { design: '9059', shade: '7', batch: '' }), ...bale('756', [40, 40, 40], { design: '9060', shade: '2', batch: '' })];
+    const old = () => bale('759', [25, 25], { design: '9059', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-759-${i}`; return r; });
+    const sale = (batch) => move('759', 'sale', { design: '9059', thans: 2, batch, at: '2026-04-03T09:00:00.000Z', from: 'available @ Lagos', to: 'sold @ Lagos' });
+    const w = world({ inventory: [...pair(), ...old()], moves: [sale('Mar26')] });
+    assert.equal((await judged(w)).ok, true);
+    // The switch leaves that row where it is: the March bale's, under its own design and container.
+    await raise(w, 'EEEE-1');
+    const res = await w.inventoryService.executeApprovedAction('EEEE-1', '888');
+    assert.equal(res.ok, true, res.message);
+    const moves = await w.movesRepo.getAllStrict();
+    assert.deepEqual(src('services/baleRenumber').resolver(moves)(moves[0]), { design: '9059', baleNo: '759', container: 'Mar26' });
+    // A sale row with NO container still refuses for such a pair.
+    assert.match(await refusal(world({ inventory: [...pair(), ...old()], moves: [sale('')] })), /a sale of a bale 759 is on record with no container named/);
+  });
+  await t.test('TWO designs, the pair itself with no container: an old bale of the design the label is about to take stops the switch by its number', async () => {
+    // 759 is 9059 and 756 is 9060, both with an empty container cell. An old March bale 759 of 9060 is on the sheet: after a switch, two bales 759 of 9060.
+    const pair = [...bale('759', [30, 30], { design: '9059', shade: '7', batch: '' }), ...bale('756', [40, 40, 40], { design: '9060', shade: '2', batch: '' })];
+    const old = bale('759', [25, 25], { design: '9060', shade: '2', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-759-${i}`; return r; });
+    const sale = move('759', 'sale', { design: '9060', shade: '2', thans: 2, batch: 'Mar26', from: 'available @ Lagos', to: 'sold @ Lagos' });
+    assert.equal(await refusal(world({ inventory: [...pair, ...old], moves: [sale] })),
+      'A switch is not possible: another bale 759 of design 9060 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.');
+  });
   await t.test('another bale that carried the number once does not count: its rows moved on with a correction', async () => {
     // 759 was once the number of a bale that is 801 today; the sale was that bale's.
     const w = world({ moves: [

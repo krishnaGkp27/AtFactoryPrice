@@ -602,6 +602,18 @@ function checkTransferNumbers({ inventory, pending, now }) {
  */
 function checkUnfinishedDispatch({ inventory, pending, now }) {
   const findings = [];
+  const uidOf = (r) => String((r && r.baleUid) || '').trim();
+  const list = (v) => (Array.isArray(v) ? v : []).map((u) => String(u).trim()).filter(Boolean);
+  // Rows another open transfer has on the road: its load, less what it has
+  // already received. A stalled note stops no other transfer from picking
+  // the same bales, so a row on the road is not always this transfer's.
+  const roadOf = new Map(); // row id → the transfer that carries it
+  for (const o of pending || []) {
+    const oj = (o && o.actionJSON) || {};
+    if (oj.action !== 'transfer_stock' || String(oj.stage || '') !== 'in_transit') continue;
+    const received = new Set(list(oj.receivedUids));
+    for (const u of list(oj.baleUids)) if (!received.has(u) && !roadOf.has(u)) roadOf.set(u, o.requestId);
+  }
   for (const q of pending || []) {
     const aj = q.actionJSON || {};
     const pd = aj.action === 'transfer_stock' ? aj.pendingDispatch : null;
@@ -611,15 +623,27 @@ function checkUnfinishedDispatch({ inventory, pending, now }) {
     // when the move may have landed with a lost answer: then the load is on
     // the road while the transfer still reads "waiting for dispatch", and a
     // second dispatch or a decline would leave those rows named by nothing.
-    const uids = new Set((Array.isArray(pd.baleUids) ? pd.baleUids : []).map((u) => String(u).trim()).filter(Boolean));
-    const rows = (inventory || []).filter((r) => uids.has(String(r.baleUid || '').trim()));
+    const uids = new Set(list(pd.baleUids));
+    const rows = (inventory || []).filter((r) => uids.has(uidOf(r)));
     const state = (r) => String(r.status || '').trim().toLowerCase() || 'available';
-    const onRoad = rows.some((r) => state(r) === 'in_transit');
+    const elsewhere = (r) => (state(r) === 'in_transit' && roadOf.has(uidOf(r)) && String(roadOf.get(uidOf(r))) !== String(q.requestId)
+      ? roadOf.get(uidOf(r)) : null);
+    const theirs = rows.filter((r) => elsewhere(r));
+    const rest = rows.filter((r) => !elsewhere(r));
+    const onRoad = rest.some((r) => state(r) === 'in_transit');
+    // The move is one write for every row: a row still on the shelf at the
+    // source, or on the road with another transfer, says it did not land.
     const onShelf = rows.length > 0 && rows.length >= uids.size
-      && rows.every((r) => state(r) === 'available' && upper(r.warehouse) === upper(aj.from));
+      && rest.every((r) => state(r) === 'available' && upper(r.warehouse) === upper(aj.from));
     const head = `Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of bale(s) ${bales.join(', ') || '?'} that was started and did not finish.`;
+    const free = 'until then the bales it names cannot be switched or renumbered.';
     if (onRoad) {
       findings.push(`${head} The bales ARE on the road, but the transfer still reads "waiting for dispatch". Do not dispatch it again and do not decline it: tell the developer, the transfer needs a repair.`);
+    } else if (onShelf && theirs.length) {
+      const nums = [...new Set(theirs.map((r) => String(r.packageNo || '').trim()).filter(Boolean))];
+      const refs = [...new Set(theirs.map((r) => String(elsewhere(r))))];
+      const all = !rest.length;
+      findings.push(`${head} ${all ? 'Its bales' : `Bale(s) ${nums.join(', ') || '?'}`} went on the road with transfer ${refs.join(', ')} since${all ? '' : ', the others are still on the shelf'}. Dispatch this transfer again or decline it: ${free}`);
     } else if (onShelf) {
       findings.push(`${head} The bales are still on the shelf at ${aj.from || '?'}. Dispatch the transfer again or decline it: until then they cannot be switched or renumbered.`);
     } else {

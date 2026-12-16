@@ -347,6 +347,69 @@ test('6d. a held bale tapped after the switch was decided is ticked like any oth
   sessionStore.clear('777');
 });
 
+test('6d. a tap on a held bale that is overtaken by another tap during the re-read changes nothing (no cancelled picker comes back, no line is turned back)', async () => {
+  const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+  const real = approvalQueueRepository.getAllPending;
+  /** Hold the FIRST read of the waiting requests until `release()`; later reads go straight through. */
+  const gateFirstRead = () => {
+    let release;
+    let reached;
+    const wait = new Promise((r) => { release = r; });
+    const atRead = new Promise((r) => { reached = r; });
+    let first = true;
+    approvalQueueRepository.getAllPending = async (...a) => {
+      if (first) { first = false; reached(); await wait; }
+      return real(...a);
+    };
+    return { release, atRead };
+  };
+  const open = async () => {
+    world();
+    await raiseSwitch();
+    addTransfer(TR({ lines: [{ design: '9059', shade: '7', qty: 1 }, { design: '9059', shade: '9', qty: 1 }] }));
+    const bot = createFakeBot();
+    sessionStore.clear('777');
+    await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+    assert.deepEqual(chips(bot), ['🔒 759']);
+    rowById(RID)[4] = 'rejected'; // the re-read would find 759 free again
+    return bot;
+  };
+  try {
+    // the picker is left while the read is on its way: it stays left
+    let bot = await open();
+    let gate = gateFirstRead();
+    let tap = controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+    await gate.atRead;
+    sessionStore.clear('777');
+    const drawn = bot.calls.length;
+    gate.release();
+    await tap;
+    assert.equal(sessionStore.get('777'), null, 'the session that was cleared is not written back');
+    assert.equal(bot.calls.filter((c, i) => i >= drawn && (c.method === 'sendMessage' || c.method === 'editMessageText')).length, 0, 'no picker is drawn again');
+
+    // the next line is opened while the read is on its way: the old line is not ticked, the picker stays on the new line
+    approvalQueueRepository.getAllPending = real;
+    bot = await open();
+    gate = gateFirstRead();
+    tap = controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+    await gate.atRead;
+    await controller.handleCallbackQuery(bot, cb('trf:bl:nx', '777'));
+    assert.deepEqual(chips(bot), ['760']);
+    gate.release();
+    await tap;
+    const after = sessionStore.get('777');
+    assert.deepEqual([after.idx, after.pl[0].sel, after.pl[1].sel], [1, [], []]);
+    assert.deepEqual(chips(bot), ['760'], 'the card is still the second line');
+    // the picker is as live as before: the free bale ticks
+    await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+    assert.deepEqual(sessionStore.get('777').pl[1].sel, ['760']);
+  } finally {
+    approvalQueueRepository.getAllPending = real;
+    sessionStore.clear('777');
+  }
+});
+
 test('6d. the picker\'s search marks a held bale too and does not tick it', async () => {
   world();
   await raiseSwitch();
