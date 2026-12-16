@@ -525,3 +525,104 @@ test('EDB-2 review: a STORE-SCOPED correction leaves the other same-identity bal
   const trf = out.movements.find((m) => m.type === 'transfer_out');
   assert.equal(trf.qty.yards, 60, 'the bale that went to Lagos is priced under the number it carries there now');
 });
+
+/* ── EDB-3 — a bale switch: old moves of a switched bale ─────────────── */
+
+// Bales S1 and S2 (made-up labels) arrived in Kano office by transfer.
+// The sheet then listed S1 with 2 thans and S2 with 3; the cloth was
+// crossed, and a switch on 20-Aug exchanged the number between the rows:
+// today label S1 holds 3 thans and S2 holds 2.
+const NO_GRN = { grnId: '' };
+const inbound = (bale, thans, rowIndex, at = '2026-08-12T10:00:00.000Z', over = {}) => ({
+  rowIndex, timestamp: at, movedOn: at.slice(0, 10), baleNo: bale, design: DESIGN, shade: '2',
+  container: 'Aug26', thans, fromState: 'in_transit @ Lagos', toState: `available @ ${WH}`,
+  kind: 'receive', ref: 'TRF-9', user: '777', ...over,
+});
+const switchRow = (bale, other, holds, was, rowIndex, at = '2026-08-20T10:00:00.000Z', user = 'approval:4F72AAAA') => ({
+  rowIndex, timestamp: at, movedOn: at.slice(0, 10), baleNo: bale, design: DESIGN, shade: '2',
+  container: 'Aug26', thans: holds, fromState: `available @ ${WH}`, toState: `available @ ${WH}`,
+  kind: 'switch', ref: `with ${other} | was ${was}t`, user, current: true,
+});
+const shelfOf = (bale, n) => Array.from({ length: n }, (_, i) => than(bale, i + 1, NO_GRN));
+
+test('EDB-3: an old whole-bale move of a switched bale is ONE bale of its true thans, with no phantom loose than', async () => {
+  stubAll({
+    inv: shelfOf('S1', 3).concat(shelfOf('S2', 2)),
+    moves: [inbound('S1', 2, 2), inbound('S2', 3, 3),
+      switchRow('S1', 'S2', 3, 2, 4), switchRow('S2', 'S1', 2, 3, 5)],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const ins = out.movements.filter((m) => m.type === 'transfer_in');
+  assert.deepEqual(ins.map((m) => m.qty.label), ['1B', '1B'], 'each move took the whole bale');
+  assert.deepEqual(ins.map((m) => m.detail.whole_bales[0].thans), [3, 2], 'counted with what each label holds today');
+  assert.deepEqual([out.opening.bales, out.opening.thans, out.opening.yards], [0, 0, 0], 'no than existed before the cloth arrived');
+  assert.deepEqual([out.closing.book.bales, out.closing.book.thans, out.closing.book.yards], [2, 0, 150]);
+  assert.ok(!out.movements.some((m) => m.type === 'switch'), 'the switch itself is not a line');
+});
+
+test('EDB-3: two switch rows of one request for one bale count as one', async () => {
+  stubAll({
+    inv: shelfOf('S1', 3).concat(shelfOf('S2', 2)),
+    moves: [inbound('S1', 2, 2), inbound('S2', 3, 3),
+      switchRow('S1', 'S2', 3, 2, 4), switchRow('S2', 'S1', 2, 3, 5),
+      switchRow('S1', 'S2', 3, 2, 6, '2026-08-20T10:00:01.000Z'), switchRow('S2', 'S1', 2, 3, 7, '2026-08-20T10:00:01.000Z')],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  assert.deepEqual(out.movements.filter((m) => m.type === 'transfer_in').map((m) => m.qty.label), ['1B', '1B']);
+  assert.deepEqual([out.opening.bales, out.opening.thans], [0, 0]);
+});
+
+test('EDB-3 limit: a bale that reached its store in parts keeps reading its old moves as loose thans', async () => {
+  stubAll({
+    inv: shelfOf('S1', 3).concat(shelfOf('S2', 2)),
+    moves: [inbound('S1', 1, 2, '2026-08-11T10:00:00.000Z'), inbound('S1', 1, 3), inbound('S2', 3, 4),
+      switchRow('S1', 'S2', 3, 2, 5), switchRow('S2', 'S1', 2, 3, 6)],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const ins = out.movements.filter((m) => m.type === 'transfer_in');
+  assert.deepEqual(ins.map((m) => m.qty.label), ['1t', '1t', '1B'], 'neither part carries the whole count of that time');
+  assert.deepEqual([out.opening.bales, out.opening.thans], [0, 1], 'the stated limit: the stock itself is right, the old moves are not');
+});
+
+test('EDB-3: a bale switched twice (there and back) reads each old move against the switch that followed it', async () => {
+  // Arrived as S1 = 2t, S2 = 3t; switched on 20-Aug (S1 = 3t, S2 = 2t);
+  // S2 went out and came back whole between the switches (2t then); switched
+  // back on 25-Aug: today S1 holds 2 thans and S2 holds 3 again.
+  const out_ = (bale, thans, rowIndex, at) => inbound(bale, thans, rowIndex, at,
+    { fromState: `available @ ${WH}`, toState: 'in_transit @ Lagos', kind: 'dispatch' });
+  stubAll({
+    inv: shelfOf('S1', 2).concat(shelfOf('S2', 3)),
+    moves: [inbound('S1', 2, 2), inbound('S2', 3, 3),
+      switchRow('S1', 'S2', 3, 2, 4), switchRow('S2', 'S1', 2, 3, 5),
+      out_('S2', 2, 6, '2026-08-21T10:00:00.000Z'), inbound('S2', 2, 7, '2026-08-22T10:00:00.000Z'),
+      switchRow('S1', 'S2', 2, 3, 8, '2026-08-25T10:00:00.000Z', 'approval:9B11AAAA'),
+      switchRow('S2', 'S1', 3, 2, 9, '2026-08-25T10:00:00.000Z', 'approval:9B11AAAA')],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  const moved = out.movements.filter((m) => m.family !== 'checkpoint');
+  assert.deepEqual(moved.map((m) => [m.type, m.qty.label, (m.detail.whole_bales[0] || {}).thans]), [
+    ['transfer_in', '1B', 2], ['transfer_in', '1B', 3], ['transfer_out', '1B', 3], ['transfer_in', '1B', 3],
+  ]);
+  assert.deepEqual([out.opening.bales, out.opening.thans, out.opening.yards], [0, 0, 0]);
+  assert.deepEqual([out.closing.book.bales, out.closing.book.thans], [2, 0]);
+});
+
+test('EDB-3: a move written after every switch, and a move whose count differs, read as before', async () => {
+  stubAll({
+    inv: shelfOf('S1', 3),
+    moves: [switchRow('S1', 'S2', 3, 2, 2, '2026-08-05T10:00:00.000Z'), inbound('S1', 3, 3)],
+  });
+  const out = await designMovementService.build({ design: DESIGN, warehouse: WH, range: 'all_time', today: '2026-08-31' });
+  assert.deepEqual(out.movements.filter((m) => m.type === 'transfer_in').map((m) => m.qty.label), ['1B']);
+  assert.deepEqual([out.opening.bales, out.opening.thans], [0, 0]);
+});
+
+test('EDB-3: switchIndex — none, dedupe, order', () => {
+  const { switchIndex } = designMovementService._internals;
+  assert.equal(switchIndex([])({ timestamp: '2026-01-01' }, 'k'), null);
+  const key = `pkg:${DESIGN.toUpperCase()}|S1|AUG26`;
+  const idx = switchIndex([switchRow('S1', 'S2', 3, 2, 4), switchRow('S1', 'S2', 2, 3, 8, '2026-08-25T10:00:00.000Z', 'approval:9B11AAAA')]);
+  assert.equal(idx({ timestamp: '2026-08-12T10:00:00.000Z', rowIndex: 2 }, key), 2);
+  assert.equal(idx({ timestamp: '2026-08-22T10:00:00.000Z', rowIndex: 7 }, key), 3);
+  assert.equal(idx({ timestamp: '2026-08-26T10:00:00.000Z', rowIndex: 10 }, key), null);
+});

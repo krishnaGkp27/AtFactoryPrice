@@ -68,6 +68,8 @@ const ACTION_LABELS = {
   release_backup: '💾 backup on demand',
   // CAT-E1 — counts and customer lines entered by an employee.
   catalog_entry: '📥 catalogue entry',
+  // EDB-3 — the numbers of two bales exchanged on the stock sheet.
+  switch_bales: 'bale switch',
   sale_bundle: 'sale bale',
   revert_sale_bundle: 'revert sale bale',
   sell_package: 'sell bale',
@@ -1588,6 +1590,12 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     if (aj.action === 'add_warehouse') return await buildAddWarehouseCard(aj);
     if (aj.action === 'design_asset_upload' && aj.kind === 'shade') return buildShadePhotoCard(aj);
     if (aj.action === 'edit_bale') return buildEditBaleCard(aj);
+    // EDB-3 — a bale switch: both bales now and after, the same card the
+    // other admin was sent (🛂 Approvals and the reminder rebuild it here).
+    // (The inbox passes who raised it: there the two photos open from the chips under the card.)
+    if (aj.action === 'switch_bales') {
+      return require('./baleSwitch').approvalSummary(aj, { decided: opts.decided, chips: Object.prototype.hasOwnProperty.call(opts, 'requester') });
+    }
     // REV-1 — a revert raised from the tap door says WHICH sale it undoes.
     // A row raised by the old typed line carries only an id and falls
     // through to the generic card, as before.
@@ -1722,14 +1730,17 @@ function shortReason(reason) {
  * @param {string} requestId
  * @param {Array<{fileId:string,kind?:'photo'|'document',caption?:string}>} attachments
  * @param {string|undefined} excludeId
+ * @param {{only?:Array<string|number>}} [opts] `only`: send to these admins alone (a reminder's audience)
  */
-async function forwardAttachmentsToAdmins(bot, requestId, attachments, excludeId) {
+async function forwardAttachmentsToAdmins(bot, requestId, attachments, excludeId, opts = {}) {
   let sent = 0;
+  const only = Array.isArray(opts && opts.only) ? new Set(opts.only.map(String)) : null;
   for (const att of attachments || []) {
     if (!att || !att.fileId) continue;
     const caption = att.caption || `📷 Sales bill for request ${requestId}`;
     for (const adminId of config.access.adminIds) {
       if (excludeId && String(adminId) === String(excludeId)) continue;
+      if (only && !only.has(String(adminId))) continue;
       const asDoc = att.kind === 'document';
       try {
         if (asDoc) await bot.sendDocument(adminId, att.fileId, { caption });

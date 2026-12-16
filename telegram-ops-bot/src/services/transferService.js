@@ -916,9 +916,11 @@ async function approveDispatch(requestId, adminId) {
     const pending = aj.pendingDispatch;
     // The flip path asserts nothing about stage itself (dispatchInner did);
     // run it directly under the warehouse lock with the stored picks.
+    // `parked`: the row already names these bales (the dispatcher's
+    // package), so the flip needs no park of its own (EDB-3).
     return mutex.runExclusive(`dispatch-wh:${norm(aj.from)}`,
       () => dispatchPickAndFlip(requestId, pending.submittedBy || adminId, pending.picks || [], aj,
-        { leftOn: pending.leftOn, approvedBy: adminId }));
+        { leftOn: pending.leftOn, approvedBy: adminId, parked: true }));
   });
 }
 
@@ -1008,6 +1010,14 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   if (!picked.length) {
     return { ok: false, message: 'No stock left for any line — decline the transfer instead.' };
   }
+  // EDB-3 — while a bale switch waits, both its bales are frozen. Asked of
+  // the waiting requests themselves, so it holds across a restart. Asked
+  // FIRST, before the id write below touches a row: a dispatch that is
+  // refused leaves a frozen bale's rows exactly as the waiting switch
+  // stored them (a package that names a frozen bale is not parked either).
+  const frozenBySwitch = () => require('./baleSwitch').frozenProblem(picked, aj.from, { verb: 'moved' });
+  const heldFirst = await frozenBySwitch();
+  if (heldFirst) return { ok: false, message: heldFirst.message };
   // Persist real uids BEFORE storing them (legacy synthetic uids are
   // rowIndex-derived and would not survive a later backfill).
   const uidByRow = await inventoryRepository.ensureRowUids(pickedRows);
@@ -1034,12 +1044,77 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
       { requestId, bales: picked, leftOn }, String(byUserId || ''));
     return { ok: true, aj: { ...aj, ...patch }, review: true };
   }
-  const flipped = await require('./stockEngine').transition(picked, AVAILABLE, IN_TRANSIT, aj.to, {
-    uids,
-    // BMV-1 — the business date + the origin, so prev_state reads
-    // "available @ IDUMOTA" rather than the destination it was rewritten to.
-    on: leftOn, fromWarehouse: aj.from, ref: requestId,
-  }, { event: 'dispatch', adminId: byUserId, approvalId: requestId });
+  // EDB-3 — an admin's DIRECT dispatch (pick and flip in one step) names
+  // its bales on its own row BEFORE it changes stock, in the same field a
+  // dispatcher's package parks in, so that anything reading the waiting
+  // requests (a bale switch's freeze, a waiting edit's holds) sees these
+  // bales from this moment on. The stage does not change and no card reads
+  // a park marked `direct`. The flip's patch below consumes it; a flip that
+  // does not happen takes it off again.
+  const direct = !opts.parked;
+  if (direct) {
+    try {
+      await approvalQueueRepository.updateActionJSON(requestId, {
+        pendingDispatch: {
+          direct: true, picks: manualPicks, bales: picked, baleUids: uids.map(String),
+          dispatched, leftOn, submittedBy: String(byUserId || ''),
+          submittedAt: new Date().toISOString(),
+        },
+      });
+    } catch (e) {
+      logger.warn(`transferService: dispatch park for ${requestId} failed — ${e.message}`);
+      return { ok: false, message: 'Nothing was moved: the transfer could not be updated. Try again in a minute.' };
+    }
+  }
+  const unpark = async () => {
+    if (!direct) return;
+    try { await approvalQueueRepository.updateActionJSON(requestId, { pendingDispatch: null }); } catch (e) {
+      logger.warn(`transferService: dispatch park for ${requestId} could not be removed — ${e.message}`);
+    }
+  };
+  // EDB-3 — everything else waits for a bale switch. This dispatch's bales
+  // are named on its own row by now (the park above, or the dispatcher's
+  // package), and a waiting switch has been waiting since it was sent: of
+  // the two, whichever looks second sees the other. So the check comes
+  // AFTER the park and BEFORE the flip.
+  const held = await frozenBySwitch();
+  if (held) {
+    await unpark();
+    return { ok: false, message: held.message };
+  }
+  // EDB-3 — a flip by id also checks the number each row carried when it
+  // was picked: a row whose number changed since (a bale switch exchanges
+  // the numbers between two bales' rows) is not flipped, and is reported as
+  // taken below.
+  const expect = new Map();
+  for (const r of pickedRows) {
+    const u = uidByRow.get(r.rowIndex);
+    if (u != null && u !== '') expect.set(String(u), String(r.packageNo));
+  }
+  let flipped;
+  try {
+    flipped = await require('./stockEngine').transition(picked, AVAILABLE, IN_TRANSIT, aj.to, {
+      uids, expect,
+      // BMV-1 — the business date + the origin, so prev_state reads
+      // "available @ IDUMOTA" rather than the destination it was rewritten to.
+      on: leftOn, fromWarehouse: aj.from, ref: requestId,
+    }, { event: 'dispatch', adminId: byUserId, approvalId: requestId });
+  } catch (e) {
+    // The flip's write may have landed although its answer was an error.
+    // The park is then the row's only record of bales that are on the road,
+    // so it is taken off only when a fresh read shows none of them there
+    // (a read that fails keeps it: the hold errs on the side of holding).
+    let onRoad = true;
+    try {
+      const mine = new Set(uids.map(String));
+      onRoad = (await inventoryRepository.getAll(true)).some((r) => mine.has(String(r.baleUid)) && r.status === IN_TRANSIT);
+    } catch (e2) {
+      logger.warn(`transferService: stock could not be re-read after a failed dispatch of ${requestId} — ${e2.message}`);
+    }
+    if (onRoad) logger.error(`transferService: dispatch of ${requestId} failed (${e.message}) with picked bales possibly on the road — the transfer keeps naming them`);
+    else await unpark();
+    throw e;
+  }
   // TRF-INT1 — trust only what ACTUALLY flipped. A bale lost to a concurrent
   // sale in the same instant is dropped from the claim, never ghost-carried.
   // Judged from the PICK-TIME row mapping, not a re-filter of the snapshot.
@@ -1056,6 +1131,7 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   }
   const keptPkgs = dispatched.flatMap((d) => d.bales);
   if (!keptPkgs.length) {
+    await unpark();
     return { ok: false, message: 'Stock changed while dispatching — every picked bale was taken by another transaction. Open dispatch again and re-pick.' };
   }
   const keptUids = flipped.map((r) => String(r.baleUid));

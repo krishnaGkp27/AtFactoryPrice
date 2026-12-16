@@ -221,7 +221,7 @@ test('EDB-2: tile → bale → 🔢 → new number → photo asked at once → S
   await pickKano(bot);
   assert.equal(kbTexts(bot)[0], '🔢 Bale number', 'the number chip is the first row');
   await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
-  assert.equal(lastCard(bot).args.text, '✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale. It must not be in the sheet already.');
+  assert.equal(lastCard(bot).args.text, '✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale. If another bale here carries it, the bot offers to switch the two.');
   assert.deepEqual(kbTexts(bot), ['⬅ Back to card'], 'no Keep before a change');
 
   await controller.handleMessage(bot, msg('6106'));
@@ -278,7 +278,9 @@ test('EDB-2: a number in the sheet is refused on the number screen (0-padded, so
   for (const typed of ['6016', '06016', '#6016']) {
     await controller.handleMessage(bot, msg(typed));
     assert.equal(lastCard(bot).args.text,
-      '⚠️ 6016 is already in the sheet: IDUMOTA, design 9006, shade 6, container Jul26, sold. A bale number is used once.\n\n✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale. It must not be in the sheet already.', typed);
+      // EDB-3 — today's refusal as it is, one line saying why a switch is not
+      // possible, and the prompt without the sentence about a switch.
+      '⚠️ 6016 is already in the sheet: IDUMOTA, design 9006, shade 6, container Jul26, sold. A bale number is used once.\nA switch is not possible: no bale on the shelf carries 6016.\n\n✏️ *Bale 6061* — bale number\nNow: *6061*\n\nType the number printed on the bale.', typed);
     assert.equal(sessionStore.get('777').step, 'number');
   }
   await controller.handleMessage(bot, msg('60A1'));

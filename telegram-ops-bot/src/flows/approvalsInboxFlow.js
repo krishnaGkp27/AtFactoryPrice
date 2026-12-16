@@ -84,7 +84,7 @@ const DECIDED_MAX = 60;
 const CATEGORIES = [
   { key: 'sales', label: '💰 Sales', actions: ['sell_than', 'sell_package', 'sell_batch', 'sell_mixed', 'sell', 'sale_bundle', 'supply_request'] },
   { key: 'crm', label: '👤 Customers & contacts', actions: ['add_customer', 'add_contact', 'add_contact_link', 'update_contact_info'] },
-  { key: 'intake', label: '📦 Stock intake', actions: ['receive_goods', 'bulk_receive_goods', 'add', 'add_stock', 'edit_bale'], dual: true },
+  { key: 'intake', label: '📦 Stock intake', actions: ['receive_goods', 'bulk_receive_goods', 'add', 'add_stock', 'edit_bale', 'switch_bales'], dual: true },
   { key: 'finance', label: '💵 Finance', actions: ['record_payment', 'update_price', 'finalize_landed_cost', 'record_office_expense', 'add_bank', 'remove_bank', 'confirm_bank_reconciliation', 'set_forex_rate'], dual: true },
   // PAY-2 §2 G — money LEAVING the office gets its own group: the payment
   // request and the payee-account door it depends on, both dual-admin.
@@ -889,10 +889,20 @@ function docPeeks(aj) {
   else if (aj.card_file_id) out.push({ fileId: aj.card_file_id, label: '📇 Business card', asPhoto: aj.card_file_type !== 'document' });
   // EDB-1 — a bale edit's label picture (a photo, or an image sent as a File).
   if (aj.label_file_id) out.push({ fileId: aj.label_file_id, label: '📎 Label photo', asPhoto: aj.label_file_kind !== 'document' });
+  // EDB-3 — a bale switch carries two pictures, one per bale: one chip each.
+  if (aj.action === 'switch_bales') {
+    for (const p of require('../services/baleSwitch').photosOf(aj)) out.push({ fileId: p.fileId, label: p.label, asPhoto: p.kind !== 'document' });
+  }
   return out;
 }
 
 /** FIX-EDBPHOTO — one chip per attachment: entry 0 keeps the plain callback. */
+/** The peek kind of one `abx:doc:<idx>[:<n>]` tap: `doc` for the first attachment, `doc:<n>` for a later one. */
+function docKindOf(data) {
+  const n = parseInt(String(data).slice('abx:doc:'.length).split(':')[1], 10);
+  return Number.isInteger(n) && n > 0 ? `doc:${n}` : 'doc';
+}
+
 function docPeekChips(aj, idx) {
   return docPeeks(aj).map((p, n) => ({ text: p.label, callback_data: n ? `abx:doc:${idx}:${n}` : `abx:doc:${idx}` }));
 }
@@ -1256,7 +1266,9 @@ async function handleCallback(bot, query) {
   // the earlier bill, tapping 🔬 replaces the earlier verdict, and the two
   // stay up together — the verdict names the bill rows to look at, so the
   // bill must still be on screen. Every other tap sweeps everything.
-  const peekKind = data.startsWith('abx:doc:') ? 'doc' : ((data.startsWith('abx:chk:') || data.startsWith('abx:rck:')) ? 'chk' : null);
+  // EDB-3 — a request with two pictures (a bale switch): each chip replaces
+  // only its OWN earlier copy, so both pictures can be on screen together.
+  const peekKind = data.startsWith('abx:doc:') ? docKindOf(data) : ((data.startsWith('abx:chk:') || data.startsWith('abx:rck:')) ? 'chk' : null);
   try {
     await require('../services/ephemeralDocs').sweep(bot, userId, peekKind ? { kind: peekKind } : {});
   } catch (_) { /* best-effort */ }
@@ -1340,7 +1352,7 @@ async function handleCallback(bot, query) {
       } catch (e2) { logger.warn(`approvalsInbox: bill send failed for ${item.requestId}: ${e2.message}`); }
     }
     if (sent && sent.message_id) {
-      require('../services/ephemeralDocs').track(bot, userId, cid, sent.message_id, 'doc');
+      require('../services/ephemeralDocs').track(bot, userId, cid, sent.message_id, docKindOf(data));
     }
     return true;
   }
