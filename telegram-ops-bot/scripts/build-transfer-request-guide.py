@@ -1,110 +1,133 @@
 #!/usr/bin/env python3
-"""TRF — build the office worker's step-by-step guide to raising a transfer
-request with bale numbers (docs/TRF_TRANSFER_REQUEST_GUIDE.pdf).
+"""TRF — the office guide "Sending bales to another store"
+(docs/TRF_TRANSFER_REQUEST_GUIDE.html + .pdf, A4, at most 5 pages).
 
-Usage (regenerate after any wording change in the flow):
+Rebuild (from telegram-ops-bot/, after any wording change in the transfer flow):
     python3 scripts/build-transfer-request-guide.py
-    chromium --headless --disable-gpu --no-sandbox --no-pdf-header-footer \
-      --print-to-pdf=docs/TRF_TRANSFER_REQUEST_GUIDE.pdf docs/TRF_TRANSFER_REQUEST_GUIDE.html
 
-Every card body / button below is copied from the shipped code
-(src/flows/transferFlow.js as of 31-Oct-2026 — TRF-8b typed preload, TRF-23
-local read of the typed line (no AI), TRF-14
-pinned numbers, TRF-19 waiting lines, TRF-20 one load, TRF-21/22 receipt),
-with Telegram Markdown resolved the way the phone shows it. The prose is
-written for office staff in plain words (owner, 31-Oct-2026: "shorten the
-PDF removing unnecessary technical words") — the cards stay verbatim.
-Worked example: 3 bales of 9006 · Shade 3 from Lagos to Kano office,
-bale numbers 869, 843 and 874; Abdul sends, Musa receives.
+How it works
+  1. It runs `node scripts/trf-guide-capture/capture.js request` once. The run
+     drives the bot's real code offline (fake Telegram, fake Sheets, a fixed
+     clock: Monday 14-Dec-2026, made-up stock, people and customers) through
+     the guide's worked example and prints every card the bot drew, as JSON.
+  2. EVERY card on the pages is drawn from that JSON (text as sent, legacy
+     Telegram Markdown read the way Telegram reads it, the buttons row by row).
+     No card text is kept in this file.
+  3. Every button the page's own sentences name (btn) and every phrase they
+     quote from a card (say) must be on a captured card, or the build stops.
+  4. Checks that stop the build: see check_capture() — among them, the typed
+     line loads 869, 843 and 874 from Lagos and is raised for Sample Buyer Ltd
+     on the day 3 days ahead; the quantity screen offers every number up to
+     11 and All 12; a store outside the person's area shows no customer; the
+     📋 list never prints the customer's name; the late notice goes to the
+     person who raised it and to the admins; the AI was never asked.
+  5. Chromium prints the PDF; pdfinfo / pdftotext check it has at most 5
+     pages and no empty page.
+
+Worked example: Amina (Kano office) asks for 3 bales of 9006 · Shade 3 from
+Lagos, numbers 869, 843 and 874, for the customer Sample Buyer Ltd, needed in
+3 days. Abdul sends from Lagos, Musa receives at Kano office. Every name of a
+person or customer is made up.
+
+Options
+    --json FILE      read the capture's JSON from FILE instead of running it
+    --save-json FILE also save the capture's JSON there
+    --out-dir DIR    write the HTML and PDF to DIR instead of docs/
+    --no-pdf         write the HTML only
 """
-import html, pathlib
+import argparse
+import html
+import pathlib
+import re
+import sys
 
-OUT = pathlib.Path(__file__).resolve().parents[1] / "docs" / "TRF_TRANSFER_REQUEST_GUIDE.html"
+sys.dont_write_bytecode = True   # no __pycache__ beside the scripts
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "trf-guide-capture"))
+import guidekit as K  # noqa: E402
 
-def md(t):
-    t = html.escape(t)
-    out, i, n = [], 0, len(t)
-    while i < n:
-        c = t[i]
-        if c == "*":
-            j = t.find("*", i + 1)
-            if j > i:
-                out.append(f"<b>{t[i+1:j]}</b>"); i = j + 1; continue
-        if c == "_":
-            j = t.find("_", i + 1)
-            if j > i:
-                out.append(f"<i class=dim>{t[i+1:j]}</i>"); i = j + 1; continue
-        if c == "`":
-            j = t.find("`", i + 1)
-            if j > i:
-                out.append(f"<code>{t[i+1:j]}</code>"); i = j + 1; continue
-        out.append(c); i += 1
-    return "".join(out).replace("\n", "<br>")
+NAME = "TRF_TRANSFER_REQUEST_GUIDE"
+MAX_PAGES = 5
+die = K.die
 
-def card(body, buttons=(), time="10:42", note=None, me=False):
-    p = ['<div class="tg">']
-    p.append('<div class="bubble me">' if me else '<div class="bubble">')
-    p.append(f'<div class="txt">{md(body)}</div>')
-    p.append(f'<div class="time">{time}</div></div>')
-    for row in buttons:
-        p.append('<div class="krow">')
-        for b in row:
-            p.append(f'<div class="kbtn">{html.escape(b)}</div>')
-        p.append('</div>')
-    p.append('</div>')
-    if note:
-        p.append(f'<div class="cardnote">{note}</div>')
-    return "".join(p)
 
-def step(n, title, lead, right, tip=None, warn=None):
-    t = [f'<div class="step"><div class="sleft">',
-         f'<div class="snum">{n}</div><div class="stitle">{title}</div>',
-         f'<div class="slead">{lead}</div>']
-    if tip:
-        t.append(f'<div class="tip">{tip}</div>')
-    if warn:
-        t.append(f'<div class="warn">{warn}</div>')
-    t.append('</div><div class="sright">' + right + '</div></div>')
-    return "".join(t)
+def check_capture(d):
+    c = d["cards"]
+    if d["intentCalls"]:
+        die("the AI text parser was reached")
+    if d["t1"]["lines"] != [{"design": "9006", "shade": "3", "qty": 3, "bales": ["869", "843", "874"]}]:
+        die(f"the typed line did not load 869, 843 and 874 of 9006 · Shade 3: {d['t1']['lines']}")
+    if d["t1"]["expectedOn"] != "2026-12-17" or d["due"] != "17-Dec-2026":
+        die(f"the typed transfer is not needed on 17-Dec-2026: {d['t1']['expectedOn']}")
+    if "Dispatcher: *Abdul*" not in c["confirmA"]["text"] or "Receiver: *Musa*" not in c["confirmA"]["text"]:
+        die("the confirm card does not name Abdul and Musa")
+    if [r for r in c["w3Qty"]["buttons"]][:3] != [["1", "2", "3", "4", "5"], ["6", "7", "8", "9", "10"], ["11"]]:
+        die(f"the quantity screen no longer offers every number: {c['w3Qty']['buttons']}")
+    if any("👤" in b and "Customer" not in b for row in c["whoForOutside"]["buttons"] for b in row):
+        die("a store outside the person's area showed a customer")
+    if d["listHasName"] or "Sample Buyer" in c["list"]["text"]:
+        die("the 📋 list printed the customer's name")
+    if "Needed by" in c["confirmStock"]["text"]:
+        die("store stock asked for a date")
+    if sorted(d["lateTo"]) != sorted(["amina", "777", "888"]):
+        die(f"the late notice did not go to the person who raised it and the admins only: {d['lateTo']}")
+    if d["t1After"] != "2026-12-21":
+        die("the date change was not saved")
+    if "Who is it for?" not in c["whoFor"]["text"] or "Expected supply date" not in c["date"]["text"]:
+        die("the typed line did not pass through 'Who is it for?' and the date")
+    if "Destination: *Kano office*" not in c["typedMove"]["text"]:
+        die("the shorter typed line no longer finds Kano office")
+    if not any(m["text"].startswith("📅 *Expected supply date*") for m in d["doorAfterSubmit"]):
+        die("after the new customer's Submit the transfer did not come back at the date")
 
-def path(*bits):
-    return '<div class="path">' + ' <span class="arr">›</span> '.join(f'<span>{html.escape(b)}</span>' for b in bits) + '</div>'
 
-NAV = ["⬅ Back", "❌ Cancel"]
-C_TYPED = card("Transfer 869, 843, 874 to Kano office", me=True, time="10:41") + '<div class="also">also fine: <code>Move 869 843 874 to Kano</code> · <code>Transfer package 5801 to Kano</code> · <code>Transfer packages 5801, 5802, 5803 to Kano</code></div>'
-C_CONFIRM = card("🚚 *Confirm transfer* — 3 bale(s)\n\n  🧵 9006 · Shade 3 · ×3 bls (869, 843, 874)\n\n*Lagos* → *Kano office*\nDispatcher: *Abdul*\nReceiver: *Musa*\n\n_This sends an ORDER — Abdul logs the actual bales when dispatching; nothing is locked until then._", [["✅ Send"], NAV])
-C_W1 = card("🚚 *Transfer Stock*\n\nFrom which warehouse?", [["📦 Lagos", "📦 IDUMOTA"], ["📦 Kano office"], ["❌ Cancel"], ["🏠 Back to menu"]])
-C_W2 = card("🚚 *Transfer from Lagos*\n\nPick a design:", [["9006 · Cashmere (12 bls)", "44200 (39 bls)"], ["202/201 (6 bls)", "9043-B (8 bls)"], NAV]) + card("🚚 *9006* — pick a shade:", [["3 (7 bls)", "5 (5 bls)"], NAV], time="10:43")
-C_W3 = card("🚚 *9006 · 3*\n7 bale(s) available in Lagos.\n\nHow many bales to transfer?", [["1", "2", "5"], ["All 7"], NAV])
-C_W4 = card("🚚 *Lagos* → to which warehouse?", [["🏭 Kano office", "🏭 IDUMOTA"], NAV])
-C_SENT = card("✅ *Transfer 31Oct·01 sent*\n*Lagos* → *Kano office* · 3 bale(s)\n  🧵 9006 · Shade 3 · ×3 bls (869, 843, 874)\n\n⏳ Waiting for *Abdul* to dispatch.", [["🏠 Back to menu"]])
-C_DISP = card("🚚 *Transfer 31Oct·01 — please dispatch*\n*Lagos* → *Kano office* · 3 bale(s)\n  🧵 9006 · Shade 3 · ×3 bls (869, 843, 874)\nReceiver: Musa\n\n_Accepting logs the actual bales you send. A load photo/PDF is required to complete the dispatch._", [["✅ Accept & dispatch", "❌ Decline"]])
-C_LIST = card("📋 *Transfers*\n\n31Oct·01 · 🔴 LAG▸KAN · 3B\n⏳ Waiting on Abdul to dispatch · raised by you · 2h waiting\n\n18Sep·02 · 🟡 LAG▸KAN · 6/10B\n🚚 Waiting on Musa to confirm the rest · 6 of 10 received", [["31Oct·01 · 🔴 LAG▸KAN · 3B"], ["18Sep·02 · 🟡 LAG▸KAN · 6/10B"], ["🏠 Menu"]])
-P = []
+def build(d):
+    C = K.Cards(d)
+    c = C.get
+    btn, say, card = C.btn, C.say, K.card
+    ref = d["t1"]["ref"]
+    due, due_week = d["due"], d["dueWeek"]
 
-# ── page 1: cover + the map ─────────────────────────────────────────────
-P.append(f"""
+    def step(n, title, lead, right, tip=None, warn=None, wide=False):
+        """Text on the left, the cards on the right (two a row when `wide`)."""
+        t = [f'<div class="step{" wide" if wide else ""}"><div class="sleft">',
+             f'<div class="snum">{n}</div><div class="stitle">{title}</div>',
+             f'<div class="slead">{lead}</div>']
+        if tip:
+            t.append(f'<div class="tip">{tip}</div>')
+        if warn:
+            t.append(f'<div class="warn">{warn}</div>')
+        t.append('</div><div class="sright">' + right + "</div></div>")
+        return "".join(t)
+
+    def path(*bits):
+        return '<div class="path">' + ' <span class="arr">›</span> '.join(f"<span>{html.escape(b)}</span>" for b in bits) + "</div>"
+
+    P = []
+    # ── page 1: cover ───────────────────────────────────────────────────
+    P.append(f"""
 <div class="page">
 <div class="brand">AtFactoryPrice · Black Panther bot · office guide</div>
 <h1>🚚 Sending bales to another store</h1>
-<div class="sub">How to raise a transfer request in the bot, with the bale numbers you want sent.</div>
-<div class="for">For office staff. Anyone with bot access can raise one. Example used throughout: 3 bales of 9006 · Shade 3 from Lagos to Kano office, numbers 869, 843 and 874. Abdul sends, Musa receives.</div>
+<div class="sub">How to ask the bot to send bales from one store to another: which bales, for which customer, and by when.</div>
+<div class="for">For office staff: anyone with the 🚚 Transfer Stock tile can raise one. Example used throughout: Amina at Kano office asks for 3 bales of 9006 · Shade 3 from Lagos, numbers 869, 843 and 874, for the customer Sample Buyer Ltd, needed in 3 days. Abdul sends from Lagos, Musa receives at Kano office. Every card in this guide is the bot's own, drawn by its code.</div>
 
 <div class="golden">
   <div class="gtitle">THE ONE RULE</div>
   <div class="gbody">You type the bale numbers. The bot never chooses bales for you.</div>
-  <div class="gwhy">Your numbers are shown to Abdul as <b>📌 Ordered</b> when he packs the load. If one of your bales is gone, the card tells you, and a person decides what replaces it.</div>
+  <div class="gwhy">Your numbers are shown to Abdul as {say("📌 Ordered")} when he packs the load. If one of your bales is gone, the card tells you, and a person decides what replaces it.</div>
 </div>
 
 <div class="two">
   <div class="box"><div class="btitle">Two ways to do it</div>
-    <p><b>A · Type one line</b> — <code>Transfer 869, 843, 874 to Kano office</code>. Fastest when you have the numbers. The bot reads this line itself.</p>
-    <p><b>B · Tap through</b> — 🔁 Move Stock → 🚚 Transfer Stock → store → design → shade → how many → where to.</p>
+    <p><b>A · Type one line</b>: <code>{html.escape(d["typedLine"])}</code>. Fastest when you have the numbers. The bot reads this line itself.</p>
+    <p><b>B · Tap through</b>: 📦 Inventory › 🔁 Move Stock › 🚚 Transfer Stock, then store, design, shade, how many, where to. Several designs and shades fit in one request.</p>
+    <p>Both ways then ask <b>Who is it for?</b> and, for a customer, <b>by when</b>.</p>
   </div>
   <div class="box"><div class="btitle">Before you start</div>
     <ul>
-      <li>Have the bale numbers ready.</li>
+      <li>Have the bale numbers ready (way A).</li>
       <li>All bales of one request must be in the same store. Two stores = two requests.</li>
+      <li>Know who the goods are for: a customer of the receiving store, or stock for the store.</li>
       <li>Store names as the bot spells them: Lagos, IDUMOTA, Kano office.</li>
     </ul>
   </div>
@@ -123,138 +146,198 @@ P.append(f"""
 
 <div class="step" style="margin-top:5mm">
   <div class="sleft"><div class="btitle" style="font-size:12.5pt">Where is it? Any time</div>
-    <div class="slead">🔁 Move Stock → 📋 Transfers lists every open transfer: who it is waiting on and for how long. Tap a row to open it.</div>
-    <div class="slead">The request number is the date · number of the day, here <b>31Oct·01</b>. Use it when you ask about a transfer.</div>
+    <div class="slead">📦 Inventory › 🔁 Move Stock › 📋 Transfers lists every open transfer: who it is waiting on and for how long. When it is for a customer the line ends {say("👤 by 17-Dec")}: the day it is needed. The customer's name is never on this list.</div>
+    <div class="slead">The request number is the date · number of the day, here <b>{html.escape(ref)}</b>. Use it when you ask about a transfer.</div>
   </div>
-  <div class="sright">{C_LIST}</div>
+  <div class="sright">{card(c("list"))}</div>
 </div>
 </div>
 """)
 
-# ── page 2: way A — typed numbers ────────────────────────────────────────
-TYPED_REVIEW = ("🚚 *Transfer Stock — preloaded 3 of 3 typed bale(s)*\nFrom *Lagos*\n\n"
-                "  🧵 9006 · Shade 3 · ×3 bls (869, 843, 874)\n📦 Bales: 869, 843, 874\n"
-                "\n📍 Destination: *Kano office* (from your message)")
-C_REVIEW = card(TYPED_REVIEW, [["➡ Continue"], NAV, ["🏠 Back to menu"]])
-P.append(f"""
+    # ── page 2: way A ───────────────────────────────────────────────────
+    P.append(f"""
 <div class="page">
-<div class="ph">Way A — type the bale numbers</div>
+<div class="ph">Way A · type the bale numbers</div>
 <p class="lead">One message: the word <b>Transfer</b>, the bale numbers, then <b>to</b> and the store.</p>
-{step(1, "Type the line",
-      "<b>Transfer</b> (or <b>Move</b>) must be the first word. Separate the numbers with commas or spaces. The words <i>package</i> / <i>bale</i> are optional. Up to 50 numbers.",
-      C_TYPED,
-      tip="Do not type the store the bales are in — the bot knows. If some of the numbers sit in another store, the card lists them with <i>start a separate transfer</i>.")}
-{step(2, "Check the card",
-      "The bot shows what it found, grouped by design and shade. A bale it could not find is listed with the reason: sold, on the road, in another store, or not on record.",
-      C_REVIEW,
-      tip="If the bot recognised your store name the button says <b>➡ Continue</b>. Otherwise it says <b>➡ Pick destination</b> and asks where to.")}
+{step(1, "Type the line, check the card",
+      "<b>Transfer</b> (or <b>Move</b>) must be the first word. Separate the numbers with commas or spaces. Do not type the store the bales are in: the bot knows. "
+      "The card shows what it found, by design and shade. A bale it could not find is listed with the reason: sold, on the road, in another store, or not on record. "
+      f"Tap {btn('➡ Continue')}.",
+      K.typed(d["typedLine"]) + card(c("typedReview")), wide=True,
+      tip=f"Also fine: <code>{html.escape(d['typedMove'])}</code>. With no store at the end the button says {btn('➡ Pick destination')} and the bot asks where to.")}
+{step(2, "Who is it for? By when?",
+      f"When the receiving store has more than one person, first tap who receives ({btn('👤 Musa')}); Lagos has only Abdul, so he is filled in. "
+      f"Then <b>Who is it for?</b>: tap the customer ({btn('👤 Sample Buyer Ltd')}). The list is the receiving store's customers; 🆕 means they have not bought yet. The other answers are on page 4. "
+      f"Then the day the customer expects the goods at Kano office: {btn('📅 In 3 days (Thu 17-Dec-2026)')}, another day, or {btn('🗓 Pick from calendar')}.",
+      card(c("whoFor")) + card(c("date"), who="After tapping the customer"), wide=True)}
 {step(3, "Send",
-      "Abdul (sends) and Musa (receives) are filled in for you when each store has one person; otherwise you pick from a list. Tap <b>✅ Send</b>.",
-      C_CONFIRM,
+      f"The card now says for whom and by when. Tap {btn('✅ Send')}.",
+      card(c("confirmA")),
       warn="Nothing moves yet. The bales stay in the store until Abdul packs the load.")}
 </div>
 """)
 
-# ── page 3: way B — tap through ──────────────────────────────────────────
-P.append(f"""
-<div class="page flow">
-<div class="ph">Way B — tap through</div>
+    # ── page 3: way B ───────────────────────────────────────────────────
+    P.append(f"""
+<div class="page">
+<div class="ph">Way B · tap through</div>
 <p class="lead">Use it when you know the design and shade but not the bale numbers. Abdul picks the bales when he packs.</p>
-{path("🏠 Menu", "🔁 Move Stock", "🚚 Transfer Stock")}
-{step(1, "Which store are the bales in?",
-      "Only stores that hold stock are shown.",
-      C_W1)}
-{step(2, "Pick the design, then the shade",
-      "The number in brackets is how many bales are there.",
-      C_W2)}
-{step(3, "How many bales?",
-      "Tap a number, or <b>All</b>.",
-      C_W3)}
-{step(4, "Which store receives them?",
-      "Then the same ✅ Send card as Way A appears.",
-      C_W4,
+{path("🏠 Menu", "📦 Inventory", "🔁 Move Stock", "🚚 Transfer Stock")}
+{step(1, "Store, design, shade, how many",
+      "Which store are the bales in? Then the design, then the shade: the number in brackets is how many bales are there. "
+      f"Then how many: every number up to 20 that is below the stock is a button (above 20: 25, 30, 40, 50 …), and {btn('All 12')} takes all of them.",
+      card(c("w1Stores")) + card(c("w2Designs")) + card(c("w2Shades")) + card(c("w3Qty")), wide=True)}
+{step(2, "The goods so far, and where to",
+      f"The card lists your request. {btn('➕ Add more goods')} shows the other shades of the same design ({btn('🎨 Another design')} for another one); "
+      f"the number beside a shade is what is still free. Add as many lines as you need. {btn('🗑 Remove a line')} takes one out; ⬅ Back undoes the last thing you added. "
+      f"Then tap the store that receives them. The same screens as way A follow: who receives, <b>Who is it for?</b>, the date, then {btn('✅ Send')}.",
+      card(c("w5MoreShades")) + card(c("w6Goods2")), wide=True,
       tip="Way A is better when you have the numbers: Abdul then sees exactly which bales you want.")}
 </div>
 """)
 
-# ── page 4: after you send ──────────────────────────────────────────────
-P.append(f"""
-<div class="page flow">
+    # ── page 4: who is it for ───────────────────────────────────────────
+    P.append(f"""
+<div class="page">
+<div class="ph">Who is it for? · every answer</div>
+<div class="ans"><b>👤 A customer</b> · tap the name. {btn('🌐 All customers')} lists the customers of every store in your own area. The date is asked next. The customer cannot be changed after Send.</div>
+{step("🏬", "Stock for the store",
+      f"Tap {btn('🏬 Store stock, no customer')}. No date is asked; {btn('📅 Add needed-by date')} adds one if you want it.",
+      card(c("confirmStock")))}
+{step("🌍", "The receiving store is not in your area",
+      "You only see the customers of the stores in your own area. For another store the screen shows no names and says who names the customer: "
+      f"choose {btn('📨 Name later')} or store stock.",
+      card(c("whoForOutside")))}
+{step("❔", "The customer is not on the list",
+      f"Tap {btn('❔ Not listed')}. {btn('📨 Name later')} sends the transfer now; the customer is named on it afterwards (page 5). "
+      f"{btn('➕ New customer')} adds them now: their name, then a phone number or a photo of their business card (at least one of the two), then {btn('✅ Submit for Approval')}. "
+      "The transfer comes straight back at the date and goes out marked as waiting. An admin approves the customer as usual, and everyone on the transfer is told. "
+      f"{btn('⬅️ Back to transfer')} on the customer's screens returns to Who is it for? with nothing lost.",
+      card(c("notListed")) + card(c("confirmNew"), who="After ✅ Submit for Approval and the day"), wide=True)}
+</div>
+""")
+
+    # ── page 5: after you send ──────────────────────────────────────────
+    P.append(f"""
+<div class="page">
 <div class="ph">After you send</div>
-{step(1, "Your copy",
-      "Your confirm card becomes this receipt, with the request number <b>31Oct·01</b>.",
-      C_SENT)}
-{step(2, "Abdul's card",
-      "He ticks the bales he actually packs — your numbers shown as 📌 Ordered — and attaches a photo of the load. Without the photo nothing moves.",
-      C_DISP)}
-<div class="box" style="margin-top:4mm"><div class="btitle">Quick answers</div>
-  <ul>
-    <li><b>A bale is missing from the card</b> — read the reason next to it. Fix the number, or raise a second request for the other store.</li>
-    <li><b>Abdul packed different bales</b> — allowed. What he packs is what moves.</li>
-    <li><b>Only some bales arrived</b> — Musa ticks the ones that came. The rest stay on the road until they arrive.</li>
-    <li><b>I want to cancel</b> — there is no cancel button after Send. Ask Abdul to tap ❌ Decline.</li>
-    <li><b>The bot says "This load is already open"</b> — the same request already exists. Open that one instead of sending again.</li>
-    <li><b>The bot says "I work with the chips, not sentences"</b> — your line did not start with Transfer / Move, or had no number. Retype it: <b>Transfer 832, 1186, 786 to kano</b>, or tap 🏠 Menu on that card.</li>
-  </ul>
+{step(1, "Your receipt, and the date",
+      f"Your confirm card becomes this receipt, with the request number <b>{html.escape(ref)}</b>. "
+      f"{btn('🔍 View details')} opens the transfer at any time, also from 📋 Transfers. "
+      f"There, {btn('📅 Change needed-by date')} moves the day: you can move it until the day has passed, after that only an admin can. Everyone on the transfer gets one line.",
+      card(c("receiptA"), who="Your receipt") + card(c("changedLine"), who="The others, after you move the date"), wide=True)}
+{step(2, "Name the customer later; Abdul's card",
+      f"A transfer sent with Name later carries {btn('👤 Name the customer')}. Pick the name and tap {btn('✅ Yes, name')}: "
+      f"{say('It cannot be changed afterwards.')} You may name it when the receiving store is in your area; so may its receiver and any admin. "
+      "Abdul's card carries the same two lines under the route. When the transfer is for a customer, Musa is told at once that the goods are coming.",
+      card(c("nameAsk"), who="Naming the customer") + card(c("dispatcherCard"), who="Abdul's phone"), wide=True)}
+<div class="box"><div class="btitle">Quick answers</div>
+  <div class="qa">
+  <div class="qleft"><ul>
+    <li><b>A bale is missing from the card</b>: read the reason next to it. Fix the number, or raise a second request for the other store.</li>
+    <li><b>Abdul packed different bales</b>: allowed. What he packs is what moves.</li>
+    <li><b>I want to cancel</b>, or the customer is wrong: there is no cancel button after Send. Ask Abdul to tap {btn('❌ Decline')} before he dispatches, then raise it again.</li>
+    <li><b>{say("This load is already open")}</b>: the same goods are already ordered. The card says for whom and by when, and whom to ask. If the two orders are for two different customers on the list, you may tap {btn('⧉ Send as a second order')}; the admins are told.</li>
+    <li><b>The goods are late</b>: if they are not at the store by the end of the day, one notice goes to you and the admins in the first hour after midnight.</li>
+    <li><b>The bot answers {say("I work with the chips, not sentences.", bold=False)}</b> Your line did not start with Transfer or Move. Retype it, or tap 🏠 Menu.</li>
+  </ul></div>
+  <div class="qright">{card(c("alreadyOpen"))}{card(c("lateNotice"), time="00:10")}</div>
+  </div>
 </div>
 </div>
 """)
 
+    title = "Sending bales to another store"
+    return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{title}</title>"
+            f"<style>{CSS}</style></head><body>{''.join(P)}</body></html>")
+
+
 CSS = """
-@page { size: A4; margin: 10mm 11mm; }
+@page { size: A4; margin: 9mm 10mm; }
 * { box-sizing: border-box; }
-body { margin:0; font-family:"DejaVu Sans","Segoe UI",Arial,sans-serif; color:#16202a; font-size:10.6pt; line-height:1.38; }
+body { margin:0; font-family:"DejaVu Sans","Segoe UI",Arial,sans-serif; color:#16202a; font-size:9.7pt; line-height:1.33; background:#fff; }
 .page { page-break-after: always; }
 .page:last-child { page-break-after: auto; }
-.page.flow { page-break-after: auto; }
-h1 { font-size:26pt; margin:2mm 0 1mm; letter-spacing:-.5px; }
+h1 { font-size:25pt; margin:2mm 0 1mm; letter-spacing:-.5px; }
 .brand { font-size:8.4pt; letter-spacing:2.4px; text-transform:uppercase; color:#7d8b99; font-weight:700; }
-.sub { font-size:13pt; color:#3d4b59; margin-bottom:2mm; }
-.for { font-size:9.4pt; color:#4a5866; padding:1.6mm 0 0; border-top:1px solid #e2e8ee; }
-.ph { margin-top:4mm; font-size:12.6pt; font-weight:700; color:#0e2a47; border-bottom:2.4px solid #0e2a47; padding-bottom:1.4mm; margin-bottom:3.4mm; }
-.lead { margin:0 0 3mm; color:#31404e; }
-.small { font-size:8.8pt; color:#5d6b79; }
-.also { font-size:8.6pt; color:#4a5866; margin-top:1.6mm; }
-.also code { background:#eef3f8; border-radius:1mm; padding:0 1mm; font-family:"DejaVu Sans Mono",monospace; font-size:8pt; }
-.golden { margin:5mm 0; border:2.4px solid #b8860b; background:#fffaf0; border-radius:4mm; padding:4mm 5mm; }
+.sub { font-size:12.6pt; color:#3d4b59; margin-bottom:2mm; }
+.for { font-size:9.2pt; color:#4a5866; padding:1.6mm 0 0; border-top:1px solid #e2e8ee; }
+.ph { margin-top:1mm; font-size:12.6pt; font-weight:700; color:#0e2a47; border-bottom:2.4px solid #0e2a47; padding-bottom:1.4mm; margin-bottom:3mm; }
+.lead { margin:0 0 2.6mm; color:#31404e; }
+.golden { margin:4mm 0; border:2.4px solid #b8860b; background:#fffaf0; border-radius:4mm; padding:3.4mm 5mm; }
 .gtitle { font-size:9pt; letter-spacing:2.4px; font-weight:800; color:#8a6508; }
-.gbody { font-size:16pt; font-weight:700; margin:1.4mm 0 2mm; color:#1d1502; }
-.gwhy { font-size:9.6pt; color:#4a4231; }
-.two { display:flex; gap:5mm; margin:5mm 0; }
-.box { flex:1; border:1px solid #dde4ea; border-radius:3mm; padding:3.4mm 4mm; background:#fbfcfd; }
-.btitle { font-weight:700; color:#0e2a47; margin-bottom:1.6mm; }
-.box p { margin:0 0 1.8mm; }
-.box ul { margin:0 0 1.6mm; padding-left:5mm; }
-.box li { margin-bottom:.8mm; }
-.map { margin-top:4mm; border:1px solid #dde4ea; border-radius:3mm; padding:3mm 4mm; background:#f4f7fa; }
+.gbody { font-size:15pt; font-weight:700; margin:1.2mm 0 1.6mm; color:#1d1502; }
+.gwhy { font-size:9.4pt; color:#4a4231; }
+.two { display:flex; gap:5mm; margin:4mm 0; }
+.box { flex:1; border:1px solid #dde4ea; border-radius:3mm; padding:3mm 4mm; background:#fbfcfd; }
+.btitle { font-weight:700; color:#0e2a47; margin-bottom:1.4mm; }
+.box p { margin:0 0 1.6mm; }
+.box ul { margin:0 0 1mm; padding-left:5mm; }
+.box li { margin-bottom:.9mm; }
+.map { margin-top:3mm; border:1px solid #dde4ea; border-radius:3mm; padding:3mm 4mm; background:#f4f7fa; }
 .mtitle { font-weight:700; color:#0e2a47; margin-bottom:2mm; }
 .mrow { display:flex; align-items:center; gap:1.4mm; }
 .mstep { flex:1; text-align:center; background:#fff; border:1px solid #cfdae4; border-radius:2mm; padding:2mm .8mm; font-size:8.4pt; }
 .mstep b { display:block; font-size:12pt; color:#1d6fa5; }
 .mstep.last { background:#e5f4ec; border-color:#8ecfae; }
 .marr { color:#93a3b2; font-size:11pt; }
-.step { display:flex; gap:5mm; margin-bottom:3.6mm; page-break-inside:avoid; }
-.sleft { flex:1.08; }
+.step { display:flex; gap:4mm; margin-bottom:2.8mm; page-break-inside:avoid; }
+.sleft { flex:1.05; }
 .sright { flex:1; }
-.snum { display:inline-block; width:9mm; height:9mm; line-height:9mm; text-align:center; border-radius:50%; background:#0e2a47; color:#fff; font-weight:800; font-size:13pt; }
-.stitle { display:inline-block; font-size:12.5pt; font-weight:700; margin-left:2.4mm; vertical-align:middle; color:#0e2a47; }
-.slead { margin-top:2.2mm; color:#31404e; }
-.path { margin:2.4mm 0 4mm; display:flex; flex-wrap:wrap; gap:1.4mm; align-items:center; }
+.snum { display:inline-block; min-width:9mm; height:9mm; line-height:9mm; text-align:center; border-radius:4.5mm; background:#0e2a47; color:#fff; font-weight:800; font-size:12pt; padding:0 1mm; }
+.stitle { display:inline-block; font-size:12.2pt; font-weight:700; margin-left:2.4mm; vertical-align:middle; color:#0e2a47; }
+.slead { margin-top:2mm; color:#31404e; }
+.path { margin:1mm 0 3mm; display:flex; flex-wrap:wrap; gap:1.4mm; align-items:center; }
 .path span { background:#eef3f8; border:1px solid #d3dde7; border-radius:1.6mm; padding:1mm 2.2mm; font-size:9.4pt; font-weight:600; color:#123; }
 .path .arr { background:none; border:none; color:#93a3b2; padding:0; }
-.tip { margin-top:2.8mm; font-size:10pt; background:#eef6ff; border-left:3px solid #1d6fa5; padding:1.8mm 2.6mm; border-radius:0 2mm 2mm 0; }
-.warn { margin-top:2.8mm; font-size:10pt; background:#fff4f4; border-left:3px solid #a3232a; padding:1.8mm 2.6mm; border-radius:0 2mm 2mm 0; }
-.tg { background:#0e1621; border-radius:3mm; padding:2.2mm; max-width:80mm; margin-bottom:1.6mm; }
-.bubble { background:#182533; border-radius:2.4mm; padding:2.2mm 2.6mm 1.2mm; position:relative; }
+.tip { margin-top:2.4mm; font-size:9.6pt; background:#eef6ff; border-left:3px solid #1d6fa5; padding:1.6mm 2.6mm; border-radius:0 2mm 2mm 0; }
+.warn { margin-top:2.4mm; font-size:9.6pt; background:#fff4f4; border-left:3px solid #a3232a; padding:1.6mm 2.6mm; border-radius:0 2mm 2mm 0; }
+.btn { display:inline-block; background:#eef3f8; border:1px solid #cfdae4; border-radius:1.4mm; padding:0 1.2mm; font-size:9.2pt; font-weight:600; white-space:nowrap; }
+.tg { background:#0e1621; border-radius:3mm; padding:1.6mm; max-width:80mm; margin-bottom:1.6mm; page-break-inside:avoid; }
+.tgwho { color:#8fa3b5; font-size:7.4pt; margin:0 0 1mm .6mm; }
+.bubble { background:#182533; border-radius:2.4mm; padding:2mm 2.6mm 1.1mm; }
 .bubble.me { background:#2b5278; }
-.txt { color:#e9eef3; font-size:9pt; line-height:1.4; word-wrap:break-word; white-space:normal; }
+.txt { color:#e9eef3; font-size:7.7pt; line-height:1.32; overflow-wrap:anywhere; }
 .txt b { color:#fff; }
-.dim, .txt i { color:#8fa3b5; font-style:italic; }
-.txt code { background:#0e1621; border-radius:1mm; padding:0 .8mm; font-family:"DejaVu Sans Mono",monospace; font-size:8.2pt; color:#a9c7e4; }
-.time { text-align:right; color:#6d8298; font-size:7pt; margin-top:.8mm; }
-.krow { display:flex; gap:1.2mm; margin-top:1mm; }
-.kbtn { flex:1; background:#22303f; color:#e9eef3; text-align:center; font-size:8.6pt; padding:1.2mm 1mm; border-radius:1.6mm; }
-.cardnote { font-size:8.4pt; color:#5d6b79; margin:1mm 0 2mm; }
+.txt i { color:#8fa3b5; }
+.txt code { background:#0e1621; border-radius:1mm; padding:0 .8mm; font-family:"DejaVu Sans Mono",monospace; font-size:7.8pt; color:#a9c7e4; }
+.txt .link { color:#6ab3f3; }
+.time { text-align:right; color:#6d8298; font-size:6.8pt; margin-top:.6mm; }
+.krow { display:flex; gap:1.1mm; margin-top:1mm; }
+.kbtn { flex:1; background:#22303f; color:#e9eef3; text-align:center; font-size:7.3pt; padding:.9mm .6mm; border-radius:1.6mm; }
+.cardnote { font-size:8.2pt; color:#5d6b79; margin:1mm 0 2mm; }
+.qa { display:flex; gap:4mm; }
+.qleft { flex:1.15; } .qright { flex:1; }
+.qa ul { font-size:9.3pt; }
+
+.step.wide .sleft { flex:0 0 32%; }
+.step.wide .sright { flex:1; display:flex; flex-wrap:wrap; gap:2mm; align-content:flex-start; align-items:flex-start; }
+.step.wide .sright .tg { width:calc(50% - 1mm); max-width:none; margin:0; }
+.ans { margin:0 0 3mm; }
 """
-OUT.write_text(f"<!doctype html><html><head><meta charset='utf-8'><title>Raising a transfer request — office guide</title><style>{CSS}</style></head><body>{''.join(P)}</body></html>", encoding="utf-8")
-print("wrote", OUT)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json")
+    ap.add_argument("--save-json")
+    ap.add_argument("--out-dir")
+    ap.add_argument("--no-pdf", action="store_true")
+    a = ap.parse_args()
+    d = K.run_capture("request", a.json, a.save_json)
+    check_capture(d)
+    out_dir = pathlib.Path(a.out_dir) if a.out_dir else K.DOCS
+    out_dir.mkdir(parents=True, exist_ok=True)
+    html_path = out_dir / f"{NAME}.html"
+    html_path.write_text(build(d), encoding="utf-8")
+    print("wrote", html_path)
+    if a.no_pdf:
+        return
+    pdf_path = out_dir / f"{NAME}.pdf"
+    K.print_pdf(html_path, pdf_path)
+    pages = K.check_pdf(pdf_path, MAX_PAGES)
+    print(f"wrote {pdf_path} ({pages} pages)")
+
+
+if __name__ == "__main__":
+    main()

@@ -114,6 +114,43 @@ function waitingWords(row, required = 1) {
   return '🛂 with an admin';
 }
 
+const isTransfer = (aj) => !!aj && aj.action === 'transfer_stock';
+
+/**
+ * TRF-25 §5 — a transfer's own name on its row: `Transfer · LAG▸KAN · 7B ·
+ * Sample Buyer Ltd`. The route and the count are the chips' own
+ * (transferRow), the customer the one the transfer is for: its name once
+ * named, `customer to be named`, a new customer waiting (`🆕`) or refused.
+ * The list is PLAIN text (no parse mode), so the name is printed as typed:
+ * a Markdown escape would show its backslash. My Requests is only ever shown
+ * to the person who raised a request and to admins, who may read the name.
+ */
+function transferWords(row) {
+  const transferRow = require('./transferRow');
+  const transferPurpose = require('./transferPurpose');
+  const aj = (row && row.actionJSON) || {};
+  const plain = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const parts = ['Transfer', transferRow.route(aj), transferRow.qty(aj, row)];
+  if (transferPurpose.isForCustomer(aj)) {
+    const st = transferPurpose.customerState(aj);
+    const pend = (aj.customerPending && aj.customerPending.name) || '';
+    if (st === 'named') parts.push(plain(aj.customer));
+    else if (st === 'waiting') parts.push(`${plain(pend)} 🆕`);
+    else if (st === 'refused') parts.push(`${plain(pend)} · ⚠️ not approved`);
+    else parts.push('customer to be named');
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
+/** The reference a row prints: a transfer's own short reference, else R-XXXX. */
+function refOf(row) {
+  const aj = (row && row.actionJSON) || {};
+  if (isTransfer(aj)) {
+    try { return require('./approvalCards').shortTransferRef(row.requestId); } catch (_) { /* fall through */ }
+  }
+  return progress.ref(row && row.requestId);
+}
+
 /**
  * The two lines of one list row.
  * @param {object} row  @param {number} n 1-based number on the page
@@ -122,7 +159,7 @@ function waitingWords(row, required = 1) {
 function rowLines(row, n, o = {}) {
   const aj = row.actionJSON || {};
   const key = statusKey(row);
-  const bits = [progress.ref(row.requestId)];
+  const bits = [refOf(row)];
   if (o.showWho && o.who) bits.push(o.who);
   if (key === 'w') {
     const a = age(row.createdAt, o.now);
@@ -133,7 +170,8 @@ function rowLines(row, n, o = {}) {
     const day = progress.when(row.resolvedAt || row.createdAt);
     bits.push(`${word}${day ? ` ${day}` : ''}${row.approver ? ` · ${row.approver}` : ''}`);
   }
-  return [`${n}. ${registry.describe(aj)}`, `    ${bits.filter(Boolean).join(' · ')}`];
+  const title = isTransfer(aj) ? transferWords(row) : registry.describe(aj);
+  return [`${n}. ${title}`, `    ${bits.filter(Boolean).join(' · ')}`];
 }
 
 /** One page of a list. */
@@ -153,4 +191,5 @@ function people(rows) {
 module.exports = {
   PAGE_SIZE, STATUS_KEYS, STATUS_LABEL,
   statusKey, effectiveScope, scopeRows, inWindow, sortRows, counts, age, waitingWords, rowLines, pageOf, people,
+  isTransfer, transferWords, refOf,
 };

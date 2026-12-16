@@ -82,3 +82,38 @@ test('findGhosts: a row an admin knowingly sent anyway is an intended second ord
   assert.deepEqual(g.findGhosts([a, b]), []);
   assert.deepEqual(g.staleOpen([a, b], 1, Date.parse('2026-09-25T00:00:00Z')).map((r) => r.requestId), ['TR-20260918-004']);
 });
+
+/* ── TRF-25 (12-Dec-2026): a marked second order makes no ghost ─────────── */
+
+test('TRF-25 every open twin is returned, oldest first', () => {
+  const load = { from: 'Lagos', to: 'Kano office', lines: ten9031 };
+  const all = g.findAllIdenticalOpen(ROWS, load);
+  assert.deepEqual(all.map((r) => r.requestId), ['TR-20260918-001', 'TR-20260918-002', 'TR-20260918-003']);
+  assert.equal(g.findIdenticalOpen(ROWS, load).requestId, 'TR-20260918-001', 'the Send guard still answers with the oldest');
+  assert.deepEqual(g.findAllIdenticalOpen(ROWS, { from: 'Kano office', to: 'Lagos', lines: ten9031 }), []);
+});
+
+test('TRF-25 a second order sent knowingly never turns the original into a ghost', () => {
+  const lines = [{ design: '9006', shade: '3', qty: 5 }];
+  const mk = (id, at, status, stage, aj = {}) => ({
+    requestId: id, user: '4242', status, createdAt: at,
+    actionJSON: { action: 'transfer_stock', from: 'Lagos', to: 'Kano office', lines, stage, ...aj },
+  });
+  // The original waits for dispatch; the marked second order is on the road, or already received.
+  for (const [status, stage] of [['pending', 'in_transit'], ['approved', 'in_transit']]) {
+    const rows = [
+      mk('TR-20261211-001', '2026-12-11T08:00:00Z', 'pending', 'requested'),
+      mk('TR-20261211-002', '2026-12-11T09:00:00Z', status, stage, { duplicateOf: 'TR-20261211-001' }),
+    ];
+    assert.deepEqual(g.findGhosts(rows), [], `the original is a real order (${status}/${stage})`);
+    // …and when it really was abandoned it is a human's call: it shows as stale.
+    const stale = g.staleOpen(rows, 14, Date.parse('2027-01-10T00:00:00Z'));
+    assert.equal(stale.some((r) => r.requestId === 'TR-20261211-001'), true);
+  }
+  // An unmarked twin that went further still makes the open row a ghost, as before.
+  const plain = [
+    mk('TR-20261211-001', '2026-12-11T08:00:00Z', 'pending', 'requested'),
+    mk('TR-20261211-002', '2026-12-11T09:00:00Z', 'pending', 'in_transit'),
+  ];
+  assert.deepEqual(g.findGhosts(plain).map((x) => x.ghost.requestId), ['TR-20261211-001']);
+});

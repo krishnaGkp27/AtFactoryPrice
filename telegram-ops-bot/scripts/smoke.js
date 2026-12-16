@@ -8492,6 +8492,26 @@ function runS53() {
   }
 }
 
+/* ── S55 · EDB-3: the list of who may change stock ─────────────────────
+ * A bale switch (specs/EDB-3_BALE_SWITCH.md §6) freezes both bales while it
+ * waits, and the freeze is read from the waiting requests alone. It holds on
+ * ONE condition: whatever changes stock names its bales on its own request
+ * BEFORE it changes stock. The scan, the two lists and why each file is on
+ * them live in scripts/stock-writers-scan.js (unit-tested on its own, so the
+ * guard cannot be switched off unnoticed). */
+function runS55() {
+  const stockWriters = require('./stock-writers-scan');
+  const offenders = stockWriters.scan(path.join(__dirname, '..', 'src'));
+  if (!offenders.length) {
+    pass(`S55 EDB-3: stock is changed only by the ${Object.keys(stockWriters.ENGINE_ALLOWED).length} callers of stockEngine and the ${Object.keys(stockWriters.REPO_ALLOWED).length} files that write the stock sheet (a waiting bale switch can hold every one)`);
+  } else {
+    fail('S55', `stock changed from a file not on the EDB-3 list: ${offenders.join(', ')}. `
+      + 'Whatever changes stock must name its bales on its own request BEFORE it changes stock, or a waiting bale '
+      + 'switch cannot hold them (specs/EDB-3_BALE_SWITCH.md section 6). Make the new caller do that, check it, '
+      + 'then add its file to the list in scripts/stock-writers-scan.js.');
+  }
+}
+
 function runS51() {
   // ---- S51 ST-1 Part A: tappable Sell Bale flow (specs/ST-1_TAPPABLE_SALE.md) ----
   const sbSrc = fs.readFileSync(path.join(__dirname, '../src/flows/sellBaleFlow.js'), 'utf8');
@@ -8586,6 +8606,7 @@ function runS51() {
   try { runS52(); } catch (e) { fail('S52 unexpected error', e.message); }
   try { runS53(); } catch (e) { fail('S53 unexpected error', e.message); }
   try { await runS54(); } catch (e) { fail('S54 unexpected error', e.message); }
+  try { runS55(); } catch (e) { fail('S55 unexpected error', e.message); }
 
   const total  = results.length;
   const warned = results.filter((r) => r.warned).length;

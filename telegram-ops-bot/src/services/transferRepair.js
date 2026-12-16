@@ -188,11 +188,12 @@ async function notify(bot, requestId, aj, out, status) {
   if (status === 'pending') {
     try {
       const transferFlow = require('../flows/transferFlow');
-      const card = transferFlow._internals.receiverCard(requestId, aj);
+      // The words in front are fitted with the card: one message, whatever the load.
+      const card = transferFlow._internals.receiverCard(requestId, aj, '',
+        { prefix: () => '🛠 Bale numbers on this transfer were corrected — use this card:\n\n' });
       const target = String(aj.receiver || '');
       if (target) {
-        await bot.sendMessage(target,
-          `🛠 Bale numbers on this transfer were corrected — use this card:\n\n${card.text}`,
+        await bot.sendMessage(target, card.text,
           { parse_mode: 'Markdown', reply_markup: card.kb });
       }
     } catch (e) {

@@ -240,6 +240,11 @@ async function build(q) {
   const current = require('./baleRenumber').resolver(logged || []);
   const moves = (logged || []).filter((m) => lower(m.kind) !== 'renumber')
     .map((m) => ({ ...m, ...current(m) }));
+  // EDB-3 — a bale switch exchanges the number between two bales' rows. A
+  // move logged BEFORE it carries the than count the sheet held then, which
+  // the label no longer holds. `switchedAt` answers, for one earlier move,
+  // the `was Nt` of the FIRST switch row of that bale written after it.
+  const switchedAt = switchIndex(moves);
 
   const designRows = (inv || []).filter((r) => upper(r.design) === D);
   const hereRows = designRows.filter((r) => lower(r.warehouse) === W);
@@ -271,6 +276,19 @@ async function build(q) {
    * roster (the sum IS the bale); a mean otherwise, because WHICH thans
    * moved is not recorded; unknown when the bale has no rows on file at all.
    */
+  /**
+   * EDB-3 — the thans a logged move really carried. When the first switch
+   * row of the bale written after the move says the label held exactly the
+   * count the move names, the move took the whole bale: it is counted with
+   * what the label holds today. Anything else is read as written (a bale
+   * that reached its store in parts keeps its loose thans: spec §7 limit).
+   */
+  const movedThans = (m, key) => {
+    const thans = num(m.thans) || 1;
+    const was = switchedAt(m, key);
+    if (was == null || was !== num(m.thans)) return thans;
+    return roster.get(key) || thans;
+  };
   const yardsForThans = (key, thans) => {
     const e = baleYards.get(key);
     if (!e || !e.rows) return { yards: 0, exact: false, unknown: true };
@@ -355,7 +373,7 @@ async function build(q) {
     const day = normDay(m.movedOn);
     if (!day) continue;
     const key = baleKeyOf(m.design, m.baleNo, m.container);
-    const thans = num(m.thans) || 1;
+    const thans = movedThans(m, key);
     const g = groupFor(day, m.ref);
     const have = g.byBale.get(key);
     if (have && have.thans >= thans) continue;   // Inventory already has it, exactly
@@ -395,7 +413,7 @@ async function build(q) {
     const leavesHere = from.status === 'available' && lower(from.warehouse) === W;
     if (!landsHere && !leavesHere) continue;
     const key = baleKeyOf(m.design, m.baleNo, m.container);
-    const thans = num(m.thans) || 1;
+    const thans = movedThans(m, key);
     const y = yardsForThans(key, thans);
     const kind = lower(m.kind);
     const type = kind === 'return' || kind === 'correction' ? kind
@@ -621,6 +639,45 @@ async function build(q) {
 }
 
 /**
+ * EDB-3 — the switch rows of the bale history, by the bale each is about
+ * (the history reader's identity, already applied to `moves`). A switch row
+ * reads `Ref = with <other> | was <n>t`: the than count the label held BEFORE
+ * the switch. Two rows of one request for one bale (two bot processes during
+ * a deploy) are one.
+ *
+ * @param {Array<object>} moves movement rows, each already mapped to its bale today
+ * @returns {(m:object, key:string) => (number|null)} for a move, the `was` of
+ *   the first switch row of its bale written after it; null when there is none
+ *   (or the move cannot be ordered against it)
+ */
+function switchIndex(moves) {
+  const { instantOf, compareStamps } = require('./baleRenumber')._internals;
+  const stamp = (m) => ({ ms: instantOf(m && m.timestamp), row: Number(m && m.rowIndex) || 0 });
+  const byBale = new Map();
+  const seen = new Set();
+  for (const m of moves || []) {
+    if (!m || lower(m.kind) !== 'switch') continue;
+    const hit = /\bwas\s+(\d+)\s*t\b/i.exec(str(m.ref));
+    if (!hit) continue;
+    const key = baleKeyOf(m.design, m.baleNo, m.container);
+    const once = `${key}|${lower(m.user)}`;
+    if (str(m.user) && seen.has(once)) continue;
+    seen.add(once);
+    if (!byBale.has(key)) byBale.set(key, []);
+    byBale.get(key).push({ stamp: stamp(m), was: Number(hit[1]) });
+  }
+  if (!byBale.size) return () => null;
+  for (const list of byBale.values()) list.sort((a, b) => compareStamps(a.stamp, b.stamp));
+  return (m, key) => {
+    const list = byBale.get(key);
+    if (!list) return null;
+    const st = stamp(m);
+    const next = list.find((s) => compareStamps(s.stamp, st) > 0);
+    return next ? next.was : null;
+  };
+}
+
+/**
  * Shape one movement for the page.
  * @param {object} m the internal movement
  * @param {Map<string, number>} roster baleKey → thans the bale holds in full
@@ -803,5 +860,5 @@ module.exports = {
   build,
   pickers,
   RANGE_PRESETS,
-  _internals: { parseState, packagingOf, resolveRange, dayMinus, buildHints, renderMovement },
+  _internals: { parseState, packagingOf, resolveRange, dayMinus, buildHints, renderMovement, switchIndex },
 };

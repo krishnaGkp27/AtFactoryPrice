@@ -210,6 +210,10 @@ test('requestNamesBale reads the real request shapes', () => {
   assert.ok(svc.requestNamesBale({ action: 'transfer_stock', receivedBales: ['6061'] }, '6061'));
   assert.ok(svc.requestNamesBale({ action: 'transfer_stock', receiptReports: [{ n: 1, bales: ['6061'] }] }, '6061'));
   assert.deepEqual(svc.requestNamesBale({ action: 'transfer_stock', from: 'Kano office', lines: [{ bales: ['6061'] }] }, '6061'), { warehouses: ['Kano office'] });
+  // A transfer's bales sit at its source until received and at its destination after: both are its stores.
+  assert.deepEqual(svc.requestNamesBale({ action: 'transfer_stock', from: 'Lagos', to: 'Kano office', bales: ['6061', '800'], receivedBales: ['6061'] }, '6061'), { warehouses: ['Lagos', 'Kano office'] });
+  assert.equal(svc.requestNamesBale({ action: 'transfer_stock', from: 'Lagos', to: 'Kano office', bales: ['800'] }, '6061'), false, 'a transfer that does not name the bale names no store');
+  assert.deepEqual(svc.requestNamesBale({ action: 'sale_bundle', warehouse: 'Lagos', to: 'Kano office', items: [{ packageNo: '6061' }] }, '6061'), { warehouses: ['Lagos'] }, 'only a transfer has a destination');
   // receive_goods (goodsReceiptFlow: bales are objects)
   assert.ok(svc.requestNamesBale({ action: 'receive_goods', warehouse: 'Lagos', bales: [{ packageNo: '6061', thanNo: 1 }] }, '6061'));
   // a single-number request, and packageNos
@@ -231,6 +235,18 @@ test('numberProblem: the rule first, then a request asking for the number, then 
   assert.equal(taken.message, '6016 is already in the sheet: Lagos, design 9006, shade 6, container Jul26, sold. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '9006' }).message, '9006 is already in the sheet: Lagos, design 9006, shade 6, container Jul26, on the shelf. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '6061' }).code, 'taken', 'the other bale 6061 (IDUMOTA) holds the old number');
+  // The status word says where ALL the rows under the number are, not the best of them.
+  const part = (statuses) => svc.numberProblem({ ...base, to: '8800', allRows: [...all, ...statuses.map((status, i) => ({ rowIndex: 200 + i, packageNo: '8800', warehouse: 'Lagos', design: 'Z', status }))] }).message;
+  assert.equal(part(['available', 'sold']), '8800 is already in the sheet: Lagos, design Z, partly sold. A bale number is used once.');
+  assert.equal(part(['available', 'in_transit']), '8800 is already in the sheet: Lagos, design Z, partly on the road. A bale number is used once.');
+  assert.equal(part(['in_transit', 'sold']), '8800 is already in the sheet: Lagos, design Z, on the road. A bale number is used once.');
+  assert.equal(part(['available', '']), '8800 is already in the sheet: Lagos, design Z, on the shelf. A bale number is used once.');
+  // Two bales of one number in one store: the status is said of the bale the sentence names, not of both.
+  const two = (rowsOf8800) => svc.numberProblem({ ...base, to: '8800', allRows: [...all, ...rowsOf8800.map((r, i) => ({ rowIndex: 300 + i, packageNo: '8800', warehouse: 'Lagos', ...r }))] }).message;
+  const oldZ = [{ design: 'Z', arrivalBatch: 'Mar26', status: 'sold' }, { design: 'Z', arrivalBatch: 'Mar26', status: 'sold' }];
+  const liveY = [{ design: 'Y', arrivalBatch: 'Dec26', status: 'available' }];
+  assert.equal(two([...oldZ, ...liveY]), '8800 is already in the sheet: Lagos, design Z, container Mar26, sold. A bale number is used once.');
+  assert.equal(two([...liveY, ...oldZ]), '8800 is already in the sheet: Lagos, design Y, container Dec26, on the shelf. A bale number is used once.');
   assert.equal(svc.numberProblem({ ...base, to: '7777' }), null);
   // P7777 in the sheet counts: the typed doors compare digits only.
   const withP = [...all, { rowIndex: 99, packageNo: 'P7777', warehouse: 'Lagos', design: 'Z', status: 'available' }];

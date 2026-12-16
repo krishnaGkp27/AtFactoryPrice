@@ -60,12 +60,13 @@ async function notifyActionable(bot, row, newId) {
     const inTransit = aj.stage === 'in_transit';
     const target = String(inTransit ? aj.receiver : aj.dispatcher || '');
     if (!target) return;
-    const card = inTransit
-      ? transferFlow._internals.receiverCard(newId, aj)
-      : null;
     const head = `🛠 Transfer ref corrected: this request is now *${newId}* (an id clash with an older transfer made its buttons open the wrong card).`;
+    // The words in front are fitted with the card: one message, whatever the load.
+    const card = inTransit
+      ? transferFlow._internals.receiverCard(newId, aj, '', { prefix: () => `${head}\n\n` })
+      : null;
     if (card) {
-      await bot.sendMessage(target, `${head}\n\n${card.text}`, { parse_mode: 'Markdown', reply_markup: card.kb });
+      await bot.sendMessage(target, card.text, { parse_mode: 'Markdown', reply_markup: card.kb });
     } else {
       await bot.sendMessage(target, head, {
         parse_mode: 'Markdown',

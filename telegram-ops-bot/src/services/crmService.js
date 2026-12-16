@@ -13,15 +13,24 @@ const idGen = require('../utils/idGenerator');
 
 // CRM-R1 — `stores`: the provisional store(s) a prospect is tagged with at
 // creation (the adding employee's own store); confirmed by the first sale.
-async function addCustomer({ name, phone, address, category, credit_limit, payment_terms, notes, stores }) {
+// TRF-25 — `customer_id`: an id the caller minted BEFORE the write and noted
+// on its own request, so a run that stops half-way can find the customer it
+// created by that id (never by name). The id must be free: a customer that
+// already carries it is never doubled.
+async function addCustomer({ name, phone, address, category, credit_limit, payment_terms, notes, stores, customer_id }) {
   // CUS-2 — the creation door enforces the entity invariant: no new ACTIVE
   // customer may collide with an existing canonical name OR alias.
   const customerEntity = require('./customerEntity');
   const free = await customerEntity.assertNameFree(name);
   if (!free.ok) return { status: 'exists', customer: free.existing };
+  const givenId = String(customer_id || '').trim();
+  if (givenId) {
+    const taken = await customersRepo.findById(givenId);
+    if (taken) return { status: 'exists', customer: taken };
+  }
   const cust = {
     stores: Array.isArray(stores) ? stores.filter(Boolean) : [],
-    customer_id: idGen.customer(),
+    customer_id: givenId || idGen.customer(),
     name, phone: phone || '', address: address || '',
     category: category || 'Retail', credit_limit: credit_limit || 0,
     outstanding_balance: 0, payment_terms: payment_terms || 'COD',

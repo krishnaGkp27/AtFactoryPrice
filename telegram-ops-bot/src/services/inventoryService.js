@@ -381,6 +381,100 @@ async function _linkPendingAccount(telegramId, linkSpec, approvedBy) {
 }
 
 /**
+ * The single `receive_goods` executor (📥 Receive Goods): a receipt header
+ * and its bales go into the Inventory sheet.
+ *
+ * EDB-3 — called by `executeApprovedActionInner` under the one
+ * `bulk_receive_goods` lock, like a container upload: a bale switch writes
+ * Inventory column A by row number, so nothing may add rows while it
+ * writes. Nothing inside takes that lock again (it is not re-entrant).
+ *
+ * @param {{aj: object, item: object, requestId: string, approvedBy: string}} ctx
+ * @returns {Promise<{ok: false, message: string}|{ok: true, bundleReport: object}>}
+ */
+async function runSingleReceive({ aj, item, requestId, approvedBy }) {
+  // P2 — write GRN header, then append bales via inventoryRepository so
+  // server-generated bale_uid + addedAt are stamped per row, then drop a
+  // Stock_Ledger line per bale for the audit trail.
+  const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
+  const balesIn = Array.isArray(aj.bales) ? aj.bales : [];
+  // TRF-INT3 (owner rule 1) — an incoming bale number colliding with a
+  // LIVE bale (available / in_transit) in this warehouse is refused: no
+  // proof of no-collision → no row. Only the clashing lines are dropped;
+  // a number whose previous bale is fully SOLD may return.
+  const pk = (v) => String(v ?? '').trim();
+  const conflicts = await inventoryRepository.liveBaleConflicts(balesIn.map((b) => b.packageNo), aj.warehouse);
+  const collisionLines = [...conflicts.values()].map((c) =>
+    `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}${c.dateReceived ? `, received ${c.dateReceived}` : ''}) — NOT added`);
+  const bales = balesIn.filter((b) => !conflicts.has(pk(b.packageNo)));
+  if (!bales.length) {
+    return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${collisionLines.join('\n')}` };
+  }
+  const totalYards = bales.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
+  const grn = await goodsReceiptsRepo.append({
+    warehouse: aj.warehouse,
+    supplier: aj.supplier || '',
+    supplier_id: aj.supplier_id || '',
+    po_id: aj.po_id || '',
+    received_by: item.user,
+    total_bales: bales.length,
+    total_yards: totalYards,
+    photo_file_id: aj.photo_file_id || '',
+    notes: aj.notes || '',
+  });
+  const baleRows = bales.map((b) => ({
+    packageNo: b.packageNo,
+    design: b.design || aj.design,
+    // BUNDLE-SALE C1 — poly-colour bales pass a per-than shade.
+    // Fall back to the top-level shade when the receive flow set one
+    // (existing mono-colour case stays untouched).
+    shade: b.shade || aj.shade,
+    thanNo: b.thanNo || 1, yards: parseFloat(b.yards) || 0,
+    warehouse: aj.warehouse, pricePerYard: b.pricePerYard || 0,
+    dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
+    // ISC-1 R9 — Inventory columns Q / U are retired: the fields stay in
+    // the row shape for readers, the cells are never written.
+    productType: '',
+    grnId: grn.grn_id,
+    binLocation: '',
+    // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
+    arrivalBatch: aj.arrivalBatch || '',
+  }));
+  const persisted = await stockEngine.intakeBale(baleRows, { event: 'intake', approvalId: requestId, adminId: approvedBy });
+  await transactionsRepository.append({
+    user: item.user, action: 'receive_goods', design: aj.design, color: aj.shade,
+    qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
+    saleRefId: grn.grn_id,
+  });
+  // P4 linkage — when the GRN was raised against a PO, push the
+  // received qty into the PO's lines + recompute status so the
+  // Procurement Plan view advances automatically. Best-effort: any
+  // failure here is logged but doesn't roll back the GRN.
+  let poUpdate = null;
+  if (aj.po_id) {
+    try {
+      const procurementRepo = require('../repositories/procurementOrdersRepository');
+      poUpdate = await procurementRepo.applyReceived(aj.po_id, [{
+        design: aj.design, shade: aj.shade,
+        qty_bales: persisted.length, qty_yards: totalYards,
+      }]);
+      await procurementRepo.recomputeStatus(aj.po_id);
+    } catch (e) {
+      // Surface via audit only — the receive itself already succeeded.
+      await auditLogRepository.append('po_receive_link_failed',
+        { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
+    }
+  }
+  // bundleReport is normally reserved for sale_bundle partials; reusing
+  // it as a generic carrier so approvalEvents can surface the GRN
+  // details in the success card.
+  return { ok: true, bundleReport: { grnId: grn.grn_id, baleCount: persisted.length, totalYards,
+                   poId: aj.po_id || '', poUpdate,
+                   // TRF-INT3 — colliding lines the gate refused (owner rule 1).
+                   collisions: collisionLines } };
+}
+
+/**
  * The `bulk_receive_goods` executor: a whole file of stock (CSV / packing
  * list) goes into the Inventory sheet under one receipt.
  *
@@ -843,6 +937,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   const item = pending.find((p) => p.requestId === requestId);
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   const aj = item.actionJSON || {};
+  // EDB-3 — while a bale switch waits, both its bales are frozen: a request
+  // that names either of them changes nothing until the switch is decided.
+  // Checked once, here, on the waiting list just read, before any action
+  // runs (a switch does not hold itself; a receipt names no bale on the shelf).
+  const frozen = require('./baleSwitch').freezeProblem({ pending, requestId, aj });
+  if (frozen) return { ok: false, message: frozen.message };
   // Fix B — captured by the sale_bundle branch so the caller can surface
   // partially-applied sales.
   let bundleReport = null;
@@ -864,6 +964,18 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   let paymentNote = null;
   // BKP-3 — the same closing line for an action that is not a payment.
   let closingNote = null;
+  // TRF-25 — a step an executor leaves for the moment the request IS marked
+  // approved: it runs then, never before, and its failure fails nothing.
+  // Null for every other action.
+  let afterClosed = null;
+  // EDB-3 — for an executor whose second run changes nothing: what the
+  // approving admin is told when the action was applied but the request
+  // could not be marked approved (a plain Approve finishes it). Null for
+  // every other action.
+  let afterApplyHint = null;
+  // EDB-3 — admins who signed by an Approve that did the work but could not
+  // close the request: named on the Approver cell before the closing admin.
+  let stampSigners = null;
   // H6 — ERP/ledger hook failures on money paths. Inventory mutations are
   // already applied when these run, so a failure here means BOOKS ≠ STOCK.
   // Collected (not thrown) and returned so approvalEvents can warn the
@@ -1526,6 +1638,36 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // door. The chips remain the admin's override; this only changes
     // what silence means.
     const dest = aj.destination || (aj.type === 'customer' ? 'customer' : 'contact');
+    // TRF-25 (decision 1) — raised from inside a transfer that carried on
+    // while its customer waits here. The decision is written onto that
+    // transfer by THIS approval: as a customer → the transfer takes the id;
+    // filed as a contact or under the network → the transfer is marked "not
+    // approved as a customer" and someone names another. The people on the
+    // transfer are told once the request is closed (afterClosed).
+    const forTransfer = !!aj.forTransfer;
+    const transferService = forTransfer ? require('./transferService') : null;
+    // What an EARLIER ✅ Approve of this request left behind: the id it minted
+    // for the customer, and the customer itself when it got that far. Found
+    // by that id, never by a name. A customer list that cannot be read
+    // decides nothing: the request waits and the admin approves again.
+    const earlier = forTransfer ? transferService.customerDecisionNote(aj) : null;
+    let own = null;
+    if (earlier) {
+      try {
+        own = await transferService.customerCreatedBy(aj);
+      } catch (e) {
+        return { ok: false, message: `Nothing was saved: the customer list could not be read right now (${e.message}). Approve again in a minute.` };
+      }
+    }
+    // The customer exists already: this request can only be finished as a
+    // customer. Filed as a contact (or under the network) it would tell the
+    // transfer "not approved" about a customer who is on the list.
+    if (own && dest !== 'customer') {
+      // The routing chip saved "contact" on the request before it came here:
+      // it is put back to customer, so a plain ✅ Approve finishes it too.
+      try { await approvalQueueRepository.updateActionJSON(requestId, { destination: 'customer' }); } catch (_) { /* 🛒 Customer still finishes it */ }
+      return { ok: false, message: `"${aj.name || own.name}" is already customer ${own.customer_id}: an earlier ✅ Approve of this request created them and could not finish. Tap ✅ Approve (or 🛒 Customer) to finish it. Nothing is created twice.` };
+    }
     if (dest === 'customer') {
       const crmService = require('./crmService');
       // CRM-R1 — the prospect's provisional store: what the door recorded,
@@ -1538,36 +1680,74 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           if (u && Array.isArray(u.warehouses) && u.warehouses.length === 1) stores = [u.warehouses[0]];
         } catch (_) { stores = []; }
       }
-      const addRes = await crmService.addCustomer({
-        name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
-        // CON-1 — the sub-categories the flow collected for a customer.
-        // Absent on a request raised as any other kind, and crmService
-        // applies its own defaults then.
-        category: aj.category, credit_limit: aj.credit_limit,
-        payment_terms: aj.payment_terms,
-      });
-      // CUS-2 fail-loud, same as add_customer: a collision must never
-      // report success for a no-op. The request stays pending so the admin
-      // can route it to 📒 Contact instead (or reject).
-      if (!addRes || addRes.status !== 'created') {
-        const ex = (addRes && addRes.customer) || {};
-        return { ok: false, message: `"${aj.name}" already exists as customer ${ex.name || ''}${ex.customer_id ? ` (${ex.customer_id})` : ''} — nothing was created. Choose 📒 Contact on the card, or reject.` };
+      let customer = own;
+      const adopted = !!own;
+      if (!customer) {
+        // TRF-25 — the id the customer WILL carry is minted first and written
+        // in the first note, BEFORE the customer exists: if the note cannot
+        // be written nothing is created and the admin approves again. An
+        // earlier attempt's id is used again, so one request mints one id.
+        const ownId = forTransfer ? ((earlier && earlier.customerId) || require('../utils/idGenerator').customer()) : '';
+        if (forTransfer) await transferService.noteCustomerDeciding(requestId, approvedBy, ownId);
+        const addRes = await crmService.addCustomer({
+          name: aj.name, phone: aj.phone, address: aj.address, notes: aj.notes, stores,
+          // CON-1 — the sub-categories the flow collected for a customer.
+          // Absent on a request raised as any other kind, and crmService
+          // applies its own defaults then.
+          category: aj.category, credit_limit: aj.credit_limit,
+          payment_terms: aj.payment_terms,
+          ...(ownId ? { customer_id: ownId } : {}),
+        });
+        // CUS-2 fail-loud, same as add_customer: a collision must never
+        // report success for a no-op. The request stays pending so the admin
+        // can route it to 📒 Contact instead (or reject). A customer of the
+        // same NAME is never taken for this request's own, whoever created
+        // it and whenever: its own customer is the one with its own id.
+        customer = addRes && addRes.status === 'created' ? addRes.customer : null;
+        if (!customer) {
+          const ex = (addRes && addRes.customer) || {};
+          if (forTransfer) {
+            // Nothing was created: the first note is taken off again.
+            try { await approvalQueueRepository.updateActionJSON(requestId, { [transferService.CUSTOMER_OUTCOME]: null }); } catch (_) { /* the admin routes or rejects */ }
+          }
+          return { ok: false, message: `"${aj.name}" already exists as customer ${ex.name || ''}${ex.customer_id ? ` (${ex.customer_id})` : ''} — nothing was created. Choose 📒 Contact on the card, or reject.` };
+        }
       }
-      await contactsRepository.append({
-        name: aj.name || '', phone: aj.phone || '', type: 'customer',
-        address: aj.address || '', notes: aj.notes || '',
-        customer_id: addRes.customer.customer_id, updated_by: approvedBy,
-      });
-      customMessage = `✅ ${aj.name} registered as a CUSTOMER (${addRes.customer.customer_id}) — sale-assignable, and in the network as a buyer.`;
+      // The buyer's node in the network: once. An adopted customer may have
+      // it already; a Contacts sheet that cannot be read is not "no node".
+      const hasNode = adopted ? await contactsRepository.findByCustomerId(customer.customer_id) : null;
+      if (!hasNode) {
+        await contactsRepository.append({
+          name: aj.name || '', phone: aj.phone || '', type: 'customer',
+          address: aj.address || '', notes: aj.notes || '',
+          customer_id: customer.customer_id, updated_by: approvedBy,
+        });
+      }
+      customMessage = adopted
+        ? `✅ ${aj.name} is customer ${customer.customer_id} — sale-assignable, and in the network as a buyer.`
+        : `✅ ${aj.name} registered as a CUSTOMER (${customer.customer_id}) — sale-assignable, and in the network as a buyer.`;
       // IDR-4 — raised from a Pending user's card: bind their Telegram
       // account to the new customer entity. Best-effort, never un-approves.
       if (aj.pendingTelegramId) {
         const linked = await _linkPendingAccount(aj.pendingTelegramId,
-          { type: 'customer', id: addRes.customer.customer_id, name: aj.name }, approvedBy);
+          { type: 'customer', id: customer.customer_id, name: aj.name }, approvedBy);
         customMessage += linked ? ' Telegram account linked.'
           : ' ⚠️ Telegram link failed — link them from 👋 Pending Users.';
       }
+      // TRF-25 — the second note, and the transfers that wait on this
+      // customer take the id. A note that cannot be written stops the
+      // approval here; the next ✅ Approve carries on from the customer it
+      // finds by the id in the first note.
+      if (forTransfer) {
+        await transferService.applyCustomerDecision(requestId,
+          { state: 'approved', customerId: customer.customer_id, name: customer.name || aj.name }, approvedBy);
+      }
     } else if (dest === 'network' && aj.boss_contact_id) {
+      // TRF-25 — not a customer: that is NOTED on the request before anything
+      // is written here, so a note that cannot be written saves nothing. The
+      // transfer that waits is marked only once this request is closed
+      // (afterClosed): until then the admin may still approve it as a customer.
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const created = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1585,6 +1765,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { type: 'contact', id: created.contact_id, name: aj.name }, approvedBy);
       }
     } else {
+      if (forTransfer) await transferService.noteCustomerRefused(requestId, approvedBy);
       const createdContact = await contactsRepository.append({
         name: aj.name || '', phone: aj.phone || '', type: aj.type || 'other',
         address: aj.address || '', notes: aj.notes || '', updated_by: approvedBy,
@@ -1597,86 +1778,25 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { type: 'contact', id: (createdContact && createdContact.contact_id) || '', name: aj.name }, approvedBy);
       }
     }
+    if (forTransfer) {
+      // The people on the transfer are told once the request is closed, each
+      // once (the closing step takes the right to tell in the same write that
+      // settles the transfer, so a transfer somebody opened in between is not
+      // told twice). The admin who decided is told too: they decided a
+      // customer, and that line is how they learn that a transfer took the
+      // decision (the approval's own reply says "Changes applied." and
+      // nothing of this message). A refusal is also WRITTEN onto the transfer
+      // only then.
+      afterClosed = async () => {
+        await require('./transferNotice').customerSettled(requestId, approvedBy);
+      };
+    }
   } else if (aj.action === 'receive_goods') {
-    // P2 — write GRN header, then append bales via inventoryRepository so
-    // server-generated bale_uid + addedAt are stamped per row, then drop a
-    // Stock_Ledger line per bale for the audit trail.
-    const goodsReceiptsRepo = require('../repositories/goodsReceiptsRepository');
-    const balesIn = Array.isArray(aj.bales) ? aj.bales : [];
-    // TRF-INT3 (owner rule 1) — an incoming bale number colliding with a
-    // LIVE bale (available / in_transit) in this warehouse is refused: no
-    // proof of no-collision → no row. Only the clashing lines are dropped;
-    // a number whose previous bale is fully SOLD may return.
-    const pk = (v) => String(v ?? '').trim();
-    const conflicts = await inventoryRepository.liveBaleConflicts(balesIn.map((b) => b.packageNo), aj.warehouse);
-    const collisionLines = [...conflicts.values()].map((c) =>
-      `Bale ${c.packageNo}: already live in ${aj.warehouse} (${c.design}${c.status === 'in_transit' ? ', in transit' : ''}${c.dateReceived ? `, received ${c.dateReceived}` : ''}) — NOT added`);
-    const bales = balesIn.filter((b) => !conflicts.has(pk(b.packageNo)));
-    if (!bales.length) {
-      return { ok: false, message: `Every bale number already exists live in ${aj.warehouse}:\n${collisionLines.join('\n')}` };
-    }
-    const totalYards = bales.reduce((s, b) => s + (parseFloat(b.yards) || 0), 0);
-    const grn = await goodsReceiptsRepo.append({
-      warehouse: aj.warehouse,
-      supplier: aj.supplier || '',
-      supplier_id: aj.supplier_id || '',
-      po_id: aj.po_id || '',
-      received_by: item.user,
-      total_bales: bales.length,
-      total_yards: totalYards,
-      photo_file_id: aj.photo_file_id || '',
-      notes: aj.notes || '',
-    });
-    const baleRows = bales.map((b) => ({
-      packageNo: b.packageNo,
-      design: b.design || aj.design,
-      // BUNDLE-SALE C1 — poly-colour bales pass a per-than shade.
-      // Fall back to the top-level shade when the receive flow set one
-      // (existing mono-colour case stays untouched).
-      shade: b.shade || aj.shade,
-      thanNo: b.thanNo || 1, yards: parseFloat(b.yards) || 0,
-      warehouse: aj.warehouse, pricePerYard: b.pricePerYard || 0,
-      dateReceived: aj.dateReceived || todayInLagos(),  // TIME-1 — Lagos day
-      // ISC-1 R9 — Inventory columns Q / U are retired: the fields stay in
-      // the row shape for readers, the cells are never written.
-      productType: '',
-      grnId: grn.grn_id,
-      binLocation: '',
-      // ARRIVAL-BATCH C1 — operator-chosen container label (e.g. "July26").
-      arrivalBatch: aj.arrivalBatch || '',
-    }));
-    const persisted = await stockEngine.intakeBale(baleRows, { event: 'intake', approvalId: requestId, adminId: approvedBy });
-    await transactionsRepository.append({
-      user: item.user, action: 'receive_goods', design: aj.design, color: aj.shade,
-      qty: totalYards, before: '', after: aj.warehouse, status: 'approved',
-      saleRefId: grn.grn_id,
-    });
-    // P4 linkage — when the GRN was raised against a PO, push the
-    // received qty into the PO's lines + recompute status so the
-    // Procurement Plan view advances automatically. Best-effort: any
-    // failure here is logged but doesn't roll back the GRN.
-    let poUpdate = null;
-    if (aj.po_id) {
-      try {
-        const procurementRepo = require('../repositories/procurementOrdersRepository');
-        poUpdate = await procurementRepo.applyReceived(aj.po_id, [{
-          design: aj.design, shade: aj.shade,
-          qty_bales: persisted.length, qty_yards: totalYards,
-        }]);
-        await procurementRepo.recomputeStatus(aj.po_id);
-      } catch (e) {
-        // Surface via audit only — the receive itself already succeeded.
-        await auditLogRepository.append('po_receive_link_failed',
-          { grnId: grn.grn_id, poId: aj.po_id, error: e.message }, item.user);
-      }
-    }
-    // bundleReport is normally reserved for sale_bundle partials; reusing
-    // it as a generic carrier so approvalEvents can surface the GRN
-    // details in the success card.
-    bundleReport = { grnId: grn.grn_id, baleCount: persisted.length, totalYards,
-                     poId: aj.po_id || '', poUpdate,
-                     // TRF-INT3 — colliding lines the gate refused (owner rule 1).
-                     collisions: collisionLines };
+    // EDB-3 — under the lock every container upload holds (see runSingleReceive).
+    const out = await mutex.runExclusive('bulk_receive_goods',
+      () => runSingleReceive({ aj, item, requestId, approvedBy }));
+    if (!out || out.ok === false) return out;
+    bundleReport = out.bundleReport;
   } else if (aj.action === 'bulk_receive_goods') {
     // PL-3c — the work is `runBulkReceive` (below `executeApprovedAction`),
     // and it runs under ONE lock for every bulk receive, whatever the
@@ -2574,6 +2694,25 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const res = await require('./catalogueEntryApply').apply({ requestId, approvedBy, requestedBy: item.user, aj });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
+  } else if (aj.action === 'switch_bales') {
+    // EDB-3 (owner, 15-Dec-2026: "switch the two bales with their bale
+    // number … Since this is a sensitive operation, make sure everything
+    // goes correctly") — the numbers of two bales exchanged on the stock
+    // sheet. services/baleSwitch looks first for proof that this request's
+    // switch was already written (a second run would put the bales back),
+    // refuses unless two DIFFERENT admins stand behind it, checks the whole
+    // rule again on fresh reads, and sends the numbers, the history rows,
+    // the audit line and the request's own mark as ONE write: it lands whole
+    // or not at all. A failure leaves the request waiting with nothing changed.
+    const baleSwitch = require('./baleSwitch');
+    const res = await baleSwitch.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = baleSwitch.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
+    // An earlier Approve wrote the switch and this one only closes the
+    // request: the Approver cell names both, the one who wrote it first.
+    if (res.writtenBy) stampSigners = [res.writtenBy];
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2604,14 +2743,44 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
 
   // APR-1 — the final tap is the deciding signature; labelFor merges it with
   // any first signature parked in ActionJSON, so a dual approval names BOTH.
-  const approverLabel = await require('./approverStamp')
-    .labelFor({ actionJSON: aj, actorId: approvedBy });
+  const approverLabel = await require('./approverStamp').labelFor({
+    actionJSON: stampSigners ? { ...aj, approvals: [...(Array.isArray(aj.approvals) ? aj.approvals : []), ...stampSigners] } : aj,
+    actorId: approvedBy,
+  });
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
   } catch (e) {
-    // QTA-1 — by now the action IS applied and booked; only the row's status
-    // is unwritten. "Tap again" would be read as "re-run": say what is true.
-    if (e && e.code === 'SHEETS_QUOTA') {
+    // EDB-3 — a write can land although its answer was lost. Then the
+    // request IS closed: "tap Approve again" would only answer "already
+    // resolved", and what an executor left for the moment the request is
+    // closed (afterClosed: the notices) would never run. So the request is
+    // read back; marked approved, the approval carries on as usual.
+    // Only a request id that sits on ONE row can be read back this way: with
+    // a duplicate id (TRID-1) an older row may read approved while this one
+    // does not.
+    let landed = false;
+    try {
+      const same = (await approvalQueueRepository.getAllWithRowIndex())
+        .filter((r) => String(r.requestId) === String(requestId));
+      landed = same.length === 1 && String(same[0].status || '').trim().toLowerCase() === 'approved';
+    } catch (e2) {
+      logger.warn(`approval ${requestId}: status write failed (${e && e.message}) and the request could not be read back (${e2.message})`);
+    }
+    if (landed) {
+      logger.warn(`approval ${requestId}: the status write answered with an error (${e && e.message}) but the request reads approved; carried on`);
+    } else if (afterApplyHint) {
+      // An executor that said a second run changes nothing: the request is
+      // finished by a plain Approve, whatever stopped this write. (The
+      // wording further down names "Mark as done", which only a sale is offered.)
+      const quota = !!(e && e.code === 'SHEETS_QUOTA');
+      const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
+      done.cause = e;
+      throw done;
+    } else if (e && e.code === 'SHEETS_QUOTA') {
+      // QTA-1 — by now the action IS applied and booked; only the row's status
+      // is unwritten. "Tap again" would be read as "re-run": say what is true.
       // QTA-2 — a bundle is finished by the next Approve whatever landed: if
       // the sale's books are there it closes (writing any missing book row,
       // keyed to the request); if none are, it puts the thans back and books
@@ -2630,8 +2799,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       done.code = 'SHEETS_QUOTA_AFTER_APPLY';
       done.cause = e;
       throw done;
+    } else {
+      throw e;
     }
-    throw e;
+  }
+  // TRF-25 — the request is marked approved: only now is it closed. A step
+  // an executor left for this moment never fails the approval it follows.
+  if (typeof afterClosed === 'function') {
+    try { await afterClosed(); } catch (e) { logger.warn(`afterClosed for ${requestId} failed: ${e.message}`); }
   }
   // CUR-2 §7 — the who-chose-it trail: the customer-copy multiplier the
   // approving admin answered at the wizard's Step 5 rides on the existing
@@ -2689,6 +2864,22 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // CAT-L1 — its mark, its ledger rows or its load's stock rows say so.
   if (aj.action === 'catalog_entry') {
     const can = await require('./catalogueEntryApply').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // EDB-3 — a bale switch that an Approve of this request has already
+  // WRITTEN (the Approve could not finish, so the request stayed open) is
+  // not undone by a rejection, and a second switch would put the bales
+  // back: ✅ Approve closes it.
+  if (aj.action === 'switch_bales') {
+    const can = await require('./baleSwitch').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
+  // rejected once an earlier ✅ Approve of it CREATED the customer (and then
+  // stopped): the transfer would be told "not approved" about a customer who
+  // is on the list. ✅ Approve finishes it.
+  if (aj.action === 'add_contact' && aj.forTransfer) {
+    const can = await require('./transferService').customerRequestRejectable(aj);
     if (!can.ok) return { ok: false, message: can.message };
   }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
@@ -2759,7 +2950,15 @@ async function rejectApprovalInner(requestId, rejectedBy) {
       logger.error(`request_payment reject cleanup FAILED for ${requestId}: ${e.message} — the PaymentRequests row still reads pending_approval`);
     }
   }
+  // TRF-25 (decision 1) — a transfer carried on while this new customer
+  // waited. "Not approved" is NOTED on the request before the rejection is on
+  // record (a note that cannot be written stops the rejection, and the admin
+  // rejects again). The transfer itself is marked, and its people are told,
+  // only once the rejection IS on record.
+  const forTransfer = aj.action === 'add_contact' && aj.forTransfer;
+  if (forTransfer) await require('./transferService').noteCustomerRefused(requestId, rejectedBy);
   await approvalQueueRepository.updateStatus(requestId, 'rejected', new Date().toISOString(), rejecterLabel);
+  if (forTransfer) await require('./transferNotice').customerSettled(requestId, rejectedBy);
   if (aj.action === 'register_payment_account') {
     // PAY-1 — a rejected registration lets go of its account number: its
     // own pending PaymentAccounts row goes to `inactive`, so the same number

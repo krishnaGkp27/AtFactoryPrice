@@ -37,7 +37,9 @@ function describe(r) {
   const bales = (aj.lines || []).reduce((s, l) => s + (parseInt(l.qty, 10) || 0), 0);
   const designs = [...new Set((aj.lines || []).map((l) => l.design))].join(',');
   const age = ghosts.ageDays(r);
-  const dup = aj.duplicateOf ? `  ⧉ sent anyway, dup of ${aj.duplicateOf}` : '';
+  // TRF-25 — a marked row is a second order (an admin's "Send anyway", or an
+  // employee's order for ANOTHER customer), named the way the cards name it.
+  const dup = aj.duplicateOf ? `  ⧉ second order, same goods as ${aj.duplicateOf}` : '';
   return `${r.requestId}  ${String(r.createdAt || '').slice(0, 10)}  ${aj.from} → ${aj.to}  ${bales}B  ${designs}  stage=${aj.stage || '-'}  by ${r.user}${age == null ? '' : `  ${age}d`}${dup}`;
 }
 
@@ -66,4 +68,8 @@ async function main() {
   console.log('\nTo close the ghosts: node scripts/decline-ghost-transfers.js --as <adminTelegramId> [--commit]');
 }
 
-main().catch((e) => { console.error(e.message); process.exit(1); });
+if (require.main === module) {
+  main().catch((e) => { console.error(e.message); process.exit(1); });
+}
+
+module.exports = { describe, parseArgs };

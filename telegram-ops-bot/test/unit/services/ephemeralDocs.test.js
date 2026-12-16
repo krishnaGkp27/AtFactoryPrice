@@ -86,3 +86,22 @@ test('VRF-4: a kind-scoped sweep deletes only that kind; a plain sweep still cle
   ephemeralDocs.track(bot, 'u5', 500, 52, 'doc');
   assert.deepEqual(ephemeralDocs._internals._byUser.get('u5').map((v) => v.messageId), [52]);
 });
+
+test('a sweep may keep one view: the one whose own button was tapped and is about to be redrawn', async () => {
+  const bot = createFakeBot();
+  ephemeralDocs.track(bot, 'u1', 500, 11);
+  ephemeralDocs.track(bot, 'u1', 500, 12);
+  ephemeralDocs.track(bot, 'u1', 500, 13);
+  assert.equal(await ephemeralDocs.sweep(bot, 'u1', { except: 12 }), 2);
+  assert.deepEqual(bot.callsTo('deleteMessage').map((c) => c.args.messageId).sort(), [11, 13]);
+  // It is still tracked: the next navigation tap takes it down.
+  assert.equal(await ephemeralDocs.sweep(bot, 'u1'), 1);
+  assert.deepEqual(bot.callsTo('deleteMessage').map((c) => c.args.messageId).sort(), [11, 12, 13]);
+  // A message that is not tracked keeps nothing back; a string id is the same message.
+  ephemeralDocs.track(bot, 'u1', 500, 21);
+  ephemeralDocs.track(bot, 'u1', 500, 22);
+  assert.equal(await ephemeralDocs.sweep(bot, 'u1', { except: 99 }), 2);
+  ephemeralDocs.track(bot, 'u1', 500, 31);
+  assert.equal(await ephemeralDocs.sweep(bot, 'u1', { except: '31' }), 0);
+});
+

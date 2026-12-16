@@ -78,6 +78,15 @@ function createFakeSheets(initial = {}) {
       return rows.slice(startRowIndex(range)).map((r) => r.slice(from, to == null ? undefined : to + 1));
     },
 
+    /**
+     * EDB-3 — the unformatted read: what a cell HOLDS (a number stays a
+     * number, text stays text). The fake stores what a test seeded, so this
+     * is the same read.
+     */
+    async readRangeUnformatted(sheetName, range) {
+      return api.readRange(sheetName, range);
+    },
+
     async appendRows(sheetName, rows) {
       const s = ensure(sheetName);
       for (const r of rows) s.push([...r]);

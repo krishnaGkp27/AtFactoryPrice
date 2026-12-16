@@ -100,6 +100,100 @@ what, why (incident), where enforced.
   `apply`), `flows/editBaleFlow.js`, `services/baleRenumber.js`. Spec:
   `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
 
+**Amended 15-Dec-2026 (EDB-3) — two numbers that are BOTH in the sheet may be switched.**
+
+> "I need to switch the two bales with their bale number since the content
+> inside the bale for them is incorrect. After swapping, it will get
+> corrected. … Since this is a sensitive operation, make sure everything
+> goes correctly."
+>
+> "You can swap the bail number instead only … No need to put the switch.
+> Make it only possible when I am trying to change the bail from its
+> previous one."
+
+- The labels are right and the sheet's description is crossed: what the
+  sheet lists under each number is really inside the other bale. A switch
+  exchanges the bale number (column A) between the rows of the two bales, in
+  one write. No other cell of those rows is changed (their updated-at cell
+  is stamped), and no row is moved, added or removed.
+- **This is the one exception to "the new number is on no row of the
+  sheet"**: a number that another bale carries, when ALL of this holds, for
+  both bales:
+  1. each number is ONE bale (the number itself, never a number that only
+     shares its digits); an old bale of another design or container with
+     nothing left on the shelf is another bale and stops nothing, a second
+     bale on the shelf or on the road under the same number does, **and so
+     does an old bale that has the design of the bale about to take its
+     number, in the same container** (the two would be one bale to every
+     reader afterwards);
+  2. every than of both is on the shelf, and **nothing was ever sold from
+     either**: no sold row, no buyer, and no `sale`, `return`, `correction`
+     or `restart` row in the bale's history (read per bale: rows under an
+     earlier number of the same bale count, another bale's rows do not).
+     The history is matched by number and container, never by design: a
+     design corrected later leaves no link, so a sale on record under the
+     bale's earlier design counts, unless another bale on the sheet carries
+     that design and number. A sale recorded with no container that may be
+     another bale's is passed over only when the two bales share one
+     design: with two designs it always refuses, whether it is on record
+     under the label's own design or under the design the label is about
+     to take (a sale that names its container is never such a row);
+  3. both are in one store, with all their rows;
+  4. both are from one container and one receipt (with no receipt named,
+     one received date; a row that names no receipt is placed by its date);
+  5. no request that is still waiting names either bale, and no open
+     transfer does (a transfer names its bales at its source and at its
+     destination);
+  6. the two do not read the same (design, shades, lengths, prices).
+  The designs, the than counts and the lengths may differ.
+- **Why it is stricter than a correction.** What happened to a bale stays
+  with its printed number: every door finds goods by the label. A
+  correction gives a bale a new number and its sold thans go with it,
+  which is right. A switch would give a sold than to the OTHER label, which
+  is wrong. So a pair with a sold than is not switched by this door.
+- **No button, no tile.** The switch lives in the bale-number step of
+  ✏️ Edit Bale and nowhere else: a number no row carries is a correction,
+  as before; a number another bale carries opens the switch card, or the
+  refusal with one line saying why a switch is not possible.
+- **Two photos, always** (each bale's label with its cloth), whatever
+  Settings `EDIT_BALE_PHOTO_REQUIRED` says. **Two different admins**: one
+  asks, a different one approves, and the approval itself refuses a pair
+  that is not two different Railway `ADMIN_IDS` admins. An admin by the
+  Users sheet alone cannot ask for a switch: the door says so.
+- **Done once, never twice.** A switch done twice puts the bales back, so
+  the approval first looks for proof that it already ran (the request's own
+  mark, the history row written for this request, or every row already
+  carrying the partner's number), then checks the whole rule again on fresh
+  reads, then sends ONE all-or-nothing write: the numbers, the history
+  rows, the audit line and the request's mark together. A switch that is
+  written cannot be rejected; ✅ Approve closes it. A wrong switch is undone
+  by the same switch again (one case of legacy stock excepted: with two
+  designs, when an old sold bale of the same design and number is on the
+  sheet and one of the two names no container, the switch back is refused
+  and the pair is put back by hand; spec section 16).
+- **While a switch waits, both bales are frozen**, both ways, read from the
+  waiting requests alone: the switch is not approved while another waiting
+  request names either bale, and nothing that names either bale changes
+  stock until the switch is decided. It stands on one condition: **whatever
+  changes stock names its bales on its own request BEFORE it changes
+  stock.** (An admin's own transfer dispatch now does: it records its
+  picked numbers on its row before it moves anything, and a move found by
+  row id refuses a row whose number is no longer the number picked.) A
+  dispatch asks the freeze before it writes anything to a picked row, and
+  the dispatcher's picker marks a held bale (`🔒`) and does not tick it.
+  A new file that writes stock must be added to the smoke list S55.
+- **The history stays with the printed number.** Unlike a correction, a
+  switch does not send a bale's history after its rows: every row written
+  under 759 stays with 759 (rule 6d, kind `switch`).
+- Each number is copied in the form the sheet stores it (`0756` stays
+  `0756`).
+- Enforced: `services/baleSwitch.js` (`ruleProblem`, `soldOnRecord`, `judge`,
+  `applyApproved`, `witnesses`, `freezeProblem`, `frozenProblem`,
+  `frozenNumbers`),
+  `flows/editBaleFlow.js`, `risk/evaluate.js` (`switch_bales`: ALWAYS +
+  DUAL), `services/inventoryService.js`, `services/transferService.js`.
+  Spec: `specs/EDB-3_BALE_SWITCH.md`.
+
 ## 1b · One live number, one design — guaranteed at sheet entry
 
 **Locked 23-Aug-2026 (owner, during CARD-4).**
@@ -188,6 +282,15 @@ what, why (incident), where enforced.
   the road ("leave in-transit rows alone" stands). Shortest path: type
   `6061 to 6016`, send the label photo, ✅ Send.
   Spec: `specs/EDB-2_BALE_NUMBER_CORRECTION.md`.
+- **Amended 15-Dec-2026 (EDB-3):** in the same number step, a number that
+  ANOTHER bale carries switches the two (rule 1, 15-Dec amendment). Two
+  lines above read differently for a switch, and only for a switch:
+  "never there: price": the price shown under a number may change, because
+  the price stays with the cloth (the card prints both prices when they
+  differ); and "removing a than is deferred": a number listed with 6 thans
+  may read 5 afterwards, because it now reads the other bale's rows. No row
+  is deleted, no status, customer, sale date or store is written.
+  Spec: `specs/EDB-3_BALE_SWITCH.md`.
 
 ## 1e · Hand edits to the Inventory sheet keep the bot's grammar
 
@@ -530,6 +633,26 @@ inventory sheet. but you can add in different sheet."*
   history written in those stores follows it, and the other bale keeps its
   rows and one `Current` row. A bale whose rows sit in several stores notes
   them without scoping anything: `was 6061 [IDUMOTA; Lagos]`.
+- **`switch` is two bales' numbers being exchanged (EDB-3, 15-Dec-2026;
+  rule 1).** One row per bale: `BaleNo` = the label, `Design` / `Shade` /
+  `Thans` = what that label holds AFTER the switch, `Ref` = `with 756 |
+  was 5t` (the other label, and the than count this label had before),
+  FromState = ToState, `User` = `approval:<request>`. It becomes the bale's
+  `Current` row. **No reader follows it:** what happened to a bale stays
+  with its printed number, so every earlier row written under 759 stays
+  with 759. It is not a sale, a return, a transfer or a correction, and no
+  ledger counts it. No `renumber` row is written for the numbers (two of
+  them would send both bales' history to one number).
+  Only when the two designs differ, one more row per bale, kind `renumber`
+  with the NUMBER UNCHANGED (`Ref` = `was 759 | 9059`) and no `Current`
+  flag: the label's earlier rows follow it to the design it reads now. That
+  is the one use of a `renumber` row for a design alone.
+  The rows of one switch are written in the same all-or-nothing write as
+  the numbers themselves, with the `Current` cells they change; the `User`
+  cell is the proof the approval looks for before it would run again. A
+  move logged before a switch carries the than count the sheet held then:
+  `/movement` reads an earlier whole-bale move by the `was Nt` of the first
+  switch row written after it.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the
@@ -628,6 +751,29 @@ inventory sheet. but you can add in different sheet."*
   receipt is cancelled with a reason (the first one-tap reason is this
   rule), nothing moves, and the receiver has his card back to report once.
   A cancelled receipt keeps its number and its document on the record.
+- **TRF-25 (owner, 12-Dec-2026): a transfer says why, for whom and by when,
+  and still reserves nothing** ("a transfer request needs to be raised from
+  one warehouse to another warehouse, citing the reason, like the customer
+  is demanding the goods, and the selection of the quantity in each design
+  and shade … mentioning the customer who is already in the company's system
+  (if not than added), with the expected supply date"). The tile takes
+  several designs and shades in one request. One tap on "Who is it for?"
+  gives the reason AND the customer; `🏬 Store stock, no customer` is the
+  other reason. A transfer for a customer carries the day that customer
+  expects the goods, and it is on time when every bale that was SENT has
+  reached the destination store by that day (a receipt report that waits
+  for an admin counts as arrived, a cancelled one does not; a bale that was
+  asked for and never sent is short, not late). **Nothing is held for the
+  customer:** the dispatcher still ticks every bale by hand (rule 2), and
+  once the goods are received the supply is raised at the destination like
+  any other. The customer is PICKED from the list (rule 9), inside rule 19;
+  one who is not listed is added through the one door (rule 12b) or named
+  later, once, by a person who may. A late transfer is told once, to the
+  person who raised it and to every admin. The facts ride the transfer's own
+  row (`purpose`, `customer`, `customerId`, `customerRequestId`,
+  `expectedOn`): no column, no sheet, no action code. Settings
+  `TRANSFER_PURPOSE_STEPS` = 0 puts the tile back as it was. Spec:
+  `specs/TRF-25_TRANSFER_FOR_A_CUSTOMER.md`.
 
 ## 9 · Customers are entities; assignment happens at approval
 
@@ -1057,6 +1203,21 @@ behind a NEW CUSTOMER is the owner's switch — Settings
 
 Spec: `specs/ACA-1_ADD_CUSTOMER_APPROVALS.md`.
 
+**Amended 12-Dec-2026 (TRF-25, owner's sign-off): a transfer may carry a
+customer who is still waiting for approval.** `➕ New customer` inside
+🚚 Transfer Stock is one more shortcut INTO this door, on its short prospect
+path, and the transfer does not wait: it carries on at once. The transfer
+stores the id of the customer's OWN request and the name as it was entered
+there, marked as waiting. It never stores a customer of its own making. The
+admin's decision on that request writes the outcome onto the transfer:
+approved as a customer, the transfer takes the customer's id; rejected, or
+filed as a contact or under the network, the transfer says "not approved as
+a customer" and a person who may names another. The people on the transfer
+are told in one line, once, when the request is closed. **A customer is
+never matched by name.** The request says `🚚 Raised while preparing a
+transfer` on every card admins see. Spec:
+`specs/TRF-25_TRANSFER_FOR_A_CUSTOMER.md` §4 and §17.
+
 ## 14 · Removing a person is a status flip, never a deletion
 
 **Locked 16-Aug-2026** (owner, after the removal impact analysis): *"I can
@@ -1390,6 +1551,17 @@ Spec: `specs/SSA-1_SALES_ACCESS.md`. Code: `src/services/salesAccessService.js`.
 - Enforced: `src/services/customerRegion.js`; `telegramController`
   (`cd:rg|pg|cs|css`, `acst:`, `srf_cu:__all__`); the `add_contact`
   executor. Spec: `specs/CRM-R1_CUSTOMER_REGIONS.md`.
+- **Amended 12-Dec-2026 (TRF-25, owner's sign-off): on a transfer, the
+  customer's NAME is read by the people on that transfer, whatever their
+  area** — the person who raised it, the dispatcher, the receiver and the
+  admins: the dispatcher packs for that customer and the receiver supplies
+  them. Anyone else who meets the transfer reads `👤 For a customer`, and
+  the lists never carry the name. **Picking stays inside this rule:** "Who
+  is it for?" offers a store's customers only to a person whose own area
+  holds that store (the stores on their Users row, and every store the
+  Locations register puts in the same city as one of them); a customer the
+  person may not see is named later by the receiving store's own people or
+  by an admin. Enforced: `src/services/transferAudience.js`.
 
 ## 20 · Typed words never reach the AI for the sheet
 
@@ -1786,6 +1958,25 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
   may be approved in either order; with a photo already live the admin
   chooses between adding a page and replacing.
 
+## Direction recorded (15-Dec-2026): each person sees what concerns their work
+
+Not a build yet. The owner, signing off the bale switch:
+
+> "Remove the first line since the sheet and everything is the internal
+> activity, not the frontend for the workers. Going ahead, I will separate
+> the views based on the concern of each person/department in the company
+> based on their activities."
+
+- **How the records are kept is internal.** A message that goes to workers
+  (not admins) says what changed for their work: which bale holds what,
+  what to load, what arrived. It does not speak of the sheet, of rows or of
+  how the bot stores things. Applied first in EDB-3: the line the store's
+  dispatch and warehouse people get after a switch says "the records were
+  corrected" and names what each bale holds.
+- **Views will be separated by person and department**, on the owner's
+  word, feature by feature. Until he asks, existing screens are not
+  rewritten; a NEW message for workers follows the line above.
+
 ## Incident log (why these rules exist)
 
 | Date | Incident | Rule born |
@@ -1808,7 +1999,7 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 
 | 08-Sep-2026 | The Inventory export showed five SoldDate shapes (105 cells with a word in front of the date, unreadable to every window), one buyer under four spellings, `4-5.` beside `4-5`, 2,853 rows identified only by row position, one duplicate uid, 374 sold rows at zero price — all hand edits nothing reported | §1e (ISC-1: audit module, sentinel C9–C11, guarded one-offs) |
 | 16-Sep-2026 | Audit checklist: a reconciled (green) chip shows the figure the auditor entered that day, ADMINS ONLY — `✅ 9006 · 12B + 3t · 20-Aug-26` (rule-6c grammar). An auditor's chips stay blind (WAU-3): a green figure IS today's book figure and the full re-audit sheet re-counts green designs. Owner: "Go ahead with admins only." | AUD-C1 (`src/flows/warehouseAuditFlow.js` `doneChipLabel`) |
-| 22-Sep-2026 | Transfers (TRF-20, owner go): ONE load = route + multiset of (design, shade, qty), whoever raised it; an identical OPEN transfer refuses a second Send (admins may "Send anyway", stamped ⧉ duplicateOf); the reference is minted when the confirm card is drawn and a retry can never write a second row; every transfer row reads `18Sep·02 · 🔴 LAG▸KAN · 10B` (date · dot · route · quantity — no design, "the row will get crowded"); a stuck transfer nags its holder hourly and every admin after `TRANSFER_STALE_DAYS`; the legacy single-bale/than tap doors are deleted; ghosts (open pre-dispatch twins of a transfer that went further) are declined by script, never by hand-editing the sheet; a declined transfer names the decliner in Approver column H. PENDING D8: whether disjoint pinned bale numbers make two orders different loads. | TRF-20 (`specs/TRF-20_ONE_TRANSFER.md`) |
+| 22-Sep-2026 | Transfers (TRF-20, owner go): ONE load = route + multiset of (design, shade, qty), whoever raised it; an identical OPEN transfer refuses a second Send (admins may "Send anyway", stamped ⧉ duplicateOf); the reference is minted when the confirm card is drawn and a retry can never write a second row; every transfer row reads `18Sep·02 · 🔴 LAG▸KAN · 10B` (date · dot · route · quantity — no design, "the row will get crowded"); a stuck transfer nags its holder hourly and every admin after `TRANSFER_STALE_DAYS`; the legacy single-bale/than tap doors are deleted; ghosts (open pre-dispatch twins of a transfer that went further) are declined by script, never by hand-editing the sheet; a declined transfer names the decliner in Approver column H. PENDING D8: whether disjoint pinned bale numbers make two orders different loads. **Amended 12-Dec-2026 (TRF-25, owner's sign-off, decision 2 b): an EMPLOYEE may send the second order without an admin, marked ⧉, when that order and EVERY open order of those goods each name a customer on the list (an active customer at the moment of Send) and none of them is for the same customer; never against stock for the store, a transfer with no reason on it, or a customer not named yet, waiting for approval or not approved. The mark reads "second order, same goods as <ref>" for every marked order, an admin's "Send anyway" included, and names the oldest open order; a marked order never makes another order a ghost.** | TRF-20 (`specs/TRF-20_ONE_TRANSFER.md`); TRF-25 §7 |
 | 23-Sep-2026 | A customer is removed INSIDE the bot, behind two admins, never by editing the sheet: ➖ Remove Customer (CRM hub) → reason → card disclosing outstanding balance (never a gate), supplies on record and network children → second admin approves → status `inactive` + dated note on the Customers row and its Contacts node; no row is ever deleted; ↩️ Restore is the same door. Owner: "make a provision inside the bot to deactivate the customer with two admin approvals." | RMV-1 Phase B (`src/flows/customerRemoveFlow.js`) |
 | 24/25-Sep-2026 | Google refused a Sheets write mid-way through a 33-than bundle sale (60 writes/min/user; the executor wrote per item): 27 thans left stock with no Transactions row, no ledger debit, no invoice, and the request stayed pending. A plain re-approve would have refused those 27 and charged the customer for 6. Rule: a sale is ONE Inventory write (whole or refused whole), the client waits under the cap instead of letting Google refuse, and a bundle whose own earlier run flipped some thans without the books is RESTARTED on the next Approve (owner: "revert and restart for complete sale") — those thans are put back (movement kind `restart`, §6d) and the whole request is sold afresh in one pass, booked once; a row another approved (or booked-then-rejected) sale of the same customer/day covers — under any spelling of the customer — is left sold and refused by name, a pending one blocks until decided, rows stranded by a customer change are refused, a request whose sale books already exist is closed without touching stock and only its missing book rows are written, and when the records cannot be read nothing is written | QTA-1 / QTA-2 (`specs/QTA-1_SHEETS_WRITE_QUOTA.md` §8, `src/services/saleRestart.js`) |
 | 07-Oct-2026 | The finance seat (Railway `FINANCE_IDS`) is a PAYMENT-ONLY seat: it receives the finance card for every dual-approved payment, pays it (✔ Mark Done / ✖ Decline, PAY-4 four eyes still binding) and sees its 💳 Waiting-for-me-to-pay queue — and nothing else about money. Customer outstanding (typed balance) and ₦ container values are now ADMINS ONLY (FIN-V2; narrows FIN-V1 06-Aug and CV-1 13-Jul). The seat's MENU is its department: a `Finance` department with `allowed_activities = payments` (seed: `scripts/seed-finance-department.js`); a person in more departments keeps their union. Owner: "stop this feature … customer outstanding and the value of the container"; "adding a finance with it set to payments only. If the person has some more allowed activities, let it be like that." | `telegramController` `check_balance` + `canSeeContainerValues`; `test/characterization/checkBalanceGate.test.js` |
@@ -1854,5 +2045,11 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
 | 05-Dec-2026 | A catalogue entry replaced the number with us (a count), so a sheet of catalogues that had just come in would have overwritten what was already on the shelf, and old and new catalogues of one design could not be told apart. Owner: *"You just give me the minimal data which I need to collect from my staff, Abdul."* · *"since it acts as an inbound of catalogues, definitely it will add to it rather than replacing it with the first one. Make sure that you can differentiate between the new catalogue and the old catalogue [which] have same design number, attached to the time it is loaded or recorded, so there will not be any conflict."* · *"the load means the sheet which gives the quantity of the design … the approval date is the load's date."* · *"Yes, go ahead with Build A and for others you can go ahead with the rest of your recommendation."* Every approved entry is one load (Load column I / Q, empty = earlier stock); a hand-out asks Which load?; a return goes back to its load; the admin's tool changes the row that was tapped | §23 (CAT-L1, `specs/CAT-L1_CATALOGUE_LOADS.md`) |
 | 09-Dec-2026 | An admin could not read attendance by dates or by person: 🗓 Attendance Report had three fixed periods for everyone and no single person, and its totals counted only the Required Users list while the reminder, the chase and the digest addressed every department member — with the list empty, the per-person totals were empty. Owner: *"if we want to check the attendance of a person from the starting to the ending date"*; *"Go with all your recommendations"*. Now: `📅 7d` · `Week` · `Month` · `Last month` · `📆 Pick dates` (the Sales Report's two taps) and `👤 One person` (totals and one line per working day); everyone asked to mark is counted; a mark after the deadline is counted and shown; a working day with no mark reads `Not marked`. | §24 (ATT-RPT-2, `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`) |
 | 11-Dec-2026 | Seven catalogue pictures of four December designs sat in a Drive folder; the only ways in were a person sending each photo in the chat and typing every shade, or a one-off script run by hand with a hand-written shade list that skipped the stamp and wrote the approval queue directly. The picture reader ran on an OpenAI key that had stopped answering. | Rule 25 (DRV-1): 📥 Photos from Drive fetches the folder, proposes design, container and shades, the first admin corrects and sends, the second admin approves through the existing request; the one shade reader asks Claude first. No new approval type, no sheet column, the existing upload door untouched. An independent review (four readers, each finding attacked by a second) found four serious faults, all in rare failure cases (two admins sending one picture at the same moment; a queue write that landed and then reported an error; a design change whose new card Telegram refused; a slow read coming back over another flow), each closed with a test. |
+| 12-Dec-2026 | A transfer request carried no reason, no customer and no date, and the 🚚 Transfer Stock tile took one design and shade per request (quantity chips 1 / 2 / 5 / 10 / All). Owner: "a transfer request needs to be raised … citing the reason, like the customer is demanding the goods … mentioning the customer who is already in the company's system (if not than added), with the expected supply date"; on the layout by role: "Go ahead with your recommendation". | §8, §12b, §19 amendments and the 22-Sep row (TRF-25) |
+| 12-Dec-2026 | The admins' "receive mismatch" warning (a receipt flipped fewer rows than the dispatch logged: the Inventory sheet was changed outside the transfer pipeline) named its audit event with a bare underscore inside a Markdown message. Telegram refuses such a message, the send was best-effort, and no admin was ever warned although the receiver's card said "admins notified". Found while building TRF-25. | A message is tested by reading it the way Telegram does: `test/helpers/telegramMarkdown.js` (`strict(bot)`); a name inside bold or italic is printed raw, or plain and escaped (FIX-TRFWARN, TRF-25) |
+| 12-Dec-2026 | Found while building TRF-25, on a bot that refuses what Telegram refuses and keeps every refusal: several transfer messages of a large load were longer than one Telegram message, their sends were best-effort, and so they reached nobody without a word — the admins' dispatch approval card (nobody could approve the dispatch), the card with ✅ Confirm receipt of a large receipt (the receipt could not be confirmed from it), the receiver's card after a confirmed or cancelled receipt, the forwarded receipt photo. | A message that lists bale numbers is built as ONE message, measured on what Telegram shows: every number while it fits, else the most per list that fit, never a dropped line, and words in front of a card are counted with it (`transferFlow.fitBalesAt`); `test/characterization/transferLargeLoad.test.js` runs transfers of up to 840 bales through every step and turn (TRF-25 §17) |
+| 15-Dec-2026 | Bales 759 and 756 at Kano office: what the sheet listed under each number was really inside the other bale. ✏️ Edit Bale refused 756 as the new number of 759 (`756 is already in the sheet … A bale number is used once.`), and three corrections through a spare number would have filed each bale's history under the other number. Owner: *"I need to switch the two bales with their bale number since the content inside the bale for them is incorrect … Since this is a sensitive operation, make sure everything goes correctly"*; then *"You can swap the bail number instead only … No need to put the switch. Make it only possible when I am trying to change the bail from its previous one"*; then, signing off, *"Remove the first line since the sheet and everything is the internal activity, not the frontend for the workers … All other looks good. Go ahead with the deployment."* | §1 (15-Dec amendment), §1d, §6d `switch` (EDB-3); the direction on views above |
+| 15-Dec-2026 | Found while proposing the switch, reproduced offline: an admin's own transfer dispatch changed stock first and wrote its bale numbers on its request only afterwards, and found its rows by row id alone. A number exchanged between two bales in that moment would have put the wrong number on the road, and nothing that reads the waiting requests could see the dispatch coming. The dispatch now records its picked numbers on its row before it moves anything, and a move by row id refuses a row whose number is no longer the number picked. | §1 (15-Dec amendment: "whatever changes stock names its bales first"), §8 |
+| 15-Dec-2026 | Found the same day, reproduced offline: a label picture sent as a File in ✏️ Edit Bale reached no admin (only a photo was passed on), and a bale edit's picture was never shown again in 🛂 Approvals or in the hourly reminder. Both kinds now reach every other admin before the card, the inbox carries a chip that opens the picture, and the reminder sends it again. | §3 (the image is the evidence the second admin signs against) (FIX-EDBPHOTO) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

@@ -25,6 +25,9 @@
  *   J Kind        dispatch | receive | reject | sale | return | repair
  *                 | renumber (EDB-2: the bale's number was corrected;
  *                 BaleNo = the new number, Ref = `was <old>`)
+ *                 | switch (EDB-3: two bales' numbers were exchanged;
+ *                 BaleNo = the label, Ref = `with <other> | was <n>t`,
+ *                 User = `approval:<request>`)
  *   K Ref         transfer id, customer — whatever identifies the event
  *   L User        who did it
  *   M Current     'YES' on the bale's most recent row, else blank
@@ -215,6 +218,42 @@ async function appendInner(list) {
 }
 
 /**
+ * EDB-3 — a cell as a typed entry would store it: a whole number written in
+ * digits becomes a number (as every row this repository appends is stored),
+ * anything else stays text. `0759` stays text.
+ */
+const asEntered = (v) => (/^(0|[1-9]\d{0,14})$/.test(str(v)) ? Number(str(v)) : str(v));
+
+/**
+ * EDB-3 — one history row as cells, in the order of HEADERS. A builder only:
+ * nothing is written and no flag is moved, so it may be called inside the
+ * `bale-movements` lock. The caller sends the rows in ONE write with the
+ * Current cells it changes (sheetsClient.atomicWrite).
+ * @param {object} e {movedOn, baleNo, design, shade, container, thans, fromState, toState, kind, ref, user}
+ * @param {string} now ISO time of the write
+ * @param {boolean} current is this the bale's current row
+ */
+function rowOf(e, now, current) {
+  return [
+    now, str(e.movedOn), asEntered(e.baleNo), asEntered(e.design), asEntered(e.shade), str(e.container),
+    Number(e.thans) || '', str(e.fromState), str(e.toState), str(e.kind), str(e.ref), str(e.user),
+    current ? CURRENT_YES : '',
+  ];
+}
+
+/** EDB-3 — rows to add, as one operation for sheetsClient.atomicWrite (null when there are none). */
+function appendOp(rows) {
+  return (rows || []).length ? { sheet: SHEET, append: rows } : null;
+}
+
+/** EDB-3 — the Current cell of one existing row, as an operation for sheetsClient.atomicWrite. */
+function currentOp(rowIndex, yes) {
+  const row = Number(rowIndex);
+  if (!Number.isInteger(row) || row < 2) throw new Error('currentOp: a row number is missing.');
+  return { sheet: SHEET, row, col: 13, values: [[yes ? CURRENT_YES : '']] };
+}
+
+/**
  * Every movement of one bale, oldest first. EDB-2 — asked by the number the
  * bale carries NOW: rows written under an earlier number of the same bale
  * (before a ✏️ Edit Bale correction) are part of its history.
@@ -238,5 +277,6 @@ async function currentRows() {
 
 module.exports = {
   SHEET, HEADERS, ensureHeader, getAll, getAllStrict, append, historyFor, currentRows,
+  rowOf, appendOp, currentOp, // EDB-3 — builders for an all-or-nothing write
   _internals: { parseRow, baleKey, CURRENT_YES },
 };

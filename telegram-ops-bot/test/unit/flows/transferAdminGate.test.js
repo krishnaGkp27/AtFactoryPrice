@@ -48,6 +48,9 @@ function harness(ajOver = {}) {
   };
   approvalQueueRepository.getByRequestId = async (id) =>
     (id === REQ ? JSON.parse(JSON.stringify(state.row)) : null);
+  // EDB-3 — a dispatch asks the waiting requests whether a bale switch
+  // names one of its bales; here only the transfer itself is waiting.
+  approvalQueueRepository.getAllPending = async () => [JSON.parse(JSON.stringify(state.row))];
   approvalQueueRepository.updateActionJSON = async (id, patch) => {
     state.patches.push(patch);
     Object.assign(state.row.actionJSON, patch);

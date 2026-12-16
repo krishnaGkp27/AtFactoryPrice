@@ -28,6 +28,10 @@ installFakeSheets(createFakeSheets({}));
 installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
 
 const controller = loadController();
+// TRF-25 — this file pins the tile as it was before the wizard asked what a
+// transfer is for, for whom and by when (Settings TRANSFER_PURPOSE_STEPS = 0).
+// The wizard of TRF-25 is pinned in transferWizardPurpose.test.js.
+require(path.join(SRC, 'flows/transferFlow'))._internals.purposeSteps.force(false);
 // TRF-22 — these tests pin the INSTANT receipt (the valve at 0); the gated
 // path is pinned in test/characterization/transferReceiptGate.test.js.
 { const sr = require(path.join(SRC, 'repositories/settingsRepository')); const real = sr.getAll; sr.getAll = async () => ({ ...(await real()), TRANSFER_RECEIPT_REVIEW: '0' }); }

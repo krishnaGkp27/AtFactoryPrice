@@ -586,6 +586,42 @@ async function firstGapRow() {
 }
 
 /**
+ * EDB-3 — column A (the bale number) as the sheet STORES it, by sheet row.
+ * `getAll` reads what a cell shows; this reads what it holds: a number cell
+ * comes back a number, a text cell (`0746`) a string. A bale switch copies
+ * each bale's number in the form it is stored, so `0746` never becomes 746.
+ * @returns {Promise<Map<number, number|string>>} sheet row → the stored cell ('' when empty)
+ */
+async function storedBaleNumbers() {
+  const rows = await sheets.readRangeUnformatted(SHEET, 'A2:A');
+  const out = new Map();
+  (rows || []).forEach((r, i) => out.set(i + 2, Array.isArray(r) && r.length && r[0] != null ? r[0] : ''));
+  return out;
+}
+
+/**
+ * EDB-3 — the cells of a bale-number switch, as operations for
+ * sheetsClient.atomicWrite: column A and the updated-at cell of each row.
+ * A builder only: nothing is written here, so it may be called inside any
+ * lock. Each value is stored exactly as given (a number stays a number,
+ * text stays text).
+ * @param {Array<{rowIndex:number, value:number|string}>} cells
+ * @param {string} now ISO time for the updated-at cell
+ * @returns {Array<{sheet:string, row:number, col:number, values:Array<Array>}>}
+ */
+function baleNumberOps(cells, now) {
+  const ops = [];
+  for (const c of cells || []) {
+    const row = Number(c && c.rowIndex);
+    if (!Number.isInteger(row) || row < 2) throw new Error('baleNumberOps: a row number is missing.');
+    if (c.value === '' || c.value === null || c.value === undefined) throw new Error('baleNumberOps: a bale number is missing.');
+    ops.push({ sheet: SHEET, row, col: 1, values: [[c.value]] });
+    ops.push({ sheet: SHEET, row, col: 16, values: [[now]] });
+  }
+  return ops;
+}
+
+/**
  * TRF-INT1 — persist REAL uids for rows about to travel on a transfer. The
  * read-time synthetic uid of a legacy row is rowIndex-derived: storing it on
  * a transfer and matching later would break the moment a backfill writes a
@@ -1183,6 +1219,14 @@ async function getDistinctDesigns() {
  *   opts.warehouse  — legacy fallback scope for transfers dispatched before
  *                     uids were stored: match printed number + status ONLY
  *                     inside this warehouse.
+ *   opts.expect     — EDB-3, with opts.uids: uid -> the bale number the
+ *                     caller picked that row under (object or Map). A row
+ *                     whose number is no longer that one is NOT flipped: a
+ *                     bale switch exchanges column A between two bales' rows
+ *                     while the uid stays with the cloth, so a flip by id
+ *                     alone would send the other label on the road. Numbers
+ *                     compare by `stockImportService.baleKey` (0746 = 746);
+ *                     a uid with no expectation is not checked.
  * Reads FRESH (cache bypassed): deciding what to flip from a stale snapshot
  * is how two transactions claim one bale. Returns the rows actually updated —
  * callers MUST check it against what they expected to move.
@@ -1192,10 +1236,21 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
   const uidSet = Array.isArray(opts.uids) && opts.uids.length ? new Set(opts.uids.map(String)) : null;
   if (!set.size && !uidSet) return [];
   const whScope = opts.warehouse ? upper(opts.warehouse) : null;
+  let expect = null;
+  if (uidSet && opts.expect) {
+    expect = opts.expect instanceof Map ? opts.expect : new Map(Object.entries(opts.expect));
+    if (!expect.size) expect = null;
+  }
+  const keyOf = expect ? require('../services/stockImportService').baleKey : null;
   const all = await getAll(true);
   const rows = all.filter((r) => {
     if (r.status !== fromStatus) return false;
-    if (uidSet) return uidSet.has(String(r.baleUid));
+    if (uidSet) {
+      if (!uidSet.has(String(r.baleUid))) return false;
+      if (expect && expect.has(String(r.baleUid))
+        && keyOf(r.packageNo) !== keyOf(expect.get(String(r.baleUid)))) return false;
+      return true;
+    }
     if (!set.has(String(r.packageNo))) return false;
     if (whScope && upper(r.warehouse) !== whScope) return false;
     return true;
@@ -1348,6 +1403,8 @@ module.exports = {
   ensureRowUids,
   liveBaleConflicts,
   firstGapRow, // PL-3b
+  storedBaleNumbers, // EDB-3
+  baleNumberOps, // EDB-3
   appendThans,
   appendBale,
   backfillLegacyBales, // ISC-1 2c
