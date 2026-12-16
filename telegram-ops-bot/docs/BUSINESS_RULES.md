@@ -167,7 +167,10 @@ what, why (incident), where enforced.
   reads, then sends ONE all-or-nothing write: the numbers, the history
   rows, the audit line and the request's mark together. A switch that is
   written cannot be rejected; ✅ Approve closes it. A wrong switch is undone
-  by the same switch again.
+  by the same switch again (one case of legacy stock excepted: with two
+  designs, when an old sold bale of the same design and number is on the
+  sheet and one of the two names no container, the switch back is refused
+  and the pair is put back by hand; spec section 16).
 - **While a switch waits, both bales are frozen**, both ways, read from the
   waiting requests alone: the switch is not approved while another waiting
   request names either bale, and nothing that names either bale changes

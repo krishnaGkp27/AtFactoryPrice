@@ -378,7 +378,8 @@ Asked by Krishna · approved by Musa
 The labels on the bales stay as they are.
 ```
 
-A wrong switch is undone by the same switch again (two admins).
+A wrong switch is undone by the same switch again (two admins). One case of
+legacy stock is refused on the way back; section 16 names it.
 
 Details of the door:
 
@@ -1018,6 +1019,17 @@ sheet. Made-up stock, people and requests.
   movement log takes that mark down by exact container, as for every other
   movement). It changes no stock and no money. Refusing such a pair would be
   a new reason the owner has not seen; his word.
+- **The switch back, on legacy stock only.** With two designs, when an OLD
+  sold bale on the sheet has the same design and number as one of the pair
+  and one of the two names no container (an empty container cell), the
+  switch is allowed: afterwards the two no longer read as one bale. The same
+  switch again is then refused by rule 1 (`another bale 759 of design 9059
+  is already on the sheet`), because it would put back two bales that read
+  as one. Nothing is written by the refusal; such a pair is put back by
+  hand. A number of the December containers cannot meet this (their upload
+  refused every number that was on the sheet). An exception for "the state
+  that was there before" was weighed and not built: it would have to prove
+  from the history that the old bale was already there.
 - **A tap on a bale that is still held** changes nothing and says nothing
   more: the card already says why. **The nightly check stays cautious** when
   a stalled transfer's bales were sold or received elsewhere (`could not be

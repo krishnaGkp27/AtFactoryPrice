@@ -170,7 +170,7 @@ Every card below is the bot's own, drawn by its code.</div>
  Only admins can do it, and a second admin must approve.
  While the request waits, both bales are held: no sale, transfer or edit of either until it is approved or rejected.
  Send the photos one at a time, never together.
- A wrong switch is undone by doing the same switch again.</div>
+ A wrong switch is undone by doing the same switch again; if the bot refuses that, tell the developer.</div>
 """
     title = "Switching two bales"
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{title}</title>"

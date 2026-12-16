@@ -824,6 +824,23 @@ test('two designs: the label\'s earlier rows follow it to the design it reads no
   assert.deepEqual(moves.filter((m) => m.current).map((m) => [m.baleNo, m.kind, m.user]), [['759', 'switch', 'approval:BBBB-2'], ['756', 'switch', 'approval:BBBB-2']]);
 });
 
+test('legacy stock, a recorded limit: with an old sold bale of the same design and number and an empty container cell, the switch is allowed and the switch back is refused', async () => {
+  // 759 is 9059 and 756 is 9060, both with an empty container cell. An old March bale 759 of 9059 is sold out.
+  const pair = [...bale('759', [30, 30], { design: '9059', shade: '7', batch: '' }), ...bale('756', [40, 40, 40], { design: '9060', shade: '2', batch: '' })];
+  const old = bale('759', [25, 25], { design: '9059', wh: 'Lagos', batch: 'Mar26', status: 'sold', soldTo: 'ABBA', soldDate: '2026-04-03' }).map((r, i) => { r[17] = `BAL-OLD-759-${i}`; return r; });
+  const w = world({ inventory: [...pair, ...old] });
+  await raise(w, 'LEG-1');
+  const res = await w.inventoryService.executeApprovedAction('LEG-1', '888');
+  assert.equal(res.ok, true, res.message);
+  // Afterwards label 759 reads 9060 and no longer reads as one bale with the March bale.
+  const all = await w.inventoryRepository.getAll(true);
+  assert.deepEqual([...new Set(all.filter((r) => r.packageNo === '759' && r.warehouse === 'Kano office').map((r) => r.design))], ['9060']);
+  // The same switch again would put back two bales 759 of 9059 that read as one: rule 1 refuses, nothing is written.
+  const before = w.invRows().map((r) => [...r]);
+  assert.equal(await refusal(w), 'A switch is not possible: another bale 759 of design 9059 is already on the sheet (Lagos, sold). After a switch the two would read as one bale.');
+  assert.deepEqual(w.invRows(), before);
+});
+
 test('the number a bale takes is not already another bale of its design: refused at the door and at approval', async (t) => {
   const two = () => [...bale('759', [30, 30], { design: '9060', shade: '2' }), ...bale('756', [40, 40, 40], { design: '9059', shade: '7' })];
   const old756 = (o = {}) => bale('756', [35, 35], { design: '9060', shade: '2', wh: 'Lagos', status: 'sold', soldTo: 'Ahmad', soldDate: '2026-11-20', uid: undefined, ...o })
