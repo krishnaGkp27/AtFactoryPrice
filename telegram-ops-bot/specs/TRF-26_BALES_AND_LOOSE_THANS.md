@@ -109,6 +109,67 @@ store holds becomes all its complete bales and all its loose thans; a smaller qu
 complete bales cover becomes complete bales only; any other quantity is asked on the quantity
 screen above before the wizard goes on. The bot never guesses.
 
+Two more rules of that door (the cart fix, 19-Dec-2026, section 8): cart lines that are ONE shade
+to a transfer (`3` and `3 `, `Black` and `BLACK`, the spellings of "no shade") are added up into
+one line before they are read; and when the Supply Request was filtered to one container, a line
+is read only when that container and the whole store read it the same. Otherwise it is asked.
+
+**The cart says what it is as a transfer** (the cart fix, 19-Dec-2026). The cart counts PACKAGES
+(bale numbers, an opened bale as one): that is the count of the customer's supply request the
+same cart raises with ➡️ Checkout, and it stays. For an admin the Transfer button therefore names
+the transfer's own count whenever that is not simply the cart's count in complete bales:
+
+```
+🛒 Supply Cart · 🏭 Kano office
+…
+Σ 10B
+[➕ Add More] [🗑️ Remove]
+[🚚 Transfer as 4B + 19t]
+[➡️ Checkout] [❌ Cancel]
+```
+
+`🚚 Transfer as 1B + 4t + 3 packages to choose` when some lines will be asked on the quantity
+screen, `🚚 Transfer · 3 packages to choose` when all of them will, `… · 1 line left out` when
+the store no longer holds a line of the cart, and the plain `🚚 Transfer` when the transfer
+carries exactly the cart's complete bales. After the tap the cart card reads:
+
+```
+🚚 Transfer Cart · 🏭 Kano office · 4B + 19t
+
+🧵 9031-C
+ • 3 - Gray · 2B + 6t
+ • 6 - Black · 1B + 4t
+ • 1 - White · 3t
+ • 2 - Off White · 3t
+ • 5 - Navy · 3t
+
+🧵 9043-B
+ • Shade 9 · 1B
+```
+
+A line that will be asked reads ` • 3 - Gray · 3 packages, bales and thans chosen next`; a line
+the store no longer holds ` • … · not in Kano office any more, left out`. The cart's own lines,
+its Σ, the quantity card and everything on the customer's path (➡️ Checkout, the supply request
+and its cards) are byte for byte what they were.
+
+When the cart was filtered to a container, the quantity screen of an asked line says what that
+container holds (read at every draw), because its chips offer the whole store. The first sentence
+names what the screen offers: `choose bales and thans`, or `choose how many bales` / `choose how
+many thans` when the store holds one kind only.
+
+```
+The cart asked for 3 packages: choose bales and thans.
+🚢 The cart was filtered to Jul26, which holds 2B + 3t of this shade. A transfer takes from the whole store.
+
+🚚 77004 · 3
+Kano office holds 5B + 3t
+Chosen: 0B + 0t
+[✅ Everything · 5B + 3t]
+[0B] [1B] [2B] [3B] [4B] [5B]
+[0t] [1t] [2t] [All 3t]
+[❌ Cancel]
+```
+
 The typed line (`Transfer 832, 1186 to kano`): a typed number that is a complete bale is one
 bale, as today; a typed number that is an opened bale loads its available thans as loose thans,
 and the preload card says so.
@@ -343,6 +404,7 @@ No I/O, writes nothing (not a stock writer). Depends on `unitDisplayService.form
 | `isV2Picks(p)` | v2 shape? | false |
 | `resolvePicks(inv, aj, picks)` | flip rules of 5c on a fresh read: `{lines:[{complete:[{n,c,key,rows}], loose:[rows]}], dropped, rows, numbers, groups}` (`numbers` = complete ∪ opened; `groups` = `[{key, uids, store}]` per complete bale) | n/a |
 | `uniqueAfterMint(inv, uidByRow, plan)` | early drop of rows whose final uid is held by >1 row of the read (`why:'shared id'`); the binding check is in the write (5c) | n/a |
+| `cartLineRead(holding, qty)` · `cartRead(allRows, store, cart, {roster, view})` | the cart door's reading and the cart's own preview, ONE function for both (the cart fix): a line is `read` (`{qty, thans}`), `ask`, `gone` or `bare` (only rows with no bale number). `cartRead` first adds up lines that are one shade (design compared upper-case, shade by `sameShade`; the first keeps its place, spelling and colour name), reads each against the store, and under a container `view` (the rows of the container the Supply Request was filtered to) keeps a reading only when the view reads the line the same, else `ask`. Returns `{lines, total:{bales,thans}, asks, packages, out, plain}`; `plain` = complete bales only, nothing asked or left out | n/a |
 | `settle(plan, flipped, groupDrops)` | `{dispatched, bales, openedBales, units, uids, short, differs, dropped}`. A complete bale is kept only if the write kept its whole group; a dropped group is reported `no longer complete`, never recorded as loose thans. Every bale with a flipped loose row joins `openedBales` and its line's `looseFrom` | n/a |
 
 ### 5c. transferService and inventoryRepository
@@ -377,7 +439,7 @@ The session keeps `bt` (5g). With `bt` false every screen is byte-identical to t
 | `showQty` | always the 3.1 frame: `🚚 9031-C · 3 - Gray` / `Kano office holds 2B + 6t` / `Chosen: 1B + 3t`, `✅ Everything · 2B + 6t` (`trf:qe`). **Both kinds:** a B row (`trf:qb:<n>`), a t row (`trf:qt:<n>`), `➕ Add to transfer` (`trf:qa`, when choice > 0). **One kind only:** Everything + that one row, where a chip adds the line at once (`trf:qtyb:<n>` / `trf:qtyt:<n>`; fewest taps, spec "shows only that row"). `ℹ️ 1 of these bales also holds other shades: it travels whole.` and `ℹ️ 2 thans without a bale number are not offered.` when they apply. Chips `qtyChipValues`, 5 a row (≤ 60 buttons) |
 | `heldQty` / `addToCart` / `undoLastAdd` / `removeLine` | carry `thans`, `shadeName`; `heldQty` → `{bales, thans}`; undo subtracts both, a 0 + 0 line goes |
 | `cartPeek`, `showRemove`, `showDest` head, `showConfirm` | through `lineQtyText` / `qtyText(requestCounts)` |
-| `startPrefilled` (cart door) | with `bt` and `unit === 'package'`, per line against `holdingOf` (P = complete + opened bales): `qty === P` → `{qty:B, thans:T}`; `qty ≤ B` → `{qty, thans:0}`; **anything else (incl. `qty > P`)** joins `session._ask`, and the 3.1 frame is drawn per asked line (`The cart asked for 3 packages: choose bales and thans.`, ❌ Cancel only); the choice **replaces** the asked line (never merged), then `showDest`. A line holding nothing is dropped and named |
+| `startPrefilled` (cart door) | with `bt` and `unit === 'package'`, per line against `holdingOf` (P = complete + opened bales): `qty === P` → `{qty:B, thans:T}`; `qty ≤ B` → `{qty, thans:0}`; **anything else (incl. `qty > P`)** joins `session._ask`, and the 3.1 frame is drawn per asked line (`The cart asked for 3 packages: choose bales and thans.`, ❌ Cancel only); the choice **replaces** the asked line (never merged), then `showDest`. A line holding nothing is dropped and named. **The cart fix:** the reading is `transferUnits.cartRead` through `readCart(all, from, cart, container)` (same-shade lines added up first; under a container filter a line is read only when the container and the whole store agree), and the SAME reading draws the cart's preview: `cartTransferButton` (the admin's button label; it may read `inventoryRepository.recentAll(60 s)` instead of the sheet and waits at most 2 s) and `cartTransferText` (the "Transfer Cart" message; a fresh stock read of at most 2 s, else null; colour names the cart did not carry are looked up in what is left of those 2 s, and a name that does not come in time is left out (`Shade 3`) — the counts are never given up for a name; null when Telegram would refuse the text or it is over 4,096 characters as shown). An asked line under a container filter keeps `_inView` (the filter's label) on the session line; the quantity screen reads what that container holds on every draw (`inViewNote`); the choice replaces the line, so it reaches no later screen and no request. Both are null, and the old label / text stands, when the feature is off, when the store holds nothing available (the door then shows the store list), and when the reading is plain |
 | `typedBaleMap` / `startFromText` | when `bt`, entries grouped by `bKey` (not `warehouse\|packageNo`); a typed number matching several keys in the store — the SAME written number in two containers (last check: `746` and `0746` in two containers are two bales, each its own number, never "two bales here") — is listed `⚠️ 832 is two bales here — pick it in the tile` and not loaded. Complete → pinned as today; opened → its available rows, under each row's own shade, `thans += k`, `looseFrom.push`; card `ℹ️ 8803 is open — its 4 thans go as loose thans` |
 | `linesBlock`, `designHead` | ` • ${shadeText(l)} ${lineQtyText(l)}`, pins `(8801)` and `📌 8815 (3t)` |
 | `headOf`, `totalBales`, `compactOf`, `shortCard`, `myQueueSection`, `sentReceipt`, `dispatcherCard`, `detailCard` (incl. `📦 Delivery i:` → `unitCounts`), `stateLabel`, `waitingLine` (incl. `N bale(s) back at …` → `qtyText(unitCounts)`) | when `carriesLoose`: `· 4B + 19t` (load once logged, else order), fractions `fractionText`, `totalLine` after the head on load cards |
@@ -418,7 +480,17 @@ Every name and shade goes through `transferPurpose.md` / `bold`.
 
 ### 5f. The controller addition
 
-Only the `srf_cart:transfer` hand-over (around line 11550):
+Three places, seven lines added and one changed in all (the first was approved with the feature,
+the other two with the cart fix: "Go with the recommendation", 19-Dec-2026). `risk/evaluate.js`
+and `approvalEvents.js` are not touched.
+
+1. `showCartSummary`, the admin's branch: the label of the Transfer button comes from
+   `transferFlow.cartTransferButton(session.warehouse, session.cart, session.arrivalBatch)`, with
+   `'🚚 Transfer'` when it answers null.
+2. `buildTransferCartText`: returns `transferFlow.cartTransferText(session.warehouse, cart,
+   session.arrivalBatch)` when it is not null, else the text it always built.
+3. The `srf_cart:transfer` hand-over (around line 11550), which also passes the container the
+   cart was filtered to:
 
 ```js
 const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity, shadeName: c.shadeName }));
@@ -426,10 +498,11 @@ const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade
 await require('../flows/transferFlow').start(bot, chatId, uid, null, {
   from: session.warehouse, lines: transferLines,
   unit: 'package', // TRF-26 — a cart quantity counts bale numbers, opened bales included
+  container: session.arrivalBatch || '', // …of this container only, when the cart was filtered to one
 });
 ```
 
-With B + t off, `startPrefilled` ignores both keys and rebuilds `{design, shade, qty}`; `supplyCart.transferHandoff.test.js` stays green unchanged (harness pin).
+With B + t off, `startPrefilled` ignores the three keys and rebuilds `{design, shade, qty}`; `supplyCart.transferHandoff.test.js` stays green unchanged (harness pin).
 
 ### 5g. The valve `TRANSFER_LOOSE_THANS`
 
@@ -561,6 +634,25 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
   line alone.
 - **A count that is short at receipt** stays unticked and on the road; the admins see the transfer
   open with that line still to come, as a missing bale today.
+- **The Supply Request cart, read as a transfer** (the cart fix, section 8). Only the TRANSFER
+  side of the cart changed: the admin's button and the "Transfer Cart" message. The cart's own
+  lines and Σ, the quantity card and the customer's supply request still count packages, because
+  the cart is shared with that request: its stored items are `{design, shade, shadeName,
+  quantity}` and three of its cards (Dispatch full details, "Supply request approved", "New supply
+  assignment") are drawn in `approvalEvents.js`, a file that needs the owner's word. The preview
+  and the door use one reading (`transferUnits.cartRead`), so they cannot disagree. The label is a
+  hint and never holds the cart card up: at most two seconds, a snapshot of the stock up to a
+  minute old is good enough for it, and on a slow or failed read the plain button stands; the
+  message after the tap and the door itself always read the sheet. One shade written two ways is
+  one line. Under a container filter a line is read only when the container and the whole store
+  agree, else it is asked, and the asked screen says what the container holds. **Known limit
+  (older than the fix, the same before it):** the cart keeps no memory of the filter each line was
+  added under, so the door judges every line by the filter in force at the tap. A line added under
+  one container and tapped after the filter was changed (to another container, or to all) can
+  still be read as complete bales of the whole store where the person meant that container's
+  `1B + 3t`. Closing it means stamping the container on each cart line as it is added, in the
+  controller's cart (which merges lines by design and shade): part of the step proposed in
+  section 7. A transfer line names no container in any case: the order is a guide (D5).
 
 ---
 
@@ -595,10 +687,14 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
     list, and the closing write marks the request approved before it writes the record. Follow-up:
     measure each receipt, report and send-back write before it is made, and store a report compactly.
 - **Left by the review of the whole feature, pass B** (19-Dec-2026), each in one line:
-  - The Supply Request cart and its relabelled "Transfer Cart" message still count bale numbers
-    (an opened bale as one bale): on that one path the owner reads `3B + 19t` on the chip, `8B` in
-    the cart and `4B + 19t` on the transfer. The cart is drawn by the controller: the owner's word
-    is needed.
+  - **Closed for the transfer, 19-Dec-2026 (the cart fix, section 8):** the admin's button and the
+    "Transfer Cart" message now speak in complete bales and loose thans. **Still open, the owner's
+    word needed:** the cart's own lines and Σ, and the quantity card before it, still count bale
+    numbers (an opened bale as one), so a cart reads `Σ 10B` above a button `🚚 Transfer as
+    4B + 19t`. They are the customer's supply request too: making that request count B + t means
+    its quantity card (`2B + 6t available`, chips `[1B] [2B] [All · 2B + 6t]`), its cart lines, its
+    stored items and its Dispatch / approval / assignment cards, three of which are drawn in
+    `approvalEvents.js`. Proposed as its own step with a layout first.
   - A typed order's pins of opened bales (`📌 8815 (3t)`) are printed on the ORDER's cards for
     everyone, as rule 4 requires for typed numbers, until the load is logged.
   - While a package waits for an admin, the lists and a non-admin's card head show the order and
@@ -1292,3 +1388,107 @@ containers moves the picked container's bale only; a two-shade complete bale mov
 ordinary load of 316 to 321 bales of 5 is refused in words where the old dispatch still wrote it
 (the room kept for the fields written right after the dispatch).
 
+
+### The Supply Request cart, read as a transfer (19-Dec-2026)
+
+**The owner's word.** The report of the build named the one path where three counts met: the
+Supply Request chip reads `2B + 6t`, the cart counts the same goods as `4B` (bale numbers, an
+opened bale as one), the transfer as `2B + 6t`. "Fixing it means a change in the main controller.
+I recommend yes." Owner, 19-Dec-2026: **"Go with the recommendation. Finish it and let me know so
+I can go ahead."**
+
+**What was found before building.** The cart is not the transfer's alone. ➡️ Checkout raises the
+customer's `supply_request` from the same cart; its stored items are `{design, shade, shadeName,
+quantity}` in packages, and its cards are drawn from them: the inbox / DM / reminder card in
+`approvalCards.js`, and the Dispatch full details, "Supply request approved" and "New supply
+assignment" cards in `approvalEvents.js`, a file that needs the owner's word. So the cart's own
+lines, its Σ and the quantity card were left exactly as they are, and the fix was made where the
+cart turns into a transfer. This is narrower than "the cart counts B + t", and the report to the
+owner says so.
+
+**Built** (sections 3.1, 5b, 5d, 5f, 6):
+
+- `transferUnits.cartLineRead` / `cartRead`: the cart door's reading as two pure functions. The
+  door (`startCartBt`) and the cart's own preview both call `readCart`, so they cannot disagree.
+- `transferFlow.cartTransferButton`: for an admin the cart's button reads `🚚 Transfer as
+  4B + 19t`, `… + 3 packages to choose`, `🚚 Transfer · 3 packages to choose`, `… · 1 line left
+  out`; the plain `🚚 Transfer` when the transfer is exactly the cart's complete bales, when the
+  feature is off, and when the stock cannot be read in two seconds. It may read the stock
+  snapshot of the last minute (`inventoryRepository.recentAll`, read-only, new) instead of the
+  sheet: the label never holds the cart card.
+- `transferFlow.cartTransferText`: the "Transfer Cart" message in the transfer's words. It falls
+  back to the text the controller always built when the feature is off, the cart is plain, the
+  stock read takes over two seconds, or the text would be over 4,096 characters as Telegram shows
+  it.
+- Two rules of the door itself, in `cartRead`: one shade written two ways is one line; under a
+  container filter a line is read only when the container and the whole store read it the same,
+  else it is asked, and the asked screen says what the container holds.
+- Controller: seven lines added and one changed, in three places (5f).
+
+**Review 1** (three reviewers, a skeptic each, planted faults; on the first build): 12 findings,
+all confirmed, none that moves stock or money. The door read 7,000 random carts exactly as before
+the change, and the preview agreed with the door on 1,500. Introduced by the build and fixed: the
+label counted LINES to choose where a reader takes packages (now packages, with the word);
+`1 packages`; the cart's `B` and the transfer's `B` on one card with nothing between them (the
+label now says `Transfer as …`); the left-out wording was not the door's own; the preview was
+shown where the door would open the store list; a colour name that was not text; the cart card
+waited on a sheet read (up to a minute on a refused read: now two seconds at most, and the
+snapshot); a long cart made a message Telegram would refuse. Older, in the door, found on the way
+and fixed in the shared reading: one shade spelled two ways was read twice (a transfer for 4B was
+raised where the store held 2B + 6t), and a cart counted under a container filter was read on the
+whole store (an opened bale of the container became a complete bale of another). Planted faults:
+73, 63 caught; tests added for the 7 that could change an outcome.
+
+**Review 2** (two reviewers, a skeptic each, planted faults; on the fixes): the door identical to
+before on 7,000 random carts with no filter and no doubled shade, and on 3,000 with the feature
+off; the merge checked against an independent computation on 6,000 carts and followed through to
+Send; the container view is the Supply Request's own filter; the customer's path byte for byte
+the same for an admin and an employee, with the same stored request. Six findings, all confirmed,
+none major: (1) a line asked because of the container was asked on the whole store's figures with
+no word about the container — the asked screen now says what the container holds; (2) the button
+could read a stock snapshot taken before this process's own last write, for up to a minute (a
+read overtaken by a write) — `recentAll` now refuses a snapshot whose read began before the last
+write; (3) the label said nothing of a line left out — it does now; (4) the two-second limit
+covered the stock read but not the colour-name lookups — one limit for the whole message; (5) in
+the tests the button could read another stock than the door — the fixture closes that; (6) older,
+NOT closed: a line added under one container and tapped after the filter was changed (section 6).
+Planted faults: 113, 90 caught; of the 23 left, 16 cannot change an outcome (each reasoned), and
+tests were added for the other 7 (the first colour name of a merged line, a "bare" line under a
+view, the KIND comparison of the view rule, a store with nothing available, the shipped waiting
+times, the length measured on the shown text). Those 7 and 12 faults planted in this round's
+corrections were then planted again: 18 caught, 1 that cannot change an outcome.
+
+**Review 3** (one reviewer on the corrections line by line, one playing the path end to end, a
+skeptic each). Played on the real controller and a bot that refuses what Telegram refuses: the
+owner's case from the cart to the sent transfer — the button, the Transfer Cart message, the
+destination, the confirm card, the receipt, the dispatcher's card and the stored request all say
+`4B + 19t`, the request holds no internal key; a cart filtered to a container with a line chosen
+by chips; a cart with a line read, a line asked and a line gone; a cart with nothing left; the
+feature off and an employee's Checkout, every bot call byte for byte what the code before the
+cart fix sent. `getAll` returns and caches exactly as before; `cartRead` equal to the previous
+build on 16,000 random runs. Five findings, all confirmed, none major: (1) the container
+sentence was fixed at the tap and could quote stock that had since moved — it is read at every
+draw now; (2) the two-second limit on the whole message cost the COUNTS when only a colour name
+was slow (the message fell back to bale numbers while the button and the door said B + t) — the
+names are now looked up in what is left of the wait and left out when late; (3) `choose bales and
+thans` on a screen that offers one kind — the sentence names the kind; (4) the snapshot can still
+be up to a minute old after a write of this process that landed while its answer was lost (the
+writers drop the snapshot only once a write answered) — the comment says so; the label is a hint
+and the door reads the sheet; (5) left as it is: the asked screen's title prints a shade with no
+colour name as `3` where the cards print `Shade 3` (the title of every quantity screen, as the
+shade chips above it). The 11 faults planted in these last corrections were all caught.
+
+**Gates on the final code:** 5,416 tests pass (5,367 before the cart fix), smoke 614, lint 0
+errors. Nothing of it has run on a phone, on live Telegram or on the live sheet.
+
+**Known limits, each older than the fix and the same before it** (to be put to the owner with the
+next step, section 7):
+
+- The cart keeps no memory of the container each line was added under (section 6).
+- A complete bale that holds two shades is one package under EACH shade in the Supply Request, so
+  a cart that takes both shades counts it twice; the transfer counts it once per line it rides on,
+  as the transfer's own cards do.
+- The same bale number in two containers is one package to the Supply Request (it counts numbers)
+  and two bales to a transfer (a bale is its number AND its container): "All" of such a shade is
+  then a smaller quantity than the store holds, and is read as that many complete bales.
+- The cart above the button still reads `Σ 10B`: packages, not complete bales.

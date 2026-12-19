@@ -107,6 +107,10 @@ function setup() {
     bale(900, '9006', '3', 'Lagos', 1);
   }
   inventoryRepository.getAll = async () => JSON.parse(JSON.stringify(STORE));
+  // The repository's own snapshot is filled by its INTERNAL read of the fake
+  // sheet (empty here), not by the stub above: without this the cart's button
+  // could read another stock than the door, depending on what ran before.
+  inventoryRepository.recentAll = () => null;
 
   function reset({ loose = true } = {}) {
     for (const u of PEOPLE) sessionStore.clear(u.user_id);

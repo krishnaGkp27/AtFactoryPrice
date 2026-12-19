@@ -176,7 +176,7 @@ test('the two lists name files that exist, and every writer the stock sheet expo
   // A function added to the stock sheet's file must be put on the watch list or named here as a reader.
   const READERS = new Set(['HEADERS', 'getAll', 'getSoldRows', 'findByDesign', 'findByPackage', 'findByBaleUid', 'findAvailable', 'findThan',
     'groupByWarehouse', 'liveBaleConflicts', 'firstGapRow', 'storedBaleNumbers', 'baleUidCensus', 'getWarehouses', 'getArrivalBatches',
-    'UNLABELLED_BATCH', 'getDistinctDesigns', 'groupByBaleAndShade', 'ensureHeader', 'parseRow', 'toRow', 'invalidateCache']);
+    'UNLABELLED_BATCH', 'getDistinctDesigns', 'groupByBaleAndShade', 'ensureHeader', 'parseRow', 'toRow', 'invalidateCache', 'recentAll']);
   const unknown = Object.keys(inventoryRepository).filter((k) => !READERS.has(k) && !stockWriters.REPO_WRITERS.includes(k));
   assert.deepEqual(unknown, [], 'a new export of inventoryRepository: add it to REPO_WRITERS in scripts/stock-writers-scan.js if it writes, or to READERS in this test if it only reads');
 });

@@ -529,7 +529,17 @@ async function showQtyBt(bot, chatId, userId) {
   const text = [];
   if (asking) {
     const l = cartLines(session)[session._askAt] || {};
-    text.push(`The cart asked for ${l.qty} package${l.qty === 1 ? '' : 's'}: choose bales and thans.`, '');
+    // The sentence names what the screen offers: both kinds, or the one the store holds.
+    const what = both ? 'bales and thans' : (free.bales > 0 ? 'how many bales' : 'how many thans');
+    text.push(`The cart asked for ${l.qty} package${l.qty === 1 ? '' : 's'}: choose ${what}.`);
+    // The cart was counted on one container; the figures below are the whole
+    // store's. What that container holds is read on every draw, as they are.
+    if (l._inView) {
+      const inContainer = transferUnits.holdingOf(containerView(all, l._inView), session.from, session.design, session.shade,
+        { roster: transferUnits.rosterOf(all) }).counts;
+      text.push(inViewNote(l._inView, inContainer));
+    }
+    text.push('');
   }
   // Review B5 — three true figures once the request holds some of the shade:
   // what the store holds, what is already in this transfer, what is still free.
@@ -595,6 +605,18 @@ async function takeQtyBt(bot, chatId, userId, session, bales, thans) {
   delete session.shade; delete session.qty; delete session._qFor;
   sessionStore.set(userId, session);
   await showDest(bot, chatId, userId);
+}
+
+/**
+ * TRF-26 (the Supply Request cart) — the one line that tells a person why an
+ * asked line's figures are not the ones the cart showed: the cart was
+ * filtered to a container, a transfer is read on the whole store.
+ * @param {string} container the filter's label
+ * @param {{bales:number, thans:number}} counts what that container holds of the line now
+ */
+function inViewNote(container, counts) {
+  const holds = transferUnits.qtyText({ bales: (counts && counts.bales) || 0, thans: (counts && counts.thans) || 0 });
+  return `🚢 The cart was filtered to ${transferPurpose.md(container)}, which holds ${holds || 'none'} of this shade. A transfer takes from the whole store.`;
 }
 
 /** TRF-26 — the cart door: the next line it must ask about, else the destination. */
@@ -6023,7 +6045,7 @@ async function startPrefilled(bot, chatId, userId, prefill) {
   // bales included): each line is turned into complete bales + loose thans,
   // or asked on the quantity screen. The bot never guesses.
   if (session.bt && prefill.unit === 'package' && Array.isArray(prefill.lines) && prefill.lines.length) {
-    await startCartBt(bot, chatId, userId, prefill.lines);
+    await startCartBt(bot, chatId, userId, prefill.lines, { container: prefill.container });
     return;
   }
   // TRF-3 — full cart handoff: the lines ARE the selection; go straight to
@@ -6068,47 +6090,60 @@ async function startPrefilled(bot, chatId, userId, prefill) {
 }
 
 /**
+ * The rows a Supply Request counts under its container filter (SRF-5) — the
+ * controller's own rule (getAdjustedAvailability). No container = null: the
+ * cart was counted on every container.
+ */
+function containerView(all, container) {
+  if (!container) return null;
+  const ab = String(container).toUpperCase();
+  const unlabelled = ab === String(inventoryRepository.UNLABELLED_BATCH).toUpperCase();
+  return all.filter((r) => {
+    const rab = String((r && r.arrivalBatch) || '').toUpperCase();
+    return unlabelled ? rab === '' : rab === ab;
+  });
+}
+
+/** THE one reading of a supply cart as a transfer: the door and the cart's own preview both call it. */
+function readCart(all, from, cart, container) {
+  return transferUnits.cartRead(all, from, cart, { roster: transferUnits.rosterOf(all), view: containerView(all, container) });
+}
+
+/**
  * TRF-26 (spec 3.1, 5d) — the cart door with B + t on. Per line against the
  * store's holding (P = complete + opened bales): everything the store holds
  * (qty = P) → all its complete bales and all its loose thans; a quantity the
  * complete bales cover → complete bales only; anything else is ASKED on the
  * quantity screen (the choice replaces that line). A line the store holds
- * nothing of is left out and named.
+ * nothing of is left out and named. Lines of one shade written two ways are
+ * one line, and a line the cart counted under a container filter is read only
+ * when that container and the whole store read it the same, else asked
+ * (transferUnits.cartRead).
+ * @param {object} bot @param {number|string} chatId @param {string} userId
+ * @param {Array<{design:string, shade:string, qty:number, shadeName?:string}>} cart
+ * @param {{container?:string}} [opts] the container the Supply Request was filtered to
  */
-async function startCartBt(bot, chatId, userId, cart) {
+async function startCartBt(bot, chatId, userId, cart, opts = {}) {
   const session = sessionStore.get(userId);
   const all = await inventoryRepository.getAll();
   const lines = [];
   const dropped = [];
   const noNumber = [];
-  const roster = transferUnits.rosterOf(all); // review B6 — once for every cart line
-  for (const c of cart) {
-    const qty = Math.max(0, parseInt(c.qty, 10) || 0);
-    if (!c.design || qty <= 0) continue;
-    const shade = isNoShade(c.shade) ? '' : c.shade;
-    const h = transferUnits.holdingOf(all, session.from, c.design, shade, { roster });
-    const B = h.counts.bales;
-    const T = h.counts.thans;
-    const P = B + h.opened.length;
-    let name = String(c.shadeName || '').trim();
-    if (!name) name = nameOfShade(await shadeNamesOf(session, c.design), shade);
-    const line = { design: c.design, shade, qty: 0 };
-    if (name) line.shadeName = name;
-    if (B + T <= 0) {
+  const read = readCart(all, session.from, cart, opts.container);
+  for (const c of read.lines) {
+    let name = c.shadeName;
+    if (!name) name = nameOfShade(await shadeNamesOf(session, c.design), c.shade);
+    if (c.kind === 'gone' || c.kind === 'bare') {
       // Review B4 — rows with no bale number are there, just not offered (spec 5j): said so.
-      (h.unnumbered > 0 ? noNumber : dropped).push(`${c.design} · ${transferUnits.shadeText({ shade, shadeName: name })}`);
+      (c.kind === 'bare' ? noNumber : dropped).push(`${c.design} · ${transferUnits.shadeText({ shade: c.shade, shadeName: name })}`);
       continue;
     }
-    if (qty === P) {
-      line.qty = B;
-      if (T > 0) line.thans = T;
-    } else if (qty <= B) {
-      line.qty = qty;
-    } else {
-      // Between B and P, or more than the store holds: asked, never guessed.
-      line.qty = qty;
-      line._ask = true;
-    }
+    const line = { design: c.design, shade: c.shade, qty: c.qty };
+    if (name) line.shadeName = name;
+    if (c.thans > 0) line.thans = c.thans;
+    if (c.kind === 'ask') line._ask = true;
+    // Asked while the cart was filtered to a container: the question says what that container holds.
+    if (c.kind === 'ask' && opts.container) line._inView = String(opts.container);
     lines.push(line);
   }
   session.lines = lines;
@@ -6125,6 +6160,149 @@ async function startCartBt(bot, chatId, userId, cart) {
     return;
   }
   await nextCartAsk(bot, chatId, userId);
+}
+
+/**
+ * TRF-26 (the Supply Request cart) — the cart read as the transfer it would
+ * become, for the cart's own 🚚 Transfer button and its "Transfer Cart"
+ * message. The reading is the door's own (readCart) and is never handed to
+ * the door: at the tap the door reads the stock again.
+ *
+ * null when B + t is off, when the door would not read this cart (no cart, no
+ * store, nothing available in the store: startPrefilled's own test), or when
+ * the transfer would count exactly what the cart counts (complete bales only,
+ * nothing to choose, nothing left out): the cart then draws what it always drew.
+ * @param {string} from the cart's store
+ * @param {Array<{design:string, shade:string, shadeName?:string, quantity:number}>} cart
+ * @param {string} [container] the container the Supply Request is filtered to
+ * @param {Array<object>} [rows] a stock snapshot to read instead of the sheet
+ * @returns {Promise<null|{read:object, counted:string, choose:string}>}
+ */
+async function cartAsTransfer(from, cart, container, rows) {
+  if (!from || !Array.isArray(cart) || !cart.length) return null;
+  if (!(await btFor(await purposeStepsOn()))) return null;
+  const all = rows || await inventoryRepository.getAll();
+  if (!all.some((r) => r.status === 'available' && r.warehouse === from)) return null;
+  const read = readCart(all, from, cart.map((c) => ({
+    design: c.design, shade: c.shade, shadeName: c.shadeName, qty: c.quantity,
+  })), container);
+  if (!read.lines.length || read.plain) return null;
+  return {
+    read,
+    counted: transferUnits.qtyText(read.total), // `4B + 19t`; '' when no line is read
+    choose: read.packages ? `${packagesWord(read.packages)} to choose` : '',
+    left: read.out ? `${read.out} line${read.out === 1 ? '' : 's'} left out` : '',
+  };
+}
+
+const packagesWord = (n) => `${n} package${n === 1 ? '' : 's'}`;
+
+// How long the cart card may wait for its preview, and how old a stock
+// snapshot the BUTTON may read. The card used to be drawn from the session
+// alone: a slow or refused sheet read must not hold it (review C1).
+const cartPreview = { waitMs: 2000, snapshotMs: 60000 };
+
+/** `p`, or null once `ms` have passed. A late failure of `p` is swallowed. */
+function within(p, ms) {
+  let timer;
+  p.catch(() => {});
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The label of the cart's 🚚 Transfer button when the transfer would not
+ * count what the cart counts: `🚚 Transfer as 4B + 19t` ("as": the cart's own
+ * lines count bale numbers, the transfer counts complete bales and loose
+ * thans), `🚚 Transfer as 1B + 4t + 3 packages to choose`, `🚚 Transfer ·
+ * 3 packages to choose`; a cart line the store no longer holds is said too
+ * (`🚚 Transfer as 2B · 1 line left out`). null = the plain button.
+ *
+ * A hint: it reads the last stock snapshot when that is under a minute old
+ * (no sheet read), else the sheet, and gives up after two seconds. Never
+ * throws: a preview must not stop a cart.
+ */
+async function cartTransferButton(from, cart, container) {
+  try {
+    const recent = inventoryRepository.recentAll ? inventoryRepository.recentAll(cartPreview.snapshotMs) : null;
+    const t = await within(cartAsTransfer(from, cart, container, recent), cartPreview.waitMs);
+    if (!t) return null;
+    const parts = [];
+    if (t.counted) parts.push(`as ${[t.counted, t.choose].filter(Boolean).join(' + ')}`);
+    else if (t.choose) parts.push(`· ${t.choose}`);
+    if (t.left) parts.push(`· ${t.left}`);
+    return parts.length ? `🚚 Transfer ${parts.join(' ')}` : null;
+  } catch (e) {
+    logger.warn(`transferFlow.cartTransferButton: ${e.message}`);
+    return null;
+  }
+}
+
+/**
+ * The cart message as it stays behind once 🚚 Transfer is tapped, in complete
+ * bales and loose thans — the transfer's own words (`• 3 - Gray · 2B + 6t`).
+ * null = the caller's own text (the count in bale numbers, as before): B + t
+ * off, a plain cart, a stock read that takes too long, or a text Telegram
+ * would refuse (over 4,096 characters as shown). A colour name the cart did
+ * not carry is looked up in what is left of the wait; one that does not come
+ * in time is left out (`Shade 3`): the counts are never given up for a name.
+ * Legacy Markdown; never throws.
+ */
+async function cartTransferText(from, cart, container) {
+  try {
+    const began = Date.now();
+    const t = await within(cartAsTransfer(from, cart, container), cartPreview.waitMs);
+    if (!t) return null;
+    const names = {};
+    const need = [...new Set(t.read.lines.filter((l) => !l.shadeName).map((l) => l.design))];
+    if (need.length) {
+      // One after another: the first lookup fills the catalogue's cache for the rest.
+      const lookups = (async () => { for (const d of need) await shadeNamesOf(names, d).catch(() => ({})); })();
+      await within(lookups, cartPreview.waitMs - (Date.now() - began));
+    }
+    return cartTextOf(from, t, names._names || {});
+  } catch (e) {
+    logger.warn(`transferFlow.cartTransferText: ${e.message}`);
+    return null;
+  }
+}
+
+/**
+ * The words of {@link cartTransferText}; no read.
+ * @param {string} from @param {{read:object, counted:string, choose:string}} t
+ * @param {object} known colour names by design (upper case), as shadeNamesOf keeps them
+ * @returns {string|null}
+ */
+function cartTextOf(from, t, known) {
+  const productTypesRepository = require('../repositories/productTypesRepository');
+  const store = transferPurpose.md(from);
+  const byDesign = new Map();
+  for (const l of t.read.lines) {
+    if (!byDesign.has(l.design)) byDesign.set(l.design, []);
+    byDesign.get(l.design).push(l);
+  }
+  const blocks = [];
+  for (const [design, items] of byDesign) {
+    const m = productTypesRepository.getMaterialInfo(design) || {};
+    const head = `${m.icon || '🧵'} ${transferPurpose.bold(design)} ${transferPurpose.md(m.name || '')}`.trimEnd();
+    const bullets = [];
+    for (const l of items) {
+      const name = l.shadeName || nameOfShade(known[String(design || '').toUpperCase()] || {}, l.shade);
+      const shade = transferPurpose.md(transferUnits.shadeText({ shade: l.shade, shadeName: name }));
+      let what;
+      if (l.kind === 'read') what = transferUnits.qtyText({ bales: l.qty, thans: l.thans });
+      else if (l.kind === 'ask') what = `${packagesWord(l.asked)}, bales and thans chosen next`;
+      // The door's own words for what it leaves out (cartLeftOutNote).
+      else if (l.kind === 'bare') what = `only thans without a bale number in ${store}, left out`;
+      else what = `not in ${store} any more, left out`;
+      bullets.push(` • ${shade} · ${what}`);
+    }
+    blocks.push([head, ...bullets].join('\n'));
+  }
+  const total = [t.counted, t.choose].filter(Boolean).join(' + ');
+  const text = `🚚 *Transfer Cart* · 🏭 ${store}${total ? ` · ${total}` : ''}\n\n${blocks.join('\n\n')}`;
+  const seen = transferPurpose.shown(text);
+  return seen.ok && seen.text.length <= 4096 ? text : null;
 }
 
 /* ── TRF-8b: typed bale-list entry (mirror of SELL-T1) ─────────────────── */
@@ -6978,6 +7156,7 @@ async function handleCallback(bot, query) {
 module.exports = {
   start,
   startFromText,
+  cartTransferButton, cartTransferText, // TRF-26 — the Supply Request cart read as a transfer
   setNewCustomerDoor, // TRF-25 — the controller hands in the ➕ New customer door
   resumeWhoFor, resumeNameLater, resumeAfterNewCustomer, // TRF-25 — the door hands the transfer back
   // TRF-25 — one line to the people on a transfer whose new customer was decided
@@ -7006,6 +7185,6 @@ module.exports = {
     waitingLine, waitedFor, stateLabel, pushStatus,
     sendReceiverHeadsUp, // TRF-25
     purposeSteps, purposeUi, factsUi, sentReceipt, LINES_MAX, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
-    looseThans, looseThansOn, typedLinesBt, startCartBt, qtyOf, mismatchWords, // TRF-26
+    looseThans, looseThansOn, typedLinesBt, startCartBt, qtyOf, mismatchWords, cartPreview, containerView, // TRF-26
   },
 };

@@ -70,6 +70,10 @@ const HEADERS = [
 let _allCache = null;
 let _allCacheTs = 0;
 const CACHE_TTL_MS = 5000;
+// recentAll — every invalidateCache() counts as one write of this process;
+// the snapshot remembers the count its read began at.
+let _writeCount = 0;
+let _allCacheBegan = -1;
 
 function upper(v) { return str(v).toUpperCase(); }
 
@@ -170,15 +174,40 @@ async function getAll(fresh = false) {
   // TRF-INT1 — status-mutating paths pass fresh=true: deciding what to flip
   // from a 5s-old snapshot is exactly how two transactions claim one bale.
   if (!fresh && _allCache && (now - _allCacheTs) < CACHE_TTL_MS) return _allCache;
+  const began = _writeCount; // which of this process's writes the read can have seen (recentAll)
   const rows = await sheets.readRange(SHEET, 'A2:W');
   _allCache = rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.packageNo || r.design);
   _allCacheTs = Date.now();
+  _allCacheBegan = began;
   return _allCache;
 }
 
 function invalidateCache() {
   _allCache = null;
   _allCacheTs = 0;
+  _writeCount += 1;
+}
+
+/**
+ * The last getAll() snapshot when it is younger than `maxAgeMs`, else null.
+ * No sheet read. For a HINT that must not cost a read (the supply cart's
+ * preview of a transfer, TRF-26); never for a decision that changes stock.
+ *
+ * Every write through this file drops the snapshot once it has answered, and
+ * a snapshot whose read BEGAN before the last such write is not handed out
+ * either (a read that was on its way while the write ran comes back with the
+ * rows of before it). It can still be stale, for `maxAgeMs` at most, against
+ * a change this process did not see through: a hand edit of the sheet, a
+ * script, or a write of its own that landed while its answer was lost (the
+ * writers drop the snapshot only after a write answered).
+ * @param {number} maxAgeMs
+ * @returns {Array<object>|null}
+ */
+function recentAll(maxAgeMs) {
+  const age = Number(maxAgeMs);
+  if (!_allCache || !(age > 0)) return null;
+  if (_allCacheBegan !== _writeCount) return null;
+  return (Date.now() - _allCacheTs) < age ? _allCache : null;
 }
 
 async function findByDesign(design, shade) {
@@ -1516,4 +1545,5 @@ module.exports = {
   parseRow,
   toRow,
   invalidateCache,
+  recentAll,
 };

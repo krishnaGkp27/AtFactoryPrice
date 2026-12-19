@@ -875,6 +875,19 @@ inventory sheet. but you can add in different sheet."*
     optional** ("Customer tagging in reverse supply is not necessary but
     warehouse tagging is necessary"), as TRF-25 already works. Nothing is
     held for the customer in the destination store.
+  - **The Supply Request cart, raised as a transfer** (owner, 19-Dec-2026,
+    on the cart still reading an opened bale as one bale: "Go with the
+    recommendation"). The cart counts packages (bale numbers, an opened
+    bale as one), because the same cart raises the customer's supply
+    request. For an admin its Transfer button and the "Transfer Cart"
+    message say what the transfer will carry, in complete bales and loose
+    thans (`🚚 Transfer as 4B + 19t`). A cart quantity that is neither
+    "everything the store holds" nor covered by the complete bales is
+    asked, never guessed (rule 2); so is a line counted under one
+    container when the whole store reads it differently; cart lines that
+    are one shade written two ways are one line. A customer's supply
+    request still counts packages: the owner's word is owed on changing
+    that (its cards are drawn in the approvals file).
   - The record rides the transfer's own row: no column, no sheet, no action
     code. Settings `TRANSFER_LOOSE_THANS` = 0 puts the doors and the
     warehouse person's picker back to whole bale numbers. Not in this

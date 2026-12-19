@@ -92,7 +92,7 @@ test('more than the store holds is asked too (never "everything" by guess); a li
   await handOff(bot, [line('9031-C', '1', 3, 'White'), line('9043-B', '9', 7), line('9031-C', '8', 1)]);
   // White holds 1 opened bale (3 thans): 3 packages is more than 1.
   assert.deepEqual(F.shownLines(F.screen(bot)), [
-    'The cart asked for 3 packages: choose bales and thans.',
+    'The cart asked for 3 packages: choose how many thans.',
     '🚚 9031-C · 1 - White', 'Kano office holds 3t',
   ]);
   assert.deepEqual(F.labels(F.screen(bot)), [['✅ Everything · 3t'], ['1t', '2t'], ['❌ Cancel']]);
@@ -100,7 +100,7 @@ test('more than the store holds is asked too (never "everything" by guess); a li
   await tap('trf:qtyt:2');
   // 9043-B: 2 complete bales, the cart asked 7.
   assert.deepEqual(F.shownLines(F.screen(bot)), [
-    'The cart asked for 7 packages: choose bales and thans.',
+    'The cart asked for 7 packages: choose how many bales.',
     '🚚 9043-B · 9', 'Kano office holds 2B',
   ]);
   await tap('trf:qe');

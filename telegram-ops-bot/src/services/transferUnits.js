@@ -198,6 +198,106 @@ function shadeHoldings(allRows, store, design) {
   });
 }
 
+/* ── a Supply Request cart, read as a transfer ─────────────────────────── */
+
+/**
+ * What ONE Supply Request cart line is as a transfer line (spec 3.1, 5d).
+ * A supply cart counts PACKAGES (bale numbers, an opened bale as one); `h` is
+ * the store's holding of that design and shade ({@link holdingOf}), and
+ * P = its complete bales + its opened bales.
+ *
+ *   qty = P          → everything: all complete bales and all loose thans;
+ *   qty ≤ complete   → complete bales only;
+ *   anything else    → `ask`: chosen on the quantity screen, never guessed;
+ *   nothing held     → `gone`, or `bare` when the only rows there carry no
+ *                      bale number (a transfer does not offer those, 5j).
+ *
+ * THE one reading: the transfer's cart door and the cart's own preview of
+ * the transfer both go through it, so the two cannot say different things.
+ * @param {object} h a {@link holdingOf} result
+ * @param {number|string} qty the cart's package count
+ * @returns {{kind:'read'|'ask'|'gone'|'bare', qty:number, thans:number}}
+ */
+function cartLineRead(h, qty) {
+  const n = intOf(qty);
+  const B = intOf(h && h.counts && h.counts.bales);
+  const T = intOf(h && h.counts && h.counts.thans);
+  const P = B + ((h && h.opened) || []).length;
+  if (B + T <= 0) return { kind: h && h.unnumbered > 0 ? 'bare' : 'gone', qty: 0, thans: 0 };
+  if (n === P) return { kind: 'read', qty: B, thans: T };
+  if (n <= B) return { kind: 'read', qty: n, thans: 0 };
+  return { kind: 'ask', qty: n, thans: 0 };
+}
+
+/**
+ * A whole Supply Request cart read as a transfer. Lines keep the cart's
+ * order; a line with no design or no quantity is passed over (as the door
+ * passes it over).
+ *
+ * Two things a cart can hold that one reading per line would get wrong:
+ *
+ *  - ONE shade written two ways. The Supply Request keeps `3` and `3 `, or
+ *    `Black` and `BLACK`, as two shades (two chips, two cart lines); to a
+ *    transfer they are one shade (`sameShade`, as {@link holdingOf} reads
+ *    it). Read apart, each line would be read against the whole holding and
+ *    the store's goods would ride twice. They are added up first: the first
+ *    line keeps its place, its spelling and its colour name.
+ *
+ *  - A CONTAINER VIEW (`opts.view`: the rows of the container the Supply
+ *    Request was filtered to). The cart then counted the packages of that
+ *    container only, while a transfer is read on the whole store: `All (3)`
+ *    of a container holding 2 complete bales and an opened one must not turn
+ *    into 3 complete bales because another container holds more. A line is
+ *    read only when the view and the whole store read it THE SAME; when they
+ *    differ it is asked, never guessed.
+ *
+ * `plain` = every line is read as complete bales only: the transfer counts
+ * exactly what the cart counts, and the cart has nothing more to say.
+ * `packages` = the packages of the lines that will be asked.
+ * @param {Array<object>} allRows the whole stock sheet
+ * @param {string} store the cart's store
+ * @param {Array<{design:string, shade:string, qty:number, shadeName?:string}>} cart
+ * @param {{roster?:Map, view?:Array<object>}} [opts] `roster` of the WHOLE sheet
+ * @returns {{lines:Array<{design:string, shade:string, shadeName:string, asked:number,
+ *   kind:string, qty:number, thans:number}>, total:{bales:number, thans:number},
+ *   asks:number, packages:number, out:number, plain:boolean}}
+ */
+function cartRead(allRows, store, cart, opts = {}) {
+  const roster = opts.roster || rosterOf(allRows);
+  const view = Array.isArray(opts.view) ? opts.view : null;
+  const merged = [];
+  for (const c of cart || []) {
+    const asked = intOf(c && c.qty);
+    if (!c || !c.design || asked <= 0) continue;
+    const shade = isNoShade(c.shade) ? '' : c.shade;
+    const name = String(c.shadeName || '').trim();
+    const same = merged.find((m) => upper(m.design) === upper(c.design) && sameShade(m.shade, shade));
+    if (same) {
+      same.asked += asked;
+      if (!same.shadeName && name) same.shadeName = name;
+      continue;
+    }
+    merged.push({ design: c.design, shade, shadeName: name, asked });
+  }
+  const lines = [];
+  const total = { bales: 0, thans: 0 };
+  let asks = 0;
+  let packages = 0;
+  let out = 0;
+  for (const m of merged) {
+    let r = cartLineRead(holdingOf(allRows, store, m.design, m.shade, { roster }), m.asked);
+    if (view && (r.kind === 'read' || r.kind === 'ask')) {
+      const v = cartLineRead(holdingOf(view, store, m.design, m.shade, { roster }), m.asked);
+      if (v.kind !== r.kind || v.qty !== r.qty || v.thans !== r.thans) r = { kind: 'ask', qty: m.asked, thans: 0 };
+    }
+    lines.push({ design: m.design, shade: m.shade, shadeName: m.shadeName, asked: m.asked, kind: r.kind, qty: r.qty, thans: r.thans });
+    if (r.kind === 'read') { total.bales += r.qty; total.thans += r.thans; }
+    else if (r.kind === 'ask') { asks += 1; packages += m.asked; }
+    else out += 1;
+  }
+  return { lines, total, asks, packages, out, plain: lines.length > 0 && asks === 0 && out === 0 && total.thans === 0 };
+}
+
 /* ── an order line ─────────────────────────────────────────────────────── */
 
 /**
@@ -1008,6 +1108,8 @@ module.exports = {
   holdingOf,
   designHoldings,
   shadeHoldings,
+  cartLineRead,
+  cartRead,
   normaliseLine,
   lineCounts,
   requestCounts,
