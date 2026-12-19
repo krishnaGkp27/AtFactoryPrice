@@ -807,11 +807,15 @@ async function looseLifecycle(nLines, complete, opened, { refused: tooLarge = fa
 
 // Review A3 — what one request cell records, with ids of their real length:
 // 40 lines of 6 loose thans, 12 lines of 2 complete bales and 18 loose thans,
-// two lines of 165 loose thans; refused at the dispatch: 40 lines of 9 loose
-// thans (360), one line of 420 loose thans, and the loads of 1,200 to 1,620
-// thans this file once claimed.
+// two lines of 165 loose thans. TRF-26 (last check, R1 b) — the check now
+// measures only what the dispatch writes (the parked package), so one line of
+// 420 loose thans is recorded too (one receipt unit: no part delivery, so it
+// is not in the receipt runs below); refused at the dispatch: 40 lines of 9
+// loose thans with these long colour names (360), one line of 450 loose
+// thans, and the loads of 1,200 to 1,620 thans this file once claimed.
 const LOOSE_RECORDED = [[40, 0, 2], [12, 2, 6], [3, 1, 2], [2, 0, 55]];
-const LOOSE_TOO_LARGE = [[40, 0, 3], [1, 0, 140], [40, 2, 10], [40, 0, 10], [12, 21, 10]];
+const LOOSE_RECORDED_ONE_UNIT = [[1, 0, 140]];
+const LOOSE_TOO_LARGE = [[40, 0, 3], [1, 0, 150], [40, 2, 10], [40, 0, 10], [12, 21, 10]];
 for (const [nLines, complete, opened] of LOOSE_TOO_LARGE) {
   test(`TRF-26 (review A3) — a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line is too large for one request: refused at the dispatch in true words, nothing written or moved`, async () => {
     const { refused, tooLarge } = await looseLifecycle(nLines, complete, opened, { refused: true });
@@ -819,7 +823,7 @@ for (const [nLines, complete, opened] of LOOSE_TOO_LARGE) {
     assert.deepEqual(refused, [], 'nothing was refused by Telegram');
   });
 }
-for (const [nLines, complete, opened] of LOOSE_RECORDED) {
+for (const [nLines, complete, opened] of [...LOOSE_RECORDED, ...LOOSE_RECORDED_ONE_UNIT]) {
   test(`TRF-26 — a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line: order, picker, review, package, the admin card in three views and the approval — nothing refused`, async () => {
     const { refused, bots } = await looseLifecycle(nLines, complete, opened);
     assert.deepEqual(refused, [], 'nothing was refused by Telegram');

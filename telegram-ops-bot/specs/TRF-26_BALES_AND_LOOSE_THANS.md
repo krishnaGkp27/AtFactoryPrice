@@ -68,11 +68,11 @@ there. That reading was put back to the owner on 19-Dec-2026.
 | D3 | **An order asks for complete bales, loose thans, or both** — any figure up to what the store holds of each. Nothing forces "bales first". (Owner: "give him the option to select the loose than or complete bales or both".) |
 | D4 | **The order is a guide (option A).** The warehouse person loads any mix of complete bales and loose thans of the ordered design and shade, up to everything the store holds of it. He cannot add another design or shade. Every difference from the order — less, more, another mix — is said in words on his review screen, on the admins' approval card and on the record. A warehouse person's load still waits for an admin before stock moves (TRF-18, unchanged). |
 | D5 | **Loose thans are picked three ways:** all loose thans of the line in one tap; all the thans of one opened bale in one tap; single thans inside an opened bale. Nothing is ticked before he taps and every tick can be undone. |
-| D6 | **Loose thans are repacked and counted.** From the load onward no transfer card shows a bale number for a loose than, except the admin's "bale numbers" view. In the record each than keeps its own row and the number it was received under: history, statements and the movement ledger depend on it. |
-| D7 | **The total of thans is the check figure.** Once a load is logged, every card that shows the load prints `Total thans: 39 (20 in 4 bales + 19 loose)`. |
+| D6 | **Loose thans are repacked and counted.** From the load onward no transfer card shows a bale number for a loose than, except the admin's "bale numbers" view, and (last check) the approval answer and the warehouse person's own message about a than that was NOT recorded (`🚫 not recorded: 8810 · 2t …`, so it comes off the truck). A typed order's pins (`📌 8815 (3t)`) are printed on the ORDER's cards until the load is logged (rule 4). In the record each than keeps its own row and the number it was received under: history, statements and the movement ledger depend on it. |
+| D7 | **The total of thans is the check figure.** Once a load is logged, the FULL cards of a load that carries loose thans or went beyond its order (the review, the seals, the admins' approval and receipt cards, the receiver's card, the detail card) print `Total thans: 39 (20 in 4 bales + 19 loose)` (last check: not the one-line notices, list rows or My Tasks). |
 | D8 | **The receiver** ticks complete bales by number and each line's loose thans as ONE unit with its count. A line whose count is short stays unticked and on the road. |
 | D9 | **The admin's view switch.** One button on the admin's cards of a logged load cycles three views of the same load: bales + thans (default) → in thans → bale numbers. Admins only; it changes nothing. |
-| D10 | **Colour names.** A line prints the catalogue colour when the design has one (`3 - Gray`), else `Shade 3` as today. The name is stored on the line when the order is raised. |
+| D10 | **Colour names.** On a transfer that carries loose thans a line prints the catalogue colour when the design has one (`3 - Gray`), else `Shade 3`. An ordinary transfer keeps `Shade 3` (section 6). The name is stored on the line when the order is raised, either way. |
 | D11 | **Fewest taps.** In the warehouse person's picker a line that matches the order opens the next line by itself. |
 | D12 | **Two orders that differ only in loose thans are two loads.** The load key gains the than figure for lines that carry loose thans; every existing key stays as it is. |
 | D13 | **A valve.** Settings `TRANSFER_LOOSE_THANS` (default 1). `0` = the doors and the warehouse person's picker count and move whole bale numbers exactly as before this build. A transfer that already carries loose thans is always drawn and dispatched the new way. |
@@ -206,7 +206,8 @@ The button names the NEXT view:
 | Bale numbers | ` • 3 - Gray · 2B + 6t` / `    Bales: 8801, 8802` / `    Loose from: 8803 (4), 8810 (2)` | `🔁 Show bales + thans` |
 
 It sits on the dispatch approval card, the receipt confirmation card, and the transfer's own card
-when an admin opens it from 🛂 Approvals or 📋 Transfers — once a load is logged. `🧮 Reconcile`
+when an admin opens it from 🛂 Approvals or 📋 Transfers — once a load is logged in B + t (it
+carries loose thans or went beyond its order). An ordinary load's cards have no switch (section 6). `🧮 Reconcile`
 checks the complete bales' numbers against the document and says how many loose thans it does not
 cover.
 
@@ -351,7 +352,7 @@ No I/O, writes nothing (not a stock writer). Depends on `unitDisplayService.form
 | `createTransferRequest` | `cleanLines = lines.map(normaliseLine)` filtered on `design && (qty>0 ‖ thans>0)`; explicit `unitMode` param (only `'bt'` accepted) stored on `aj`. `loadKey` through the changed `linesKey` |
 | duplicate guard | none here: `transferGhosts.linesKey` keeps `qty>0 ‖ thans>0` and appends `linesKeyPart`. Every existing key unchanged; `2B` ≠ `2B + 6t` (D12) |
 | `dispatchPickAndFlip` | first statement: `if (isV2Picks(manualPicks)) return dispatchUnits(...)`. **Legacy branch guard:** array picks on a row that `carriesLoose(aj)` or has any `qty<=0` line are refused (`This load must be picked again.`), and a line with `qty<=0` is skipped before its pick loop. Legacy rows never have such lines, so today's behaviour is unchanged |
-| **`dispatchUnits`** (new, same file) | Runs under `requestId` → `bulk_receive_goods` → `dispatch-wh:<from>` (the order baleSwitch already uses), so Edit Bale cannot append to or rewrite a bale inside the window. `direct = !opts.parked`; when `parked` (the approval replay) there is **no park write and `unpark` is a no-op**, exactly as `dispatchPickAndFlip`. Steps: 1) fresh `getAll(true)`. 2) `plan = resolvePicks`. 3) no rows → refuse. 4) `frozenProblem(plan.numbers)`. 5) `ensureRowUids(plan.rows, {taken})`. 6) `uniqueAfterMint`; refuse if nothing left; every uid non-empty. 7) stageOnly → park `{mode:'bt', picks (minted u), bales, openedBales, baleUids, dispatched, dropped, leftOn, submittedBy, submittedAt:new}` + stage `admin_review`; return. Direct (not parked) → park the same with `direct:true`. 8) `frozenProblem` again. 9) `stockEngine.transition(numbersOnly(plan.numbers), AVAILABLE, IN_TRANSIT, aj.to, {uids, expect, wholeGroups: plan.groups, uniqueUids:true, on, fromWarehouse, ref})`; never with `uids.length === 0`. 10) **Safety net:** if any group shows part-flipped in the result (only possible through a race the write check missed), flip exactly those uids back `IN_TRANSIT → AVAILABLE` at `aj.from` by uid (event `reject`) and report the bale `no longer complete`; if the flip-back fails the rows are recorded as loose thans and the number joins `openedBales` (never silent). 11) `settle`; nothing kept → `unpark` and refuse as today. 12) patch `{stage, bales, openedBales, baleUids, units, dispatched, short, differs, dispatchedAt, dispatchedOn, approvedBy?, pendingDispatch:null}`; audit `transfer.dispatched {dispatched, short, differs, dropped}`. Error path after the flip as today |
+| **`dispatchUnits`** (new, same file) | Runs under `requestId` → `bulk_receive_goods` → `dispatch-wh:<from>` (the order baleSwitch already uses), so Edit Bale cannot append to or rewrite a bale inside the window. `direct = !opts.parked`; when `parked` (the approval replay) there is **no park write and `unpark` is a no-op**, exactly as `dispatchPickAndFlip`. Steps: 1) fresh `getAll(true)`. 2) `plan = resolvePicks`. 3) no rows → refuse. 4) `frozenProblem(plan.numbers)`. 5) `ensureRowUids(plan.rows, {taken})`. 6) `uniqueAfterMint`; refuse if nothing left; every uid non-empty. 7) stageOnly → park `{mode:'bt', picks (minted u), bales, openedBales, baleUids, dispatched, dropped, leftOn, submittedBy, submittedAt:new}` + stage `admin_review`; return. Direct (not parked) → park the same with `direct:true`. 8) `frozenProblem` again. 9) `stockEngine.transition(numbersOnly(plan.numbers), AVAILABLE, IN_TRANSIT, aj.to, {uids, expect, wholeGroups: plan.groups, uniqueUids:true, on, fromWarehouse, ref})`; never with `uids.length === 0`. 10) **Safety net:** if any group shows part-flipped in the result (only possible through a race the write check missed), flip exactly those uids back `IN_TRANSIT → AVAILABLE` at `aj.from` by uid (event `reject`) and report the bale `no longer complete`; if the flip-back fails the rows are recorded as loose thans and the number joins `openedBales` (never silent). 11) `settle`; nothing kept → `unpark` and refuse as today. 12) patch `{stage, bales, openedBales, baleUids, units, dispatched, short, differs, dispatchedAt, dispatchedOn, approvedBy?, pendingDispatch:null}` (last check: an ORDINARY load — `ordinaryLoad` — writes the legacy patch instead, and parks today's fields plus `mode` and compact v2 picks; the size check measures only these writes, section 8 "Last check"); audit `transfer.dispatched {dispatched, short, differs, dropped}`. Error path after the flip as today |
 | `expect` for v2 | uid → `{n, design, warehouse}` taken from the **pick** (`pick.n`, line design, `aj.from`), not from the fresh read |
 | complete-bale rule (flip and replay, fresh read) | pick `{n,c}` on line `l` passes iff rows with `bKey` = (l.design, n, c) exist; every row of that key is `available` in `aj.from`; one row `sameShade(l.shade)`; key not taken earlier in this load; `n` not a token. Else dropped: `gone` · `no longer complete` · `not this shade` · `twice` |
 | loose-than rule (flip and replay) | found by a real `u` held by exactly one row, else (legacy pick before the park) by rowIndex `r` with the same number, than number and container and no real uid. Row is `available`, in `aj.from`, design = l.design, `sameShade`, non-empty number, **`baleKey(row.packageNo) === baleKey(pick.n)`**, its bale not complete in `aj.from`, not picked twice. Else dropped (`gone`, `moved`, `bale complete again`) |
@@ -377,7 +378,7 @@ The session keeps `bt` (5g). With `bt` false every screen is byte-identical to t
 | `heldQty` / `addToCart` / `undoLastAdd` / `removeLine` | carry `thans`, `shadeName`; `heldQty` → `{bales, thans}`; undo subtracts both, a 0 + 0 line goes |
 | `cartPeek`, `showRemove`, `showDest` head, `showConfirm` | through `lineQtyText` / `qtyText(requestCounts)` |
 | `startPrefilled` (cart door) | with `bt` and `unit === 'package'`, per line against `holdingOf` (P = complete + opened bales): `qty === P` → `{qty:B, thans:T}`; `qty ≤ B` → `{qty, thans:0}`; **anything else (incl. `qty > P`)** joins `session._ask`, and the 3.1 frame is drawn per asked line (`The cart asked for 3 packages: choose bales and thans.`, ❌ Cancel only); the choice **replaces** the asked line (never merged), then `showDest`. A line holding nothing is dropped and named |
-| `typedBaleMap` / `startFromText` | when `bt`, entries grouped by `bKey` (not `warehouse\|packageNo`); a typed number matching several keys in the store is listed `⚠️ 832 is two bales here — pick it in the tile` and not loaded. Complete → pinned as today; opened → its available rows, under each row's own shade, `thans += k`, `looseFrom.push`; card `ℹ️ 8803 is open — its 4 thans go as loose thans` |
+| `typedBaleMap` / `startFromText` | when `bt`, entries grouped by `bKey` (not `warehouse\|packageNo`); a typed number matching several keys in the store — the SAME written number in two containers (last check: `746` and `0746` in two containers are two bales, each its own number, never "two bales here") — is listed `⚠️ 832 is two bales here — pick it in the tile` and not loaded. Complete → pinned as today; opened → its available rows, under each row's own shade, `thans += k`, `looseFrom.push`; card `ℹ️ 8803 is open — its 4 thans go as loose thans` |
 | `linesBlock`, `designHead` | ` • ${shadeText(l)} ${lineQtyText(l)}`, pins `(8801)` and `📌 8815 (3t)` |
 | `headOf`, `totalBales`, `compactOf`, `shortCard`, `myQueueSection`, `sentReceipt`, `dispatcherCard`, `detailCard` (incl. `📦 Delivery i:` → `unitCounts`), `stateLabel`, `waitingLine` (incl. `N bale(s) back at …` → `qtyText(unitCounts)`) | when `carriesLoose`: `· 4B + 19t` (load once logged, else order), fractions `fractionText`, `totalLine` after the head on load cards |
 | `startDispatchPicker` | reads `getAll()`, decides `bt` (5g); per line `cb`, `ob` (each with rows), `selB` / `selT`, held numbers from `baleSwitch.frozenNumbers` |
@@ -522,10 +523,18 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
 
 ## 6. Decided by the agent (the owner asked to see functionality and screens only)
 
-- **An ordinary transfer reads as before.** A transfer whose order and load carry no loose thans
-  keeps today's words on every card (`· 9 bale(s)`, ` • Shade 3 ×3`); only the order screens and
-  the warehouse person's picker change form. Tests drive an all-complete-bales store through the
-  whole chain with the valve ON, and compare its cards after Send with the valve OFF.
+- **An ordinary transfer reads, records and carries as before.** A transfer whose order and load
+  carry no loose thans and no line of which was loaded beyond its order
+  (`transferUnits.ordinaryLoad`, the negation of `loadInBt`) keeps today's RECORD (last check: the
+  dispatch writes the legacy fields in the legacy shape — `stage`, `bales`, `baleUids`,
+  `dispatched: [{design, shade, requested, sent, bales}]`, `short`, `dispatchedAt`,
+  `dispatchedOn`, `approvedBy`, `pendingDispatch: null` — and none of the new ones), today's cards
+  (`· 9 bale(s)`, ` • Shade 3 ×3`, the approval card with no view switch) and today's capacity
+  (less the small room the size check keeps for the load photo's link); only the order screens and
+  the warehouse person's picker change form. Its parked package carries today's fields in today's
+  shape plus `mode: 'bt'` and its v2 picks (compact), so the admin's replay still moves a complete
+  bale whole or not at all. Tests drive an all-complete-bales store through the whole chain with
+  the valve ON and OFF and compare the cards, the record key for key and the Inventory cells.
 - **The holds.** While loose thans of an opened bale are on the road, a bale switch or a
   bale-number correction of that bale is held at both stores until the transfer closes — the same
   hold rule 1 already gives a bale with a than on the road.
@@ -562,6 +571,15 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
   the goods on the road are named by no transfer (Data Health C3 names them; C15 covers only a
   direct park). Not done here: mark such a row for repair, and refuse a send-back whose parked
   rows are in transit.
+- **Left by the last check** (19-Dec-2026), each older than this feature and the same for a legacy
+  load; to be put to the owner as a follow-up:
+  - When a pick is left out at an approval, the receiver and the other admins are not told (only the
+    approving admin and the warehouse person are). If the goods left on the truck before the
+    approval, the receiver gets goods that are not on the record with no word.
+  - A load that passed at dispatch can still fail to be recorded at a later receipt, after several
+    reports that were sent back or many part deliveries: each report and each receipt keeps its own
+    list, and the closing write marks the request approved before it writes the record. Follow-up:
+    measure each receipt, report and send-back write before it is made, and store a report compactly.
 - **Left by the review of the whole feature, pass B** (19-Dec-2026), each in one line:
   - The Supply Request cart and its relabelled "Transfer Cart" message still count bale numbers
     (an opened bale as one bale): on that one path the owner reads `3B + 19t` on the chip, `8B` in
@@ -700,7 +718,8 @@ the row carries `units` (`transferFlow.loggedBt`); a legacy row keeps every card
   and what the park left out (`dropNotes(pendingDispatch.dropped)`). Keyboard: `✅ Approve dispatch`
   · `↩️ Send back`, then the view chip, then `📄 Dispatch doc` and `🧮 Reconcile dispatch doc` on one
   row (spec 3.4). A load of complete bales logged the new way keeps today's text word for word in
-  the default view and gains only the view row.
+  the default view and gains only the view row. *(Corrected by the last check: an ordinary load —
+  no loose thans, nothing beyond its order — has today's card with no view row.)*
 - **The view switch** `trf:vw:<id>:<b|t|n>:<tok|->` (`handleViewSwitch`, `viewCardFor`):
   session-free, admins only on every tap, changes nothing. `viewCardFor` draws the card of the
   stage the transfer is at NOW: the dispatch approval card (its package token must match) or the
@@ -1013,7 +1032,9 @@ was first pinned by a test that failed on the code before it.
   105 characters a loose than and 40 a complete-bale than; a request records 330 loose thans on two
   lines, 240 on 40 lines (each line costs too), 12 lines of 2B + 18t, and refuses 420 on one line
   and 360 on 40 lines ("about" is the load's own cost a than, less a tenth); the legacy path is
-  unchanged. (c) `transferLargeLoad.test.js`'s loose cases run on a sheet that refuses a cell
+  unchanged. *(Corrected by the last check: that check measured a received load it guessed at and
+  refused ordinary loads of complete bales the bot carried before; it now measures only what the
+  dispatch writes — see "Last check" below for the limits measured since.)* (c) `transferLargeLoad.test.js`'s loose cases run on a sheet that refuses a cell
   over 50,000 characters, with ids of real length: four loads are recorded and carried through the
   receipt; five (40 × 9t, 1 × 420t, 40 × (2B + 30t), 40 × 30t, 12 × (21B + 30t)) are refused at the dispatch with nothing
   written or moved. The legacy cases of that file are untouched.
@@ -1121,3 +1142,100 @@ cancel chip `📦 Report everything in one receipt`).
 complete-bales-only load beyond its order as `N bale(s)` / `2B` in today's form (a list row has
 no room for the difference; the cards say it).
 
+### Last check (19-Dec-2026)
+
+A last independent check (one reviewer, probes on the real service and stock code, a skeptic on
+each finding) found two major points and five smaller ones. Each fix was first pinned by a test
+that failed on the code before it (`test/characterization/transferOrdinaryRecord.test.js`, 11
+tests; 10 of them fail on the earlier code, the eleventh — the "about N" figure is one the same
+check accepts — guards the new measure).
+
+**Found and fixed**
+
+- **R1 (major): ordinary loads were refused at dispatch.** With the valve on every order raised on
+  the tile is marked `bt` and went through `dispatchUnits`, which recorded even a load of complete
+  bales in the new, larger shape and measured it against a projection of a receipt in parts: loads
+  the bot carried before (above about 138 bales of 5 thans) were refused. Now:
+  (a) `transferUnits.ordinaryLoad(aj, dispatched)` — the one rule, the negation of `loadInBt`: the
+  order carries no loose thans, the load carries none, and no line went beyond its order. For such
+  a load `dispatchUnits` writes the SAME fields the legacy dispatch writes, in the same shape
+  (`stage`, `bales`, `baleUids` in the order the write returned them, `dispatched:
+  [{design, shade, requested, sent, bales}]`, `short`, `dispatchedAt`, `dispatchedOn`,
+  `approvedBy`, `pendingDispatch: null`; no `units`, `openedBales`, `baleAt`, `baleThans`,
+  `reqThans`, `thans`, `thanUids`, `looseFrom`, `differs`, `shadeName`). Its parked package keeps
+  `bales`, `baleUids` and `dispatched` in today's shape plus `mode: 'bt'` and the v2 picks stored
+  compactly (`transferUnits.compactPicks`: `{n:['8801','8802'], c:'Dec26'}` a line; `resolvePicks`
+  reads both forms), and `dropped` only when something was left out. Everything after the dispatch
+  runs today's code. The whole-bale checks of the flip itself (`wholeGroups`, `uniqueUids`, the
+  locks, the replay rules) are unchanged for every load, and what was left out is still said in
+  true words on the seals and, for a trimmed ordinary load, on the approval answer and the
+  warehouse person's message (`dropNotes`, in place of "taken by another transaction"). The admins'
+  approval card of such a package is today's card with no view row (`loggedBt` now also asks
+  `loadInBt`). Proved on the real stock code: for the same picks the record after the dispatch
+  (warehouse person + approval, and an admin's own dispatch), after a part receipt and after the
+  closing receipt is equal key for key with the valve on and off (except `unitMode`, ids and
+  times), and so are the Inventory cells.
+  (b) `transferService.recordTooLarge` measures ONLY what this dispatch is about to write, exactly
+  as it will be stored: the parked package (warehouse person); the park and the record on the road
+  (an admin's own dispatch); the record on the road (the approval's replay). Room = the cell's
+  50,000 less 1,000 for the fields written right after (the load photo's link, a reminder's stamp);
+  it makes no guess about later receipts. Its "about N" is the load's own cost a than (the record
+  with its per-item lists emptied is the fixed part), less a twentieth, rounded down to ten; a test
+  sends a load of N and the same check accepts it.
+- **R2:** 📋 Open transfers' text line printed the ORDER's count for a load of complete bales
+  loaded beyond its order (`1 bale(s)` beside a `2B` button). `compactOf` now uses the load once it
+  is logged, by the one rule (`loadInBt`).
+- **R3:** the other admins' "approved & dispatched" notice of such a load did not say so. The
+  notice's head (`shortCard`) and its difference line follow `loadInBt`; `transferPurpose.btDiff`
+  words a load beyond its order too (`⚠️ sent 2B of 1B ordered`), and the line is added even on a
+  transfer with no purpose line.
+- **R4:** the typed line with the valve on printed the typed digits (`📦 Bales: 2`) where the legacy
+  card prints the bale they stand for (`8802`), and worded a last-digits match as "the same bale".
+  The card names the bale by its own number; a second spelling of one number reads `0746 is the
+  same bale as 746`; digits read as the end of a longer number read `1 was read as bale 8801,
+  already in this transfer`.
+- **R5:** an admin's ✅ Approve of a package logged the new way of which nothing is left gave the
+  old general toast. It now names what is gone and why (`transferUnits.leftOutBales` /
+  `replayNotes`, moment `refused`) — in the alert when it fits Telegram's 200 characters, else in a
+  message under the card — and says ↩️ Send back; the package stays and nothing moves.
+- **R6:** sections 2 (D6, D7, D10), 3.4, 5d, 6 and 7 and BUSINESS_RULES rules 6c and 8 now say what
+  the code does: the `Total thans:` line is on the full cards of a logged load that carries loose
+  thans or went beyond its order, not on one-line notices, list rows or My Tasks; a colour name is
+  printed on a transfer that carries loose thans, an ordinary one keeps `Shade 3`; an ordinary
+  transfer keeps today's record, cards and capacity; the exceptions to "no bale number of a loose
+  than"; a typed number is "two bales here" only when the SAME written number is in two containers.
+
+**Measured limits** (probe on the real service and stock code, a sheet that refuses a cell over
+50,000 characters, row ids of real length `BAL-YYYYMMDD-<number>-xxxx`, short design and colour
+names, store stock, no customer). A warehouse person's park and an admin's own dispatch have the
+same limit in every case.
+
+| load | valve on | valve off (legacy) |
+|---|---|---|
+| ordinary, one line, bales of 5 thans | 315B (1,575 thans); 316B refused in words, nothing written ("about 1,490") | 321B (1,605 thans); 322B: the park write is refused by the sheet (warehouse person: an error; admin: "Nothing was moved … Try again") |
+| ordinary, 20 lines, bales of 5 thans | 299B (1,495 thans) | 308B (1,540 thans) |
+| loose thans only, one line | 441 thans; 444 refused ("about 420") | — |
+| loose thans only, 10 lines | 423 thans; 426 refused ("about 400") | — |
+| loose thans only, 40 lines | 369 thans; 372 refused ("about 350") | — |
+| mixed, 2B + 6t a line | 39 lines (624 thans); 40 lines refused ("about 600") | — |
+
+Why the ordinary limits are not exactly the same: the check keeps 1,000 characters for what is
+written right after the dispatch (≈ 6 bales of 5 thans at ≈ 160 characters a bale), and the package
+carries `mode: 'bt'` (13 characters) and its picks with the container once a line (≈ 17 characters a
+line more than the legacy list of numbers). The legacy dispatch has no check: it writes until the
+sheet refuses the cell. Long colour names and a customer cost a few characters a line more (in
+`transferLargeLoad.test.js`, whose lines carry long colour names and a customer, 40 lines of 9 loose
+thans are refused).
+
+**Tests changed** (each because a fix changed what it asserts): `transferServiceLoose.test.js`
+(a load of complete bales `746` / `0746` at its order is now an ordinary load with the legacy
+record: the 746-is-not-0746 receipt runs on that and on a load beyond its order; the "units row
+before baleAt" case uses the load beyond its order, which is a units row), `transferAdminViews.test.js`
+(an ordinary package has no view row: its buttons equal the legacy package's), `transferLargeLoad.test.js`
+(one line of 420 loose thans is now recorded; one line of 450 is refused in its place; the
+receipt runs keep their four loads — a load of one receipt unit has no part delivery).
+
+**Left, and why** (section 7): the receiver and the other admins are not told what an approval left
+out; a load that passed at dispatch can still fail to be recorded at a later receipt after several
+sent-back reports or many part deliveries (the closing write marks the request approved before the
+record). Both are older than this feature and the same for a legacy load: a follow-up for the owner.

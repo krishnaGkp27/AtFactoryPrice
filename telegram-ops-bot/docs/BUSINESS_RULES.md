@@ -613,7 +613,13 @@ unchanged.
   total of thans the check figure of a repacked load ("the overall count
   of total thans for this transfer remains the same. Keeping that as a
   source of truth"). The total is never written with the unit letter
-  (`39t` would read as loose thans, rule 7).
+  (`39t` would read as loose thans, rule 7). The `Total thans:` line is on
+  the FULL cards of a logged load that carries loose thans or went beyond
+  its order (the warehouse person's review and seals, the admins' approval
+  and receipt cards, the receiver's card, the detail card) — not on
+  one-line notices, list rows or My Tasks. A transfer whose order and load
+  carry no loose thans and that is not beyond its order keeps today's
+  words, `· 9 bale(s)` and ` • Shade 3 ×3` (last check, 19-Dec-2026).
 
 ## 6d · Bale movement history lives in its own sheet
 
@@ -839,10 +845,28 @@ inventory sheet. but you can add in different sheet."*
     in their original bail number when it got transferred … but the overall
     count of total thans for this transfer remains the same. Keeping that
     as a source of truth"). No transfer card lists a loose than by bale
-    number, except the admin's "bale numbers" view; the receiver confirms
-    each line's loose thans as ONE unit with its count, and a line whose
-    count is short stays on the road. Every card of a logged load prints
-    the total of thans (rule 6c).
+    number, except: the admin's "bale numbers" view; the approval answer
+    and the warehouse person's own message about a than that was NOT
+    recorded (`🚫 not recorded: 8810 · 2t …`, so it can be taken off the
+    truck); and a typed order's pins on the ORDER's cards (`📌 8815 (3t)`,
+    rule 4 — typed numbers are printed), until the load is logged. The
+    receiver confirms each line's loose thans as ONE unit with its count,
+    and a line whose count is short stays on the road. The full cards of a
+    logged load print the total of thans (rule 6c). A colour name
+    (`3 - Gray`) is printed on a transfer that carries loose thans; an
+    ordinary transfer keeps `Shade 3` (the name is stored on the line all
+    the same).
+  - **An ordinary transfer is recorded as before** (last check,
+    19-Dec-2026). When the order and the load carry no loose thans and no
+    line was loaded beyond its order, the dispatch writes exactly the
+    record a transfer wrote before TRF-26, and the receipt, the reject,
+    the cards, the lists and Data Health read it as before; only the order
+    screens and the warehouse person's picker change form, and its
+    package keeps its picks for a replay that moves a complete bale whole
+    or not at all. Its approval card is today's card, with no view switch.
+    The size of the record is checked on what the dispatch itself writes,
+    so such a load is carried up to the same size as before (less a small
+    room kept for the load photo's link).
   - **The admin's view switch** ("Make these changes in this approval queue
     screen also, for me to understand, by creating an additional switch"):
     one button on the admin's cards of a logged load cycles bales + thans →

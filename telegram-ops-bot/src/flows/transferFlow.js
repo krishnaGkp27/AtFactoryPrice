@@ -1745,8 +1745,9 @@ function compactOf(aj) {
     const cat = designCategoriesRepository.categoryOfSync(d);
     return cat ? `${d} ${cat}` : String(d);
   }).join(', ');
-  // TRF-26 — `4B + 19t` for a transfer that carries loose thans.
-  const qty = transferUnits.carriesLoose(aj) ? qtyOf(aj) : `${totalBales(aj)} bale(s)`;
+  // TRF-26 — `4B + 19t` for a transfer that carries loose thans. Last check
+  // (R2) — and the LOAD once it is logged beyond its order (the one rule).
+  const qty = transferUnits.loadInBt(aj) ? qtyOf(aj) : `${totalBales(aj)} bale(s)`;
   return `${qty} · ${designs} · ${aj.from} → ${aj.to}`;
 }
 
@@ -2222,7 +2223,9 @@ function pkgToken(pending) {
 function loggedBt(aj) {
   const a = aj || {};
   const pd = a.pendingDispatch;
-  if (a.stage === 'admin_review' && pd && !pd.direct) return pd.mode === 'bt' || transferUnits.isV2Picks(pd.picks);
+  // TRF-26 (last check, R1) — a package of an ORDINARY load (no loose thans,
+  // nothing beyond its order) is today's package: today's card, no view row.
+  if (a.stage === 'admin_review' && pd && !pd.direct) return (pd.mode === 'bt' || transferUnits.isV2Picks(pd.picks)) && transferUnits.loadInBt(a);
   return Array.isArray(a.units);
 }
 
@@ -2432,6 +2435,24 @@ async function handleReviewApprove(bot, query, requestId, tok) {
     return true;
   }
   const res = await transferService.approveDispatch(requestId, userId);
+  if (!res.ok && !res.tooLarge && Array.isArray(res.dropped) && res.dropped.length) {
+    // TRF-26 (last check, R5) — a package logged the new way of which nothing
+    // is left: the answer names what is gone and why (dropNotes' words for a
+    // refusal); the package stays and nothing moves.
+    const plain = [
+      ...transferUnits.leftOutBales(res.dropped, { moment: 'refused' }),
+      ...transferUnits.replayNotes(res.dropped, { moment: 'refused' }),
+    ];
+    const text = `Nothing was moved: nothing of this package is left to send.\n${plain.join('\n')}\n↩️ Send back so the dispatcher can re-log.`;
+    if (text.length <= 200) {
+      await bot.answerCallbackQuery(query.id, { text, show_alert: true }).catch(() => {});
+    } else {
+      await bot.answerCallbackQuery(query.id, { text: 'Nothing was moved — see the message below.' }).catch(() => {});
+      await bot.sendMessage(query.message.chat.id, fitBales((o) => `⚠️ ${shortTransferRef(requestId)} — nothing was moved: nothing of this package is left to send.\n`
+        + `${dropNotes(res.dropped, o.cap, 'refused').join('\n')}\n↩️ Send back so the dispatcher can re-log.`), { parse_mode: 'Markdown' }).catch(() => {});
+    }
+    return true;
+  }
   if (!res.ok) {
     // The flip's own copy says "decline the transfer" — the dispatcher's
     // move, unreachable while parked. From this card the way out is ↩️.
@@ -2456,9 +2477,13 @@ async function handleReviewApprove(bot, query, requestId, tok) {
   await notifyAdmins(bot, requestId, aj, 'approved & dispatched 🚚', userId);
   if (row) await notifyRequester(bot, row, requestId, aj, 'approved & dispatched 🚚', userId);
   const shortNote = res.short ? '\n⚠️ _Partially dispatched — some lines were short of stock._' : '';
-  const conflictNote = res.conflicts && res.conflicts.length
+  // TRF-26 (last check, R1) — an ordinary load the replay trimmed is recorded
+  // as today, and what was left out is still said in true words (dropNotes).
+  const leftOut = Array.isArray(res.dropped) && res.dropped.length ? (cap) => dropNotes(res.dropped, cap, 'done') : null;
+  const conflictNote = res.conflicts && res.conflicts.length && !leftOut
     ? `\n🚫 _NOT dispatched (taken by another transaction since review): ${res.conflicts.join(', ')}._`
     : '';
+  const leftNote = (cap) => { const ns = leftOut ? leftOut(cap) : []; return ns.length ? `\n${ns.join('\n')}` : ''; };
   const dispatcher = aj.approvedBy !== String(aj.dispatcher || '') ? aj.dispatcher : null;
   // TRF-26 — a load of loose thans, one the replay trimmed, or one that is
   // more than the order: B + t per line, the total of thans, and what was
@@ -2493,13 +2518,15 @@ async function handleReviewApprove(bot, query, requestId, tok) {
     // The dispatcher packed the physical load — bales dropped between
     // review and approval are exactly what they must hear about.
     await bot.sendMessage(dispatcher,
-      `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${aj.to}.${noticeLines(aj, row)}${shortNote}${conflictNote}`,
+      leftOut
+        ? fitBales((o) => `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${aj.to}.${noticeLines(aj, row)}${shortNote}${leftNote(o.cap)}`)
+        : `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${aj.to}.${noticeLines(aj, row)}${shortNote}${conflictNote}`,
       { parse_mode: 'Markdown' }).catch(() => {});
   }
   // The edited card stays useful: bale list, docs, and the detail expander —
   // when the approver is the only admin, this edit IS the dispatch brief.
   await bot.editMessageText(
-    fitBales((o) => `🚚 *${shortTransferRef(requestId)} — approved by you, dispatched*\n${headOf(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${conflictNote}`),
+    fitBales((o) => `🚚 *${shortTransferRef(requestId)} — approved by you, dispatched*\n${headOf(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${conflictNote}${leftNote(o.cap)}`),
     { chat_id: query.message.chat.id, message_id: query.message.message_id, parse_mode: 'Markdown',
       reply_markup: { inline_keyboard: [
         ...balesChipRow(requestId, aj), ...docRows(requestId, aj),
@@ -2796,7 +2823,8 @@ function waitedFor(createdAt) {
 
 /** One-line admin card (the default the admin sees). */
 function shortCard(requestId, aj, label) {
-  if (transferUnits.carriesLoose(aj)) {
+  // TRF-26 (last check, R3) — the one rule: a load beyond its order too.
+  if (transferUnits.loadInBt(aj)) {
     // TRF-26 — `4B + 19t`, and the stores outside any bold (a name with a
     // Markdown character must not make Telegram refuse the notice).
     return `🚚 *${shortTransferRef(requestId)}* ${label} — ${qtyOf(aj)} · ${transferPurpose.md(aj.from)} → ${transferPurpose.md(aj.to)}`;
@@ -2843,7 +2871,9 @@ function noticeLines(aj, row, { shortLoad = false, seesName = true } = {}) {
   const out = [];
   const sh = transferPurpose.shortOf(liveRow(aj, row), { seesName });
   if (sh) out.push(sh);
-  if (shortLoad && sh) {
+  // TRF-26 (last check, R3) — a load logged beyond its order (or with loose
+  // thans) says its difference from the order even with no short line.
+  if (shortLoad && (sh || transferUnits.loadInBt(aj))) {
     const sl = transferPurpose.shortSentLine(aj);
     if (sl) out.push(sl);
   }
@@ -6134,11 +6164,20 @@ async function typedLinesBt(loaded, source, suffixed = new Set()) {
     const lit = all.filter((r) => avail(r) && r.warehouse === source && String(r.packageNo) === String(b.packageNo));
     const keys = [...new Set(lit.map((r) => transferUnits.bKey(r)))];
     if (keys.length !== 1) { if (keys.length > 1) out.twice.push(String(b.packageNo)); continue; }
+    // TRF-26 (last check, R4) — the card names the bale by its OWN number
+    // (`2` stands for 8802 by its last digits, as the legacy card prints it).
+    const own = String(b.packageNo);
     if (seenKeys.has(keys[0])) {
-      out.notes.push(`  ℹ️ ${transferPurpose.md(typed)} is the same bale as ${transferPurpose.md(seenKeys.get(keys[0]))}`);
+      const first = seenKeys.get(keys[0]);
+      // Two spellings of one number (746, 0746) are the same bale; digits read
+      // as the end of a longer number are said so.
+      let note = `${transferPurpose.md(typed)} is the same bale as ${transferPurpose.md(first)}`;
+      if (transferUnits.numKey(typed) !== transferUnits.numKey(own)) note = `${transferPurpose.md(typed)} was read as bale ${transferPurpose.md(own)}, already in this transfer`;
+      else if (String(typed) === String(first)) note = `${transferPurpose.md(typed)} is already in this transfer`;
+      out.notes.push(`  ℹ️ ${note}`);
       continue;
     }
-    seenKeys.set(keys[0], typed);
+    seenKeys.set(keys[0], own);
     const here = all.filter((r) => avail(r) && r.warehouse === source && String(r.packageNo || '').trim() && transferUnits.bKey(r) === keys[0]);
     const whole = all.filter((r) => String(r.packageNo || '').trim() && transferUnits.bKey(r) === keys[0]);
     const complete = whole.every((r) => avail(r) && r.warehouse === source);
@@ -6148,9 +6187,9 @@ async function typedLinesBt(loaded, source, suffixed = new Set()) {
       const ln = lineOf(here[0].design, here[0].shade);
       ln.qty += 1;
       ln.bales = [...(ln.bales || []), String(b.packageNo)];
-      out.complete.push(typed);
+      out.complete.push(own);
       // A complete bale is never opened by a transfer (D2).
-      if (cut) out.notes.push(`  ℹ️ ${transferPurpose.md(typed)} travels whole — the than part was ignored`);
+      if (cut) out.notes.push(`  ℹ️ ${transferPurpose.md(own)} travels whole — the than part was ignored`);
       continue;
     }
     for (const r of here) {
@@ -6160,7 +6199,7 @@ async function typedLinesBt(loaded, source, suffixed = new Set()) {
       const at = from.find((x) => x.packageNo === String(b.packageNo));
       if (at) at.thans += 1; else from.push({ packageNo: String(b.packageNo), thans: 1 });
     }
-    const no = transferPurpose.md(typed);
+    const no = transferPurpose.md(own);
     // Review B3 — every available than of an opened bale goes, whatever than was typed.
     const ignored = cut ? ' (the than part was ignored)' : '';
     out.notes.push(here.length === 1

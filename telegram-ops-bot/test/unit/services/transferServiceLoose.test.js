@@ -535,8 +535,10 @@ const ZERO_SHEET = () => [
 ];
 const ZERO_PICKS = () => ({ v: 2, lines: [{ b: [{ n: '746', c: 'Dec26' }, { n: '0746', c: 'Jan27' }] }] });
 
-async function zeroLoad() {
-  const w = world(ZERO_SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 2 }]));
+// TRF-26 (last check, R1) — `qty` 2 is an ORDINARY load (recorded as the
+// legacy dispatch records it); `qty` 1 loads beyond its order (a units row).
+async function zeroLoad(qty = 2) {
+  const w = world(ZERO_SHEET(), ROW([{ design: '9031-C', shade: '3', qty }]));
   const res = await transferService.dispatch('TR-20261219-001', 'admin9', ZERO_PICKS(), { leftOn: '2026-12-19' });
   assert.equal(res.ok, true, res.message);
   w.calls.transitions.length = 0;
@@ -557,8 +559,15 @@ test('review F1: the load records where each complete bale sits in baleUids (bal
 });
 
 test('review F1: receiving bale 746 does not receive bale 0746 of the same load; 0746 arrives later on its own', async () => {
-  const w = await zeroLoad();
-  assert.deepEqual(w.row.actionJSON.units, ['746', '0746']);
+  for (const qty of [2, 1]) await receive746(qty);
+});
+async function receive746(qty) {
+  const w = await zeroLoad(qty);
+  // Last check (R1) — an ordinary load keeps the legacy record (no units);
+  // a load beyond its order is a units row. Either way 746 is not 0746.
+  if (qty === 2) assert.equal(w.row.actionJSON.units, undefined);
+  else assert.deepEqual(w.row.actionJSON.units, ['746', '0746']);
+  assert.deepEqual(w.row.actionJSON.bales, ['746', '0746']);
   const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
   assert.equal(res.ok, true, res.message);
   assert.equal(res.mismatch, null);
@@ -570,7 +579,7 @@ test('review F1: receiving bale 746 does not receive bale 0746 of the same load;
   assert.equal(res2.ok, true);
   assert.equal(res2.mismatch, null);
   assert.equal(w.statusOf('U-0746-2'), 'available');
-});
+}
 
 test('review F1: a reject after receiving 746 sends 0746 home', async () => {
   const w = await zeroLoad();
@@ -871,7 +880,7 @@ test('survivor: a legacy row with a qty-0 line and no thans refuses array picks'
 });
 
 test('review F1: a units row recorded before baleAt cannot be received in part when two of its numbers are one after normalising', async () => {
-  const w = await zeroLoad();
+  const w = await zeroLoad(1); // last check (R1): beyond its order, so a units row
   for (const d of w.row.actionJSON.dispatched) delete d.baleAt; // a row written by step 1
   const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
   assert.equal(res.ok, false);

@@ -485,7 +485,7 @@ test('a load of loose thans only has a list too, and a bale list longer than one
   F.checkKeyboards(bot);
 });
 
-test('a load with no loose thans logged the new way: today\'s words, and the view row offered', async () => {
+test('a load with no loose thans logged the new way: today\'s words and today\'s buttons, no view row (last check, R1)', async () => {
   const run = async (loose) => {
     F.reset({ loose });
     const id = await raise([{ design: '9043-B', shade: '9', qty: 2 }]);
@@ -505,14 +505,10 @@ test('a load with no loose thans logged the new way: today\'s words, and the vie
   assert.equal(plain(on.card, on.id), plain(off.card, off.id), 'the same words as a legacy package');
   assert.doesNotMatch(F.visible(on.card), /Total thans/);
   assert.ok(!F.labels(off.card).flat().some((t) => /^🔁 Show/.test(t)), 'a legacy package has no switch');
-  assert.deepEqual(F.labels(on.card)[1], ['🔁 Show in thans']);
-  // The other views draw the load in their own words.
-  await tapOn(on.bot, on.card, '777', /^🔁 Show in thans$/);
-  assert.deepEqual(F.shownLines(lastEdit(on.bot)).slice(-2), ['🧵 9043-B', ' • Shade 9 · 10 thans (10 in 2 bales)']);
-  await tapOn(on.bot, lastEdit(on.bot), '777', /^🔁 Show bale numbers$/);
-  assert.deepEqual(F.shownLines(lastEdit(on.bot)).slice(-3), ['🧵 9043-B', ' • Shade 9 · 2B', '    Bales: 8830, 8831']);
-  await tapOn(on.bot, lastEdit(on.bot), '777', /^🔁 Show bales \+ thans$/);
-  assert.equal(F.textOf(lastEdit(on.bot)), F.textOf(on.card));
+  // TRF-26 (last check, R1) — an ordinary package is today's package: the
+  // same buttons as a legacy one, and no view switch (section 6).
+  assert.ok(!F.labels(on.card).flat().some((t) => /^🔁 Show/.test(t)), 'an ordinary package has no switch');
+  assert.deepEqual(F.labels(on.card), F.labels(off.card));
   // The bale list is today's too.
   assert.match(F.visible(on.list), /^📦 .* — 2 bales\n/);
   assert.equal(plain(on.list, on.id), plain(off.list, off.id));

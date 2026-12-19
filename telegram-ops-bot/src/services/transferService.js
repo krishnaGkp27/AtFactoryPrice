@@ -1187,6 +1187,52 @@ function lockedUnits(aj, fn) {
 }
 
 /**
+ * TRF-26 (last check, R1 b) — room for a request's details: the cell's limit
+ * less a small margin for the fields written right after a dispatch (the
+ * load photo's link, a reminder's stamp). Later receipts are not guessed at.
+ */
+const RECORD_MARGIN = 1000;
+const RECORD_ROOM = approvalQueueRepository.ACTION_JSON_MAX - RECORD_MARGIN;
+
+/** The lists of a patch that grow with the load, emptied: what the record costs with no goods. */
+function emptiedRecord(v, keep = false) {
+  if (Array.isArray(v)) return keep ? v.map((x) => emptiedRecord(x)) : [];
+  if (v && typeof v === 'object') {
+    const o = {};
+    // The lines of a load and of its picks stay (each costs its own words); every per-item list empties.
+    for (const k of Object.keys(v)) o[k] = emptiedRecord(v[k], k === 'dispatched' || k === 'lines');
+    return o;
+  }
+  return v;
+}
+
+/**
+ * TRF-26 (last check, R1 b) — does what THIS dispatch is about to write fit
+ * the request's one cell? `patches` are the writes exactly as they will be
+ * stored (the parked package; for an admin's own dispatch also the record on
+ * the road). '' when each fits; else the true refusal, naming the load and a
+ * figure the same check accepts (a retry can never fit: never "try again").
+ */
+function recordTooLarge(aj, patches, preview) {
+  const sizes = patches.map((p) => approvalQueueRepository.actionJSONLength(aj, p));
+  const worst = Math.max(...sizes);
+  if (worst <= RECORD_ROOM) return '';
+  const at = sizes.indexOf(worst);
+  const thans = Math.max(1, preview.uids.length);
+  const own = approvalQueueRepository.actionJSONLength(aj, emptiedRecord(patches[at]));
+  // The load's own cost a than; what fits, rounded down, a twentieth kept back
+  // for numbers wider than this load's ("about", never a promise).
+  const perThan = Math.max(1, (worst - own) / thans);
+  const fit = Math.max(0, Math.floor((0.95 * (RECORD_ROOM - own) / perThan) / 10) * 10);
+  const counts = transferUnits.loadCounts({ dispatched: preview.dispatched });
+  const looseOnly = !counts.bales;
+  const what = looseOnly ? `${preview.uids.length} loose thans` : `${transferUnits.qtyText(counts)} (${preview.uids.length} thans)`;
+  logger.warn(`transferService: a load of ${preview.uids.length} thans is too large for one request (${worst} characters)`);
+  return `This load is too large to record in one transfer: ${what}. `
+    + `Send at most about ${fit} ${looseOnly ? 'loose thans' : 'thans'} in one transfer, and the rest in a second one.`;
+}
+
+/**
  * TRF-26 — dispatch (or park for an admin) a load of complete bales and
  * loose thans: v2 picks `{v:2, lines:[{b:[{n,c}], t:[{u,r,n,th,c}]}]}`.
  * Runs under lockedUnits. The order of writes is the EDB-3 order: freeze →
@@ -1196,55 +1242,6 @@ function lockedUnits(aj, fn) {
  * @returns {Promise<{ok:boolean, aj?:object, review?:boolean, short?:boolean, differs?:boolean,
  *   dropped?:Array<object>, conflicts?:string[], message?:string}>}
  */
-/**
- * TRF-26 (review, A3) — room for a request's details: the cell's limit less a
- * margin for what a load's life adds beyond the projection below (several
- * deliveries, a sent-back receipt, a reminder's stamps, the documents).
- */
-const RECORD_ROOM = approvalQueueRepository.ACTION_JSON_MAX - 5000;
-
-/**
- * TRF-26 (review, A3) — the record of a load of complete bales and loose
- * thans as each later write will leave it: parked for an admin, on the road
- * (every id, the units, the lines) and received (every id once more, the
- * units in the receipt and its report). '' when every one fits the request's
- * one cell; else the true refusal, naming the load and what does fit (a
- * retry can never fit, so it never says "try again").
- */
-function recordTooLarge(aj, park, preview, leftOn, opts = {}) {
-  const base = { ...aj };
-  const now = new Date().toISOString();
-  const parked = { stage: STAGES.ADMIN_REVIEW, pendingDispatch: { ...park, direct: true } };
-  const transit = {
-    stage: STAGES.IN_TRANSIT, bales: preview.bales, openedBales: preview.openedBales, baleUids: preview.uids,
-    units: preview.units, dispatched: preview.dispatched, short: preview.short, differs: preview.differs,
-    dispatchedAt: now, dispatchedOn: leftOn, approvedBy: String(opts.approvedBy || base.approvedBy || '0'.repeat(20)),
-    pendingDispatch: null,
-  };
-  const receivedAt = { at: now, on: leftOn, by: '0'.repeat(20) };
-  const received = {
-    ...transit,
-    receivedBales: preview.units, receivedUids: preview.uids, lastReceivedAt: now, pendingReceipt: 0, receiptReportedAt: now,
-    receipts: [{ ...receivedAt, bales: preview.units, rows: preview.uids.length }],
-    receiptReports: [{ n: 1, ...receivedAt, status: 'confirmed', bales: preview.units, all: true, doc: { fileId: 'x'.repeat(100), mime: 'application/pdf' } }],
-  };
-  const sizes = [parked, transit, received].map((p) => approvalQueueRepository.actionJSONLength(base, p));
-  const worst = Math.max(...sizes);
-  if (worst <= RECORD_ROOM) return '';
-  const thans = preview.uids.length;
-  const counts = transferUnits.loadCounts({ dispatched: preview.dispatched });
-  const own = approvalQueueRepository.actionJSONLength(base, { ...received, baleUids: [], receivedUids: [], units: [], receivedBales: [], dispatched: [], bales: [], openedBales: [], receipts: [], receiptReports: [], pendingDispatch: null });
-  // What fits, by the load's own cost per than; nine tenths of it, rounded
-  // down, because lines and opened bales cost too ("about", never a promise).
-  const perThan = Math.max(1, (worst - own) / Math.max(1, thans));
-  const fit = Math.max(0, Math.floor((0.9 * (RECORD_ROOM - own) / perThan) / 10) * 10);
-  const looseOnly = !counts.bales;
-  const what = looseOnly ? `${thans} loose thans` : `${transferUnits.qtyText(counts)} (${thans} thans)`;
-  logger.warn(`transferService: a load of ${thans} thans is too large for one request (${worst} characters)`);
-  return `This load is too large to record in one transfer: ${what}. `
-    + `Send at most about ${fit} ${looseOnly ? 'loose thans' : 'thans'} in one transfer, and the rest in a second one.`;
-}
-
 async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
   const inv = await inventoryRepository.getAll(true); // fresh, under the locks
   const plan = transferUnits.resolvePicks(inv, aj, picks);
@@ -1279,15 +1276,48 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
     })),
   };
   const preview = transferUnits.settle(ready, ready.rows, []);
-  const park = {
+  // TRF-26 (last check, R1) — an ORDINARY load (no loose thans in the order or
+  // the load, no line beyond its order) parks and is recorded exactly as the
+  // legacy dispatch does, so everything after it runs today's code. Its park
+  // keeps the mode and its v2 picks (compact) for a whole-bale-safe replay.
+  const park = transferUnits.ordinaryLoad(aj, preview.dispatched) ? {
+    mode: 'bt', picks: transferUnits.compactPicks(storedPicks), bales: preview.bales, baleUids: preview.uids,
+    dispatched: transferUnits.legacyDispatched(preview.dispatched),
+    ...(ready.dropped.length ? { dropped: ready.dropped } : {}),
+    leftOn, submittedBy: String(byUserId || ''), submittedAt: new Date().toISOString(),
+  } : {
     mode: 'bt', picks: storedPicks, bales: preview.bales, openedBales: preview.openedBales,
     baleUids: preview.uids, dispatched: preview.dispatched, dropped: ready.dropped, leftOn,
     submittedBy: String(byUserId || ''), submittedAt: new Date().toISOString(),
   };
-  // TRF-26 (review, A3) — the request is ONE sheet cell: a load whose record
-  // would not fit (now, on the road, or once received) is refused here, in
-  // true words, before anything is written or moved.
-  const tooLarge = recordTooLarge(aj, park, preview, leftOn, opts);
+  // TRF-26 — the record this dispatch writes once the load is on the road.
+  // `order`: the ids in the order the write returned them (the legacy record's order).
+  const transitOf = (done, order = null) => {
+    const tail = {
+      dispatchedAt: new Date().toISOString(), dispatchedOn: leftOn,
+      ...(opts.approvedBy ? { approvedBy: String(opts.approvedBy) } : {}),
+      pendingDispatch: null,
+    };
+    if (transferUnits.ordinaryLoad(aj, done.dispatched)) {
+      // The legacy record, field for field (dispatchPickAndFlip's patch).
+      const mine = new Set(done.uids);
+      return {
+        stage: STAGES.IN_TRANSIT, bales: done.bales, baleUids: order ? order.filter((u) => mine.has(u)) : done.uids,
+        dispatched: transferUnits.legacyDispatched(done.dispatched), short: done.short, ...tail,
+      };
+    }
+    return {
+      stage: STAGES.IN_TRANSIT, bales: done.bales, openedBales: done.openedBales, baleUids: done.uids,
+      units: done.units, dispatched: done.dispatched, short: done.short, differs: done.differs, ...tail,
+    };
+  };
+  // TRF-26 (last check, R1 b) — the request is ONE sheet cell: what THIS
+  // dispatch is about to write (the park; for an admin's own dispatch also the
+  // record on the road; for the replay the record on the road) is measured
+  // exactly as it will be stored, before anything is written or moved.
+  const writes = opts.stageOnly ? [{ stage: STAGES.ADMIN_REVIEW, pendingDispatch: park }]
+    : [...(opts.parked ? [] : [{ pendingDispatch: { ...park, direct: true } }]), transitOf(preview)];
+  const tooLarge = recordTooLarge(aj, writes, preview);
   if (tooLarge) return { ok: false, message: tooLarge, tooLarge: true };
   if (opts.stageOnly) {
     const patch = { stage: STAGES.ADMIN_REVIEW, pendingDispatch: park };
@@ -1408,18 +1438,11 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
     await unpark();
     return { ok: false, message: 'Stock changed while dispatching — every picked bale was taken by another transaction. Open dispatch again and re-pick.', dropped: done.dropped };
   }
-  const now = new Date().toISOString();
-  const patch = {
-    stage: STAGES.IN_TRANSIT, bales: done.bales, openedBales: done.openedBales, baleUids: done.uids,
-    units: done.units, dispatched: done.dispatched, short: done.short, differs: done.differs,
-    dispatchedAt: now, dispatchedOn: leftOn,
-    ...(opts.approvedBy ? { approvedBy: String(opts.approvedBy) } : {}),
-    pendingDispatch: null,
-  };
+  const patch = transitOf(done, landed);
   await approvalQueueRepository.updateActionJSON(requestId, patch);
   await mirror(requestId, 'dispatched', byUserId);
   await auditLogRepository.append('transfer.dispatched',
-    { requestId, dispatched: done.dispatched, short: done.short, differs: done.differs, dropped: done.dropped, dispatchedOn: leftOn },
+    { requestId, dispatched: patch.dispatched, short: done.short, differs: done.differs, dropped: done.dropped, dispatchedOn: leftOn },
     String(byUserId || ''));
   // TRF-26 (review of step 1) — `conflicts` is what the existing readers
   // print as "taken by another transaction": goods lost to another action

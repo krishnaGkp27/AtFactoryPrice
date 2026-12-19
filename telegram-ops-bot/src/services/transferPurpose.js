@@ -396,7 +396,8 @@ function askedCount(aj) {
 function btDiff(a, ds) {
   const transferUnits = require('./transferUnits');
   if (!ds.some((d) => d && (d.thans !== undefined || d.reqThans !== undefined))) return null;
-  if (!transferUnits.carriesLoose(a)) return null;
+  // TRF-26 (last check, R3) — the one rule: loose thans, or a line beyond its order.
+  if (!transferUnits.loadInBt({ ...a, dispatched: ds })) return null;
   if (!ds.some((d) => transferUnits.diffWords(d))) return '';
   const intOf = (v) => Math.max(0, parseInt(v, 10) || 0);
   const sent = { bales: 0, thans: 0 };

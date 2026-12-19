@@ -291,6 +291,49 @@ function loadInBt(aj) {
   return carriesLoose(aj) || loadOverOrder(aj);
 }
 
+/**
+ * TRF-26 (last check, R1) — THE rule for what a dispatch WRITES: an ORDINARY
+ * load (the order carries no loose thans, the load carries none, and no line
+ * went beyond its order) keeps exactly the record a legacy dispatch writes,
+ * so everything after it runs today's code. `dispatched` = the load about to
+ * be recorded (else the row's own). The negation of loadInBt, in one place.
+ */
+function ordinaryLoad(aj, dispatched) {
+  const a = { ...(aj || {}) };
+  if (Array.isArray(dispatched)) { a.dispatched = dispatched; a.pendingDispatch = null; }
+  return !loadInBt(a);
+}
+
+/** TRF-26 (last check, R1) — a dispatched line in the shape the legacy dispatch writes. */
+function legacyDispatched(ds) {
+  return (ds || []).map((d) => ({ design: d.design, shade: d.shade, requested: d.requested, sent: d.sent, bales: d.bales }));
+}
+
+/**
+ * TRF-26 (last check, R1) — the v2 picks of an ordinary load, stored as
+ * compactly as they can be: a line's bale numbers once, its container once
+ * (`{n:['8801','8802'], c:'Dec26'}`; containers that differ ride a parallel
+ * list). resolvePicks reads both forms.
+ */
+function compactPicks(picks) {
+  return {
+    v: 2,
+    lines: (picks && Array.isArray(picks.lines) ? picks.lines : []).map((l) => {
+      const b = Array.isArray(l && l.b) ? l.b : [];
+      if (!b.length) return {};
+      const cs = b.map((x) => str(x && x.c));
+      return { n: b.map((x) => str(x && x.n)), c: cs.every((c) => c === cs[0]) ? cs[0] : cs };
+    }),
+  };
+}
+
+/** The complete-bale picks of one stored line, in either form. */
+function bPicksOf(pl) {
+  if (Array.isArray(pl && pl.b)) return pl.b;
+  if (!Array.isArray(pl && pl.n)) return [];
+  return pl.n.map((n, k) => ({ n, c: Array.isArray(pl.c) ? pl.c[k] : pl.c }));
+}
+
 /** `2B + 6t`, `3t`, `2B` (empty → `opts.empty`). */
 const qtyText = (counts, { empty = '' } = {}) => formatCounts(counts, empty);
 
@@ -677,7 +720,7 @@ function resolvePicks(inv, aj, picks) {
     const complete = [];
     const loose = [];
     const loosePicks = [];
-    for (const p of Array.isArray(pl.b) ? pl.b : []) {
+    for (const p of bPicksOf(pl)) {
       const n = str(p && p.n);
       const c = str(p && p.c);
       // TRF-26 — a token is a receipt unit, never a bale: it must not reach a flip.
@@ -945,6 +988,9 @@ module.exports = {
   carriesLoose,
   loadOverOrder,
   loadInBt,
+  ordinaryLoad,
+  legacyDispatched,
+  compactPicks,
   qtyText,
   lineQtyText,
   shadeText,
