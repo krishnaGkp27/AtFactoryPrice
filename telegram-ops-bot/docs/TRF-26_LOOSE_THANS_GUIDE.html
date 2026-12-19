@@ -1,0 +1,129 @@
+<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Loading a transfer: complete bales and loose thans</title><style>
+@page { size: A4; margin: 7mm 9mm; }
+* { box-sizing: border-box; }
+body { margin:0; font-family:"DejaVu Sans","Segoe UI",Arial,sans-serif; color:#16202a; font-size:10pt; line-height:1.32; background:#fff; }
+.page { page-break-after: always; }
+.page:last-child { page-break-after: auto; }
+.brand { font-size:8pt; letter-spacing:2.2px; text-transform:uppercase; color:#7d8b99; font-weight:700; }
+h1 { font-size:17.5pt; margin:.6mm 0 1.8mm; letter-spacing:-.4px; color:#0e2a47; line-height:1.15; }
+.ph { font-size:15pt; font-weight:800; color:#0e2a47; border-bottom:2.4px solid #0e2a47; padding-bottom:1.2mm; margin:0 0 2.6mm; }
+.top { display:flex; gap:4mm; margin-bottom:2.2mm; }
+.rule { flex:1.1; border:2.4px solid #b8860b; background:#fffaf0; border-radius:4mm; padding:1.8mm 4mm; }
+.rtitle { font-size:8.4pt; letter-spacing:2.4px; font-weight:800; color:#8a6508; }
+.rbody { font-size:16pt; font-weight:800; color:#1d1502; margin:.6mm 0 .8mm; }
+.rline { font-size:11pt; font-weight:600; color:#3a3222; }
+.legend { flex:1; border:1px solid #cfdae4; background:#f4f7fa; border-radius:4mm; padding:1.8mm 4mm; }
+.ltitle { font-weight:800; color:#0e2a47; margin-bottom:1mm; }
+.lrow { display:flex; align-items:center; gap:2mm; margin:.8mm 0; font-size:10pt; }
+.lsign { font-size:15pt; width:8mm; text-align:center; }
+.lfig { background:#0e2a47; color:#fff; border-radius:1.6mm; padding:.4mm 1.8mm; font-weight:800; white-space:nowrap; }
+.lfig b { color:#fff; }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:2mm 4mm; }
+.step { border-top:2px solid #0e2a47; padding-top:1.6mm; page-break-inside:avoid; }
+.shead { display:flex; align-items:center; gap:2mm; }
+.snum { flex:0 0 10mm; width:10mm; height:10mm; line-height:10mm; text-align:center; border-radius:5mm; background:#0e2a47; color:#fff; font-weight:800; font-size:15pt; }
+.stitle { font-size:12.5pt; font-weight:800; color:#0e2a47; line-height:1.15; }
+.slead { margin-top:1.2mm; color:#26333f; font-size:9.8pt; }
+.slead.small { font-size:9pt; margin-top:1mm; }
+.scards { margin-top:1.4mm; }
+.count { flex:0 0 27%; text-align:center; font-size:10.5pt; background:#e5f4ec; border:1px solid #8ecfae; border-radius:3mm; padding:1.4mm; display:flex; flex-direction:column; justify-content:center; }
+.ifs { display:flex; gap:2mm; margin-top:2mm; }
+.if { flex:1; font-size:9pt; background:#eef6ff; border-left:3px solid #1d6fa5; border-radius:0 2mm 2mm 0; padding:1.6mm 2.4mm; font-size:9.4pt; }
+.btn { display:inline-block; background:#eef3f8; border:1px solid #cfdae4; border-radius:1.4mm; padding:0 1.1mm; font-size:9pt; font-weight:600; white-space:nowrap; }
+.tg { background:#0e1621; border-radius:3mm; padding:1.4mm; margin-bottom:1.6mm; page-break-inside:avoid; }
+.tgwho { color:#8fa3b5; font-size:7.2pt; margin:0 0 .8mm .6mm; }
+.bubble { background:#182533; border-radius:2.4mm; padding:1.8mm 2.4mm 1mm; }
+.txt { color:#e9eef3; font-size:7.8pt; line-height:1.3; overflow-wrap:anywhere; }
+.txt b { color:#fff; }
+.txt i { color:#8fa3b5; }
+.txt code { font-family:"DejaVu Sans Mono",monospace; color:#a9c7e4; }
+.time { text-align:right; color:#6d8298; font-size:6.6pt; margin-top:.4mm; }
+.krow { display:flex; gap:1mm; margin-top:.9mm; }
+.kbtn { flex:1; background:#22303f; color:#e9eef3; text-align:center; font-size:7.4pt; padding:.8mm .5mm; border-radius:1.6mm; }
+.cols { display:flex; gap:3mm; }
+.col { flex:1; }
+.who { font-size:11.5pt; font-weight:800; color:#0e2a47; }
+.col .tg { margin-top:1.6mm; }
+.snip { border:1px solid #cfdae4; border-radius:2mm; background:#f4f7fa; padding:1.2mm 2.4mm; margin-bottom:1.6mm; }
+.sniplab { font-size:8pt; font-weight:700; color:#4a5866; }
+.sniptxt { font-family:"DejaVu Sans Mono",monospace; font-size:8pt; white-space:pre-wrap; color:#16202a; }
+.test { margin-top:2.4mm; border:2px solid #0e2a47; border-radius:3.4mm; padding:2.2mm 4mm 1mm; page-break-inside:avoid; }
+.ttitle { font-size:13pt; font-weight:800; color:#0e2a47; }
+.test ol { margin:1mm 0 1mm; padding-left:6mm; }
+.test li { margin-bottom:1mm; font-size:9.6pt; }
+.test i { color:#1d6fa5; font-style:normal; font-weight:700; }
+</style></head><body>
+<div class="page">
+<div class="brand">AtFactoryPrice · Black Panther bot · warehouse guide</div>
+<h1>Loading a transfer: complete bales and loose thans</h1>
+
+<div class="top">
+  <div class="rule">
+    <div class="rtitle">THE RULE</div>
+    <div class="rbody">Tap what you load.</div>
+    <div class="rline">A complete bale travels whole. It is never opened.</div>
+    <div class="rline">Loose thans are counted.</div>
+  </div>
+  <div class="legend">
+    <div class="ltitle">Read the signs</div>
+    <div class="lrow"><span class="lsign">📦</span><span><b>complete bale</b>: closed, every than inside.</span></div>
+    <div class="lrow"><span class="lsign">🧵</span><span><b>loose thans</b>: thans from an opened bale.</span></div>
+    <div class="lrow"><span class="lfig"><b>2B + 6t</b></span><span>= 2 complete bales and 6 loose thans.</span></div>
+  </div>
+</div>
+
+<div class="grid">
+<div class="step s1"><div class="shead"><div class="snum">1</div><div class="stitle">Open your card. Accept.</div></div><div class="slead">The bot sends you the order. Tap <span class="btn">✅ Accept &amp; dispatch</span>.</div><div class="scards"><div class="tg"><div class="bubble"><div class="txt">🚚 <b>Transfer 14Dec·01 — please dispatch</b><br>⏳ <b>With Dispatcher D to dispatch</b> · raised by Admin One · today<br><b>Kano office</b> → <b>Lagos</b> · 3B + 9t<br>👤 For customer <b>Customer A</b><br>📅 Needed by <b>17-Dec-2026</b> · in 3d<br>🧵 <b>9031-C</b><br> • 3 - Gray · 2B + 6t<br> • 1 - White · 3t<br>🧵 <b>9043-B</b><br> • Shade 9 · 1B<br>Receiver: Receiver R<br><br><i>Accepting logs the actual goods you send. A load photo/PDF is required to complete the dispatch.</i></div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">✅ Accept &amp; dispatch</div><div class="kbtn">❌ Decline</div></div></div></div></div>
+<div class="step two"><div class="shead"><div class="snum">2</div><div class="stitle">Tap what you load, line by line.</div></div><div class="slead">Tap every complete bale you load (<span class="btn">⬜ 📦 8801</span>). Then tap <span class="btn">⬜ 🧵 All 6 loose thans</span>. Or tap one opened bale, or its <span class="btn">➡️</span> to tick single thans. <b>Loaded:</b> shows what you have. When the line matches the order, the next line opens by itself.</div><div class="scards"><div class="tg"><div class="tgwho">Line 1: two complete bales tapped</div><div class="bubble"><div class="txt">🚚 <b>14Dec·01</b> — line 1 of 3<br>9031-C · 3 - Gray<br>Ordered 2B + 6t · in store 2B + 6t<br>Loaded: 2B<br>📦 complete bale · 🧵 loose thans</div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">✅ 📦 8801</div><div class="kbtn">✅ 📦 8802</div></div><div class="krow"><div class="kbtn">⬜ 🧵 All 6 loose thans</div></div><div class="krow"><div class="kbtn">⬜ 🧵 8803 · 6 thans</div><div class="kbtn">➡️</div></div><div class="krow"><div class="kbtn">➡ Next</div></div><div class="krow"><div class="kbtn">↩ Not now</div><div class="kbtn">❌ Decline</div></div></div></div></div>
+<div class="step s3"><div class="shead"><div class="snum">3</div><div class="stitle">Read the review.</div></div><div class="slead">Check the totals, and the line that starts <b>Total thans</b>. If your load is less, more or another mix than the order, you see a line like <b>⚠️ ordered 2B + 6t</b>. That is allowed. The admin sees it.</div><div class="scards"><div class="tg"><div class="tgwho">A load that differs from the order</div><div class="bubble"><div class="txt">🚚 <b>14Dec·02</b> — dispatch 2B + 5t?<br> • 9031-C / 3 - Gray: 1B (8801) + 2t  ⚠️ ordered 2B + 6t<br> • 9031-C / 1 - White: 3t<br> • 9043-B / Shade 9: 1B (8830)<br>Total thans: 15 (10 in 2 bales + 5 loose)<br>Kano office → Lagos · 14-Dec-2026<br><br>📸 <i>A load photo/PDF is required next.</i></div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">🚚 Dispatch</div></div><div class="krow"><div class="kbtn">📅 Change date</div></div><div class="krow"><div class="kbtn">◀ Back</div><div class="kbtn">❌ Decline</div></div></div></div></div>
+<div class="step two"><div class="shead"><div class="snum">4</div><div class="stitle">Send the load photo.</div></div><div class="slead">Tap <span class="btn">🚚 Dispatch</span>, then send a photo of the load. An admin approves before the goods move.</div><div class="scards"><div class="tg"><div class="bubble"><div class="txt">📸 <b>Photo required — 14Dec·01</b><br>Send a photo or PDF of the load now to complete the dispatch.<br><i>Nothing moves until it arrives.</i></div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">◀ Back to review</div><div class="kbtn">❌ Decline</div></div></div><div class="tg"><div class="bubble"><div class="txt">🛂 <b>14Dec·01 — sent for admin approval</b><br><b>Kano office</b> → <b>Lagos</b> · 3B + 9t<br>3B + 9t logged · nothing moves until an admin approves.<br>Total thans: 24 (15 in 3 bales + 9 loose)<br>📸 <b>Dispatch photo attached</b></div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">🏠 Menu</div></div></div></div></div>
+</div>
+
+<div class="ifs">
+  <div class="count"><div>The whole load in this example:<br><b>7 taps</b> and <b>1 photo</b>.</div></div>
+  <div class="if"><b>If a bale shows a lock</b> (<span class="btn">🔒 📦 8802</span>), it is held. Leave it.</div>
+  <div class="if"><b>If you tapped wrong</b>, tap again to untick (<span class="btn">✅ 📦 8801</span> becomes <span class="btn">⬜ 📦 8801</span>).</div>
+  <div class="if"><b>If you have fewer loose thans</b> than the card says, tap <span class="btn">➡️</span> beside the bale and tick the ones you have.</div>
+</div>
+</div>
+
+<div class="page">
+<div class="ph">What happens next</div>
+
+<div class="cols">
+  <div class="col">
+    <div class="who">🛂 The admin approves</div>
+    <div class="slead">A second admin checks the load and taps <span class="btn">✅ Approve dispatch</span>. Only then do the goods go on the road.
+    <span class="btn">🔁 Show in thans</span> changes the view only. It changes nothing in the stock.</div>
+    <div class="tg"><div class="tgwho">View 1: bales + thans</div><div class="bubble"><div class="txt">🛂 <b>Transfer 14Dec·01 — awaiting your approval</b><br>📅 Left the store: 14-Dec-2026<br>🙋 Logged by Dispatcher D<br><b>Kano office</b> → <b>Lagos</b> · 3B + 9t<br>Total thans: 24 (15 in 3 bales + 9 loose)<br>👤 For customer <b>Customer A</b><br>📅 Needed by <b>17-Dec-2026</b> · in 3d<br>🧵 <b>9031-C</b><br> • 3 - Gray · 2B + 6t<br> • 1 - White · 3t<br>🧵 <b>9043-B</b><br> • Shade 9 · 1B</div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">✅ Approve dispatch</div><div class="kbtn">↩️ Send back</div></div><div class="krow"><div class="kbtn">🔁 Show in thans</div></div><div class="krow"><div class="kbtn">📄 Dispatch doc</div><div class="kbtn">🧮 Reconcile dispatch doc</div></div></div>
+    <div class="snip"><div class="sniplab">View 2 · after 🔁 Show in thans</div><div class="sniptxt">• 3 - Gray · 16 thans (10 in 2 bales + 6 loose)</div></div>
+    <div class="snip"><div class="sniplab">View 3 · after 🔁 Show bale numbers</div><div class="sniptxt">• 3 - Gray · 2B + 6t<br>Bales: 8801, 8802<br>Loose from: 8803 (6)</div></div>
+  </div>
+  <div class="col">
+    <div class="who">📦 The receiver checks</div>
+    <div class="slead">The receiver sees complete bales by number. Loose thans are one count, with no bale number.</div>
+    <div class="tg"><div class="bubble"><div class="txt">📦 <b>Transfer 14Dec·01 incoming</b><br>🚚 <b>With Receiver R to confirm arrival</b> · left 14-Dec-2026 · today<br><b>Kano office</b> → <b>Lagos</b> · 3B + 9t<br>Total thans: 24 (15 in 3 bales + 9 loose)<br>👤 For customer <b>Customer A</b><br>📅 Needed by <b>17-Dec-2026</b> · in 3d<br>📅 Left Kano office: <b>14-Dec-2026</b><br>🧵 <b>9031-C</b><br> • 3 - Gray · 2B (8801, 8802) + 6t<br> • 1 - White · 3t<br>🧵 <b>9043-B</b><br> • Shade 9 · 1B (8830)<br><br>Confirm when the goods arrive and match — a photo/PDF of the received goods is required:</div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">✅ Received</div><div class="kbtn">⚠️ Reject</div></div><div class="krow"><div class="kbtn">📦 Only some arrived — tick them</div></div><div class="krow"><div class="kbtn">📦 3B + 9t — view all</div></div><div class="krow"><div class="kbtn">📄 Dispatch doc</div></div></div>
+  </div>
+  <div class="col">
+    <div class="who">☑️ Part delivery</div>
+    <div class="slead">When only part arrives, tap <span class="btn">📦 Only some arrived — tick them</span>.
+    Each complete bale is one tick. Each line's loose thans are one tick.</div>
+    <div class="tg"><div class="tgwho">8801 and the Gray loose thans ticked</div><div class="bubble"><div class="txt">📦 <b>14Dec·01 — what is here now?</b><br><b>Kano office</b> → <b>Lagos</b> · 3B + 9t still on the road<br> • 9031-C / 3 - Gray: 8801, 8802 + 🧵 Gray · 6 loose<br> • 9031-C / 1 - White: 🧵 White · 3 loose<br> • 9043-B / Shade 9: 8830<br><br>Tick only what is physically in front of you. A line&#x27;s loose thans are one tick: tick it only when every one of them is here. The rest stay in transit for the next delivery.<br>Ticked: <b>1B + 6t</b> of 3B + 9t</div><div class="time">09:41</div></div><div class="krow"><div class="kbtn">✅ 8801</div><div class="kbtn">⬜ 8802</div><div class="kbtn">✅ 🧵 Gray · 6 loose</div></div><div class="krow"><div class="kbtn">⬜ 🧵 White · 3 loose</div><div class="kbtn">⬜ 8830</div></div><div class="krow"><div class="kbtn">✅ Confirm 1B + 6t of 3B + 9t arrived</div></div><div class="krow"><div class="kbtn">↩ Not now</div></div></div>
+    <div class="slead small">An admin then taps <span class="btn">🛂 Confirm Receipt 1</span>. Only then do the goods count at the store.</div>
+  </div>
+</div>
+
+<div class="test">
+  <div class="ttitle">Test it once, with real goods</div>
+  <ol>
+    <li><b>An admin</b> opens 🚚 Transfer Stock, picks the store, a design with complete bales and an opened bale, taps <span class="btn">✅ Everything</span> (or picks the figures), the receiving store, the customer, the date, then <span class="btn">✅ Send</span>. <i>Look:</i> the order card counts in B + t.</li>
+    <li><b>The warehouse person</b> taps <span class="btn">✅ Accept &amp; dispatch</span>, then each complete bale and the loose thans actually loaded. <i>Look:</i> <b>Loaded:</b> matches what is on the truck.</li>
+    <li><b>The warehouse person</b> reads the review, taps <span class="btn">🚚 Dispatch</span> and sends the load photo. <i>Look:</i> the phone says nothing moves until an admin approves.</li>
+    <li><b>An admin</b> opens the approval card, taps <span class="btn">🔁 Show in thans</span> and <span class="btn">🔁 Show bale numbers</span>, compares with the photo, taps <span class="btn">✅ Approve dispatch</span>.</li>
+    <li><b>The receiver</b>, when part arrives: <span class="btn">📦 Only some arrived — tick them</span>, tick what is here, tap <span class="btn">✅ Confirm</span>, send a photo. <i>Look:</i> the rest stays on the road.</li>
+    <li><b>An admin</b> taps <span class="btn">🛂 Confirm Receipt 1</span>, then <span class="btn">✅ Confirm receipt</span>. When the rest arrives, the receiver taps <span class="btn">✅ Received</span> and sends a photo; an admin confirms again.</li>
+    <li><b>Everyone</b> checks that the line <b>Total thans</b> is the same on the review, the admin's card and the receiver's card, and that the goods now show at the receiving store.</li>
+  </ol>
+</div>
+</div>
+</body></html>
