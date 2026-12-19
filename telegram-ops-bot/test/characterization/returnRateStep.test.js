@@ -544,3 +544,54 @@ test('every new button fits Telegram\'s 64-byte callback_data with a real reques
   assert.ok(all.length >= 8);
   for (const d of all) assert.ok(Buffer.byteLength(d, 'utf8') <= 64, `${d} is ${Buffer.byteLength(d, 'utf8')} bytes`);
 });
+
+/* ── APR-OLD (19-Dec-2026): the rate step on a return that has grown old ── */
+
+test('APR-OLD: ✅ Approve with this credit on a return that has grown old is asked about first; ✅ Approve anyway carries the rate', async () => {
+  reset();
+  const gate = require(path.join(SRC, 'services/oldRequestGate'));
+  const bot = createFakeBot();
+  const id = seed(bundleAJ());
+  await openStep(bot, A1, id); // while young: the step opens on card 51
+  await controller.handleMessage(bot, msg(A1, '1450'));
+  const check = lastScreen(bot, A1);
+  const stepMsgId = check.call.args.opts.message_id || 1;
+  const cardChips = [[{ text: '✅ Approve', callback_data: `approve:${id}` }, { text: '❌ Reject', callback_data: `reject:${id}` }]];
+  rowOf(id)[5] = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000 - 60000).toISOString();
+  gate._reset();
+  gate.forceDays(14);
+  try {
+    const before = JSON.stringify(rowOf(id));
+    let from = bot.calls.length;
+    await controller.handleCallbackQuery(bot, {
+      ...cb(chip(check.chips, /^✅ Approve with/), A1, stepMsgId),
+      message: { chat: { id: A1 }, message_id: stepMsgId, reply_to_message: { message_id: 51, chat: { id: A1 }, reply_markup: { inline_keyboard: cardChips } } },
+    });
+    assert.equal(JSON.stringify(rowOf(id)), before, 'no rate and no signature on the row');
+    assert.equal(AUDIT.filter((a) => a.event === 'return_rate_entered').length, 0);
+    const confirm = toChat(bot, A1, from).find((c) => /^⚠️ This request is 30 days old\n/.test(String(c.args.text)));
+    assert.ok(confirm, 'the confirm card');
+    assert.equal(confirm.args.opts.reply_to_message_id, 51, 'it answers the approval card');
+
+    from = bot.calls.length;
+    await controller.handleCallbackQuery(bot, {
+      id: 'cq', data: `apg:oy:${id}`, from: { id: A1 },
+      message: {
+        message_id: 900, chat: { id: A1 }, text: confirm.args.text,
+        reply_to_message: { message_id: 51, chat: { id: A1 }, reply_markup: { inline_keyboard: cardChips } },
+      },
+    });
+    const aj = jsonOf(id);
+    assert.deepEqual(aj.rateFill.map((f) => [f.customer, f.design, f.rate]), [['solder madam', '44200', 1450]], 'the rate typed before the question is saved');
+    assert.equal(aj.rateFillBy.id, A1);
+    assert.deepEqual(aj.approvals, [A1]);
+    assert.equal(aj.signoffs[0].ratePrint, returnRate.printOf(aj.rateFill), 'the signature carries the print of that rate');
+    assert.equal(statusOf(id), 'pending');
+    assert.equal(AUDIT.filter((a) => a.event === 'return_rate_entered').length, 1);
+    assert.equal(CREDITS.length, 0, 'one signature credits nothing');
+  } finally {
+    gate.forceDays(0);
+    gate._reset();
+  }
+});
+
