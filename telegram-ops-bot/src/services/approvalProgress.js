@@ -142,6 +142,10 @@ function buildCard(p) {
 
 /**
  * The status card behind 📋 Open it — where a request stands right now.
+ * Pure: it prints the names it is handed. APR-NAME (19-Dec-2026): a caller
+ * passes a row whose `approver` went through approverStamp.displayLabel and
+ * a trail that went through approverStamp.refreshTrail, so a decider stored
+ * as a bare number is printed by name.
  * @param {object} p row (queue row), required, raisedByName, ageWords
  */
 function buildStatus(p) {

@@ -36,6 +36,16 @@ const logger = require('../utils/logger');
 
 /** Ids that name a system actor rather than a person. */
 const SYSTEM_ACTORS = new Set(['system', 'bot', '']);
+/** How the approvers of one request are joined in the Approver cell. */
+const PAIR_JOIN = ' + ';
+/**
+ * The joins a stored approver text may hold: ' + ' (the queue's Approver
+ * cell) and ' ‖ ' (a payment row's approved_by). Captured, so a text that
+ * is split on it joins back exactly as it was.
+ */
+const PAIR_SPLIT_RE = /( \+ | ‖ )/;
+/** A part that is nothing but a Telegram id (a Telegram id may use up to 52 bits: 16 digits). */
+const BARE_ID_RE = /^\d{5,16}$/;
 
 /**
  * The ids that should be credited for releasing this request, in order,
@@ -89,22 +99,116 @@ function approverIds(actionJSON, actorId) {
  * the record, and without this the Approver column stayed blank for every
  * declined transfer, button or script.
  */
-async function labelFor({ actionJSON, actorId, bot, actorAlways = false } = {}) {
+async function labelFor({ actionJSON, actorId, bot, actorAlways = false, plain = false } = {}) {
   const ids = approverIds(actionJSON, actorId);
   if (actorAlways) for (const id of approverIds({}, actorId)) if (!ids.includes(id)) ids.push(id);
   if (!ids.length) return '';
   try {
-    const { resolveUserLabel } = require('./approvalCards');
     const names = [];
-    for (const id of ids) {
-      const label = await resolveUserLabel(id, bot);
-      names.push(label && label !== 'Unknown' ? label : id);
-    }
-    return names.join(' + ');
+    for (const id of ids) names.push(await nameOf(id, bot, { plain }));
+    return names.join(PAIR_JOIN);
   } catch (e) {
     logger?.warn?.(`approverStamp: name resolution failed (${e.message}); stamping ids`);
-    return ids.join(' + ');
+    return ids.join(PAIR_JOIN);
   }
 }
 
-module.exports = { labelFor, approverIds, _internals: { SYSTEM_ACTORS } };
+/** The bot a caller passed, else the one bound at boot (adminNotice), else none. */
+function botFor(bot) {
+  if (bot && typeof bot.getChat === 'function') return bot;
+  try {
+    const bound = require('./adminNotice').boundBot();
+    return bound && typeof bound.getChat === 'function' ? bound : (bot || null);
+  } catch (_) {
+    return bot || null;
+  }
+}
+
+/**
+ * APR-NAME — ONE approver as records and cards print them: the Users-sheet
+ * name alone, else the name the person gave Telegram with the number beside
+ * it ("Musa K (8794000000)"), else the number. The executor has no bot of
+ * its own, so the bot bound at boot stands in: without it an admin who is
+ * not on the Users sheet was stamped as a bare number (19-Dec-2026).
+ * `opts.plain` is for a person who is NOT an approver (the requester of a
+ * payment on the finance card): the name as every other card prints it,
+ * with no number beside a Telegram name.
+ * Never throws.
+ * @param {string|number} id
+ * @param {object} [bot]
+ * @param {{plain?:boolean}} [opts]
+ * @returns {Promise<string>}
+ */
+async function nameOf(id, bot, opts) {
+  const key = String(id == null ? '' : id).trim();
+  if (!key) return '';
+  try {
+    // Through the exported function on purpose: tests replace it.
+    const form = opts && opts.plain ? undefined : { approver: true };
+    const label = await require('./approvalCards').resolveUserLabel(key, botFor(bot), form);
+    return label && label !== 'Unknown' ? String(label) : key;
+  } catch (e) {
+    logger?.warn?.(`approverStamp: name of ${key} could not be read (${e.message})`);
+    return key;
+  }
+}
+
+/**
+ * APR-NAME — a STORED approver text as it should be shown now. A record
+ * written while a name could not be read holds a bare number ("8794000000",
+ * or one part of a pair: "Musa + 8794000000"); each such part is looked up
+ * again. Everything else is returned exactly as stored, and the sheet is
+ * never rewritten. Never throws.
+ * @param {string} text the Approver cell (or approved_by)
+ * @param {object} [bot]
+ * @returns {Promise<string>}
+ */
+async function displayLabel(text, bot) {
+  const raw = String(text == null ? '' : text);
+  if (!/\d{5}/.test(raw)) return raw;
+  try {
+    const parts = raw.split(PAIR_SPLIT_RE);
+    let changed = false;
+    for (let i = 0; i < parts.length; i += 2) {
+      const part = parts[i].trim();
+      if (!BARE_ID_RE.test(part)) continue;
+      const label = await nameOf(part, bot);
+      if (label && label !== part) { parts[i] = label; changed = true; }
+    }
+    return changed ? parts.join('') : raw;
+  } catch (e) {
+    logger?.warn?.(`approverStamp: a stored approver could not be looked up again (${e.message})`);
+    return raw;
+  }
+}
+
+/**
+ * APR-NAME — the signers of a request (approvalProgress.trailOf) with every
+ * name that is missing, or is only the number, looked up again. The array is
+ * changed in place and handed back; a stored name is kept as it is.
+ * Never throws.
+ * @param {Array<{id:string, name:string, at?:string}>} trail
+ * @param {object} [bot]
+ * @returns {Promise<Array>}
+ */
+async function refreshTrail(trail, bot) {
+  if (!Array.isArray(trail)) return trail;
+  for (const signer of trail) {
+    if (!signer || typeof signer !== 'object') continue;
+    const id = String(signer.id == null ? '' : signer.id).trim();
+    if (!id) continue;
+    const stored = String(signer.name == null ? '' : signer.name).trim();
+    if (stored && stored !== id) continue;
+    try {
+      signer.name = await nameOf(id, bot);
+    } catch (_) {
+      signer.name = stored || id;
+    }
+  }
+  return trail;
+}
+
+module.exports = {
+  labelFor, approverIds, nameOf, displayLabel, refreshTrail,
+  _internals: { SYSTEM_ACTORS, PAIR_JOIN, BARE_ID_RE, botFor },
+};

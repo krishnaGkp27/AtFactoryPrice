@@ -453,11 +453,14 @@ async function showStatus(bot, chatId, userId, requestId) {
     return;
   }
   const aj = row.actionJSON || {};
-  const trail = progress.trailOf(aj);
-  for (const s of trail) if (!s.name && s.id) s.name = await nameOf(s.id, bot);
+  // APR-NAME — every signer by name: a signature recorded while a name could
+  // not be read holds the bare number, and is looked up again for the card.
+  const approverStamp = require('./approverStamp');
+  const trail = await approverStamp.refreshTrail(progress.trailOf(aj), bot);
+  const shownRow = row.approver ? { ...row, approver: await approverStamp.displayLabel(row.approver, bot) } : row;
   const pending = String(row.status || '').toLowerCase() === 'pending';
   const text = progress.buildStatus({
-    row, signoffs: trail, required: requiredFor(row),
+    row: shownRow, signoffs: trail, required: requiredFor(row),
     raisedByName: await nameOf(row.user, bot),
     ageWords: pending ? `${ageWords(row.createdAt)} waiting` : '',
   });
