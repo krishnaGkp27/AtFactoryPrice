@@ -11547,13 +11547,14 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       await bot.editMessageText(transferCartText, {
         chat_id: chatId, message_id: callbackQuery.message.message_id, parse_mode: 'Markdown',
       }).catch(() => {});
-      const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity }));
+      const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity, shadeName: c.shadeName }));
       await clearDesignPreview(bot, chatId, uid);
       await disposeAux(bot, chatId, uid); // SJ-4 — before the transfer flow takes over
       sessionStore.clear(uid);
       await require('../flows/transferFlow').start(bot, chatId, uid, null, {
         from: session.warehouse,
         lines: transferLines,
+        unit: 'package', // TRF-26 — a cart quantity counts bale numbers, opened bales included
       });
     } else if (action === 'cancel') {
       await clearDesignPreview(bot, chatId, uid);

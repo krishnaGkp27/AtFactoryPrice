@@ -581,3 +581,34 @@ Where the build differs from section 5, the build is right:
   part of the match, as before (two loads on the road hold different rows).
 - Left as found: `ensureRowUids` without `taken` can still hand two rows one id (legacy callers);
   the v2 dispatch passes `taken` and the write checks again.
+
+### Step 2 — order entry (19-Dec-2026)
+
+Built as section 5h step 2: the valve reader (`transferFlow.looseThansOn`, seam
+`_internals.looseThans.force`, pinned off in `controllerHarness.installFakeIntent`), the tile's
+order screens (5d), the cart door (5d, 5f: the controller passes `shadeName` and
+`unit: 'package'`), the typed line, and the order cards (`linesBlock`, `headOf`, `compactOf`,
+`shortCard`, the receiver's heads-up, `myQueueSection`, the confirm card, the receipt, the
+dispatcher's card, the detail card) through `transferUnits`. Send stores `unitMode: 'bt'`. The
+valve default stays 0. Tests: `transferLooseOrder` (9), `supplyCartLooseHandoff` (5),
+`typedTransferOpenedBale` (5), `transferLooseValveOff` (4); no existing test changed.
+Where the build differs from section 5, the build is right:
+
+- **A failed Settings read is the in-code default**, not "on": the default is 0 until step 4,
+  and a read failure must not open loose orders before the picker exists. From step 4 the
+  default is 1, so a failed read is then "on", as 5g says.
+- **An ordinary order prints no colour name.** D10's name is stored on every line, but a card
+  prints it only when the order carries loose thans: an ordinary transfer reads `Shade 3 ×3`
+  with the valve on or off (section 6). In an order that carries loose thans every line reads
+  B + t, a bales-only line too (`Shade 9 · 1B`, spec 3.2), not `×1`.
+- **The quantity screen.** Chips in rows of 7 (spec 3.1 draws `[0t] … [All 6t]` on one row),
+  not 5. The bale row ends with the figure (`2B`), the than row with `All 6t`, as 3.1 draws them.
+  `0B` / `0t` carry no ✓. The one-kind form has no `Chosen:` line (its chip adds at once) and no
+  `All N` chip (`✅ Everything` is that). When the request already holds some of the shade, the
+  screen adds `Already in this transfer: 1B + 3t`.
+- **The cart door** asks with ❌ Cancel only; a stray ⬅ Back changes nothing. A cart line the
+  store holds nothing of is named on the destination screen (`⚠️ Not in Kano office any more,
+  left out: …`); when nothing of the cart is left, the design list opens.
+- **The typed line** reads `⚠️ 832 is two bales here — pick it in the tile` among the skipped
+  lines; the number is not loaded.
+- Not in this step: the 📋 Transfers / My Tasks row labels (`transferRow`, step 4).
