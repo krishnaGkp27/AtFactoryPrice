@@ -935,3 +935,51 @@ test('PAY-6 review 2: Approve on a request id that does not exist is NOT "Alread
   assert.ok(!told.includes('Already decided — nothing to do.'), 'a typo or forged id was never decided');
   assert.deepEqual(told, ['⚠️ Approved but execution failed: Request not found or already resolved.']);
 });
+
+/* ── APR-OLD (19-Dec-2026): the picker on a payment that has grown old ── */
+
+test('APR-OLD: a paying-account pick on a payment that has grown old is asked about first; ✅ Approve anyway carries the pick', async () => {
+  reset(TWO);
+  const gate = require(path.join(SRC, 'services/oldRequestGate'));
+  const bot = createFakeBot();
+  const { requestId } = await raiseAndSignOnce(bot);
+  const picker = await openPicker(bot, requestId); // while young: John's Approve draws the picker under card 72
+  queueRow()[5] = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000 - 60000).toISOString();
+  gate._reset();
+  gate.forceDays(14);
+  try {
+    const before = snapshot();
+    const events = EVENTS.length;
+    let from = bot.calls.length;
+    const zenith = picker.chips[0].callback_data;
+    await controller.handleCallbackQuery(bot, chipCb(zenith, JOHN, 73, 72));
+    assert.equal(snapshot(), before, 'not one cell of the queue row or the payment row changed');
+    assert.equal(EVENTS.length, events, 'no trail row');
+    assert.deepEqual(wipes(bot, from), [], 'the card and the picker keep their buttons');
+    const confirm = sentTo(bot, JOHN, from).find((c) => /^⚠️ This request is 40 days old\n/.test(c.args.text));
+    assert.ok(confirm, 'the confirm card');
+    assert.equal(confirm.args.opts.reply_to_message_id, 73, 'it answers the picker');
+    for (const id of [ABDUL, AJEET, MUSA, OFFICE]) assert.equal(sentTo(bot, id, from).length, 0, `nobody else hears anything (${id})`);
+
+    from = bot.calls.length;
+    await controller.handleCallbackQuery(bot, {
+      id: 'cq', data: `apg:oy:${requestId}`, from: { id: JOHN },
+      message: {
+        message_id: 900, chat: { id: JOHN }, text: confirm.args.text,
+        // Telegram hands back the picker as it stands now, one level deep.
+        reply_to_message: { message_id: 73, chat: { id: JOHN }, reply_markup: picker.opts.reply_markup },
+      },
+    });
+    assert.equal(queueRow()[4], 'approved');
+    assert.equal(payRow()[STATUS], 'approved');
+    assert.equal(payRow()[T], ZENITH, 'the account picked before the question is stamped');
+    assert.equal(queueJson().payFrom.label, ZENITH);
+    assert.ok(wipes(bot, from).includes(`${JOHN}:73`), 'the picker is sealed');
+    assert.ok(wipes(bot, from).includes(`${JOHN}:72`), 'and so is the approval card it answered');
+    assert.ok(sentTo(bot, OFFICE, from).some((c) => c.args.text.includes(`📤 From: ${ZENITH}`)), 'finance is told the account');
+  } finally {
+    gate.forceDays(0);
+    gate._reset();
+  }
+});
+
