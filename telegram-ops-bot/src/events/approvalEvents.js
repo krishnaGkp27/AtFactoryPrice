@@ -199,14 +199,12 @@ async function requesterApprovedCard(bot, requestId, item, adminId, tail) {
   const progressMod = require('../services/approvalProgress');
   const aj = (item && item.actionJSON) || {};
   const trail = progressMod.trailOf(aj);
-  const approvalCards = require('../services/approvalCards');
-  for (const s of trail) {
-    if (!s.name && s.id) {
-      try { s.name = await approvalCards.resolveUserLabel(s.id, bot); } catch (_) { /* id stands */ }
-    }
-  }
+  // APR-NAME — every signer by name: a signature recorded while a name could
+  // not be read holds the bare number, and is looked up again for this card.
+  const approverStamp = require('../services/approverStamp');
+  try { await approverStamp.refreshTrail(trail, bot); } catch (_) { /* ids stand */ }
   let finalName = '';
-  try { finalName = await require('../services/approverStamp').labelFor({ actorId: adminId, bot }); } catch (_) { /* id stands */ }
+  try { finalName = await approverStamp.labelFor({ actorId: adminId, bot }); } catch (_) { /* id stands */ }
   if (adminId && !trail.some((s) => String(s.id) === String(adminId))) trail.push(progressMod.signoff(adminId, finalName));
   return progressMod.buildCard({ state: 'approved', requestId, aj, required: trail.length, signoffs: trail, tail });
 }
@@ -2815,9 +2813,12 @@ async function handleApprovalCallback(bot, callbackQuery, action, opts) {
         let rejecter = '';
         try { rejecter = await require('../services/approverStamp').labelFor({ actorId: adminId, bot }); } catch (_) { /* unnamed */ }
         const progressRej = require('../services/approvalProgress');
+        // APR-NAME — an earlier signature stored as a bare number is named.
+        const trailRej = progressRej.trailOf(item && item.actionJSON);
+        try { await require('../services/approverStamp').refreshTrail(trailRej, bot); } catch (_) { /* ids stand */ }
         await notifyEmployee(bot, requestingUser, requestId, progressRej.buildCard({
           state: 'rejected', requestId, aj: (item && item.actionJSON) || {},
-          signoffs: progressRej.trailOf(item && item.actionJSON),
+          signoffs: trailRej,
           by: rejecter, at: new Date().toISOString(),
           note: (item && item.actionJSON && item.actionJSON.rejectNote) || '',
         }));

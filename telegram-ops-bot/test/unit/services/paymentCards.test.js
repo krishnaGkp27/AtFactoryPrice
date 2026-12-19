@@ -206,3 +206,41 @@ test('PAY-2: a delivery failure is counted, not thrown, and leaves no trail row'
   assert.equal(EVENTS.length, 0);
   assert.deepEqual(await paymentCards.sendFinanceCard(bot, 'PAY-nope'), { sent: 0, failed: 0 });
 });
+
+/* ── APR-NAME (19-Dec-2026): a stored bare number on the finance card ── */
+
+test('APR-NAME: a pair stored with one bare number is named on the finance card; the row is not rewritten', async () => {
+  const MUSA = '8794000000'; // made up: an admin with no row on the Users sheet
+  seed({ approved_by: `Ajeet ‖ ${MUSA}` });
+  NAMES[MUSA] = `Musa K (${MUSA})`; // what the name lookup answers for an approver
+  try {
+    const bot = createFakeBot();
+    await paymentCards.sendFinanceCard(bot, ROW.payment_id);
+    const text = bot.callsTo('sendMessage')[0].args.text;
+    assert.match(text, new RegExp(`✅ Approved: Ajeet ‖ Musa K \\(${MUSA}\\)`), text);
+    assert.equal(ROW.approved_by, `Ajeet ‖ ${MUSA}`, 'the stored cell stands');
+  } finally {
+    delete NAMES[MUSA];
+  }
+});
+
+test('APR-NAME: a cell that is one bare number (rows before PAY-2) is still named; a stored pair of names is untouched', async () => {
+  seed({ approved_by: '777' });
+  const bot = createFakeBot();
+  await paymentCards.sendFinanceCard(bot, ROW.payment_id);
+  assert.match(bot.callsTo('sendMessage')[0].args.text, /✅ Approved: Ajeet\n/);
+
+  seed();
+  const asked = [];
+  const real = approvalCards.resolveUserLabel;
+  approvalCards.resolveUserLabel = async (id, b, opts) => { asked.push([String(id), opts]); return NAMES[String(id)] || String(id); };
+  try {
+    const bot2 = createFakeBot();
+    await paymentCards.sendFinanceCard(bot2, ROW.payment_id);
+    assert.match(bot2.callsTo('sendMessage')[0].args.text, /✅ Approved: Ajeet ‖ John/);
+    assert.deepEqual(asked, [[ABDUL, undefined]],
+      'only the requester is looked up, and as a person who is not an approver (no number beside a profile name)');
+  } finally {
+    approvalCards.resolveUserLabel = real;
+  }
+});

@@ -716,6 +716,8 @@ async function showMine(bot, chatId, userId) {
     if (p.status === 'pending_approval' && p.approval_request_id) {
       const trail = signedBy.get(String(p.approval_request_id)) || [];
       if (trail.length) {
+        // APR-NAME — a signature stored as a bare number is named.
+        try { await require('../services/approverStamp').refreshTrail(trail, bot); } catch (_) { /* ids stand */ }
         const names = [];
         for (const t of trail) names.push(t.name || await resolveName(t.id));
         lines.push(`   🔏 ${trail.length} signed — ${mdEscape(names.join(', '))}`);
@@ -773,6 +775,7 @@ async function markDone(bot, chatId, userId, paymentId, cbId, cardMessageId) {
   await wipeFinanceCards(bot, pay, cardMessageId, chatId);
 
   const reason = await paymentService.reasonFor(pay);
+  const approvedByPaid = await approversShown(pay, bot);
   const notice = [
     `💸 Paid — ${paymentService.fmtNaira(pay.amount_ngn)} to ${pay.payee_name}${pay.payee_type ? ` (${pay.payee_type})` : ''}`,
     reason ? `📝 ${reason}` : '',
@@ -781,7 +784,7 @@ async function markDone(bot, chatId, userId, paymentId, cbId, cardMessageId) {
     pay.paid_from ? `📤 From: ${pay.paid_from}` : '',
     pay.paid_from ? `📥 To: ${[pay.account_number, pay.bank].filter(Boolean).join(' · ')}` : `🏦 ${[pay.bank, pay.account_number].filter(Boolean).join(' ')}`,
     `Paid by ${doneBy} · ${doneAt}`,
-    `Ref ${pay.payment_id}${pay.approved_by ? ` · approved by ${pay.approved_by}` : ''}`,
+    `Ref ${pay.payment_id}${approvedByPaid ? ` · approved by ${approvedByPaid}` : ''}`,
   ].filter(Boolean).join('\n');
   const to = await noticeAudience(pay);
   const delivered = await sendNotice(bot, to, notice, null);
@@ -895,13 +898,14 @@ async function applyDecline(bot, chatId, userId, reason) {
 
   // PAY-2 §2 E — the requester AND both signers, plain text (§2 I).
   const why = await paymentService.reasonFor(pay);
+  const approvedByDeclined = await approversShown(pay, bot);
   const notice = [
     `✖ Payment declined — ${paymentService.fmtNaira(pay.amount_ngn)} to ${pay.payee_name}${pay.payee_type ? ` (${pay.payee_type})` : ''} was not paid.`,
     why ? `📝 ${why}` : '',
     `🏦 ${[pay.bank, pay.account_number].filter(Boolean).join(' ')}`,
     `Declined by ${declinedBy} · ${doneAt}`,
     reason,
-    `Ref ${pay.payment_id}${pay.approved_by ? ` · approved by ${pay.approved_by}` : ''}`,
+    `Ref ${pay.payment_id}${approvedByDeclined ? ` · approved by ${approvedByDeclined}` : ''}`,
   ].filter(Boolean).join('\n');
   const to = await noticeAudience(pay);
   const delivered = await sendNotice(bot, to, notice, null);
@@ -1047,6 +1051,23 @@ async function pgSafe(fn) {
   try { return await fn(); } catch (e) {
     logger.warn(`PAY-2: postgres write skipped — ${e.message}`);
     return null;
+  }
+}
+
+/**
+ * APR-NAME (19-Dec-2026) — the approvers of a payment as a notice names
+ * them. The row's `approved_by` holds the pair as it was stamped at
+ * approval; a part that is only a number (an admin with no row on the Users
+ * sheet, approved before that day) is looked up again. The cell is never
+ * rewritten. '' when nobody is recorded; never throws.
+ */
+async function approversShown(pay, bot) {
+  const stored = String((pay && pay.approved_by) || '').trim();
+  if (!stored) return '';
+  try {
+    return (await require('../services/approverStamp').displayLabel(stored, bot)) || stored;
+  } catch (_) {
+    return stored;
   }
 }
 
