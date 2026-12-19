@@ -34,6 +34,7 @@ const approvalQueueRepository = require('../repositories/approvalQueueRepository
 const settingsRepository = require('../repositories/settingsRepository');
 const approvalCards = require('../services/approvalCards');
 const approvalGate = require('../services/approvalGate');
+const approverStamp = require('../services/approverStamp');
 const progress = require('../services/approvalProgress');
 const myRequests = require('../services/myRequests');
 const { editOrSend } = require('../utils/telegramUI');
@@ -107,11 +108,16 @@ async function renderList(bot, chatId, messageId, viewerId, scopeIn, stIn, pageI
     lines.push(st === 'w' ? 'Nothing is waiting.' : 'Nothing here.');
   } else {
     const now = Date.now();
-    for (let i = 0; i < pg.rows.length; i += 1) {
-      const row = pg.rows[i];
-      const who = showWho ? await nameOf(row.user, bot) : '';
-      lines.push(...myRequests.rowLines(row, pg.page * myRequests.PAGE_SIZE + i + 1, {
-        showWho, who, required: approvalGate.requiredFor(row), now,
+    // APR-NAME — a decider stored as a bare number is looked up again for
+    // the screen. The page's names are looked up together: each lookup may
+    // wait for Telegram, and eight in a row would hold the list.
+    const shown = await Promise.all(pg.rows.map(async (r) => ({
+      row: r.approver ? { ...r, approver: await approverStamp.displayLabel(r.approver, bot) } : r,
+      who: showWho ? await nameOf(r.user, bot) : '',
+    })));
+    for (let i = 0; i < shown.length; i += 1) {
+      lines.push(...myRequests.rowLines(shown[i].row, pg.page * myRequests.PAGE_SIZE + i + 1, {
+        showWho, who: shown[i].who, required: approvalGate.requiredFor(shown[i].row), now,
       }));
     }
     if (pg.pages > 1) { lines.push(''); lines.push(`page ${pg.page + 1} of ${pg.pages}`); }
@@ -184,12 +190,14 @@ async function renderDetail(bot, chatId, messageId, viewerId, scopeIn, st, page,
     await require('./transferFlow').showActionCard(bot, query, row.requestId, { backCb: `${NS}:l:${scope}:${st}:${page}` });
     return;
   }
-  const trail = progress.trailOf(aj);
-  for (const s of trail) if (!s.name && s.id) s.name = await nameOf(s.id, bot);
+  // APR-NAME — every signer by name: a signature recorded while a name could
+  // not be read holds the bare number, and is looked up again for the card.
+  const trail = await approverStamp.refreshTrail(progress.trailOf(aj), bot);
+  const shownRow = row.approver ? { ...row, approver: await approverStamp.displayLabel(row.approver, bot) } : row;
   const pending = myRequests.statusKey(row) === 'w';
   const required = approvalGate.requiredFor(row);
   let text = progress.buildStatus({
-    row, signoffs: trail, required,
+    row: shownRow, signoffs: trail, required,
     raisedByName: await nameOf(row.user, bot),
     ageWords: pending ? `${myRequests.age(row.createdAt)} waiting` : '',
   });

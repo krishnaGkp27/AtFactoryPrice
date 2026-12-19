@@ -2443,7 +2443,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // approved, the queue row could not be marked): both result cards say
       // what IS recorded, including the account chosen then.
       if (pay.status === 'approved') {
-        paymentNote = `ℹ️ Payment ${pay.payment_id} was already approved by ${pay.approved_by || 'an admin'}`
+        const approvedBy = await require('./approverStamp').displayLabel(pay.approved_by);
+        paymentNote = `ℹ️ Payment ${pay.payment_id} was already approved by ${approvedBy || 'an admin'}`
           + (pay.paid_from ? ` — paying from ${pay.paid_from}` : '') + '. Nothing changed.';
       }
     } else {
@@ -2872,8 +2873,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
  */
 async function paymentApproverPair(aj, actorId) {
   try {
-    const label = await require('./approverStamp').labelFor({ actionJSON: aj, actorId });
-    return String(label || '').split(' + ').filter(Boolean).join(' ‖ ') || String(actorId || '');
+    // One name per approver id, joined here. (The joined label used to be
+    // split on ' + ' again, which cut a name that holds those characters in
+    // two: a Telegram name is chosen by its holder.)
+    const stamp = require('./approverStamp');
+    const names = [];
+    for (const id of stamp.approverIds(aj, actorId)) names.push(await stamp.nameOf(id));
+    return names.filter(Boolean).join(' ‖ ') || String(actorId || '');
   } catch (_) {
     return String(actorId || '');
   }
@@ -3263,7 +3269,7 @@ async function getWarehouses() {
 }
 
 module.exports = {
-  _internals: { returnCreditFor }, // RET-3 — pure helper, pinned by smoke S54.15
+  _internals: { returnCreditFor, paymentApproverPair }, // RET-3 — pure helper, pinned by smoke S54.15; APR-NAME — the payment pair
   checkStock,
   getPackageSummary,
   listPackages,
