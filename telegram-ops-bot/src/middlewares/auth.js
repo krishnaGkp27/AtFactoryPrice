@@ -37,6 +37,29 @@ let _lastRefresh = 0;
 let _refreshing = false;
 
 /**
+ * One Users row: does it let its person into the bot? The ONE reading of
+ * "active" for the allow-list (RMV-1: any letter case, spaces at the ends,
+ * and a blank cell is active).
+ * @param {object} u a Users row
+ * @returns {boolean}
+ */
+function isActiveRow(u) {
+  return !!u && String(u.status || 'active').trim().toLowerCase() === 'active' && !!u.user_id;
+}
+
+/**
+ * One Users row: an active row whose role is admin (USR-C3b). The ONE
+ * reading of "an admin by the Users sheet": `refresh` builds the sheet-admin
+ * set with it, and the 👥 Manage Users screen lists those people with it
+ * (ADM-1), so the screen and the bot cannot disagree about who they are.
+ * @param {object} u a Users row
+ * @returns {boolean}
+ */
+function isSheetAdminRow(u) {
+  return isActiveRow(u) && String(u.role || '').toLowerCase() === 'admin';
+}
+
+/**
  * Re-read Users sheet and rebuild the allow-set. Idempotent; safe to call
  * concurrently — overlapping calls collapse into the first.
  * Errors do NOT clear the existing cache (we keep last-known-good).
@@ -53,7 +76,7 @@ async function refresh() {
     // Normalise, matching the customer-side pickers, which already do.
     // A BLANK cell must keep meaning active (`||`, not `??`) — that is the
     // shipped behaviour and many rows rely on it.
-    const activeUsers = users.filter((u) => String(u.status || 'active').trim().toLowerCase() === 'active' && u.user_id);
+    const activeUsers = users.filter(isActiveRow);
     const active = activeUsers.map((u) => String(u.user_id));
     _allowed = new Set([
       ...envAdminIds(),
@@ -61,8 +84,7 @@ async function refresh() {
       ...active,
     ]);
     _sheetAdmins = new Set(
-      activeUsers.filter((u) => String(u.role || '').toLowerCase() === 'admin')
-        .map((u) => String(u.user_id)),
+      activeUsers.filter(isSheetAdminRow).map((u) => String(u.user_id)),
     );
     _lastRefresh = Date.now();
   } catch (e) {
@@ -128,6 +150,8 @@ module.exports = {
   isAllowed,
   refresh,
   invalidate,
+  isActiveRow,
+  isSheetAdminRow,
   // exported for tests:
   _internals: {
     snapshot: () => Array.from(_allowed),
