@@ -618,3 +618,47 @@ test('A2 — a loose than whose bale is complete again at the approval: off the 
   }
   assert.deepEqual(onRoad(), ['8810/4@Lagos', '8810/5@Lagos'], 'a complete bale is never opened by a transfer (D2)');
 });
+
+/* ── Final narrow check — rule 4 on the new review: a typed order's numbers ── */
+
+test('final check — the review says in words when the bales loaded are not the typed order\'s numbers', async () => {
+  fresh();
+  const id = await raise([{ design: '9031-C', shade: '3', shadeName: 'Gray', qty: 1, bales: ['8801'] }]);
+  const bot = F.newBot();
+  await accept(bot, id);
+  await press(bot, 'dd', /📦 8802$/);            // the order named 8801; he loads 8802
+  const review = F.visible(lastIn(bot, 'dd'));
+  assert.match(review, /dispatch 1B\?/);
+  assert.ok(review.includes('⚠️ 9031-C / 3 - Gray: order asked for 8801 — you are dispatching 8802 instead'), review);
+  assert.ok(review.includes('Only dispatch a different bale if it is what is PHYSICALLY loaded.'), review);
+});
+
+test('final check — no such warning when the typed numbers are the ones loaded; a pin left out reads "not selected"', async () => {
+  fresh();
+  const id = await raise([{ design: '9031-C', shade: '3', shadeName: 'Gray', qty: 2, bales: ['8801', '8802'] }]);
+  const bot = F.newBot();
+  await accept(bot, id);
+  await press(bot, 'dd', /📦 8801$/);
+  await press(bot, 'dd', /📦 8802$/);
+  assert.ok(!/order asked for/.test(F.visible(lastIn(bot, 'dd'))), 'the pinned bales were loaded');
+  // The same order with only one of its two numbers loaded.
+  fresh();
+  const id2 = await raise([{ design: '9031-C', shade: '3', shadeName: 'Gray', qty: 2, bales: ['8801', '8802'] }]);
+  const bot2 = F.newBot();
+  await accept(bot2, id2);
+  await press(bot2, 'dd', /📦 8801$/);
+  await press(bot2, 'dd', /^✅ Review$|^➡ Next$/);
+  const review = F.visible(lastIn(bot2, 'dd'));
+  assert.ok(review.includes('⚠️ 9031-C / 3 - Gray: order asked for 8802 — not selected'), review);
+});
+
+test('final check — loose thans loaded from another opened bale than the typed one are said in words', async () => {
+  fresh();
+  const id = await raise([{ design: '9031-C', shade: '3', shadeName: 'Gray', qty: 0, thans: 2, looseFrom: [{ packageNo: '8803', thans: 2 }] }]);
+  const bot = F.newBot();
+  await accept(bot, id);
+  await press(bot, 'dd', / 🧵 8810 · /);          // the order named 8803; he loads the thans of 8810
+  const review = F.visible(lastIn(bot, 'dd'));
+  assert.ok(review.includes('⚠️ 9031-C / 3 - Gray: order asked for loose thans of 8803 — you are loading from 8810 instead'), review);
+  assert.ok(review.includes('Only dispatch a different bale if it is what is PHYSICALLY loaded.'), review);
+});

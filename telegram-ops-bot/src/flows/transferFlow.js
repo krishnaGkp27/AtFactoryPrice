@@ -4367,6 +4367,49 @@ async function showDispatchConfirm(bot, chatId, userId) {
 }
 
 /**
+ * TRF-26 (final check) — rule 4 on the new review: a typed order named its
+ * bales, and any difference between those numbers and what is loaded is said
+ * in words before the Dispatch button, as the old review does (TRF-14). A
+ * complete pin is compared with the complete bales ticked; an opened bale's
+ * pin with the opened bales whose thans are loaded. Numbers are compared
+ * without leading zeros, as the picker finds them.
+ * @param {object} session the picker's session (`pl` per line)
+ * @returns {string[]} one line per order line that differs
+ */
+function pinWarnings(session) {
+  const numKey = require('../services/stockImportService').baleKey;
+  const out = [];
+  for (const p of session.pl || []) {
+    const head = `⚠️ ${transferPurpose.md(p.design)} / ${transferPurpose.md(transferUnits.shadeText(p))}:`;
+    const list = (ns) => transferPurpose.md(ns.join(', '));
+    const pins = p.pins || [];
+    if (pins.length) {
+      const keys = new Set(p.selB);
+      const loaded = p.cb.filter((c) => keys.has(c.key)).map((c) => String(c.n));
+      const has = (ns, n) => ns.some((x) => numKey(x) === numKey(n));
+      const notPicked = pins.filter((w) => !has(loaded, w));
+      if (notPicked.length) {
+        const standIns = loaded.filter((n) => !has(pins, n));
+        out.push(`${head} order asked for ${list(notPicked)}`
+          + (standIns.length ? ` — you are dispatching ${list(standIns)} instead` : ' — not selected'));
+      }
+    }
+    const loosePins = (p.loosePins || []).map((x) => String(x.n));
+    if (loosePins.length) {
+      const from = p.ob.filter((o) => openedLoaded(p, o) > 0).map((o) => String(o.n));
+      const has = (ns, n) => ns.some((x) => numKey(x) === numKey(n));
+      const notPicked = loosePins.filter((w) => !has(from, w));
+      if (notPicked.length) {
+        const standIns = from.filter((n) => !has(loosePins, n));
+        out.push(`${head} order asked for loose thans of ${list(notPicked)}`
+          + (standIns.length ? ` — you are loading from ${list(standIns)} instead` : ' — not selected'));
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * TRF-26 — spec 3.3: the review before dispatch, in complete bales and loose
  * thans. Every difference from the order is said in words on its line; the
  * total of thans is the check figure (D7). Fitted as one message.
@@ -4386,11 +4429,15 @@ async function showDispatchConfirmBt(bot, chatId, userId, session) {
   }
   const leftOn = session.leftOn || dateCalendar.lagosISO(0);
   const totalLine = transferUnits.totalLine({ dispatched: load });
+  const warns = pinWarnings(session);
+  const warnBlock = warns.length
+    ? `${warns.join('\n')}\n${transferPurpose.italic('Only dispatch a different bale if it is what is PHYSICALLY loaded.')}\n` : '';
   const build = ({ cap }) => {
     const lines = load.map((d) => btLoadLine(d, cap));
     const cut = lines.some((l) => l.cut)
       ? `\n${transferPurpose.italic('Not every bale number is printed here: ◀ Back shows what is ticked on each line.')}` : '';
     return `🚚 ${ref} — dispatch ${transferUnits.qtyText(total)}?\n${lines.map((l) => l.text).join('\n')}${cut}\n`
+      + warnBlock
       + `${totalLine ? `${totalLine}\n` : ''}`
       + `${transferPurpose.md(session.from)} → ${transferPurpose.md(session.to)} · ${fmtDate(leftOn)}\n\n`
       + `📸 ${transferPurpose.italic('A load photo/PDF is required next.')}`;

@@ -53,7 +53,8 @@ test('a complete bale left out: not recorded, why, off the truck or a new transf
   assert.deepEqual(U.leftOutBales([{ n: '8802', why: 'no longer complete' }]),
     ['🚫 not recorded: 8802 (no longer complete). It is not on this transfer: take it off the truck, or send its thans in a new transfer as loose thans.']);
   assert.deepEqual(U.leftOutBales([{ n: '8802', why: 'gone' }, { n: '8807', why: 'gone' }, { n: '8807', why: 'gone' }]),
-    ['🚫 not recorded: 8802, 8807 (gone). They are not on this transfer: take them off the truck, or send them again in a new transfer.']);
+    // Final check — a bale that is gone has nothing left in the store's stock: nothing to send again.
+    ['🚫 not recorded: 8802, 8807 (gone). They are not on this transfer and no longer in the store\'s stock: take them off the truck.']);
   for (const why of ['taken', 'shared id', 'not this shade']) {
     assert.deepEqual(U.leftOutBales([{ n: '8805', why }], { moment: 'done' }),
       [`🚫 not recorded: 8805 (${why}). It is not on this transfer: take it off the truck, or send it again in a new transfer.`]);
@@ -62,7 +63,7 @@ test('a complete bale left out: not recorded, why, off the truck or a new transf
   assert.deepEqual(U.leftOutBales([{ n: '8803', th: '1', why: 'gone' }]), []);
   // `cap` names the numbers the caller can print (fitBalesAt).
   assert.deepEqual(U.leftOutBales([{ n: '8802', why: 'gone' }, { n: '8807', why: 'gone' }], { list: (ns) => `${ns[0]} +${ns.length - 1}` }),
-    ['🚫 not recorded: 8802 +1 (gone). They are not on this transfer: take them off the truck, or send them again in a new transfer.']);
+    ['🚫 not recorded: 8802 +1 (gone). They are not on this transfer and no longer in the store\'s stock: take them off the truck.']);
 });
 
 test('the difference line says "logged" while a package waits, "sent" once stock moved', () => {

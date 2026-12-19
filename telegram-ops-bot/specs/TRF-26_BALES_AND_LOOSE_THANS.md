@@ -535,6 +535,20 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
   shape plus `mode: 'bt'` and its v2 picks (compact), so the admin's replay still moves a complete
   bale whole or not at all. Tests drive an all-complete-bales store through the whole chain with
   the valve ON and OFF and compare the cards, the record key for key and the Inventory cells.
+- **Where an ordinary transfer still differs from the old picker, on purpose** (final check):
+  (1) a bale that is OPENED is offered as loose thans, never as a bale (D2), so in a store with
+  opened bales the old picker's "1 bale" of four remaining thans is `4t` here, and an order that
+  takes them is not an ordinary one; a bale opened after an ordinary order was raised is left out
+  at the dispatch in words, where the old dispatch moved what was left of it as "a bale";
+  (2) one number in two containers: only the bale of the picked container moves (the old dispatch
+  moved both under the one number); (3) a complete bale whose rows carry two shades moves WHOLE
+  (the picker says `also holds other shades: it travels whole`), where the old dispatch moved only
+  the ordered shade's rows; the record names the ordered shade and the receipt moves exactly the
+  rows that left; (4) a complete bale written two ways on its rows (`0746` and `746`) is one bale
+  and moves whole — and because the old receipt finds a bale's rows by the text of its number,
+  such a load is NOT recorded the old way but by its row ids (`transferUnits.plainSpelling`);
+  (5) the order's lines carry `shadeName`, and the parked package `mode`, its compact picks and
+  `dropped`: no old reader looks at them.
 - **The holds.** While loose thans of an opened bale are on the road, a bale switch or a
   bale-number correction of that bale is held at both stores until the transfer closes — the same
   hold rule 1 already gives a bale with a than on the road.
@@ -1239,3 +1253,42 @@ receipt runs keep their four loads — a load of one receipt unit has no part de
 out; a load that passed at dispatch can still fail to be recorded at a later receipt after several
 sent-back reports or many part deliveries (the closing write marks the request approved before the
 record). Both are older than this feature and the same for a legacy load: a follow-up for the owner.
+
+### Final narrow check (19-Dec-2026)
+
+One more independent reviewer, with a skeptic, attacked the last commit alone: "with the feature
+on, an ordinary transfer is recorded, received, rejected and shown as with the feature off".
+Compared by probe on the real stock code and found EQUAL, feature on against off: an order of
+three lines and three designs through a warehouse person's park and an admin's approval, and
+through an admin's own dispatch, each received in one go, in three parts with the receipt gate off
+and on (report, confirm, a report cancelled and made again), and rejected before and after a part
+delivery; short lines and a line left empty; a bale sold whole before the dispatch and between the
+park and the approval; a typed order whose numbers were loaded; one number on two designs; rows
+with no id of their own; a transfer raised before the feature, or with the valve set to 0 after it
+was raised; the records in parts (16 characters apart: the `unitMode` mark); the seals, the
+approval card and the Transactions rows.
+
+**Found and fixed** (each first pinned by a test that failed):
+
+- **A complete bale written two ways on its rows** (major, reproduced: rows 1–2 `0746`, rows 3–5
+  `746`). The new dispatch moves the whole bale (one bale by the bale key), but the last check's
+  legacy record made the OLD receipt and reject find its rows by the text of the number: after a
+  part delivery and a reject two rows stayed on the road, the transfer closed as rejected and
+  nothing warned. An ordinary load keeps the legacy record only while every row of each complete
+  bale carries the text the record names it by (`transferUnits.plainSpelling`); otherwise it is
+  recorded by its row ids (the units record), where a unit resolves to its own rows.
+- **Rule 4 on the new review** (reproduced). A typed order pinned `8801`; the warehouse person
+  loaded `8802`: the old review says `order asked for 8801 — you are dispatching 8802 instead` /
+  `Only dispatch a different bale if it is what is PHYSICALLY loaded.`, the new one said nothing.
+  `pinWarnings` prints the same words on the new review, for complete pins (`… — not selected`
+  when nothing stands in) and for an opened bale's pin (`order asked for loose thans of 8803 — you
+  are loading from 8810 instead`).
+- **A bale sold whole after it was picked** read `no longer complete`, with the advice to send its
+  thans as loose thans. A complete bale with no than left in the source store is `gone`, and its
+  words are `It is not on this transfer and no longer in the store's stock: take it off the truck.`
+
+**Left, by design** (section 6 now says each): an opened bale is loose thans; one number in two
+containers moves the picked container's bale only; a two-shade complete bale moves whole; an
+ordinary load of 316 to 321 bales of 5 is refused in words where the old dispatch still wrote it
+(the room kept for the fields written right after the dispatch).
+

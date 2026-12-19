@@ -887,3 +887,57 @@ test('review F1: a units row recorded before baleAt cannot be received in part w
   assert.match(res.message, /receive it in one go/);
   assert.equal(w.calls.transitions.length, 0);
 });
+
+/* ── Final narrow check — a bale whose rows spell its number two ways ── */
+
+/** Bale 746 of 9050: rows 1-2 written 0746, rows 3-5 written 746 (one bale by the bale key); bale 747 beside it. */
+function mixedSpellingWorld() {
+  const r = (pkg, than) => cells(pkg, than, { design: '9050', shade: '1' });
+  const sheet = [r('0746', 1), r('0746', 2), r('746', 3), r('746', 4), r('746', 5), r('747', 1), r('747', 2)];
+  return world(sheet, ROW([{ design: '9050', shade: '1', qty: 2 }]));
+}
+const SPELT = ['U-0746-1', 'U-0746-2', 'U-746-3', 'U-746-4', 'U-746-5'];
+const SPELT_PICKS = () => ({ v: 2, lines: [{ b: [{ n: '746', c: 'Dec26' }, { n: '747', c: 'Dec26' }], t: [] }] });
+
+test('final check: a complete bale written 0746 on some rows and 746 on others is recorded by its row ids, so a part receipt moves every row of it', async () => {
+  const w = mixedSpellingWorld();
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', SPELT_PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  for (const u of SPELT) assert.equal(w.statusOf(u), 'in_transit', `${u} left with its bale`);
+  // The old receipt and reject match a bale's rows by the TEXT of its number:
+  // such a bale must not be recorded the old way.
+  assert.ok(Array.isArray(w.row.actionJSON.units), 'recorded as a units row (row ids), not the legacy record');
+  const part = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
+  assert.equal(part.ok, true, part.message);
+  assert.equal(part.mismatch, null);
+  for (const u of SPELT) {
+    assert.equal(w.statusOf(u), 'available', `${u} arrived with its bale`);
+    assert.equal(w.whOf(u), 'Store B');
+  }
+  assert.equal(w.statusOf('U-747-1'), 'in_transit', 'the other bale is still on the road');
+});
+
+test('final check: a reject after a part delivery leaves no row of a two-spelling bale on the road', async () => {
+  const w = mixedSpellingWorld();
+  await transferService.dispatch('TR-20261219-001', 'admin9', SPELT_PICKS(), { leftOn: '2026-12-19' });
+  const part = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['747'] });
+  assert.equal(part.ok, true, part.message);
+  const rej = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(rej.ok, true, rej.message);
+  assert.equal(rej.mismatch, null);
+  for (const u of SPELT) {
+    assert.equal(w.statusOf(u), 'available', `${u} went home`);
+    assert.equal(w.whOf(u), 'Store A');
+  }
+  assert.equal(w.whOf('U-747-1'), 'Store B', 'the received bale stays');
+  assert.equal(w.store.filter((r) => r[COL.H] === 'in_transit').length, 0, 'nothing is left on the road');
+});
+
+test('final check: a bale spelt one way on every row is still an ordinary load (the legacy record)', async () => {
+  const r = (pkg, than) => cells(pkg, than, { design: '9050', shade: '1' });
+  const w = world([r('746', 1), r('746', 2), r('747', 1), r('747', 2)], ROW([{ design: '9050', shade: '1', qty: 2 }]));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', SPELT_PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  assert.equal(w.row.actionJSON.units, undefined, 'the legacy record, as before the feature');
+  assert.deepEqual(w.row.actionJSON.bales, ['746', '747']);
+});

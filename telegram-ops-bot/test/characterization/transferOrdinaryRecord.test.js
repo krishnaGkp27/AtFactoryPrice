@@ -352,7 +352,8 @@ test('R5 — an admin approves a package of which everything was sold since: the
   const msgs = adm.calls.filter((c) => c.method === 'sendMessage').map((c) => String(c.args.text || ''));
   const said = [...answers, ...msgs].join('\n');
   assert.doesNotMatch(said, /Every parked bale was taken by another transaction/, said);
-  assert.match(said, /not recorded: 8801 \(no longer complete\)/, said);
+  // Final check — a bale sold whole is gone (nothing of it is left in the store), not "no longer complete".
+  assert.match(said, /not recorded: 8801 \(gone\)/, said);
   assert.match(said, /not recorded: 8803 · 4t \(gone\)/, said);
   assert.match(said, /Send back/, said);
 });

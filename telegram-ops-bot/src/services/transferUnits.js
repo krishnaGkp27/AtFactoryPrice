@@ -310,6 +310,21 @@ function legacyDispatched(ds) {
 }
 
 /**
+ * TRF-26 (final check) — does every row of each complete bale of a plan carry
+ * the very text the record will name the bale by? The legacy receipt and
+ * reject find a bale's rows by that text (trimmed, without letter case), so a
+ * bale written `0746` on some rows and `746` on others must NOT be recorded
+ * the legacy way: its other rows would stay on the road with no warning. Such
+ * a load is recorded by its row ids (the units record).
+ * @param {{lines:Array<{complete:Array<{n:string, rows:object[]}>}>}} plan
+ * @returns {boolean}
+ */
+function plainSpelling(plan) {
+  return ((plan && plan.lines) || []).every((l) => (l.complete || [])
+    .every((b) => (b.rows || []).every((r) => lower(r.packageNo) === lower(b.n))));
+}
+
+/**
  * TRF-26 (last check, R1) — the v2 picks of an ordinary load, stored as
  * compactly as they can be: a line's bale numbers once, its container once
  * (`{n:['8801','8802'], c:'Dec26'}`; containers that differ ride a parallel
@@ -729,6 +744,13 @@ function resolvePicks(inv, aj, picks) {
       const rows = roster.get(key) || [];
       if (!rows.length) { dropped.push({ line: i, n, why: 'gone' }); continue; }
       if (takenKeys.has(key)) { dropped.push({ line: i, n, why: 'twice' }); continue; }
+      // TRF-26 (final check) — nothing of it left in the store (sold whole, or
+      // moved away) is "gone", not "no longer complete": its thans cannot be
+      // sent as loose thans, and the words must not say so.
+      if (!rows.some((r) => statusOf(r) === AVAILABLE && lower(r.warehouse) === lower(from))) {
+        dropped.push({ line: i, n, why: 'gone' });
+        continue;
+      }
       if (!completeIn(roster, key, from)) { dropped.push({ line: i, n, why: 'no longer complete' }); continue; }
       if (!rows.some((r) => sameShade(r.shade, l.shade))) { dropped.push({ line: i, n, why: 'not this shade' }); continue; }
       takenKeys.add(key);
@@ -969,6 +991,11 @@ function leftOutBales(dropped, opts = {}) {
     const head = `🚫 not recorded: ${list(ns)} (${why}).`;
     if (moment === 'refused') return head;
     const one = ns.length === 1;
+    // TRF-26 (final check) — a bale that is gone has nothing left in the
+    // store's stock (sold or moved since): there is nothing to send again.
+    if (why === 'gone') {
+      return `${head} ${one ? 'It is' : 'They are'} not on this transfer and no longer in the store's stock: take ${one ? 'it' : 'them'} off the truck.`;
+    }
     const again = why === 'no longer complete'
       ? `send ${one ? 'its' : 'their'} thans in a new transfer as loose thans`
       : `send ${one ? 'it' : 'them'} again in a new transfer`;
@@ -989,6 +1016,7 @@ module.exports = {
   loadOverOrder,
   loadInBt,
   ordinaryLoad,
+  plainSpelling,
   legacyDispatched,
   compactPicks,
   qtyText,

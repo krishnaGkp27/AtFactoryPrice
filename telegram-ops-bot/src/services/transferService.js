@@ -1280,7 +1280,12 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
   // the load, no line beyond its order) parks and is recorded exactly as the
   // legacy dispatch does, so everything after it runs today's code. Its park
   // keeps the mode and its v2 picks (compact) for a whole-bale-safe replay.
-  const park = transferUnits.ordinaryLoad(aj, preview.dispatched) ? {
+  // TRF-26 (final check) — and only while every row of each complete bale
+  // carries the text the record names it by: the legacy receipt and reject
+  // find a bale's rows by that text, so a bale written 0746 on some rows and
+  // 746 on others is recorded by its row ids (the units record) instead.
+  const ordinary = (dispatched) => transferUnits.ordinaryLoad(aj, dispatched) && transferUnits.plainSpelling(ready);
+  const park = ordinary(preview.dispatched) ? {
     mode: 'bt', picks: transferUnits.compactPicks(storedPicks), bales: preview.bales, baleUids: preview.uids,
     dispatched: transferUnits.legacyDispatched(preview.dispatched),
     ...(ready.dropped.length ? { dropped: ready.dropped } : {}),
@@ -1298,7 +1303,7 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
       ...(opts.approvedBy ? { approvedBy: String(opts.approvedBy) } : {}),
       pendingDispatch: null,
     };
-    if (transferUnits.ordinaryLoad(aj, done.dispatched)) {
+    if (ordinary(done.dispatched)) {
       // The legacy record, field for field (dispatchPickAndFlip's patch).
       const mine = new Set(done.uids);
       return {
