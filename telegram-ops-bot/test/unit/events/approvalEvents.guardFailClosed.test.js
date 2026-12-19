@@ -25,6 +25,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const approvalEvents = require('../../../src/events/approvalEvents');
+// APR-OLD (19-Dec-2026) — an old request asks before it is approved. This
+// file is not about that question, and a fixture with no date would be
+// asked about: the question is off here, so that what these tests refuse
+// or allow is decided by the code they are about (its own tests are
+// oldRequestGate / oldRequestConfirm).
+require('../../../src/services/oldRequestGate').forceDays(0);
 const approvalQueueRepository = require('../../../src/repositories/approvalQueueRepository');
 const inventoryService = require('../../../src/services/inventoryService');
 
