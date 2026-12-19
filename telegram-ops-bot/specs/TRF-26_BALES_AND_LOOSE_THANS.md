@@ -550,3 +550,34 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
 - **A new number for the repacked sack.**
 - **The movement ledger** still writes one row per bale for a move of some of its thans.
 - **Rows with no bale number** are not offered by the transfer doors.
+
+---
+
+## 8. Build log
+
+### Step 1 — the stock logic, no screen change (19-Dec-2026)
+
+Built as section 5h step 1. Gates on the result: 5,163 tests pass (65 new), smoke 614, lint 0 errors.
+Where the build differs from section 5, the build is right:
+
+- **Locks.** `dispatchPickAndFlip` already runs inside `dispatch-wh:<from>`, and the mutex is not
+  re-entrant, so a v2 load is routed one level up: `dispatchInner` and `approveDispatch` (both
+  inside the request's own lock) call `lockedUnits` = `bulk_receive_goods` → `dispatch-wh:<from>`,
+  the order the bale switch uses, each lock once. `dispatchPickAndFlip` refuses a v2 pick.
+- **`settle(plan, flipped, groupDrops, {stuck})`**: the plan carries `order` and `store`; rows of a
+  part-flipped complete bale that could not be put back are recorded as loose thans and their
+  number joins `openedBales`.
+- **Why a pick was left out** (`dropped[].why`): `gone` · `moved` · `twice` ·
+  `no longer complete` · `not this shade` · `bale complete again` · `shared id` ·
+  `not a bale number` · `taken`. `transferUnits.replayNotes(dropped)` words them for the cards;
+  a v2 result also carries `conflicts` (the dropped complete bales) for the existing reader.
+- **`totalLine`**: `Total thans: 3 (3 loose)` for a load with no complete bale; `5 in 1 bale` for one.
+- **A guarded flip with no row ids moves nothing** (it never falls back to flipping by number).
+- **Receipt and reject of a units row** resolve every unit through `uidsOfUnits`; a complete
+  bale's row whose number was hand-edited on the road is not received and is reported as a mismatch.
+- **Audit and mirror** of a units row gain `thans` and `counts`; the Transactions row of a
+  delivery with loose thans counts thans (section 6).
+- **`duplicateApprovals`**: `units`, `openedBales`, `differs` are bookkeeping; `baleUids` stays
+  part of the match, as before (two loads on the road hold different rows).
+- Left as found: `ensureRowUids` without `taken` can still hand two rows one id (legacy callers);
+  the v2 dispatch passes `taken` and the write checks again.

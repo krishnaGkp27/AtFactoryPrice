@@ -1,0 +1,514 @@
+'use strict';
+
+/**
+ * TRF-26 — the transfer service with complete bales and loose thans, driven
+ * through the REAL inventoryRepository / stockEngine on a fake Inventory
+ * sheet (sheetsClient stubbed): the guards of the write itself are part of
+ * what is tested. Spec: specs/TRF-26_BALES_AND_LOOSE_THANS.md §5c, §5i.
+ * Made-up names and numbers; no credentials, no network.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const sheets = require('../../../src/repositories/sheetsClient');
+const inventoryRepository = require('../../../src/repositories/inventoryRepository');
+const approvalQueueRepository = require('../../../src/repositories/approvalQueueRepository');
+const transactionsRepository = require('../../../src/repositories/transactionsRepository');
+const auditLogRepository = require('../../../src/repositories/auditLogRepository');
+const baleMovementLog = require('../../../src/services/baleMovementLog');
+const idGenerator = require('../../../src/utils/idGenerator');
+const mutex = require('../../../src/utils/asyncMutex');
+const transferService = require('../../../src/services/transferService');
+const U = require('../../../src/services/transferUnits');
+
+const COL = { A: 0, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, P: 15, R: 17, S: 18, V: 21 };
+const colIndex = (letters) => letters.split('').reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+
+/** One sheet row: [A pkg … D design, E shade, F than, G yards, H status, I store … R uid, S added … V container]. */
+function cells(pkg, than, o = {}) {
+  const r = new Array(23).fill('');
+  r[COL.A] = pkg; r[COL.D] = o.design || '9031-C'; r[COL.E] = o.shade !== undefined ? o.shade : '3';
+  r[COL.F] = String(than); r[COL.G] = '30'; r[COL.H] = o.status || 'available'; r[COL.I] = o.wh || 'Store A';
+  r[COL.R] = o.uid !== undefined ? o.uid : `U-${pkg}-${than}`; r[COL.S] = '2026-01-01'; r[COL.V] = o.c || 'Dec26';
+  return r;
+}
+
+/** The fake world: a sheet, a queue row, recorders. */
+function world(sheetRows, row) {
+  const store = sheetRows.map((r) => [...r]);
+  const calls = { transitions: [], batches: [], ajPatches: [], statusUpdates: [], txns: [], audits: [], order: [] };
+  let current = row ? JSON.parse(JSON.stringify(row)) : null;
+  let extraPending = [];
+  sheets.readRange = async (sheet) => (sheet === 'Inventory' ? store.map((r) => [...r]) : []);
+  sheets.updateRange = async () => {};
+  sheets.appendRows = async () => {};
+  sheets.batchUpdateRanges = async (sheet, updates) => {
+    calls.batches.push({ sheet, updates });
+    if (sheet !== 'Inventory') return;
+    for (const u of updates) {
+      const m = /^([A-Z]+)(\d+)(?::([A-Z]+)\d+)?$/.exec(u.range);
+      const rowAt = store[Number(m[2]) - 2];
+      u.values[0].forEach((v, k) => { rowAt[colIndex(m[1]) + k] = v; });
+    }
+  };
+  baleMovementLog.record = async (moved) => moved.length;
+  const realTransition = world.realTransition;
+  inventoryRepository.transitionBales = async (pkgs, from, to, wh, opts = {}) => {
+    calls.transitions.push({ pkgs: [...(pkgs || [])], from, to, wh, opts });
+    calls.order.push('flip');
+    return realTransition(pkgs, from, to, wh, opts);
+  };
+  approvalQueueRepository.getByRequestId = async () => (current ? JSON.parse(JSON.stringify(current)) : null);
+  approvalQueueRepository.getAllPending = async () => [...(current && current.status === 'pending' ? [JSON.parse(JSON.stringify(current))] : []), ...extraPending];
+  approvalQueueRepository.updateStatus = async (id, status) => { calls.statusUpdates.push({ id, status }); current.status = status; return true; };
+  approvalQueueRepository.updateActionJSON = async (id, patch) => {
+    calls.ajPatches.push({ id, patch: JSON.parse(JSON.stringify(patch)) });
+    calls.order.push(patch.pendingDispatch ? 'park' : 'patch');
+    current.actionJSON = { ...current.actionJSON, ...patch };
+    return true;
+  };
+  transactionsRepository.append = async (t) => { calls.txns.push(t); };
+  auditLogRepository.append = async (event, meta) => { calls.audits.push({ event, meta }); };
+  inventoryRepository.invalidateCache();
+  return {
+    store, calls,
+    get row() { return current; },
+    set pending(list) { extraPending = list; },
+    statusOf: (uid) => (store.find((r) => r[COL.R] === uid) || [])[COL.H],
+    whOf: (uid) => (store.find((r) => r[COL.R] === uid) || [])[COL.I],
+  };
+}
+world.realTransition = inventoryRepository.transitionBales;
+
+const ROW = (lines, extra = {}) => ({
+  requestId: 'TR-20261219-001', user: 'req1', status: 'pending',
+  actionJSON: {
+    action: 'transfer_stock', from: 'Store A', to: 'Store B', unitMode: 'bt', lines,
+    dispatcher: 'disp1', receiver: 'recv1', stage: 'requested', ...extra,
+  },
+});
+
+/** 8801 / 8802 complete (2 thans each), 8803 opened (2 left + 1 sold), 8804 opened with two LEGACY thans. */
+const SHEET = () => [
+  cells('8801', 1), cells('8801', 2),
+  cells('8802', 1), cells('8802', 2),
+  cells('8803', 1), cells('8803', 2), cells('8803', 3, { status: 'sold' }),
+  cells('8804', 1, { uid: '' }), cells('8804', 2, { uid: '' }), cells('8804', 3, { status: 'sold', uid: 'U-8804-3' }),
+];
+const LINES = [{ design: '9031-C', shade: '3', qty: 2, thans: 3 }];
+const PICKS = () => ({ v: 2, lines: [{
+  b: [{ n: '8801', c: 'Dec26' }, { n: '8802', c: 'Dec26' }],
+  t: [{ u: 'U-8803-1', r: 6, n: '8803', th: '1', c: 'Dec26' }, { u: 'U-8803-2', r: 7, n: '8803', th: '2', c: 'Dec26' },
+    // the first legacy than of 8804, picked before any id was written (row 9)
+    { u: 'BAL-LEGACY-9', r: 9, n: '8804', th: '1', c: 'Dec26' }],
+}] });
+
+function mintSame() {
+  // The generator repeats itself (the 4-char tail is not collision-proof):
+  // the dispatch must still give two legacy thans two ids.
+  const orig = idGenerator.baleUid;
+  // Its first answer is an id already on the sheet (8801's first than).
+  const queue = ['U-8801-1', 'BAL-SAME', 'BAL-SAME', 'BAL-NEXT', 'BAL-LAST'];
+  idGenerator.baleUid = () => queue.shift() || `BAL-${Math.random()}`;
+  return () => { idGenerator.baleUid = orig; };
+}
+
+function assertFlipsClean(calls) {
+  for (const t of calls.transitions) {
+    assert.ok(Array.isArray(t.opts.uids) && t.opts.uids.length > 0, 'a flip never runs without row ids');
+    assert.ok(!t.pkgs.some((p) => U.isLooseToken(p)), `no token in a number list: ${t.pkgs}`);
+  }
+}
+
+test('park (non-admin): picks stored with real ids, the goods named, nothing flipped', async () => {
+  const restore = mintSame();
+  try {
+    const w = world(SHEET(), ROW(LINES));
+    const res = await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+    assert.equal(res.ok, true);
+    assert.equal(res.review, true);
+    assert.equal(w.calls.transitions.length, 0, 'nothing flips at review');
+    const pd = w.row.actionJSON.pendingDispatch;
+    assert.equal(w.row.actionJSON.stage, 'admin_review');
+    assert.equal(pd.mode, 'bt');
+    assert.deepEqual(pd.bales, ['8801', '8802']);
+    assert.deepEqual(pd.openedBales, ['8803', '8804']);
+    assert.equal(pd.baleUids.length, 7);
+    const legacyPick = pd.picks.lines[0].t[2];
+    assert.equal(legacyPick.u, 'BAL-SAME', 'the legacy pick carries the id minted for it');
+    // ensureRowUids minted unique ids: the repeat was refused.
+    assert.equal(w.store[7][COL.R], 'BAL-SAME');
+    assert.equal(w.store[8][COL.R], '', 'the unticked legacy than gets no id');
+    assert.deepEqual(pd.dispatched[0].looseFrom, [{ packageNo: '8803', thans: 2 }, { packageNo: '8804', thans: 1 }]);
+    assert.equal(pd.dispatched[0].thans, 3);
+  } finally { restore(); }
+});
+
+test('replay (admin approves): exactly the picked rows move; units, opened bales, totals recorded', async () => {
+  const restore = mintSame();
+  try {
+    const w = world(SHEET(), ROW(LINES));
+    await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+    const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+    assert.equal(res.ok, true, res.message);
+    const aj = w.row.actionJSON;
+    assert.equal(aj.stage, 'in_transit');
+    assert.deepEqual(aj.units, ['8801', '8802', 't#0']);
+    assert.deepEqual(aj.bales, ['8801', '8802']);
+    assert.deepEqual(aj.openedBales, ['8803', '8804']);
+    assert.equal(aj.baleUids.length, 7);
+    assert.equal(aj.pendingDispatch, null);
+    assert.equal(aj.differs, false);
+    assert.equal(aj.approvedBy, 'admin9');
+    assert.equal(w.statusOf('BAL-SAME'), 'in_transit', 'the ticked legacy than moved');
+    assert.equal(w.store[8][COL.H], 'available', 'its untouched sibling stayed');
+    assert.equal(w.statusOf('U-8801-1'), 'in_transit');
+    assert.equal(w.whOf('U-8801-1'), 'Store B');
+    const t = w.calls.transitions[0];
+    assert.equal(t.opts.uniqueUids, true);
+    assert.equal(t.opts.wholeGroups.length, 2);
+    assert.deepEqual(t.opts.expect.get('U-8803-1'), { n: '8803', design: '9031-C', warehouse: 'Store A' });
+    assertFlipsClean(w.calls);
+    assert.equal(U.totalLine(aj), 'Total thans: 7 (4 in 2 bales + 3 loose)');
+  } finally { restore(); }
+});
+
+test('two legacy thans of one bale picked together get two ids, even when the generator repeats', async () => {
+  const restore = mintSame();
+  try {
+    const w = world(SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 0, thans: 2 }]));
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9', { v: 2, lines: [{ t: [
+      { u: 'BAL-LEGACY-9', r: 9, n: '8804', th: '1', c: 'Dec26' }, { u: 'BAL-LEGACY-10', r: 10, n: '8804', th: '2', c: 'Dec26' }] }] });
+    assert.equal(res.ok, true, res.message);
+    assert.equal(w.store[7][COL.R], 'BAL-SAME');
+    assert.equal(w.store[8][COL.R], 'BAL-NEXT');
+    assert.equal(w.row.actionJSON.dispatched[0].thans, 2);
+  } finally { restore(); }
+});
+
+test('a bale switch raised between the first freeze and the park stops the flip and takes the park off', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const origEnsure = inventoryRepository.ensureRowUids;
+  inventoryRepository.ensureRowUids = async (rows, opts) => {
+    w.pending = [{ requestId: 'R-SW2', status: 'pending', actionJSON: { action: 'switch_bales', warehouse: 'Store A', a: { packageNo: '8804' }, b: { packageNo: '9998' } } }];
+    return origEnsure(rows, opts);
+  };
+  try {
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+    assert.equal(res.ok, false);
+    assert.match(res.message, /bale switch/);
+    assert.equal(w.calls.transitions.length, 0);
+    assert.equal(w.row.actionJSON.pendingDispatch, null, 'the park is taken off again');
+  } finally { inventoryRepository.ensureRowUids = origEnsure; }
+});
+
+test('admin direct dispatch: freeze → ids → park (naming opened bales) → freeze → flip', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(w.calls.order.slice(0, 3), ['park', 'flip', 'patch']);
+  const park = w.calls.ajPatches[0].patch.pendingDispatch;
+  assert.equal(park.direct, true);
+  assert.deepEqual(park.openedBales, ['8803', '8804']);
+  assert.ok(w.calls.batches.findIndex((b) => b.updates.some((u) => u.range.startsWith('R'))) >= 0, 'ids written');
+  assert.equal(w.row.actionJSON.pendingDispatch, null);
+});
+
+test('replay refused by a waiting bale switch leaves pendingDispatch untouched', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  const before = JSON.stringify(w.row.actionJSON.pendingDispatch);
+  // A waiting switch of 8803 (an OPENED bale of the load) in the source store.
+  w.pending = [{ requestId: 'R-SW1', status: 'pending', actionJSON: { action: 'switch_bales', warehouse: 'Store A', a: { packageNo: '8803' }, b: { packageNo: '9999' } } }];
+  const patches = w.calls.ajPatches.length;
+  const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, false);
+  assert.match(res.message, /bale switch/);
+  assert.equal(w.calls.transitions.length, 0);
+  assert.equal(w.calls.ajPatches.length, patches, 'no write to the row');
+  assert.equal(JSON.stringify(w.row.actionJSON.pendingDispatch), before);
+});
+
+test('a complete bale opened between review and approval is dropped as no longer complete, never recorded loose', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  w.store[0][COL.H] = 'sold'; // 8801/1 sold in between
+  const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  const aj = w.row.actionJSON;
+  assert.deepEqual(aj.bales, ['8802']);
+  assert.ok(!aj.openedBales.includes('8801'));
+  assert.equal(w.statusOf('U-8801-2'), 'available', 'nothing of 8801 moved');
+  assert.deepEqual(res.dropped.filter((d) => d.n === '8801').map((d) => d.why), ['no longer complete']);
+  assert.deepEqual(res.conflicts, ['8801']);
+  assert.equal(aj.differs, true);
+  assert.equal(aj.short, true);
+});
+
+test('a sale inside the window (after the read, before the write): the write leaves the whole group', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const origEnsure = inventoryRepository.ensureRowUids;
+  inventoryRepository.ensureRowUids = async (rows, opts) => {
+    const out = await origEnsure(rows, opts);
+    w.store[2][COL.H] = 'sold'; // 8802/1 sold while the dispatch is between its read and its flip
+    return out;
+  };
+  try {
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+    assert.equal(res.ok, true, res.message);
+    assert.equal(w.statusOf('U-8802-2'), 'available', 'the other than of 8802 did not go');
+    assert.equal(w.calls.transitions.length, 1, 'left by the write itself: nothing had to be put back');
+    assert.equal(w.calls.transitions[0].opts.wholeGroups.length, 2);
+    assert.deepEqual(w.row.actionJSON.bales, ['8801']);
+    assert.ok(!w.row.actionJSON.openedBales.includes('8802'));
+    assert.deepEqual(res.dropped.filter((d) => d.n === '8802').map((d) => d.why), ['no longer complete']);
+  } finally { inventoryRepository.ensureRowUids = origEnsure; }
+});
+
+test('a loose than sold before the replay is dropped; a loose row renumbered by a switch is dropped as moved', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  w.store[4][COL.H] = 'sold'; // 8803/1
+  w.store[5][COL.A] = '7777'; // 8803/2 now carries another number (same id)
+  const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.dropped.filter((d) => d.th !== undefined).map((d) => [d.n, d.why]), [['8803', 'gone'], ['8803', 'moved']]);
+  assert.equal(w.statusOf('U-8803-2'), 'available');
+  assert.deepEqual(w.row.actionJSON.openedBales, ['8804']);
+  assert.equal(w.row.actionJSON.dispatched[0].thans, 1);
+});
+
+test('the legacy body refuses array picks on a row with loose thans or a qty-0 line', async () => {
+  const w = world(SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 0, thans: 2 }]));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', [['8803']]);
+  assert.equal(res.ok, false);
+  assert.equal(res.message, 'This load must be picked again.');
+  assert.equal(w.calls.transitions.length, 0);
+  assert.equal(w.calls.ajPatches.length, 0);
+  const w2 = world(SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 2, thans: 1 }]));
+  const res2 = await transferService.submitForAdminReview('TR-20261219-001', 'disp1', [['8801', '8802']]);
+  assert.equal(res2.ok, false);
+  assert.equal(w2.calls.ajPatches.length, 0);
+});
+
+test('legacy array picks on a legacy row: today\'s path, today\'s write (no new options, no new fields)', async () => {
+  const legacyRow = ROW([{ design: '9031-C', shade: '3', qty: 2 }]);
+  delete legacyRow.actionJSON.unitMode;
+  const w = world(SHEET(), legacyRow);
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', [['8801', '8803']], { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true);
+  const t = w.calls.transitions[0];
+  assert.deepEqual(t.pkgs, ['8801', '8803']);
+  assert.deepEqual(Object.keys(t.opts).sort(), ['expect', 'fromWarehouse', 'kind', 'on', 'ref', 'uids', 'user']);
+  const aj = w.row.actionJSON;
+  assert.equal(aj.units, undefined);
+  assert.equal(aj.openedBales, undefined);
+  assert.deepEqual(aj.dispatched, [{ design: '9031-C', shade: '3', requested: 2, sent: 2, bales: ['8801', '8803'] }]);
+  assert.equal(w.statusOf('U-8803-1'), 'in_transit', 'the legacy path still moves a number whole');
+});
+
+async function dispatched(lines = LINES, picks = PICKS()) {
+  const w = world(SHEET(), ROW(lines));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', picks, { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  w.calls.transitions.length = 0;
+  return w;
+}
+
+test('partial receipt by token: only the loose thans of that line move; the bales stay on the road', async () => {
+  const w = await dispatched();
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['t#0'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.closed, false);
+  assert.deepEqual(res.received, ['t#0']);
+  assert.deepEqual(res.remaining, ['8801', '8802']);
+  assert.equal(res.mismatch, null);
+  assert.equal(w.statusOf('U-8803-1'), 'available');
+  assert.equal(w.whOf('U-8803-1'), 'Store B');
+  assert.equal(w.statusOf('U-8801-1'), 'in_transit');
+  assert.deepEqual(w.calls.transitions[0].pkgs, [], 'the number list carries no token');
+  assert.equal(w.calls.txns[0].qty, 3, 'Transactions counts the thans of the delivery');
+  assertFlipsClean(w.calls);
+  // The rest arrives: the row closes, the complete bales flip.
+  const res2 = await transferService.confirmReceipt('TR-20261219-001', 'recv1');
+  assert.equal(res2.closed, true);
+  assert.deepEqual(w.calls.transitions[1].pkgs, ['8801', '8802']);
+  assert.equal(w.calls.txns[1].qty, 4);
+  assert.equal(w.row.status, 'approved');
+  assertFlipsClean(w.calls);
+});
+
+test('whole receipt in one go: every unit, numbers only in the number list, one Transactions row in thans', async () => {
+  const w = await dispatched();
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1');
+  assert.equal(res.ok, true);
+  assert.equal(res.closed, true);
+  assert.equal(res.mismatch, null);
+  assert.deepEqual(w.calls.transitions[0].pkgs, ['8801', '8802']);
+  assert.equal(w.calls.transitions[0].opts.uids.length, 7);
+  assert.equal(w.calls.txns[0].qty, 7);
+  assertFlipsClean(w.calls);
+});
+
+test('reject after a partial delivery: only the units still on the road go home', async () => {
+  const w = await dispatched();
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801'] });
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.equal(res.kind, 'rejected');
+  assert.deepEqual(res.returned, ['8802', 't#0']);
+  assert.equal(res.mismatch, null);
+  assert.equal(w.statusOf('U-8801-1'), 'available');
+  assert.equal(w.whOf('U-8801-1'), 'Store B', 'a received bale stays where it arrived');
+  assert.equal(w.whOf('U-8802-1'), 'Store A');
+  assert.equal(w.whOf('U-8803-1'), 'Store A');
+  assert.deepEqual(w.calls.transitions[1].pkgs, ['8802']);
+  assertFlipsClean(w.calls);
+});
+
+test('reject of the whole load: every row home, the number list without tokens', async () => {
+  const w = await dispatched();
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.deepEqual(w.calls.transitions[0].pkgs, ['8801', '8802']);
+  assert.equal(w.calls.transitions[0].opts.uids.length, 7);
+  assert.equal(w.statusOf('BAL-LEGACY-9') || w.store[7][COL.H], 'available');
+  assertFlipsClean(w.calls);
+});
+
+test('a token received earlier is never flipped again; a token with no rows on the road reads as a mismatch, flips nothing of it', async () => {
+  const w = await dispatched();
+  // A hand edit set 8803's loose thans available before the receipt.
+  w.store[4][COL.H] = 'available'; w.store[5][COL.H] = 'available'; w.store[7][COL.H] = 'available';
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['t#0'] });
+  assert.ok(res.mismatch, 'never silent');
+  assertFlipsClean(w.calls);
+});
+
+test('a unit whose rows are no longer on the record as on the road never reaches a flip with no ids', async () => {
+  const w = await dispatched();
+  // An inconsistent record: t#0's rows counted received, the token not.
+  w.row.actionJSON.receivedUids = [...w.row.actionJSON.dispatched[0].thanUids];
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['t#0'] });
+  assert.equal(res.ok, true);
+  assert.ok(res.mismatch, 'never silent');
+  assert.equal(w.calls.transitions.length, 0, 'no flip with an empty id list');
+  const res2 = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res2.ok, true);
+  assertFlipsClean(w.calls);
+});
+
+test('report → confirm by another admin: the reported units are received', async () => {
+  const w = await dispatched();
+  const rep = await transferService.reportReceipt('TR-20261219-001', 'recv1', { bales: ['8802', 't#0'] });
+  assert.equal(rep.ok, true);
+  assert.deepEqual(rep.bales, ['8802', 't#0']);
+  assert.equal(w.calls.transitions.length, 0, 'a report moves nothing');
+  const res = await transferService.confirmReportedReceipt('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.received, ['8802', 't#0']);
+  assert.equal(w.statusOf('U-8802-1'), 'available');
+  assert.equal(w.statusOf('U-8801-1'), 'in_transit');
+  assertFlipsClean(w.calls);
+});
+
+test('report → cancel (send back): nothing moves, the units stay on the road', async () => {
+  const w = await dispatched();
+  await transferService.reportReceipt('TR-20261219-001', 'recv1', { bales: ['t#0'] });
+  const res = await transferService.sendBackReceipt('TR-20261219-001', 'admin9', 'all in one');
+  assert.equal(res.ok, true);
+  assert.equal(w.calls.transitions.length, 0);
+  assert.equal(w.statusOf('U-8803-1'), 'in_transit');
+  assert.deepEqual(transferService.receiptState(w.row.actionJSON).remaining, ['8801', '8802', 't#0']);
+});
+
+test('receiptState of a units row: bt, units as the list', () => {
+  const st = transferService.receiptState({ units: ['8801', 't#0'], baleUids: ['a'], receivedBales: ['t#0'] });
+  assert.equal(st.bt, true);
+  assert.deepEqual(st.remaining, ['8801']);
+  assert.equal(transferService.receiptState({ bales: ['1'] }).bt, false);
+});
+
+test('safety net: a complete bale that went in part is put back and reported; if it cannot be, its rows are named loose', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  // A write that (against its own rule) flipped only one row of 8801.
+  inventoryRepository.transitionBales = async (pkgs, from, to, wh, opts = {}) => {
+    w.calls.transitions.push({ pkgs: [...pkgs], from, to, wh, opts });
+    if (to === 'in_transit') {
+      const ids = opts.uids.filter((u) => u !== 'U-8801-2');
+      return world.realTransition(pkgs, from, to, wh, { uids: ids });
+    }
+    return world.realTransition(pkgs, from, to, wh, opts);
+  };
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true);
+  const back = w.calls.transitions[1];
+  assert.equal(back.to, 'available');
+  assert.deepEqual(back.opts.uids, ['U-8801-1']);
+  assert.equal(w.statusOf('U-8801-1'), 'available');
+  assert.equal(w.whOf('U-8801-1'), 'Store A');
+  assert.deepEqual(w.row.actionJSON.bales, ['8802']);
+  assert.ok(!w.row.actionJSON.openedBales.includes('8801'));
+  assertFlipsClean(w.calls);
+
+  const w2 = world(SHEET(), ROW(LINES));
+  inventoryRepository.transitionBales = async (pkgs, from, to, wh, opts = {}) => {
+    if (to === 'in_transit') return world.realTransition(pkgs, from, to, wh, { uids: opts.uids.filter((u) => u !== 'U-8801-2') });
+    throw new Error('sheet refused');
+  };
+  const res2 = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res2.ok, true);
+  assert.deepEqual(w2.row.actionJSON.bales, ['8802']);
+  assert.ok(w2.row.actionJSON.openedBales.includes('8801'), 'never silent: the stuck row is named');
+  assert.ok(w2.row.actionJSON.baleUids.includes('U-8801-1'));
+});
+
+test('a loose-only line: thans picked, no complete bale; nothing picked at all → refused, nothing written', async () => {
+  const w = world(SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 0, thans: 2 }]));
+  const none = await transferService.dispatch('TR-20261219-001', 'admin9', { v: 2, lines: [{ b: [], t: [] }] });
+  assert.equal(none.ok, false);
+  assert.equal(w.calls.ajPatches.length, 0);
+  assert.equal(w.calls.transitions.length, 0);
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', { v: 2, lines: [{ t: PICKS().lines[0].t.slice(0, 2) }] });
+  assert.equal(res.ok, true);
+  assert.deepEqual(w.row.actionJSON.units, ['t#0']);
+  assert.deepEqual(w.row.actionJSON.bales, []);
+  assert.deepEqual(w.row.actionJSON.openedBales, ['8803']);
+  assertFlipsClean(w.calls);
+});
+
+test('the dispatch waits for bulk_receive_goods (an Edit Bale or a container upload in progress)', async () => {
+  world(SHEET(), ROW(LINES));
+  let release;
+  const held = mutex.runExclusive('bulk_receive_goods', () => new Promise((r) => { release = r; }));
+  let done = false;
+  const p = transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' }).then((x) => { done = true; return x; });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(done, false, 'not before the lock is free');
+  release();
+  await held;
+  const res = await p;
+  assert.equal(res.ok, true);
+});
+
+test('createTransferRequest: lines of loose thans kept, the mark stored; a line with no thans exactly as before', async () => {
+  world(SHEET(), null);
+  approvalQueueRepository.getAllWithRowIndex = async () => [];
+  approvalQueueRepository.append = async () => true;
+  approvalQueueRepository.appendOnce = async (rec) => ({ created: true, existing: null, rec });
+  const out = await transferService.createTransferRequest({
+    from: 'Store A', to: 'Store B', requestedBy: 'req1', dispatcher: 'disp1', receiver: 'recv1', unitMode: 'bt',
+    lines: [{ design: '9031-C', shade: '3', qty: 0, thans: 6, shadeName: 'Gray' }, { design: '9043-B', shade: '9', qty: 1 }, { design: 'X', shade: '1', qty: 0 }],
+  });
+  assert.equal(out.aj.unitMode, 'bt');
+  assert.deepEqual(out.aj.lines, [
+    { design: '9031-C', shade: '3', qty: 0, thans: 6, shadeName: 'Gray' },
+    { design: '9043-B', shade: '9', qty: 1 },
+  ]);
+  const plain = await transferService.createTransferRequest({
+    from: 'Store A', to: 'Store C', requestedBy: 'req1', dispatcher: 'disp1', receiver: 'recv1', unitMode: 'other',
+    lines: [{ design: '9043-B', shade: '9', qty: 1 }],
+  });
+  assert.equal(plain.aj.unitMode, undefined, 'only "bt" is a mark');
+});

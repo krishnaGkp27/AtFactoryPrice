@@ -348,6 +348,8 @@ function requestNamesBale(aj, number) {
   const reqWh = str(a.warehouse || a.from);
   const see = (v, wh) => {
     if (v == null || typeof v === 'object') return;
+    // TRF-26 — a `t#<i>` receipt token is a line of loose thans, not a bale.
+    if (/^t#\d+$/i.test(str(v))) return;
     if (numKey(v) !== want) return;
     hit = true;
     const w = str(wh || reqWh);
@@ -369,6 +371,15 @@ function requestNamesBale(aj, number) {
   for (const l of Array.isArray(a.lines) ? a.lines : []) if (l) seeList(l.bales);
   if (a.pendingDispatch) seeList(a.pendingDispatch.bales);
   for (const d of Array.isArray(a.dispatched) ? a.dispatched : []) if (d) seeList(d.bales);
+  // TRF-26 — an opened bale whose loose thans ride a transfer is named by it
+  // (row and park), and so is a bale a line's loose thans are ordered from.
+  seeList(a.openedBales);
+  if (a.pendingDispatch) {
+    seeList(a.pendingDispatch.openedBales);
+    for (const d of Array.isArray(a.pendingDispatch.dispatched) ? a.pendingDispatch.dispatched : []) if (d) seeList(d.looseFrom);
+  }
+  for (const l of Array.isArray(a.lines) ? a.lines : []) if (l) seeList(l.looseFrom);
+  for (const d of Array.isArray(a.dispatched) ? a.dispatched : []) if (d) seeList(d.looseFrom);
   seeList(a.receivedBales);
   for (const r of Array.isArray(a.receiptReports) ? a.receiptReports : []) if (r) seeList(r.bales);
   // A waiting number edit holds both the number it stands on and the one it gives.
@@ -505,8 +516,15 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
       // The wording follows the transfer: only a dispatched load is on the road.
       const t = p.actionJSON;
       const ref = shortRequestRef(p.requestId);
-      const received = (Array.isArray(t.receivedBales) ? t.receivedBales : [])
-        .some((b) => numKey(b && typeof b === 'object' ? b.packageNo : b) === numKey(from));
+      const got = Array.isArray(t.receivedBales) ? t.receivedBales : [];
+      // TRF-26 — an opened bale has arrived when every line its loose thans
+      // ride has its `t#<i>` token received (no false "on the road").
+      const looseLines = (Array.isArray(t.dispatched) ? t.dispatched : [])
+        .map((d, i) => ((d && Array.isArray(d.looseFrom) ? d.looseFrom : [])
+          .some((x) => numKey(x && x.packageNo) === numKey(from)) ? `t#${i}` : null))
+        .filter(Boolean);
+      const received = got.some((b) => numKey(b && typeof b === 'object' ? b.packageNo : b) === numKey(from))
+        || (looseLines.length > 0 && looseLines.every((tok) => got.map(String).includes(tok)));
       const onRoad = str(t.stage).toLowerCase() === 'in_transit' && !received;
       return {
         code: 'transit', requestId: p.requestId,

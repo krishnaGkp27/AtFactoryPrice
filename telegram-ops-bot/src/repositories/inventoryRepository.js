@@ -628,15 +628,21 @@ function baleNumberOps(cells, now) {
  * different uid into column R. Writing the uid FIRST makes the stored
  * reference permanent. Returns rowIndex → uid for every given row.
  * @param {Array<object>} rows parsed inventory rows (from getAll)
+ * @param {{taken?:Iterable<string>}} [opts] TRF-26 — every uid already on the
+ *   sheet: each new uid is then minted unique against them AND against the
+ *   others minted in this call. Without it, unchanged.
  * @returns {Promise<Map<number,string>>}
  */
-async function ensureRowUids(rows) {
+async function ensureRowUids(rows, opts = {}) {
   const out = new Map();
   const updates = [];
   const nowIso = new Date().toISOString();
+  // TRF-26 — a loose than is flipped by its uid alone: two legacy thans of one
+  // bale given the same uid in one call would then travel together.
+  const taken = opts && opts.taken ? new Set([...opts.taken].map(String)) : null;
   for (const r of rows || []) {
     if (!r._legacy) { out.set(r.rowIndex, r.baleUid); continue; }
-    const uid = idGenerator.baleUid(r.packageNo);
+    const uid = taken ? mintUniqueUid(r.packageNo, taken) : idGenerator.baleUid(r.packageNo);
     updates.push({ range: `R${r.rowIndex}:S${r.rowIndex}`, values: [[uid, r.addedAt || nowIso]] });
     out.set(r.rowIndex, uid);
   }
@@ -1234,6 +1240,12 @@ async function getDistinctDesigns() {
 async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = null, opts = {}) {
   const set = new Set((packageNos || []).map((p) => String(p)));
   const uidSet = Array.isArray(opts.uids) && opts.uids.length ? new Set(opts.uids.map(String)) : null;
+  // TRF-26 — the guards below are strictly opt-in; a caller using none of
+  // them gets exactly the behaviour (and the plain array) of before.
+  const guarded = !!(opts.uniqueUids || Array.isArray(opts.wholeGroups));
+  // TRF-26 — a guarded flip is a flip by row id: with no ids it moves
+  // nothing (never the by-number fallback, which has no store scope).
+  if (guarded && !uidSet) return withDrops([], [], []);
   if (!set.size && !uidSet) return [];
   const whScope = opts.warehouse ? upper(opts.warehouse) : null;
   let expect = null;
@@ -1243,19 +1255,65 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
   }
   const keyOf = expect ? require('../services/stockImportService').baleKey : null;
   const all = await getAll(true);
-  const rows = all.filter((r) => {
+  // TRF-26 — an expectation may be `{n, design, warehouse}` (a loose than
+  // names its bale, design and store at pick time); a string is a number only.
+  const expectOk = (r, want) => {
+    if (want && typeof want === 'object') {
+      if (keyOf(r.packageNo) !== keyOf(want.n)) return false;
+      if (want.design != null && upper(r.design) !== upper(want.design)) return false;
+      if (want.warehouse != null && upper(r.warehouse) !== upper(want.warehouse)) return false;
+      return true;
+    }
+    return keyOf(r.packageNo) === keyOf(want);
+  };
+  let rows = all.filter((r) => {
     if (r.status !== fromStatus) return false;
     if (uidSet) {
       if (!uidSet.has(String(r.baleUid))) return false;
       if (expect && expect.has(String(r.baleUid))
-        && keyOf(r.packageNo) !== keyOf(expect.get(String(r.baleUid)))) return false;
+        && !expectOk(r, expect.get(String(r.baleUid)))) return false;
       return true;
     }
     if (!set.has(String(r.packageNo))) return false;
     if (whScope && upper(r.warehouse) !== whScope) return false;
     return true;
   });
-  if (!rows.length) return [];
+  const dropped = [];
+  const groupDrops = [];
+  if (guarded) {
+    // TRF-26 — on THIS read (the one the write is built from): an id held by
+    // more than one row would move a than nobody picked, so it moves nothing.
+    if (opts.uniqueUids) {
+      const count = new Map();
+      for (const r of all) count.set(String(r.baleUid), (count.get(String(r.baleUid)) || 0) + 1);
+      rows = rows.filter((r) => {
+        if (count.get(String(r.baleUid)) === 1) return true;
+        if (!dropped.includes(String(r.baleUid))) dropped.push(String(r.baleUid));
+        return false;
+      });
+    }
+    // TRF-26 (D2) — a complete bale moves whole or not at all, judged on this
+    // read: its rows (any status) must be exactly the group's ids, every one
+    // of them about to flip and in the group's store.
+    if (Array.isArray(opts.wholeGroups) && opts.wholeGroups.length) {
+      const bKey = require('../services/transferUnits').bKey;
+      const leave = new Set();
+      const eligible = new Set(rows.map((r) => String(r.baleUid)));
+      for (const g of opts.wholeGroups) {
+        const ids = new Set((g && g.uids || []).map(String));
+        const ofKey = all.filter((r) => str(r.packageNo) && bKey(r) === String(g && g.key));
+        const whole = ids.size > 0 && ofKey.length === ids.size
+          && ofKey.every((r) => ids.has(String(r.baleUid)) && eligible.has(String(r.baleUid))
+            && upper(r.warehouse) === upper(g.store));
+        if (!whole) {
+          groupDrops.push({ key: String(g && g.key), uids: [...ids] });
+          ids.forEach((u) => leave.add(u));
+        }
+      }
+      if (leave.size) rows = rows.filter((r) => !leave.has(String(r.baleUid)));
+    }
+  }
+  if (!rows.length) return guarded ? withDrops([], dropped, groupDrops) : [];
   const now = new Date().toISOString();
   // BMV-1 — the Inventory sheet keeps NO movement columns (owner, 03-Aug:
   // "don't add any unnecessary columns in inventory sheet"). The hop is
@@ -1282,6 +1340,17 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
     fromWarehouse: opts.fromWarehouse,
     on: opts.on, ref: opts.ref, kind: opts.kind || 'transfer', user: opts.user,
   });
+  return guarded ? withDrops(moved, dropped, groupDrops) : moved;
+}
+
+/**
+ * TRF-26 — what a guarded flip left out rides the result on two properties
+ * that are not enumerable: callers that read only the rows see the same
+ * array as before.
+ */
+function withDrops(moved, dropped, groupDrops) {
+  Object.defineProperty(moved, 'dropped', { value: dropped, enumerable: false });
+  Object.defineProperty(moved, 'groupDrops', { value: groupDrops, enumerable: false });
   return moved;
 }
 

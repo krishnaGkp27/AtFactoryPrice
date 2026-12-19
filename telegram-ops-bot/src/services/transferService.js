@@ -29,6 +29,7 @@ const auditLogRepository = require('../repositories/auditLogRepository');
 const mutex = require('../utils/asyncMutex');
 const transferGhosts = require('./transferGhosts');
 const transferPurpose = require('./transferPurpose');
+const transferUnits = require('./transferUnits');
 const { isNoShade, sameShade } = require('../utils/shadeWords');
 const logger = require('../utils/logger');
 
@@ -199,21 +200,14 @@ async function uniqueTransferId() {
  *   oldest that refuses, else the oldest); nothing was written.
  *   `secondAllowed` = a second order may be asked for with `second: true`.
  */
-async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force, second, retry, ...rest }) {
+async function createTransferRequest({ from, to, lines, requestedBy, dispatcher, receiver, idemKey, force, second, retry, unitMode, ...rest }) {
+  // MIX-1 (no-shade lines stored as '') and TRF-14 (typed pins) live in
+  // transferUnits.normaliseLine; a line with no thans is stored exactly as
+  // before. TRF-26 — a line may order complete bales (`qty`), loose thans
+  // (`thans`) or both; it is kept when it orders anything.
   const cleanLines = (lines || [])
-    .map((l) => {
-      // MIX-1 — a no-shade line is stored as the cell itself (''), whichever
-      // door built it (the tile and the cart used to write 'DEFAULT').
-      const line = { design: l.design, shade: isNoShade(l.shade) ? '' : l.shade, qty: Math.max(0, parseInt(l.qty, 10) || 0) };
-      // TRF-14 — typed orders pin the REQUESTED bale numbers to the line so
-      // the dispatcher picker pre-selects exactly those (not FIFO stand-ins).
-      const req = Array.isArray(l.bales)
-        ? [...new Set(l.bales.map((b) => String(b).trim()).filter(Boolean))].slice(0, line.qty)
-        : [];
-      if (req.length) line.bales = req;
-      return line;
-    })
-    .filter((l) => l.design && l.qty > 0);
+    .map((l) => transferUnits.normaliseLine(l))
+    .filter((l) => l.design && (l.qty > 0 || (l.thans || 0) > 0));
   if (!cleanLines.length) throw new Error('transferService: at least one line with qty > 0 required');
   // One exclusive section for read → allocate → write: the day counter used
   // to be computed from a scan of the sheet at send time, so two people
@@ -289,6 +283,8 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
       dispatcher: String(dispatcher || ''),
       receiver: String(receiver || ''),
       stage: STAGES.REQUESTED,
+      // TRF-26 — the wizard that raised the order counted bales and thans.
+      ...(unitMode === 'bt' ? { unitMode: 'bt' } : {}),
       ...facts,
       ...(decidedAtSend ? { customerDecisionTold: new Date().toISOString() } : {}),
       ...(idemKey ? { idemKey: String(idemKey) } : {}),
@@ -914,6 +910,12 @@ async function approveDispatch(requestId, adminId) {
       return { ok: false, message: `transferService: nothing awaiting approval (${row.status}/${aj.stage})` };
     }
     const pending = aj.pendingDispatch;
+    // TRF-26 — a package of complete bales and loose thans replays through
+    // its own path, every rule checked again on a fresh read.
+    if (transferUnits.isV2Picks(pending.picks)) {
+      return lockedUnits(aj, () => dispatchUnits(requestId, pending.submittedBy || adminId, pending.picks, aj,
+        { leftOn: pending.leftOn, approvedBy: adminId, parked: true }));
+    }
     // The flip path asserts nothing about stage itself (dispatchInner did);
     // run it directly under the warehouse lock with the stored picks.
     // `parked`: the row already names these bales (the dispatcher's
@@ -954,6 +956,10 @@ async function dispatchInner(requestId, byUserId, manualPicks, opts = {}) {
     return { ok: false, message: `transferService: cannot dispatch (${row.status}/${row.actionJSON.stage})` };
   }
   const aj = row.actionJSON;
+  // TRF-26 — complete bales and loose thans (v2 picks) take their own path.
+  if (transferUnits.isV2Picks(manualPicks)) {
+    return lockedUnits(aj, () => dispatchUnits(requestId, byUserId, manualPicks, aj, opts));
+  }
   // TRF-INT1 — ONE dispatch at a time per SOURCE warehouse. The per-request
   // mutex cannot see a different transfer picking from the same shelf; two
   // overlapping dispatches reading one snapshot would both claim the same
@@ -968,6 +974,12 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   // or numbers read from the load photo in snap transfers).
   if (!Array.isArray(manualPicks)) {
     return { ok: false, message: 'transferService: dispatch requires explicitly picked bales — the bot does not choose (TRF-15).' };
+  }
+  // TRF-26 — bale numbers alone cannot carry loose thans: a load that orders
+  // any (or a line of loose thans only) is picked again in the new picker,
+  // never by number, which would move every than of an opened bale.
+  if (transferUnits.carriesLoose(aj) || (aj.lines || []).some((l) => !(Math.max(0, parseInt(l && l.qty, 10) || 0) > 0))) {
+    return { ok: false, message: 'This load must be picked again.' };
   }
   const inv = await inventoryRepository.getAll(true); // fresh, under the lock
   const picked = [];
@@ -985,6 +997,13 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
   const lineRowRefs = []; // per line: Map(pkg -> its resolved rows), captured AT PICK TIME
   for (let i = 0; i < lines.length; i += 1) {
     const l = lines[i];
+    // TRF-26 — belt and braces behind the guard above: a line that orders no
+    // complete bale never takes one (the loop below pushes before it caps).
+    if (!(Number(l.qty) > 0)) {
+      lineRowRefs.push(new Map());
+      dispatched.push({ design: l.design, shade: l.shade, requested: l.qty, sent: 0, bales: [] });
+      continue;
+    }
     // Keep only chosen bales still available for this exact line, de-duped,
     // in the operator's tap order, capped to the requested qty.
     const availSet = new Set(availableBales(inv, aj.from, l.design, l.shade));
@@ -1156,6 +1175,183 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
 }
 
 /**
+ * TRF-26 — the locks of a dispatch of complete bales and loose thans, taken
+ * in the order a bale switch takes them (the request's own lock is already
+ * held by the caller → `bulk_receive_goods` → `dispatch-wh:<store>`), never
+ * twice on one path. `bulk_receive_goods` keeps Edit Bale from appending to
+ * or rewriting a bale inside the window.
+ */
+function lockedUnits(aj, fn) {
+  return mutex.runExclusive('bulk_receive_goods', () =>
+    mutex.runExclusive(`dispatch-wh:${norm(aj.from)}`, fn));
+}
+
+/**
+ * TRF-26 — dispatch (or park for an admin) a load of complete bales and
+ * loose thans: v2 picks `{v:2, lines:[{b:[{n,c}], t:[{u,r,n,th,c}]}]}`.
+ * Runs under lockedUnits. The order of writes is the EDB-3 order: freeze →
+ * ids → park → freeze → flip. `opts.parked` (the admin's replay of a
+ * package) neither parks nor unparks: the row already names its goods.
+ *
+ * @returns {Promise<{ok:boolean, aj?:object, review?:boolean, short?:boolean, differs?:boolean,
+ *   dropped?:Array<object>, conflicts?:string[], message?:string}>}
+ */
+async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
+  const inv = await inventoryRepository.getAll(true); // fresh, under the locks
+  const plan = transferUnits.resolvePicks(inv, aj, picks);
+  if (!plan.rows.length) {
+    return { ok: false, message: 'No stock left for any line — decline the transfer instead.', dropped: plan.dropped };
+  }
+  // EDB-3 — the freeze first, before any write touches a row. Every bale
+  // with a than in the load is named: complete bales and opened bales.
+  const frozenBySwitch = () => require('./baleSwitch').frozenProblem(plan.numbers, aj.from, { verb: 'moved' });
+  const heldFirst = await frozenBySwitch();
+  if (heldFirst) return { ok: false, message: heldFirst.message };
+  // Real ids before they are stored, minted unique against every id on the
+  // sheet (a loose than is moved by its id alone).
+  const taken = inv.filter((r) => !r._legacy).map((r) => String(r.baleUid));
+  const uidByRow = await inventoryRepository.ensureRowUids(plan.rows, { taken });
+  const ready = transferUnits.uniqueAfterMint(inv, uidByRow, plan);
+  if (!ready.rows.length) {
+    return { ok: false, message: 'Nothing was moved: the picked goods could not be told apart on the sheet. Open dispatch again and re-pick.', dropped: ready.dropped };
+  }
+  const leftOn = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.leftOn || ''))
+    ? String(opts.leftOn) : todayInLagos();  // TIME-1
+  // The picks as stored: a loose than carries its REAL id from here on, so
+  // the admin's replay finds it by id, never by its row position.
+  const storedPicks = {
+    v: 2,
+    lines: ready.lines.map((l) => ({
+      b: l.complete.map((b) => ({ n: b.n, c: b.c })),
+      t: l.loosePicks.map((p) => ({ u: String(p.u), r: Number(p.r) || 0, n: String(p.n), th: String(p.th == null ? '' : p.th), c: String(p.c == null ? '' : p.c) })),
+    })),
+  };
+  const preview = transferUnits.settle(ready, ready.rows, []);
+  const park = {
+    mode: 'bt', picks: storedPicks, bales: preview.bales, openedBales: preview.openedBales,
+    baleUids: preview.uids, dispatched: preview.dispatched, dropped: ready.dropped, leftOn,
+    submittedBy: String(byUserId || ''), submittedAt: new Date().toISOString(),
+  };
+  if (opts.stageOnly) {
+    const patch = { stage: STAGES.ADMIN_REVIEW, pendingDispatch: park };
+    await approvalQueueRepository.updateActionJSON(requestId, patch);
+    await mirror(requestId, 'review_submitted', byUserId);
+    await auditLogRepository.append('transfer.review_submitted',
+      { requestId, bales: preview.bales, openedBales: preview.openedBales, thans: preview.uids.length, leftOn }, String(byUserId || ''));
+    return { ok: true, aj: { ...aj, ...patch }, review: true, dropped: ready.dropped };
+  }
+  // EDB-3 — an admin's direct dispatch names its goods on its own row
+  // before stock changes (complete AND opened bales); the replay does not.
+  const direct = !opts.parked;
+  if (direct) {
+    try {
+      await approvalQueueRepository.updateActionJSON(requestId, { pendingDispatch: { ...park, direct: true } });
+    } catch (e) {
+      logger.warn(`transferService: dispatch park for ${requestId} failed — ${e.message}`);
+      return { ok: false, message: 'Nothing was moved: the transfer could not be updated. Try again in a minute.' };
+    }
+  }
+  const unpark = async () => {
+    if (!direct) return;
+    try { await approvalQueueRepository.updateActionJSON(requestId, { pendingDispatch: null }); } catch (e) {
+      logger.warn(`transferService: dispatch park for ${requestId} could not be removed — ${e.message}`);
+    }
+  };
+  const held = await frozenBySwitch();
+  if (held) {
+    await unpark();
+    return { ok: false, message: held.message };
+  }
+  // TRF-26 — what the write is told to expect of each row, from the PICK
+  // (its number, the line's design, the source store), never from the read.
+  const expect = new Map();
+  const uids = [];
+  ready.lines.forEach((l, i) => {
+    const design = (aj.lines[i] || {}).design;
+    for (const b of l.complete) for (const r of b.rows) {
+      uids.push(String(r.baleUid));
+      expect.set(String(r.baleUid), { n: b.n, design, warehouse: aj.from });
+    }
+    l.loose.forEach((r, j) => {
+      uids.push(String(r.baleUid));
+      expect.set(String(r.baleUid), { n: String(l.loosePicks[j].n), design, warehouse: aj.from });
+    });
+  });
+  // TRF-26 — never a flip with no ids (the by-number fallback has no store
+  // scope), never with a token in the number list.
+  if (!uids.length || uids.some((u) => !u)) {
+    await unpark();
+    return { ok: false, message: 'Nothing was moved: the picked goods have no row ids. Open dispatch again and re-pick.' };
+  }
+  const groups = ready.groups.map((g) => ({ key: g.key, n: g.n, uids: g.rows.map((r) => String(r.baleUid)), store: aj.from }));
+  const stockEngine = require('./stockEngine');
+  let flipped;
+  try {
+    flipped = await stockEngine.transition(transferUnits.numbersOnly(ready.numbers), AVAILABLE, IN_TRANSIT, aj.to, {
+      uids, expect, wholeGroups: groups, uniqueUids: true,
+      on: leftOn, fromWarehouse: aj.from, ref: requestId,
+    }, { event: 'dispatch', adminId: byUserId, approvalId: requestId });
+  } catch (e) {
+    let onRoad = true;
+    try {
+      const mine = new Set(uids);
+      onRoad = (await inventoryRepository.getAll(true)).some((r) => mine.has(String(r.baleUid)) && r.status === IN_TRANSIT);
+    } catch (e2) {
+      logger.warn(`transferService: stock could not be re-read after a failed dispatch of ${requestId} — ${e2.message}`);
+    }
+    if (onRoad) logger.error(`transferService: dispatch of ${requestId} failed (${e.message}) with picked goods possibly on the road — the transfer keeps naming them`);
+    else await unpark();
+    throw e;
+  }
+  const groupDrops = Array.isArray(flipped && flipped.groupDrops) ? flipped.groupDrops : [];
+  let landed = (flipped || []).map((r) => String(r.baleUid));
+  // TRF-26 (D2) — the safety net. The write flips a complete bale whole or
+  // not at all; a part of one on the road anyway (a race the write's own
+  // check missed) is sent back and the bale reported `no longer complete`.
+  const stuck = new Set();
+  const landedSet = new Set(landed);
+  const partial = groups.filter((g) => g.uids.some((u) => landedSet.has(u)) && !g.uids.every((u) => landedSet.has(u)));
+  if (partial.length) {
+    const back = partial.flatMap((g) => g.uids.filter((u) => landedSet.has(u)));
+    let returned = [];
+    try {
+      returned = await stockEngine.transition(transferUnits.numbersOnly(partial.map((g) => g.n)),
+        IN_TRANSIT, AVAILABLE, aj.from, { uids: back, on: leftOn, fromWarehouse: aj.from, ref: requestId },
+        { event: 'reject', adminId: byUserId, approvalId: requestId });
+    } catch (e) {
+      logger.error(`transferService: a part of a complete bale of ${requestId} could not be put back — ${e.message}`);
+    }
+    const home = new Set((returned || []).map((r) => String(r.baleUid)));
+    // Rows that could not be put back ride as loose thans and their bale is
+    // named in openedBales: never silent.
+    back.filter((u) => !home.has(u)).forEach((u) => stuck.add(u));
+    landed = landed.filter((u) => !home.has(u));
+    logger.error(`transferService: ${requestId} — ${partial.length} complete bale(s) went in part; ${home.size} row(s) put back, ${stuck.size} still on the road`);
+  }
+  const flippedRows = landed.map((u) => ({ baleUid: u }));
+  const done = transferUnits.settle(ready, flippedRows, groupDrops, { stuck });
+  if (!done.uids.length) {
+    await unpark();
+    return { ok: false, message: 'Stock changed while dispatching — every picked bale was taken by another transaction. Open dispatch again and re-pick.', dropped: done.dropped };
+  }
+  const now = new Date().toISOString();
+  const patch = {
+    stage: STAGES.IN_TRANSIT, bales: done.bales, openedBales: done.openedBales, baleUids: done.uids,
+    units: done.units, dispatched: done.dispatched, short: done.short, differs: done.differs,
+    dispatchedAt: now, dispatchedOn: leftOn,
+    ...(opts.approvedBy ? { approvedBy: String(opts.approvedBy) } : {}),
+    pendingDispatch: null,
+  };
+  await approvalQueueRepository.updateActionJSON(requestId, patch);
+  await mirror(requestId, 'dispatched', byUserId);
+  await auditLogRepository.append('transfer.dispatched',
+    { requestId, dispatched: done.dispatched, short: done.short, differs: done.differs, dropped: done.dropped, dispatchedOn: leftOn },
+    String(byUserId || ''));
+  const conflicts = [...new Set(done.dropped.filter((d) => d.th === undefined).map((d) => d.n))];
+  return { ok: true, aj: { ...aj, ...patch }, short: done.short, differs: done.differs, dropped: done.dropped, conflicts };
+}
+
+/**
  * Destination receiver confirms: bales sellable @ destination; row closed.
  * @returns {Promise<{ok:boolean, aj?:object, message?:string}>}
  */
@@ -1177,7 +1373,9 @@ async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = 
  */
 function receiptState(aj) {
   const a = aj || {};
-  const bales = (Array.isArray(a.bales) ? a.bales : []).map(String);
+  // TRF-26 — a load of complete bales and loose thans is received by UNITS:
+  // its complete numbers and one `t#<i>` per line of loose thans.
+  const bales = transferUnits.unitsOf(a);
   const baleSet = new Set(bales);
   const received = [];
   const seen = new Set();
@@ -1193,6 +1391,7 @@ function receiptState(aj) {
   return {
     bales, received, remaining, uids, receivedUids, remainingUids, receipts,
     partial: received.length > 0 && remaining.length > 0,
+    bt: Array.isArray(a.units),
   };
 }
 
@@ -1263,7 +1462,14 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   // bale elsewhere can never be flipped by this receive.
   const hasUids = state.uids.length > 0;
   let uids = state.remainingUids;
-  if (hasUids && !everything) {
+  let emptyUnits = [];
+  if (state.bt) {
+    // TRF-26 — every path of a units row resolves each unit to its rows: a
+    // token to its line's loose thans, a number to its complete bale's rows.
+    const r = transferUnits.uidsOfUnits(aj, picked, await inventoryRepository.getAll(true), state.remainingUids);
+    uids = r.uids;
+    emptyUnits = r.empty;
+  } else if (hasUids && !everything) {
     // TRF-21 — a subset: the transfer stores uids per ROW, not per bale, so
     // the rows of the picked bales are resolved from the sheet (any status
     // — a hand-flipped row still belongs to its bale and is counted as
@@ -1280,8 +1486,9 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   // A uid transfer whose picked rows resolve to NOTHING must not fall
   // through to the unscoped printed-number path (transitionBales treats an
   // empty uid list as "no uid filter") — flip nothing, report the mismatch.
+  // TRF-26 — a token is never a bale number: the number list is numbers only.
   const flipped = (hasUids && !uids.length) ? []
-    : await require('./stockEngine').transition(picked, IN_TRANSIT, AVAILABLE, null,
+    : await require('./stockEngine').transition(state.bt ? transferUnits.numbersOnly(picked) : picked, IN_TRANSIT, AVAILABLE, null,
       Object.assign(hasUids ? { uids } : { warehouse: aj.to },
         // BMV-1 — prev_state keeps the ORIGIN visible after arrival:
         // "in_transit @ IDUMOTA".
@@ -1298,8 +1505,9 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   // resolves to NO uid at all and would otherwise pass as "0 of 0 flipped".
   // The whole-load uid path keeps the row comparison alone (one number on
   // two lines is two bales there, and the rows already say so).
-  const mismatch = (hasUids && flipped.length !== expected)
-    || ((!hasUids || !everything) && flippedPkgs.size !== pickedDistinct)
+  const mismatch = (state.bt ? (flipped.length !== uids.length || emptyUnits.length > 0)
+    : ((hasUids && flipped.length !== expected)
+      || ((!hasUids || !everything) && flippedPkgs.size !== pickedDistinct)))
     ? { expectedRows: expected, flippedRows: flipped.length, expectedBales: pickedDistinct, flippedBales: flippedPkgs.size }
     : null;
   if (mismatch) {
@@ -1335,22 +1543,30 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   const linesOf = () => {
     const ds = Array.isArray(aj.dispatched) ? aj.dispatched : [];
     const pickedSet = new Set(picked);
-    const hit = ds.filter((d) => Array.isArray(d.bales) && d.bales.some((b) => pickedSet.has(String(b))));
+    const hit = ds.filter((d, i) => (Array.isArray(d.bales) && d.bales.some((b) => pickedSet.has(String(b))))
+      // TRF-26 — a line whose loose thans arrived in this delivery.
+      || (state.bt && pickedSet.has(transferUnits.looseToken(i))));
     return hit.length ? hit : (aj.lines || []);
   };
   const txnLines = series ? linesOf() : (aj.lines || []);
+  // TRF-26 — a delivery of a load that carries loose thans is counted in
+  // thans on the Transactions row (one number); the B + t split goes to the
+  // audit line and the mirror.
+  const loose = state.bt && transferUnits.carriesLoose(aj);
+  const split = state.bt ? transferUnits.unitCounts(aj, picked) : null;
+  const splitOf = () => (split ? { thans: uids.length, counts: split } : {});
   if (!remaining.length) {
-    await mirror(requestId, 'received', byUserId, series ? { delivery: receipts.length, bales: picked.length } : {});
+    await mirror(requestId, 'received', byUserId, series ? { delivery: receipts.length, bales: picked.length, ...splitOf() } : { ...splitOf() });
   } else {
     await mirror(requestId, 'partly_received', byUserId,
-      { delivery: receipts.length, bales: picked.length, remaining: remaining.length });
+      { delivery: receipts.length, bales: picked.length, remaining: remaining.length, ...splitOf() });
   }
   await transactionsRepository.append({
     user: String(byUserId || ''), action: ACTION,
     design: txnLines.map((l) => l.design).join('+'),
     // MIX-1 — an older open row may still carry 'DEFAULT': never into the sheet.
     color: txnLines.map((l) => (isNoShade(l.shade) ? '' : l.shade)).join('+'),
-    qty: series ? picked.length : totalSent, before: aj.from || '', after: aj.to || '', status: 'completed',
+    qty: loose ? uids.length : (series ? picked.length : totalSent), before: aj.from || '', after: aj.to || '', status: 'completed',
     // TRF-16 — the physical departure date the dispatcher chose. The
     // SalesDate column is this sheet's business-date column; backdatedStamp
     // only stamps sell/sale actions, so a transfer row stays unstamped.
@@ -1358,11 +1574,11 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
   });
   if (!remaining.length) {
     await auditLogRepository.append('transfer.received',
-      series ? { requestId, deliveries: receipts.length, bales: picked.length } : { requestId },
+      series ? { requestId, deliveries: receipts.length, bales: picked.length, ...splitOf() } : { requestId, ...splitOf() },
       String(byUserId || ''));
   } else {
     await auditLogRepository.append('transfer.partly_received',
-      { requestId, delivery: receipts.length, bales: picked, remaining: remaining.length }, String(byUserId || ''));
+      { requestId, delivery: receipts.length, bales: picked, remaining: remaining.length, ...splitOf() }, String(byUserId || ''));
   }
   return { ok: true, aj: ajOut, mismatch, closed: !remaining.length, received: picked, remaining, delivery: receipts.length };
 }
@@ -1526,7 +1742,11 @@ async function abortInner(requestId, byUserId) {
     // by an earlier delivery is live at the destination and stays there.
     const hasUids = state.uids.length > 0;
     let homeUids = state.remainingUids;
-    if (hasUids && state.received.length) {
+    if (state.bt) {
+      // TRF-26 — only the units still on the road go home, each resolved to
+      // its own rows (a token to its line's loose thans).
+      homeUids = transferUnits.uidsOfUnits(aj, state.remaining, await inventoryRepository.getAll(true), state.remainingUids).uids;
+    } else if (hasUids && state.received.length) {
       // Review (30-Sep) — after a partial delivery only the rows of the
       // bales STILL ON THE ROAD go home. A bale recorded received whose rows
       // could not be matched at the time (a hand-edited number cell) still
@@ -1541,14 +1761,14 @@ async function abortInner(requestId, byUserId) {
       });
     }
     const flipped = (hasUids && !homeUids.length) ? []
-      : await require('./stockEngine').transition(state.remaining, IN_TRANSIT, AVAILABLE, aj.from,
+      : await require('./stockEngine').transition(state.bt ? transferUnits.numbersOnly(state.remaining) : state.remaining, IN_TRANSIT, AVAILABLE, aj.from,
         Object.assign(hasUids ? { uids: homeUids } : { warehouse: aj.to },
           { on: todayInLagos(), fromWarehouse: aj.from, ref: requestId }),  // TIME-1
         { event: 'reject', adminId: byUserId, approvalId: requestId });
     const expected = hasUids ? homeUids.length : null;
     const flippedPkgs = new Set(flipped.map((r) => String(r.packageNo)));
     if ((hasUids && flipped.length !== expected)
-      || (!hasUids && flippedPkgs.size !== state.remaining.length)) {
+      || (!hasUids && !state.bt && flippedPkgs.size !== state.remaining.length)) {
       mismatch = { expectedRows: expected, flippedRows: flipped.length, expectedBales: state.remaining.length, flippedBales: flippedPkgs.size };
       await auditLogRepository.append('transfer.reject_mismatch', { requestId, ...mismatch }, String(byUserId || ''));
     }
@@ -1559,11 +1779,13 @@ async function abortInner(requestId, byUserId) {
   const approverLabel = await require('./approverStamp')
     .labelFor({ actionJSON: aj, actorId: byUserId, actorAlways: true });
   await approvalQueueRepository.updateStatus(requestId, 'rejected', new Date().toISOString(), approverLabel);
+  // TRF-26 — a units row counts what went home and what stayed in B + t.
+  const counted = (units) => (state.bt ? transferUnits.unitCounts(aj, units) : units.length);
   await auditLogRepository.append(`transfer.${kind}`,
-    state.received.length ? { requestId, returned: state.remaining.length, kept: state.received.length } : { requestId },
+    state.received.length ? { requestId, returned: counted(state.remaining), kept: counted(state.received) } : { requestId },
     String(byUserId || ''));
   await mirror(requestId, kind, byUserId,
-    state.received.length ? { returned: state.remaining.length, kept: state.received.length } : {});
+    state.received.length ? { returned: counted(state.remaining), kept: counted(state.received) } : {});
   return { ok: true, aj, kind, mismatch, returned: state.remaining, kept: state.received };
 }
 

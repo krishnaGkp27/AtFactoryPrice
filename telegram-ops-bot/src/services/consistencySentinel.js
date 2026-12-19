@@ -563,14 +563,17 @@ function checkTransferNumbers({ inventory, pending, now }) {
   for (const q of pending || []) {
     const aj = q.actionJSON || {};
     if (aj.action !== 'transfer_stock') continue;
+    // TRF-26 — a loose than carries the number of the bale it was opened
+    // from: the opened bales are named too (never the `t#<i>` tokens).
+    const withOpened = (x) => [...(Array.isArray(x.bales) ? x.bales : []), ...(Array.isArray(x.openedBales) ? x.openedBales : [])];
     const claims = [
-      { bales: aj.bales, uids: aj.baleUids },
-      ...(aj.pendingDispatch ? [{ bales: aj.pendingDispatch.bales, uids: aj.pendingDispatch.baleUids }] : []),
+      { bales: withOpened(aj), uids: aj.baleUids },
+      ...(aj.pendingDispatch ? [{ bales: withOpened(aj.pendingDispatch), uids: aj.pendingDispatch.baleUids }] : []),
     ];
     const odd = new Map(); // number the row carries now → rows
     const named = new Set();
     for (const c of claims) {
-      const bales = (Array.isArray(c.bales) ? c.bales : []).map((b) => String(b).trim()).filter(Boolean);
+      const bales = (Array.isArray(c.bales) ? c.bales : []).map((b) => String(b).trim()).filter((b) => b && !/^t#\d+$/i.test(b));
       const uids = (Array.isArray(c.uids) ? c.uids : []).map((u) => String(u).trim()).filter(Boolean);
       if (!bales.length || !uids.length) continue;
       bales.forEach((b) => named.add(b));
@@ -635,7 +638,12 @@ function checkUnfinishedDispatch({ inventory, pending, now }) {
     // source, or on the road with another transfer, says it did not land.
     const onShelf = rows.length > 0 && rows.length >= uids.size
       && rest.every((r) => state(r) === 'available' && upper(r.warehouse) === upper(aj.from));
-    const head = `Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of bale(s) ${bales.join(', ') || '?'} that was started and did not finish.`;
+    // TRF-26 — the opened bales whose loose thans the dispatch carries.
+    const opened = (Array.isArray(pd.openedBales) ? pd.openedBales : []).map((b) => String(b).trim()).filter(Boolean);
+    const what = opened.length
+      ? [bales.length ? `bale(s) ${bales.join(', ')}` : '', `loose thans of ${opened.join(', ')}`].filter(Boolean).join(' and ')
+      : `bale(s) ${bales.join(', ') || '?'}`;
+    const head = `Transfer ${q.requestId} (${aj.from || '?'} → ${aj.to || '?'}) carries a dispatch of ${what} that was started and did not finish.`;
     const free = 'until then the bales it names cannot be switched or renumbered.';
     if (onRoad) {
       findings.push(`${head} The bales ARE on the road, but the transfer still reads "waiting for dispatch". Do not dispatch it again and do not decline it: tell the developer, the transfer needs a repair.`);
