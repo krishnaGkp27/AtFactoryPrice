@@ -27,7 +27,11 @@ what, why (incident), where enforced.
   keeps its own row, with its bale number and than number, in the record —
   history, statements and the movement ledger depend on it. The repacked
   sack carries no number of its own; on the transfer's cards the loose
-  thans are counted, not listed by number (rule 8).
+  thans are counted, not listed by number (rule 8). While loose thans of
+  an opened bale are on the road, the thans of that bale left at the
+  source — and those at the destination — are held against a bale switch
+  or a bale-number correction until the transfer closes: the same hold
+  this rule already gives a bale with a than on the road.
 
 **Amended 02-Dec-2026 (PL-3) — no NEW bale number duplicates one in the sheet.**
 
@@ -853,6 +857,17 @@ inventory sheet. but you can add in different sheet."*
     build: the destination store's stock and selling screens still list
     the received thans under the bale number they came from. Spec:
     `specs/TRF-26_BALES_AND_LOOSE_THANS.md`.
+  - **What the records say of such a load.** A unit of a load is a
+    complete bale (by its number) or one line's loose thans (by count).
+    Each unit is received, reported, confirmed, cancelled or sent home as
+    a whole, and resolves to its own rows by row id — never to "every row
+    with that number". A row whose number was edited on the road is not
+    received with a part delivery: it stays on the road and the admins
+    are warned. The Transactions row of a delivery counts thans when that
+    delivery carries loose thans, and bales otherwise. The movement
+    history (rule 6d) still writes one row per bale for a move of some of
+    its thans, with the count of thans moved; its `Current` flag then
+    says where the moved thans are, not the ones left behind.
 
 ## 9 · Customers are entities; assignment happens at approval
 

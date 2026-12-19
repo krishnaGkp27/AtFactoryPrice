@@ -386,8 +386,10 @@ function freeOf(holding, held) {
   return { bales: Math.max(0, holding.bales - held.bales), thans: Math.max(0, holding.thans - held.thans) };
 }
 
-async function showDesignsBt(bot, chatId, userId) {
+async function showDesignsBt(bot, chatId, userId, opts = {}) {
   const session = sessionStore.get(userId);
+  // Review B4 — the cart door that left nothing says why above the list.
+  const note = opts.note || '';
   const all = await inventoryRepository.getAll();
   // TRF-26 — a chip reads the store's holding as complete bales + loose
   // thans (`9031-C · Cashmere (3B + 19t)`); what the request already holds
@@ -399,9 +401,9 @@ async function showDesignsBt(bot, chatId, userId) {
   const adding = addingMore(session);
   if (!designs.length) {
     session.step = 'design'; sessionStore.set(userId, session);
-    await render(bot, chatId, userId, adding
+    await render(bot, chatId, userId, `${note}${adding
       ? `⚠️ Everything available in ${transferPurpose.bold(session.from)} is already in this transfer.`
-      : `⚠️ No available stock in ${transferPurpose.bold(session.from)}.`, [navRow()]);
+      : `⚠️ No available stock in ${transferPurpose.bold(session.from)}.`}`, [navRow()]);
     return;
   }
   const pg = listPager.paginate(designs, session._dgPage, DESIGNS_PER_PAGE);
@@ -417,7 +419,7 @@ async function showDesignsBt(bot, chatId, userId) {
   if (nav.length) rows.push(nav);
   rows.push(pg.pages > 1 ? navRow(adding ? '⬅ Back to the goods' : '⬅ Back to warehouses') : navRow());
   await render(bot, chatId, userId,
-    `🚚 ${transferPurpose.bold(`Transfer from ${session.from}`)}${adding ? `\n${cartPeek(session)}` : ''}\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
+    `${note}🚚 ${transferPurpose.bold(`Transfer from ${session.from}`)}${adding ? `\n${cartPeek(session)}` : ''}\n\nPick a design:${listPager.pageSuffix(pg, '\n\n')}`, rows);
 }
 
 async function showShadesBt(bot, chatId, userId) {
@@ -444,12 +446,23 @@ async function showShadesBt(bot, chatId, userId) {
   session._shadeSkipped = false;
   session.step = 'shade'; sessionStore.set(userId, session);
   const rows = chunk(shades.map((s, i) => ({
-    text: `${shadeChipText(s.shade, nameOfShade(names, s.shade))} (${transferUnits.qtyText(s.free)})`.slice(0, 60),
+    text: chipWithFigure(shadeChipText(s.shade, nameOfShade(names, s.shade)), ` (${transferUnits.qtyText(s.free)})`, 60),
     callback_data: `trf:sh:${i}`,
   })), 2);
   if (adding) rows.push([{ text: '🎨 Another design', callback_data: 'trf:another' }]);
   rows.push(navRow());
   await render(bot, chatId, userId, `🚚 ${transferPurpose.bold(session.design)} — pick a shade:${adding ? `\n${cartPeek(session)}` : ''}`, rows);
+}
+
+/**
+ * TRF-26 (review, B5) — a chip of at most `max` characters that always keeps
+ * its figure: a long name is cut (with `…`), never the figure after it.
+ */
+function chipWithFigure(name, figure, max) {
+  const chars = Array.from(String(name));
+  const room = max - Array.from(figure).length;
+  if (chars.length <= room) return `${name}${figure}`;
+  return `${chars.slice(0, Math.max(1, room - 1)).join('').trimEnd()}…${figure}`;
 }
 
 /** `1 of these bales also holds other shades: it travels whole.` and the no-number note. */
@@ -497,6 +510,13 @@ async function showQtyBt(bot, chatId, userId) {
   const asking = Number.isInteger(session._askAt);
   const back = asking ? cancelRow() : navRow();
   const title = `🚚 ${transferPurpose.bold(`${session.design} · ${shadeChipText(session.shade, session._qName)}`)}`;
+  if (asking && free.bales + free.thans <= 0) {
+    // Review B4 — the cart door's asked line went while the question was on
+    // screen: it is left out and named, and the door goes on (never a dead
+    // end that says "pick another shade" with nothing to pick from).
+    await dropAskedLine(bot, chatId, userId, session, h);
+    return;
+  }
   if (free.bales + free.thans <= 0) {
     await render(bot, chatId, userId,
       held.bales + held.thans && h.counts.bales + h.counts.thans
@@ -511,8 +531,14 @@ async function showQtyBt(bot, chatId, userId) {
     const l = cartLines(session)[session._askAt] || {};
     text.push(`The cart asked for ${l.qty} package${l.qty === 1 ? '' : 's'}: choose bales and thans.`, '');
   }
-  text.push(title, `${transferPurpose.md(session.from)} holds ${transferUnits.qtyText(free)}`);
-  if (held.bales + held.thans > 0) text.push(`Already in this transfer: ${transferUnits.qtyText(held)}`);
+  // Review B5 — three true figures once the request holds some of the shade:
+  // what the store holds, what is already in this transfer, what is still free.
+  if (held.bales + held.thans > 0) {
+    text.push(title, `${transferPurpose.md(session.from)} holds ${transferUnits.qtyText(h.counts, { empty: '0B' })}`,
+      `Already in this transfer: ${transferUnits.qtyText(held)}`, `Still free: ${transferUnits.qtyText(free)}`);
+  } else {
+    text.push(title, `${transferPurpose.md(session.from)} holds ${transferUnits.qtyText(free)}`);
+  }
   if (both) {
     const chosen = { bales: session._qb, thans: session._qt };
     text.push(`Chosen: ${chosen.bales + chosen.thans ? transferUnits.qtyText(chosen) : '0B + 0t'}`);
@@ -543,6 +569,13 @@ async function takeQtyBt(bot, chatId, userId, session, bales, thans) {
   const free = session._qFree || { bales: 0, thans: 0 };
   if (session.step !== 'qty' || !session.design || session.shade === undefined) return;
   if (!(bales >= 0 && thans >= 0 && bales + thans > 0 && bales <= free.bales && thans <= free.thans)) return;
+  // Review B4 — the figures on screen may be old (the stock sold while the
+  // question waited): checked on a fresh read; when the choice no longer
+  // fits, the screen is drawn again from what is there (an asked cart line
+  // that holds nothing any more is then left out and named).
+  const fresh = freeOf(transferUnits.holdingOf(await inventoryRepository.getAll(), session.from, session.design, session.shade).counts,
+    heldCounts(session, session.design, session.shade));
+  if (bales > fresh.bales || thans > fresh.thans) { await showQtyBt(bot, chatId, userId); return; }
   const name = session._qName || '';
   if (Number.isInteger(session._askAt)) {
     // The cart door: the choice REPLACES the asked line, never merged.
@@ -575,6 +608,44 @@ async function nextCartAsk(bot, chatId, userId) {
   session.shade = l.shade;
   sessionStore.set(userId, session);
   await showQtyBt(bot, chatId, userId);
+}
+
+/**
+ * TRF-26 (review, B4) — what the cart door left out, in words: lines the
+ * store no longer holds, and lines whose only rows there carry no bale number
+ * (not offered by a transfer, spec 5j). '' when nothing was left out.
+ */
+function cartLeftOutNote(session) {
+  const gone = (session.bt && session._cartDropped) || [];
+  const bare = (session.bt && session._cartNoNumber) || [];
+  const out = [];
+  if (gone.length) out.push(`⚠️ Not in ${transferPurpose.md(session.from)} any more, left out: ${gone.map(transferPurpose.md).join(', ')}`);
+  for (const b of bare) out.push(`⚠️ ${transferPurpose.md(b)} has only thans without a bale number in ${transferPurpose.md(session.from)}: a transfer does not offer them, left out`);
+  return out.length ? `${out.join('\n')}\n\n` : '';
+}
+
+/**
+ * TRF-26 (review, B4) — the asked cart line holds nothing any more: it is
+ * taken out of the request and named, then the next asked line, the
+ * destination, or (nothing of the cart left) the design list with the reason.
+ */
+async function dropAskedLine(bot, chatId, userId, session, h) {
+  const lines = cartLines(session).slice();
+  const [l] = lines.splice(session._askAt, 1);
+  const label = `${l.design} · ${transferUnits.shadeText(l)}`;
+  if (h && h.unnumbered > 0) session._cartNoNumber = [...(session._cartNoNumber || []), label];
+  else session._cartDropped = [...(session._cartDropped || []), label];
+  session.lines = lines;
+  delete session._askAt; delete session.design; delete session.shade; delete session._qFor;
+  if (!lines.length) {
+    delete session.cartOrigin;
+    session._dgPage = 0;
+    sessionStore.set(userId, session);
+    await showDesignsBt(bot, chatId, userId, { note: cartLeftOutNote(session) });
+    return;
+  }
+  sessionStore.set(userId, session);
+  await nextCartAsk(bot, chatId, userId);
 }
 
 async function showDesigns(bot, chatId, userId) {
@@ -786,8 +857,7 @@ async function showDest(bot, chatId, userId) {
   // card, so they keep the inline line summary as their only reference.
   if (session.cartOrigin) {
     // TRF-26 — a cart line the store no longer holds was left out: named here.
-    const gone = (session.bt && session._cartDropped) || [];
-    const note = gone.length ? `⚠️ Not in ${transferPurpose.md(session.from)} any more, left out: ${gone.map(transferPurpose.md).join(', ')}\n\n` : '';
+    const note = cartLeftOutNote(session);
     await render(bot, chatId, userId, `${note}🚚 *${session.from}* → to which warehouse?`, rows);
   } else {
     const summary = (session.lines || []).map((l) => `${l.qty}× ${l.design}/${shadeWord(l.shade)}`).join(' + ');
@@ -957,7 +1027,8 @@ async function showConfirm(bot, chatId, userId) {
       + `${transferPurpose.bold(session.from)} → ${transferPurpose.bold(session.to)}\n`
       + (facts.length ? `${facts.join('\n')}\n` : '')
       + `Dispatcher: ${transferPurpose.bold(session.dispatcher.name)}\nReceiver: ${transferPurpose.bold(session.receiver.name)}\n\n`
-      + transferPurpose.italic(`This sends an ORDER — ${session.dispatcher.name} logs the actual bales when dispatching; nothing is locked until then.`),
+      // Review B5 — an order with loose thans is goods, not bales.
+      + transferPurpose.italic(`This sends an ORDER — ${session.dispatcher.name} logs the actual ${linesCarryLoose(session.lines) ? 'goods' : 'bales'} when dispatching; nothing is locked until then.`),
       rows);
     return;
   }
@@ -1494,7 +1565,9 @@ function dispatchedBlock(aj, opts = {}) {
  * that carries none keeps today's words on every receipt card (section 6).
  */
 function unitsBt(aj) {
-  return !!aj && Array.isArray(aj.units) && transferUnits.carriesLoose(aj);
+  // Review B1 — one rule (transferUnits.loadInBt): loose thans, OR a line
+  // loaded beyond its order (option A), is drawn in B + t with its difference.
+  return !!aj && Array.isArray(aj.units) && transferUnits.loadInBt(aj);
 }
 
 /** TRF-26 — `1B + 6t` of some receipt units (`0B` when there are none). */
@@ -1639,8 +1712,9 @@ async function ensureLineBales(aj) {
 
 /** One-line header: "*Lagos* → *Kano office* · 12 bale(s)". */
 function headOf(aj) {
-  // TRF-26 — a transfer that carries loose thans says `4B + 19t`.
-  if (transferUnits.carriesLoose(aj)) return `${transferPurpose.bold(aj.from)} → ${transferPurpose.bold(aj.to)} · ${qtyOf(aj)}`;
+  // TRF-26 — a transfer that carries loose thans says `4B + 19t`; so does a
+  // load beyond its order (review B1: transferUnits.loadInBt).
+  if (transferUnits.loadInBt(aj)) return `${transferPurpose.bold(aj.from)} → ${transferPurpose.bold(aj.to)} · ${qtyOf(aj)}`;
   const n = (aj.dispatched || []).reduce((s, d) => s + d.sent, 0) || totalBales(aj);
   return `*${aj.from}* → *${aj.to}* · ${n} bale(s)`;
 }
@@ -1704,7 +1778,7 @@ function dispatcherCard(requestId, aj, receiverName, statusLine = '', opts = {})
   // with the purpose steps switched off, keeps the card it always had.
   const second = aj.duplicateOf && transferPurpose.hasFacts(aj) ? `⧉ Second order · same goods as ${shortTransferRef(aj.duplicateOf)}\n` : '';
   return {
-    text: `🚚 *Transfer ${shortTransferRef(requestId)} — please dispatch*\n${second}${status}${headOf(aj)}${purposeBlock(aj, opts.row)}\n${linesBlock(aj.lines)}\nReceiver: ${receiverName}\n\n_Accepting logs the actual bales you send. A load photo/PDF is required to complete the dispatch._`,
+    text: `🚚 *Transfer ${shortTransferRef(requestId)} — please dispatch*\n${second}${status}${headOf(aj)}${purposeBlock(aj, opts.row)}\n${linesBlock(aj.lines)}\nReceiver: ${receiverName}\n\n_Accepting logs the actual ${transferUnits.carriesLoose(aj) ? 'goods' : 'bales'} you send. A load photo/PDF is required to complete the dispatch._`,
     kb: { inline_keyboard: [[
       { text: '✅ Accept & dispatch', callback_data: `trf:acc:${requestId}` },
       { text: '❌ Decline', callback_data: `trf:dec:${requestId}` },
@@ -1912,7 +1986,6 @@ function btBreakdown(requestId, aj, opts = {}) {
     const cat = designCategoriesRepository.categoryOfSync(design);
     return `🧵 ${transferPurpose.bold(design)}${cat ? ` · ${cat}` : ''}`;
   };
-  const loose = `${counts.thans} loose than${counts.thans === 1 ? '' : 's'}`;
   const render = (cap = Infinity) => {
     const body = btViewBody(aj, 'n', { cap, admin, mark, head, diff: false });
     let text = `📦 ${transferPurpose.bold(shortTransferRef(requestId))} — ${transferUnits.qtyText(counts, { empty: '0B' })}\n`;
@@ -1922,8 +1995,8 @@ function btBreakdown(requestId, aj, opts = {}) {
     if (total) text += `${total}\n`;
     text += saleDocReconcile.statusLines(opts.status, bales.length, { partial: false });
     text += `\n${body.text}\n`;
-    if (!admin && counts.thans) text += `${loose} (counted, no numbers)\n`;
-    if (opts.status && opts.status.done && counts.thans) text += `${loose} ${counts.thans === 1 ? 'is' : 'are'} counted, not read from the document.\n`;
+    // Review B2 — the loose thans are said once, and only an admin reads a number.
+    for (const l of looseReconcileLines(opts.status, counts, admin)) text += `${l}\n`;
     if (body.cut) text += `${transferPurpose.italic(BALES_NOTE_HERE)}\n`;
     return { text, cut: body.cut };
   };
@@ -2050,6 +2123,47 @@ async function showBaleNumbers(bot, query, requestId) {
  * with 🟢 on every digit-exact match. Never mutates a sheet — it is a reading
  * of the document against numbers that were already pinned by the dispatcher.
  */
+/**
+ * TRF-26 (review, B2) — reconcile the dispatch document against a load: the
+ * complete bales' numbers are matched; a number read that is one of the
+ * load's OPENED bales is not "doc-only" (its loose thans are on the load).
+ * It is kept apart as `looseSeen`, which only an admin's card prints (D6).
+ * A legacy load has no opened bale: today's result.
+ */
+function reconcileLoad(aj, digits) {
+  const res = saleDocReconcile.reconcile(effectiveBales(aj).bales.map(String), digits);
+  const pd = (aj && aj.pendingDispatch) || {};
+  const opened = [
+    ...(Array.isArray(aj && aj.openedBales) ? aj.openedBales : []),
+    ...(Array.isArray(pd.openedBales) ? pd.openedBales : []),
+    ...loadLinesOf(aj).flatMap((d) => (Array.isArray(d.looseFrom) ? d.looseFrom.map((x) => x && x.packageNo) : [])),
+  ].map(String).filter((n) => n && !transferUnits.isLooseToken(n));
+  const byDigits = new Map();
+  for (const n of opened) {
+    const k = saleDocReconcile.digitsOf(n);
+    if (k && !byDigits.has(k)) byDigits.set(k, n);
+  }
+  const looseSeen = res.docOnly.filter((d) => byDigits.has(d)).map((d) => byDigits.get(d));
+  return { ...res, docOnly: res.docOnly.filter((d) => !byDigits.has(d)), looseSeen };
+}
+
+/**
+ * TRF-26 (review, B2) — what a reconcile says of the loose thans, in one
+ * place: an admin is told they are counted and, when the document shows the
+ * bales they came from, which (they match the loose thans); anyone else gets
+ * one sentence with no number (D6).
+ */
+function looseReconcileLines(status, counts, admin) {
+  if (!counts.thans) return [];
+  const loose = `${counts.thans} loose than${counts.thans === 1 ? '' : 's'}`;
+  if (!admin) return [`${loose} (counted, no numbers${status && status.done ? '; not read from the document' : ''})`];
+  if (!status || !status.done) return [];
+  const out = [`${loose} ${counts.thans === 1 ? 'is' : 'are'} counted, not read from the document.`];
+  const seen = status.looseSeen || [];
+  if (seen.length) out.push(`On the document, the bales the loose thans came from: ${transferPurpose.md(seen.slice(0, 8).join(', '))}${seen.length > 8 ? ` +${seen.length - 8} more` : ''}`);
+  return out;
+}
+
 async function reconcileBaleNumbers(bot, query, requestId) {
   const chatId = query.message.chat.id;
   const userId = String(query.from.id);
@@ -2083,9 +2197,9 @@ async function reconcileBaleNumbers(bot, query, requestId) {
   await paint({ reading: true, at: 1, of: 1 }, []);
 
   const { digits, error } = await saleDocReconcile.readBaleDigits(bot, [doc]);
-  const all = effectiveBales(aj).bales.map(String);
-  const res = saleDocReconcile.reconcile(all, digits);
-  await paint({ done: true, matched: res.matched, missing: res.missing, docOnly: res.docOnly, error }, res.verified);
+  // Review B2 — an opened bale's number is not doc-only (reconcileLoad).
+  const res = reconcileLoad(aj, digits);
+  await paint({ done: true, matched: res.matched, missing: res.missing, docOnly: res.docOnly, looseSeen: res.looseSeen, error }, res.verified);
   return true;
 }
 
@@ -2192,8 +2306,9 @@ function btReviewText(row, head, view, opts = {}) {
   return fitBalesAt(({ cap }) => {
     const body = btViewBody(aj, view, { cap, mark });
     const notes = dropNotes(pending.dropped, cap);
-    // Reconcile reads the complete bales' numbers only (spec 3.4).
-    if (done && counts.thans) notes.push(`${counts.thans} loose than${counts.thans === 1 ? ' is' : 's are'} counted, not read from the document.`);
+    // Reconcile reads the complete bales' numbers only (spec 3.4); review B2:
+    // the opened bales the document shows match the loose thans (admins only).
+    if (done) notes.push(...looseReconcileLines(opts.status, counts, true));
     if (body.cut) notes.push(transferPurpose.italic(BALES_NOTE_HERE));
     const text = `${head}${transferPurpose.bold(aj.from)} → ${transferPurpose.bold(aj.to)} · ${transferUnits.qtyText(counts, { empty: '0B' })}\n`
       + `${[transferUnits.totalLine(aj), ...purpose].filter(Boolean).map((l) => `${l}\n`).join('')}`
@@ -2223,7 +2338,9 @@ async function buildAdminReviewCard(requestId, row, opts = {}) {
   // before a send-back must never approve a re-logged package unseen.
   const tok = pkgToken(pending);
   if (loggedBt(aj)) {
-    const loose = transferUnits.carriesLoose(aj);
+    // Review B1 — a package of complete bales MORE than its order is drawn in
+    // B + t too, its difference under the line (rule 4): never today's words.
+    const loose = transferUnits.loadInBt(aj);
     // A reconcile reads numbers: its marks are drawn on the bale-numbers view.
     const view = loose && opts.status ? 'n' : viewOf(opts.view);
     if (loose || view !== 'b') {
@@ -2347,8 +2464,9 @@ async function handleReviewApprove(bot, query, requestId, tok) {
   // more than the order: B + t per line, the total of thans, and what was
   // left out with the instruction of spec 5c. A load of complete bales as
   // picked keeps today's words (section 6).
-  if (Array.isArray(aj.units) && (transferUnits.carriesLoose(aj) || (res.dropped || []).length || (aj.differs && !res.short))) {
-    const notes = (cap) => [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, cap)].filter(Boolean);
+  // Review B1 — the one rule (transferUnits.loadInBt), or a trimmed load.
+  if (Array.isArray(aj.units) && (transferUnits.loadInBt(aj) || (res.dropped || []).length)) {
+    const notes = (cap) => [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, cap, 'done')].filter(Boolean);
     if (dispatcher) {
       await bot.sendMessage(dispatcher, fitBales((o) => {
         const ns = notes(o.cap);
@@ -2468,9 +2586,9 @@ async function handleReviewReconcile(bot, query, requestId) {
       { chat_id: chatId, message_id: messageId, parse_mode: 'Markdown' }).catch(() => {});
     return true;
   }
-  const all = effectiveBales(aj).bales.map(String);
-  const res = saleDocReconcile.reconcile(all, digits);
-  await paint({ done: true, matched: res.matched, missing: res.missing, docOnly: res.docOnly, error }, res.verified);
+  // Review B2 — an opened bale's number is not doc-only (reconcileLoad).
+  const res = reconcileLoad(aj, digits);
+  await paint({ done: true, matched: res.matched, missing: res.missing, docOnly: res.docOnly, looseSeen: res.looseSeen, error }, res.verified);
   return true;
 }
 
@@ -3128,7 +3246,11 @@ async function handleBusySwitch(bot, query, verb, rest) {
       return true;
     }
     if (session.step === 'dispatch_open') await showOpenBale(bot, chatId, userId); // TRF-26
-    else if (['dispatch_pick', 'dispatch_search'].includes(session.step)) await showBalePicker(bot, chatId, userId);
+    else if (['dispatch_pick', 'dispatch_search'].includes(session.step)) {
+      // TRF-26 (review) — the grid is drawn, so the grid's taps must answer.
+      if (session.bt) { session.step = 'dispatch_pick'; sessionStore.set(userId, session); }
+      await showBalePicker(bot, chatId, userId);
+    }
     else if (session.step === 'receive_pick') await showReceivePicker(bot, chatId, userId); // TRF-21
     else if (session.step === 'dispatch_confirm') await showDispatchConfirm(bot, chatId, userId);
     else if (session.step === 'dispatch_date') await showDepartureDates(bot, chatId, userId);
@@ -3488,10 +3610,20 @@ function openedLoaded(p, ob) {
 async function startDispatchPickerBt(bot, chatId, userId, row, messageId) {
   const aj = row.actionJSON;
   const all = await inventoryRepository.getAll();
+  const lowWh = (v) => String(v == null ? '' : v).trim().toLowerCase();
+  // Review B6 — the whole-sheet roster is built ONCE for every line.
+  const roster = transferUnits.rosterOf(all);
+  const inStoreOf = (key) => (roster.get(key) || []).filter((r) => String(r.status || '').trim().toLowerCase() === 'available'
+    && lowWh(r.warehouse) === lowWh(aj.from)).length;
   const pl = (aj.lines || []).map((l) => {
-    const h = transferUnits.holdingOf(all, aj.from, l.design, l.shade);
+    const h = transferUnits.holdingOf(all, aj.from, l.design, l.shade, { roster });
     const cb = h.complete.map((c) => ({ n: c.n, c: c.c, key: c.key, thans: c.thans, mixed: !!c.mixed }));
-    const ob = h.opened.map((o) => ({ n: o.n, c: o.c, key: o.key, rows: o.rows.map((r) => ({ r: r.r, u: r.u, th: r.th, y: r.y })) }));
+    // TRF-26 (review, A5) — `inBale`: every than of the bale left in the
+    // store, all shades, so a two-shade bale's screen can say both counts.
+    const ob = h.opened.map((o) => ({
+      n: o.n, c: o.c, key: o.key, rows: o.rows.map((r) => ({ r: r.r, u: r.u, th: r.th, y: r.y })),
+      inBale: inStoreOf(o.key),
+    }));
     const pins = Array.isArray(l.bales) ? l.bales.map(String) : [];
     const loosePins = Array.isArray(l.looseFrom) ? l.looseFrom.map((x) => ({ n: String(x.packageNo), thans: intOf(x.thans) })) : [];
     const numKey = require('../services/stockImportService').baleKey;
@@ -3544,45 +3676,70 @@ function btLineHead(session, line) {
 async function showBalePickerBt(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   const line = session.pl[session.idx];
+  const L = session.idx;
   const text = btLineHead(session, line);
   const rows = [];
   const keys = new Set(line.selB);
+  // TRF-26 (review, A5) — a complete bale of two shades loaded on ANOTHER
+  // line is drawn so here: it travels once, and a tap here changes nothing.
+  const elsewhere = otherLineOf(session, line);
   const pgC = listPager.paginate(line.cb, line.cPage, BT_CHIPS_PAGE);
   line.cPage = pgC.page;
+  // TRF-26 (review, A1) — every tap names the line it was drawn for: after
+  // auto-advance a repeated or late tap must never land on the next line.
   rows.push(...chunk(pgC.items.map((c, i) => ({
-    text: `${keys.has(c.key) ? '✅' : heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`,
-    callback_data: `trf:bl:c:${pgC.start + i}`,
+    text: keys.has(c.key) ? `✅ 📦 ${c.n}`
+      : elsewhere.has(c.key) ? `☑️ 📦 ${c.n} · line ${elsewhere.get(c.key) + 1}`
+        : `${heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`,
+    callback_data: `trf:bl:c:${L}:${pgC.start + i}`,
   })), 3));
-  const navC = listPager.navRow(pgC, (n) => `trf:bl:cp:${n}`);
+  const navC = listPager.navRow(pgC, (n) => `trf:bl:cp:${L}:${n}`);
   if (navC.length) { rows.push(navC); text.push(`📦 ${listPager.pageLine(pgC)}`); }
   if (line.ob.length) {
     const total = line.ob.reduce((s, o) => s + o.rows.length, 0);
     const free = line.ob.filter((o) => !heldBy(session, o.n)).reduce((s, o) => s + o.rows.length, 0);
     const got = line.selT.length;
-    const state = got && got >= free ? '✅' : got ? '◪' : '⬜';
-    rows.push([{ text: `${state} 🧵 All ${total} loose than${total === 1 ? '' : 's'}`, callback_data: 'trf:bl:la' }]);
+    // TRF-26 (review, A4) — the chip names what ONE tap can load: thans of a
+    // bale a waiting switch holds are not loaded by it, and it says so.
+    const state = !free ? '🔒' : got && got >= free ? '✅' : got ? '◪' : '⬜';
+    const label = !free ? `🔒 🧵 ${total} loose than${total === 1 ? '' : 's'} held`
+      : `${state} 🧵 All ${free} loose than${free === 1 ? '' : 's'}${free < total ? ` · ${total - free} held` : ''}`;
+    rows.push([{ text: label, callback_data: `trf:bl:la:${L}` }]);
     const pgO = listPager.paginate(line.ob, line.oPage, BT_OPENED_PAGE);
     line.oPage = pgO.page;
     pgO.items.forEach((o, i) => {
       const k = openedLoaded(line, o);
       const mark = k && k === o.rows.length ? '✅' : k ? '◪' : heldBy(session, o.n) ? '🔒' : '⬜';
       rows.push([
-        { text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)}`, callback_data: `trf:bl:o:${pgO.start + i}` },
-        { text: '➡️', callback_data: `trf:bl:od:${pgO.start + i}` },
+        { text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)}`, callback_data: `trf:bl:o:${L}:${pgO.start + i}` },
+        { text: '➡️', callback_data: `trf:bl:od:${L}:${pgO.start + i}` },
       ]);
     });
-    const navO = listPager.navRow(pgO, (n) => `trf:bl:op:${n}`);
+    const navO = listPager.navRow(pgO, (n) => `trf:bl:op:${L}:${n}`);
     if (navO.length) { rows.push(navO); text.push(`🧵 ${listPager.pageLine(pgO)}`); }
   }
   if (line.unnumbered) text.push(`ℹ️ ${line.unnumbered === 1 ? '1 than without a bale number is' : `${line.unnumbered} thans without a bale number are`} not offered.`);
   sessionStore.set(userId, session);
-  if (line.cb.length + line.ob.length >= SEARCH_MIN) rows.push([{ text: '🔎 Search bale #', callback_data: 'trf:bl:sr' }]);
-  rows.push([{ text: nextChoiceIdx(session, session.idx) === -1 ? '✅ Review' : '➡ Next', callback_data: 'trf:bl:nx' }]);
-  if (prevChoiceIdx(session, session.idx) !== -1) rows.push([{ text: '◀ Prev line', callback_data: 'trf:bl:pv' }]);
+  if (line.cb.length + line.ob.length >= SEARCH_MIN) rows.push([{ text: '🔎 Search bale #', callback_data: `trf:bl:sr:${L}` }]);
+  rows.push([{ text: nextChoiceIdx(session, session.idx) === -1 ? '✅ Review' : '➡ Next', callback_data: `trf:bl:nx:${L}` }]);
+  if (prevChoiceIdx(session, session.idx) !== -1) rows.push([{ text: '◀ Prev line', callback_data: `trf:bl:pv:${L}` }]);
   rows.push([{ text: '↩ Not now', callback_data: `trf:bl:nn:${session.requestId}` },
     { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]);
   await render(bot, chatId, userId,
     `${text.join('\n')}${heldNote(session, [...line.cb.map((c) => c.n), ...line.ob.map((o) => o.n)])}`, rows);
+}
+
+/**
+ * TRF-26 (review, A5) — the complete bales of `line` that another line has
+ * loaded (a bale of two shades is listed under both): key → that line's index.
+ */
+function otherLineOf(session, line) {
+  const out = new Map();
+  session.pl.forEach((p, k) => {
+    if (p === line) return;
+    for (const key of p.selB) if (!out.has(key)) out.set(key, k);
+  });
+  return out;
 }
 
 /** TRF-26 — spec 3.3: the thans of one opened bale, ticked one by one. */
@@ -3596,18 +3753,25 @@ async function showOpenBale(bot, chatId, userId) {
   const pg = listPager.paginate(ob.rows, session._otPage, BT_THANS_PAGE);
   session._otPage = pg.page;
   sessionStore.set(userId, session);
+  // TRF-26 (review, A1) — the screen's taps name the line AND the bale.
+  const at = `${session.idx}.${session._ob}`;
   const isHeld = !!heldBy(session, ob.n);
   const yards = (y) => (Number(y) > 0 ? ` · ${Math.round(Number(y) * 100) / 100}y` : '');
   const rows = chunk(pg.items.map((r, i) => ({
     text: `${sel.has(String(r.r)) ? '☑️' : isHeld ? '🔒' : '⬜'} #${r.th || '?'}${yards(r.y)}`,
-    callback_data: `trf:bl:ot:${pg.start + i}`,
+    callback_data: `trf:bl:ot:${at}:${pg.start + i}`,
   })), 2);
-  const nav = listPager.navRow(pg, (n) => `trf:bl:otp:${n}`);
+  const nav = listPager.navRow(pg, (n) => `trf:bl:otp:${at}:${n}`);
   if (nav.length) rows.push(nav);
-  rows.push([{ text: `📦 Take all ${ob.rows.length}`, callback_data: 'trf:bl:oa' }, { text: '🧹 Clear', callback_data: 'trf:bl:oc' }]);
-  rows.push([{ text: '⬅ Back', callback_data: 'trf:bl:ob' }]);
+  rows.push([{ text: `📦 Take all ${ob.rows.length}`, callback_data: `trf:bl:oa:${at}` }, { text: '🧹 Clear', callback_data: `trf:bl:oc:${at}` }]);
+  rows.push([{ text: '⬅ Back', callback_data: `trf:bl:ob:${at}` }]);
+  // TRF-26 (review, A5) — a bale whose thans have two shades: the count is
+  // this line's shade, and the bale's own total is said beside it.
+  const left = ob.inBale > ob.rows.length
+    ? `${thansWord(ob.rows.length)} of ${transferPurpose.md(transferUnits.shadeText(line))} left (${ob.inBale} in the bale)`
+    : `${thansWord(ob.rows.length)} left`;
   await render(bot, chatId, userId,
-    `🧵 Bale ${transferPurpose.bold(ob.n)} · ${thansWord(ob.rows.length)} left\n`
+    `🧵 Bale ${transferPurpose.bold(ob.n)} · ${left}\n`
     + `Loaded: ${openedLoaded(line, ob)} of ${ob.rows.length}${listPager.pageSuffix(pg, '\n')}${heldNote(session, [ob.n])}`,
     rows);
 }
@@ -3635,25 +3799,97 @@ async function advanceIfMet(bot, chatId, userId, session) {
 }
 
 /**
+ * TRF-26 (review, A1) — the taps of the B + t picker. Every tap carries the
+ * screen it was drawn for, as `trf:bl:<verb>:<at>[:<n>]`: `<at>` is the line
+ * (`2`), the line and the opened bale (`2.5`, the opened-bale screen) or the
+ * line and the search (`2s3`, a search result). A tap whose `<at>` is not
+ * what is on screen now changes nothing (a double tap after auto-advance, a
+ * tap from a second device, an older card). 1 = the verb carries a number.
+ */
+const BT_TAPS = Object.freeze({
+  c: 1, cp: 1, op: 1, o: 1, la: 0, nx: 0, pv: 0, sr: 0, od: 1, m: 1, bks: 0, ot: 1, otp: 1, oa: 0, oc: 0, ob: 0,
+});
+const BT_TAP_STEPS = Object.freeze({
+  c: ['dispatch_pick'], cp: ['dispatch_pick'], op: ['dispatch_pick'], o: ['dispatch_pick'], la: ['dispatch_pick'],
+  nx: ['dispatch_pick'], pv: ['dispatch_pick'], sr: ['dispatch_pick', 'dispatch_search'],
+  od: ['dispatch_pick', 'dispatch_search'], m: ['dispatch_search'], bks: ['dispatch_search'],
+  ot: ['dispatch_open'], otp: ['dispatch_open'], oa: ['dispatch_open'], oc: ['dispatch_open'], ob: ['dispatch_open'],
+});
+
+/** `{verb, line, bale, search, num}` of a picker tap; `{verb, stale:true}` for an untagged one; null when not ours. */
+function parseBtTap(rest) {
+  const parts = String(rest || '').split(':');
+  const verb = parts[0];
+  if (!Object.prototype.hasOwnProperty.call(BT_TAPS, verb)) return null;
+  const withNum = BT_TAPS[verb] === 1;
+  if (parts.length !== (withNum ? 3 : 2)) return { verb, stale: true };
+  const at = /^(\d{1,3})(?:\.(\d{1,4})|s(\d{1,6}))?$/.exec(parts[1]);
+  if (!at || (withNum && !/^\d{1,5}$/.test(parts[2]))) return { verb, stale: true };
+  return {
+    verb,
+    line: parseInt(at[1], 10),
+    bale: at[2] === undefined ? null : parseInt(at[2], 10),
+    search: at[3] === undefined ? null : parseInt(at[3], 10),
+    num: withNum ? parseInt(parts[2], 10) : null,
+  };
+}
+
+/**
+ * TRF-26 (review, A1, A5) — the short answer to a picker tap that must change
+ * nothing; '' when the tap is for the screen on display. Shown as the tap's
+ * toast: the person learns why nothing happened.
+ */
+function btTapToast(session, rest) {
+  const t = parseBtTap(rest);
+  if (!t) return '';
+  const onScreen = ['dispatch_pick', 'dispatch_search', 'dispatch_open'].includes(session.step);
+  const where = session.step === 'dispatch_confirm' ? 'the review is on screen now'
+    : onScreen ? `you are on line ${(session.idx || 0) + 1} now` : 'use the card on screen';
+  if (t.stale) return 'That card is out of date — use the card on screen.';
+  if (t.line !== session.idx) return `That line is done — ${where}.`;
+  if (!BT_TAP_STEPS[t.verb].includes(session.step)) {
+    return session.step === 'dispatch_confirm' ? 'That line is done — the review is on screen now.'
+      : 'That screen is closed — use the card on screen.';
+  }
+  if (t.bale !== null && t.bale !== session._ob) return 'That screen is closed — use the card on screen.';
+  // A search result names its search (`m`, and `od` from the results); the
+  // grid's ➡️ names none and is taken only while the grid is on screen.
+  if (t.verb === 'od' && (t.search === null) !== (session.step === 'dispatch_pick')) return 'That screen is closed — use the card on screen.';
+  if ((t.verb === 'm' || t.verb === 'od') && t.search !== null && t.search !== (session._qs || 0)) return 'Those results are out of date — use the ones on screen.';
+  if (!['m', 'od'].includes(t.verb) && t.search !== null) return 'That card is out of date — use the card on screen.';
+  if (t.verb === 'm' && t.search === null) return 'That card is out of date — use the card on screen.';
+  // A5 — a complete bale of two shades travels once: it is unticked on the
+  // line that loaded it, never moved from here.
+  if (t.verb === 'c' || t.verb === 'm') {
+    const line = session.pl[session.idx];
+    const c = t.verb === 'c' ? line.cb[t.num] : line.cb[(session._matches || [])[t.num]];
+    if (c && !line.selB.includes(c.key)) {
+      const k = otherLineOf(session, line).get(c.key);
+      if (k !== undefined) return `${c.n} is loaded on line ${k + 1} — untick it there first.`;
+    }
+  }
+  return '';
+}
+
+/**
  * TRF-26 — the taps of the B + t picker (`trf:bl:<rest>`). Returns false when
- * `rest` is not one of them. Indexes point into the session's whole lists; a
- * held bale is asked about again at the tap (a switch may have been decided).
+ * `rest` is not one of them. The caller has already refused, with a toast,
+ * every tap that was not drawn for the screen on display (btTapToast).
+ * Indexes point into the session's whole lists; a held bale is asked about
+ * again at the tap (a switch may have been decided).
  */
 async function handlePickBt(bot, chatId, userId, session, rest) {
+  const t = parseBtTap(rest);
+  if (!t) return false;
+  if (t.stale || btTapToast(session, rest)) return true;
   const line = session.pl[session.idx];
-  const redraw = () => (session.step === 'dispatch_open' ? showOpenBale(bot, chatId, userId) : showBalePickerBt(bot, chatId, userId));
+  const { verb, num } = t;
   // A held bale stays where it is; `stillHeld` writes nothing over a newer tap.
   const blocked = async (n) => !!heldBy(session, n) && stillHeld(userId, session, n);
-  // `<verb>` or `<verb>:<n>`; anything else is not a tap of this picker.
-  const parsed = /^([a-z]+)(?::(\d+))?$/.exec(rest);
-  if (!parsed) return false;
-  const verb = parsed[1];
-  const num = parsed[2] === undefined ? null : parseInt(parsed[2], 10);
   if (session.step === 'dispatch_open') {
-    // The opened-bale screen takes its own taps only.
     const ob = line.ob[session._ob];
     if (!ob) return true;
-    if (verb === 'ot' && num !== null) {
+    if (verb === 'ot') {
       const r = ob.rows[num];
       if (!r) return true;
       const k = String(r.r);
@@ -3665,13 +3901,13 @@ async function handlePickBt(bot, chatId, userId, session, rest) {
       if (!(await advanceIfMet(bot, chatId, userId, session))) await showOpenBale(bot, chatId, userId);
       return true;
     }
-    if (verb === 'otp' && num !== null) {
+    if (verb === 'otp') {
       session._otPage = num;
       sessionStore.set(userId, session);
       await showOpenBale(bot, chatId, userId);
       return true;
     }
-    if (rest === 'oa') {
+    if (verb === 'oa') {
       if (await blocked(ob.n)) return true;
       const have = new Set(line.selT);
       ob.rows.forEach((r) => { if (!have.has(String(r.r))) line.selT.push(String(r.r)); });
@@ -3679,69 +3915,69 @@ async function handlePickBt(bot, chatId, userId, session, rest) {
       if (!(await advanceIfMet(bot, chatId, userId, session))) await showOpenBale(bot, chatId, userId);
       return true;
     }
-    if (rest === 'oc') {
+    if (verb === 'oc') {
       const mine = new Set(ob.rows.map((r) => String(r.r)));
       line.selT = line.selT.filter((k) => !mine.has(k));
       sessionStore.set(userId, session);
       await showOpenBale(bot, chatId, userId);
       return true;
     }
-    if (rest === 'ob') {
-      delete session._ob;
-      session.step = 'dispatch_pick';
-      sessionStore.set(userId, session);
-      await showBalePickerBt(bot, chatId, userId);
-      return true;
-    }
+    // `ob` — ⬅ Back to the line.
+    delete session._ob;
+    session.step = 'dispatch_pick';
+    sessionStore.set(userId, session);
+    await showBalePickerBt(bot, chatId, userId);
     return true;
   }
-  // Open an opened bale: from the line, and from a search result. Routed
-  // before the search guard; `j` always points into the line's `ob`.
-  if (verb === 'od' && num !== null) {
-    if (!['dispatch_pick', 'dispatch_search'].includes(session.step)) return true;
-    const j = num;
-    if (!line.ob[j]) return true;
-    session._ob = j;
+  if (verb === 'od') {
+    // Open an opened bale: from the line, and from a search result.
+    if (!line.ob[num]) return true;
+    session._ob = num;
     session._otPage = 0;
     sessionStore.set(userId, session);
     await showOpenBale(bot, chatId, userId);
     return true;
   }
-  if (verb === 'm' && num !== null) {
-    // A complete bale found by the search: tick / untick it.
-    if (session.step !== 'dispatch_search') return true;
-    const c = line.cb[(session._matches || [])[num]];
+  if (verb === 'sr') { await showBaleSearchPrompt(bot, chatId, userId); return true; }
+  if (verb === 'bks') {
+    session.step = 'dispatch_pick';
+    sessionStore.set(userId, session);
+    await showBalePickerBt(bot, chatId, userId);
+    return true;
+  }
+  if (verb === 'nx') {
+    const next = nextChoiceIdx(session, session.idx);
+    if (next === -1) { await showDispatchConfirm(bot, chatId, userId); return true; }
+    session.idx = next;
+    sessionStore.set(userId, session);
+    await showBalePickerBt(bot, chatId, userId);
+    return true;
+  }
+  if (verb === 'pv') {
+    const prev = prevChoiceIdx(session, session.idx);
+    if (prev !== -1) { session.idx = prev; sessionStore.set(userId, session); await showBalePickerBt(bot, chatId, userId); }
+    return true;
+  }
+  if (verb === 'm' || verb === 'c') {
+    // A complete bale: from the grid, or found by the search.
+    const c = verb === 'c' ? line.cb[num] : line.cb[(session._matches || [])[num]];
     if (!c) return true;
     const adding = !line.selB.includes(c.key);
     if (adding && await blocked(c.n)) return true;
     toggleComplete(session, line, c);
     sessionStore.set(userId, session);
     if (adding && await advanceIfMet(bot, chatId, userId, session)) return true;
-    await showBaleSearchResults(bot, chatId, userId);
+    if (verb === 'm') await showBaleSearchResults(bot, chatId, userId);
+    else await showBalePickerBt(bot, chatId, userId);
     return true;
   }
-  if (/^(c|cp|op|o):\d+$/.test(rest) || rest === 'la') {
-    // Grid taps need the grid: a tap left on another screen changes nothing.
-    if (session.step !== 'dispatch_pick') return true;
-  }
-  if (verb === 'c' && num !== null) {
-    const c = line.cb[num];
-    if (!c) return true;
-    const adding = !line.selB.includes(c.key);
-    if (adding && await blocked(c.n)) return true;
-    toggleComplete(session, line, c);
-    sessionStore.set(userId, session);
-    if (adding && await advanceIfMet(bot, chatId, userId, session)) return true;
-    await redraw();
-    return true;
-  }
-  if ((verb === 'cp' || verb === 'op') && num !== null) {
+  if (verb === 'cp' || verb === 'op') {
     if (verb === 'cp') line.cPage = num; else line.oPage = num;
     sessionStore.set(userId, session);
-    await redraw();
+    await showBalePickerBt(bot, chatId, userId);
     return true;
   }
-  if (rest === 'la') {
+  if (verb === 'la') {
     // Every loose than of the line, in one tap (D5); a second tap unticks
     // them all. A bale a waiting switch holds is skipped, and the card says so.
     const free = line.ob.filter((o) => !heldBy(session, o.n));
@@ -3750,35 +3986,32 @@ async function handlePickBt(bot, chatId, userId, session, rest) {
     if (keys.length && keys.every((k) => have.has(k))) {
       line.selT = [];
       sessionStore.set(userId, session);
-      await redraw();
+      await showBalePickerBt(bot, chatId, userId);
       return true;
     }
     keys.forEach((k) => { if (!have.has(k)) line.selT.push(k); });
     sessionStore.set(userId, session);
     if (keys.length && await advanceIfMet(bot, chatId, userId, session)) return true;
-    await redraw();
+    await showBalePickerBt(bot, chatId, userId);
     return true;
   }
-  if (verb === 'o' && num !== null) {
-    // Every than of one opened bale; a second tap unticks them.
-    const ob = line.ob[num];
-    if (!ob) return true;
-    const mine = ob.rows.map((r) => String(r.r));
-    const have = new Set(line.selT);
-    if (mine.every((k) => have.has(k))) {
-      const drop = new Set(mine);
-      line.selT = line.selT.filter((k) => !drop.has(k));
-      sessionStore.set(userId, session);
-      await redraw();
-      return true;
-    }
-    if (await blocked(ob.n)) return true;
-    mine.forEach((k) => { if (!have.has(k)) line.selT.push(k); });
+  // `o` — every than of one opened bale; a second tap unticks them.
+  const ob = line.ob[num];
+  if (!ob) return true;
+  const mine = ob.rows.map((r) => String(r.r));
+  const have = new Set(line.selT);
+  if (mine.every((k) => have.has(k))) {
+    const drop = new Set(mine);
+    line.selT = line.selT.filter((k) => !drop.has(k));
     sessionStore.set(userId, session);
-    if (!(await advanceIfMet(bot, chatId, userId, session))) await redraw();
+    await showBalePickerBt(bot, chatId, userId);
     return true;
   }
-  return false;
+  if (await blocked(ob.n)) return true;
+  mine.forEach((k) => { if (!have.has(k)) line.selT.push(k); });
+  sessionStore.set(userId, session);
+  if (!(await advanceIfMet(bot, chatId, userId, session))) await showBalePickerBt(bot, chatId, userId);
+  return true;
 }
 
 /**
@@ -3839,19 +4072,14 @@ function pickedLoad(session) {
 }
 
 /**
- * TRF-26 — what was left out of a load, and why: complete bales as
- * `🚫 not loaded: 8805 (no longer complete)`; loose thans with the
- * instruction of spec 5c (transferUnits.replayNotes).
+ * TRF-26 — what was left out of a load, and why. Review A2: in words true to
+ * the reason and to the moment (`review` while a package waits for an admin,
+ * `done` once stock moved, `refused` when nothing was recorded):
+ * transferUnits.leftOutBales for complete bales, replayNotes for loose thans.
  */
-function dropNotes(dropped, cap = Infinity) {
-  const byWhy = new Map();
-  for (const d of dropped || []) {
-    if (!d || d.th !== undefined) continue;
-    if (!byWhy.has(d.why)) byWhy.set(d.why, []);
-    if (!byWhy.get(d.why).includes(d.n)) byWhy.get(d.why).push(d.n);
-  }
-  const out = [...byWhy].map(([why, ns]) => `🚫 not loaded: ${transferPurpose.md(balesWithin(ns, cap))} (${transferPurpose.md(why)})`);
-  out.push(...transferUnits.replayNotes(dropped).map(transferPurpose.md));
+function dropNotes(dropped, cap = Infinity, moment = 'review') {
+  const out = transferUnits.leftOutBales(dropped, { moment, list: (ns) => balesWithin(ns, cap) }).map(transferPurpose.md);
+  out.push(...transferUnits.replayNotes(dropped, { moment }).map(transferPurpose.md));
   return out;
 }
 
@@ -3870,10 +4098,10 @@ function mismatchWords(m, aj) {
 }
 
 /** TRF-26 — `⚠️ The load differs from the order: …` for a load (logged or parked); '' when it does not. */
-function loadDiff(aj) {
+function loadDiff(aj, opts = {}) {
   const ds = (aj.dispatched || (aj.pendingDispatch || {}).dispatched || []);
   const differs = ds.some((d) => intOf(d.sent) !== intOf(d.requested) || intOf(d.thans) !== intOf(d.reqThans));
-  return differs ? transferUnits.loadDiffLine({ ...aj, differs: true }) : '';
+  return differs ? transferUnits.loadDiffLine({ ...aj, differs: true }, opts) : '';
 }
 
 /** TRF-7 — prompt for a partial bale number to search this line. */
@@ -3888,10 +4116,12 @@ async function showBaleSearchPrompt(bot, chatId, userId) {
   const head = session.bt
     ? `🔎 *Search bale number* — ${transferPurpose.md(`${line.design} · ${transferUnits.shadeText(line)}`)}\nLoaded: ${loadedText(lineLoad(line))}`
     : `🔎 *Search bale number* — ${line.design} · ${shadeLabel(line.shade)}\nSelected: *${line.sel.length}/${line.qty}*`;
+  // TRF-26 (review, A1) — a new search: older results stop answering.
+  if (session.bt) { session._qs = (session._qs || 0) + 1; sessionStore.set(userId, session); }
   await render(bot, chatId, userId,
     `${head}\n\n`
     + 'Type part of the bale number (e.g. `58`) — matches appear as checkboxes.',
-    [[{ text: '◀ Back to bales', callback_data: 'trf:bl:bks' }]]);
+    [[{ text: '◀ Back to bales', callback_data: session.bt ? `trf:bl:bks:${session.idx}` : 'trf:bl:bks' }]]);
 }
 
 /**
@@ -3909,15 +4139,22 @@ async function showBaleSearchResultsBt(bot, chatId, userId) {
   session._matches = cIdx;
   sessionStore.set(userId, session);
   const keys = new Set(line.selB);
+  const elsewhere = otherLineOf(session, line);
+  // TRF-26 (review, A1) — a result names its line and its search.
+  const L = session.idx;
+  const S = session._qs || 0;
   const rows = chunk(cIdx.map((i, k) => {
     const c = line.cb[i];
-    return { text: `${keys.has(c.key) ? '✅' : heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`, callback_data: `trf:bl:m:${k}` };
+    const text = keys.has(c.key) ? `✅ 📦 ${c.n}`
+      : elsewhere.has(c.key) ? `☑️ 📦 ${c.n} · line ${elsewhere.get(c.key) + 1}`
+        : `${heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`;
+    return { text, callback_data: `trf:bl:m:${L}s${S}:${k}` };
   }), 3);
   for (const j of oIdx) {
     const o = line.ob[j];
     const k = openedLoaded(line, o);
     const mark = k && k === o.rows.length ? '✅' : k ? '◪' : heldBy(session, o.n) ? '🔒' : '⬜';
-    rows.push([{ text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)} ➡️`, callback_data: `trf:bl:od:${j}` }]);
+    rows.push([{ text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)} ➡️`, callback_data: `trf:bl:od:${L}s${S}:${j}` }]);
   }
   let note = '';
   const count = cIdx.length + oIdx.length;
@@ -3929,8 +4166,8 @@ async function showBaleSearchResultsBt(bot, chatId, userId) {
       : await baleStateNote(q, session.from);
   }
   rows.push([
-    { text: '🔄 New search', callback_data: 'trf:bl:sr' },
-    { text: '◀ Back to bales', callback_data: 'trf:bl:bks' },
+    { text: '🔄 New search', callback_data: `trf:bl:sr:${L}` },
+    { text: '◀ Back to bales', callback_data: `trf:bl:bks:${L}` },
   ]);
   await render(bot, chatId, userId,
     `🔎 ${transferPurpose.bold(`"${session._q}"`)} — ${count} match(es) · ${transferPurpose.md(`${line.design}/${shadeWord(line.shade)}`)}\n`
@@ -4041,6 +4278,7 @@ async function handleText(bot, msg) {
   const q = String(msg.text || '').trim();
   if (!q) return true;
   session._q = q;
+  if (session.bt) session._qs = (session._qs || 0) + 1; // TRF-26 (review, A1) — older results stop answering
   sessionStore.set(userId, session);
   await showBaleSearchResults(bot, chatId, userId);
   return true;
@@ -4260,13 +4498,17 @@ async function completeDispatch(bot, session, userId) {
     // TRF-26 — a package of loose thans (or one the service trimmed) says
     // what was logged in B + t and what was left out and why. A package of
     // complete bales that went as picked keeps today's words (section 6).
-    if (session.bt && (transferUnits.carriesLoose(sub.aj) || (sub.dropped || []).length)) {
+    // Review A6 — a load MORE than its order is said too (section 6: only a
+    // load not more than its order keeps today's words), as on the admin's seal.
+    // Review B1 — the one rule (transferUnits.loadInBt), or a trimmed load.
+    if (session.bt && (transferUnits.loadInBt(sub.aj) || (sub.dropped || []).length)) {
       const aj = sub.aj;
       return {
         ok: true,
         adminReview: true,
         sealWith: (tail = '') => fitBales((o) => {
-          const notes = [transferUnits.totalLine(aj), loadDiff(aj), ...dropNotes(sub.dropped, o.cap)].filter(Boolean);
+          // Review A2 — nothing has moved yet: the difference is "logged".
+          const notes = [transferUnits.totalLine(aj), loadDiff(aj, { verb: 'logged' }), ...dropNotes(sub.dropped, o.cap)].filter(Boolean);
           return `🛂 *${shortTransferRef(requestId)} — sent for admin approval*\n${headOf(aj)}\n`
             + `${transferUnits.qtyText(transferUnits.loadCounts(aj), { empty: '0B' })} logged · nothing moves until an admin approves.`
             + `${notes.length ? `\n${notes.join('\n')}` : ''}${tail}`;
@@ -4300,12 +4542,13 @@ async function completeDispatch(bot, session, userId) {
   // TRF-26 — a load of loose thans, one the service trimmed, or one that is
   // more than the order: B + t per line, the total of thans, what was left
   // out and why. A load of complete bales as picked keeps today's seal.
-  if (session.bt && (transferUnits.carriesLoose(aj) || (res.dropped || []).length || (aj.differs && !res.short))) {
+  // Review B1 — the one rule (transferUnits.loadInBt), or a trimmed load.
+  if (session.bt && (transferUnits.loadInBt(aj) || (res.dropped || []).length)) {
     return {
       ok: true,
       sealWith: (tail = '') => fitBales((o) => {
         const lines = (aj.dispatched || []).map((d) => btLoadLine(d, o.cap));
-        const notes = [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, o.cap)].filter(Boolean);
+        const notes = [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, o.cap, 'done')].filter(Boolean);
         return `🚚 *${shortTransferRef(requestId)} dispatched* — ${transferUnits.qtyText(transferUnits.loadCounts(aj), { empty: '0B' })} logged\n${headOf(aj)}\n`
           + `${lines.map((l) => l.text).join('\n')}${notes.length ? `\n${notes.join('\n')}` : ''}${tail}`;
       }),
@@ -4324,7 +4567,7 @@ async function completeDispatch(bot, session, userId) {
  * caller prints it after `⚠️ <id> —` in a Markdown message.
  */
 function btRefusal(res) {
-  const notes = dropNotes(res && res.dropped);
+  const notes = dropNotes(res && res.dropped, Infinity, 'refused');
   return `${transferPurpose.md((res && res.message) || 'Nothing was moved.')}${notes.length ? `\n${notes.join('\n')}` : ''}`;
 }
 
@@ -4477,6 +4720,25 @@ async function startReceivePicker(bot, chatId, userId, row, messageId, backCb = 
       const c = transferUnits.unitCounts(aj, [it.unit]);
       items.push({ pkg: it.unit, label: it.label, group: it.group, b: c.bales, t: c.thans });
     }
+    // Review B5 — in the order of the card above: by design as the card groups
+    // them, then line by line, a line's complete bales before its loose thans.
+    const ds = Array.isArray(aj.dispatched) ? aj.dispatched : [];
+    const designAt = new Map();
+    ds.forEach((d, i) => { const k = String(d.design || ''); if (!designAt.has(k)) designAt.set(k, i); });
+    const lineOfUnit = (u) => {
+      const t = transferUnits.tokenIndex(u);
+      if (t >= 0) return t;
+      const i = ds.findIndex((d) => Array.isArray(d.bales) && d.bales.map(String).includes(String(u)));
+      return i < 0 ? ds.length : i;
+    };
+    const rank = (it) => {
+      const i = lineOfUnit(it.pkg);
+      const d = ds[i];
+      return [d ? designAt.get(String(d.design || '')) : ds.length, i, transferUnits.isLooseToken(it.pkg) ? 1 : 0];
+    };
+    const ranked = items.map((it, k) => ({ it, k, r: rank(it) }));
+    ranked.sort((a, b) => a.r[0] - b.r[0] || a.r[1] - b.r[1] || a.r[2] - b.r[2] || a.k - b.k);
+    items.splice(0, items.length, ...ranked.map((x) => x.it));
   }
   // Review (30-Sep) — the picker is its OWN message: the receiver's card
   // keeps its buttons, and a picker that times out is tombstoned by the
@@ -5185,6 +5447,17 @@ const RECEIPT_CANCEL_REASONS = [
   { chip: '🔢 The bales do not match', reason: 'The bales reported do not match the goods.' },
   { chip: '📎 Document missing or unclear', reason: 'The receipt document is missing or unclear.' },
 ];
+/**
+ * TRF-26 (review, B5) — the same reasons, same order (the chip's index is the
+ * callback), for a receipt of a load with loose thans: it is not of bales.
+ */
+const RECEIPT_CANCEL_REASONS_BT = [
+  { chip: '📦 Report everything in one receipt', reason: 'Report everything you have received in one receipt.' },
+  { chip: '🔢 The goods do not match', reason: 'What was reported does not match the goods.' },
+  RECEIPT_CANCEL_REASONS[2],
+];
+/** The cancel reasons for this transfer's receipt. */
+const cancelReasonsFor = (aj) => (aj && Array.isArray(aj.units) && transferUnits.carriesLoose(aj) ? RECEIPT_CANCEL_REASONS_BT : RECEIPT_CANCEL_REASONS);
 
 /** Is this user's live step the typed "why?" of a receipt being cancelled? */
 function cancelStepOf(userId) {
@@ -5220,7 +5493,7 @@ async function askSendBackReason(bot, query, requestId, n) {
     `✖ *Cancel receipt ${n} of ${shortTransferRef(requestId)}*\nNothing moves. ${who} gets the card back and reports again.\n\nWhy? Tap a reason, or reply with your own in one line (3–120 characters).`,
     { chat_id: query.message.chat.id, message_id: query.message.message_id, parse_mode: 'Markdown',
       reply_markup: { inline_keyboard: [
-        ...RECEIPT_CANCEL_REASONS.map((r, k) => [{ text: r.chip, callback_data: `trf:rcnr:${requestId}:${n}:${k}` }]),
+        ...cancelReasonsFor(row.actionJSON).map((r, k) => [{ text: r.chip, callback_data: `trf:rcnr:${requestId}:${n}:${k}` }]),
         [{ text: '⬅ Back to the transfer', callback_data: `trf:lcard:${requestId}` }],
       ] } },
   ).catch(() => {});
@@ -5234,8 +5507,8 @@ async function handleCancelReason(bot, query, requestId, n, k) {
     await bot.answerCallbackQuery(query.id, { text: 'Admin only.', show_alert: true }).catch(() => {});
     return true;
   }
-  const picked = RECEIPT_CANCEL_REASONS[Number(k)];
   const row = await transferService.findTransfer(requestId);
+  const picked = cancelReasonsFor(row && row.actionJSON)[Number(k)];
   const pend = row && transferService.pendingReport(row.actionJSON);
   if (!picked || !pend || Number(pend.n) !== Number(n)) {
     await bot.answerCallbackQuery(query.id, { text: `Receipt ${n} is no longer awaiting confirmation.`, show_alert: true }).catch(() => {});
@@ -5730,11 +6003,13 @@ async function startCartBt(bot, chatId, userId, cart) {
   const all = await inventoryRepository.getAll();
   const lines = [];
   const dropped = [];
+  const noNumber = [];
+  const roster = transferUnits.rosterOf(all); // review B6 — once for every cart line
   for (const c of cart) {
     const qty = Math.max(0, parseInt(c.qty, 10) || 0);
     if (!c.design || qty <= 0) continue;
     const shade = isNoShade(c.shade) ? '' : c.shade;
-    const h = transferUnits.holdingOf(all, session.from, c.design, shade);
+    const h = transferUnits.holdingOf(all, session.from, c.design, shade, { roster });
     const B = h.counts.bales;
     const T = h.counts.thans;
     const P = B + h.opened.length;
@@ -5742,7 +6017,11 @@ async function startCartBt(bot, chatId, userId, cart) {
     if (!name) name = nameOfShade(await shadeNamesOf(session, c.design), shade);
     const line = { design: c.design, shade, qty: 0 };
     if (name) line.shadeName = name;
-    if (B + T <= 0) { dropped.push(`${c.design} · ${transferUnits.shadeText({ shade, shadeName: name })}`); continue; }
+    if (B + T <= 0) {
+      // Review B4 — rows with no bale number are there, just not offered (spec 5j): said so.
+      (h.unnumbered > 0 ? noNumber : dropped).push(`${c.design} · ${transferUnits.shadeText({ shade, shadeName: name })}`);
+      continue;
+    }
     if (qty === P) {
       line.qty = B;
       if (T > 0) line.thans = T;
@@ -5757,13 +6036,15 @@ async function startCartBt(bot, chatId, userId, cart) {
   }
   session.lines = lines;
   session._cartDropped = dropped;
+  session._cartNoNumber = noNumber;
   session.cartOrigin = true;
   sessionStore.set(userId, session);
   if (!lines.length) {
-    // Nothing of the cart is in this store any more: pick in the tile.
+    // Nothing of the cart is in this store any more: pick in the tile, and
+    // (review B4) the list says why the cart's lines are not there.
     delete session.cartOrigin;
     sessionStore.set(userId, session);
-    await showDesigns(bot, chatId, userId);
+    await showDesignsBt(bot, chatId, userId, { note: cartLeftOutNote(session) });
     return;
   }
   await nextCartAsk(bot, chatId, userId);
@@ -5805,8 +6086,12 @@ function parseTypedTransfer(text) {
   // is bale 5801. Without this the `5` and the `3` would be looked up as
   // bale numbers and match whatever ends in that digit.
   let thanSuffixes = 0;
+  // TRF-26 (review, B3) — which typed numbers carried a than part, so the B + t
+  // card can say what happens to each (a complete bale travels whole, an
+  // opened bale's thans all go). Read by nothing else.
+  const suffixed = new Set();
   const cleaned = numbersPart
-    .replace(/(\d+)\s*\/\s*\d+(?:\s*[+-]\s*\d+)*/g, (_, bale) => { thanSuffixes += 1; return bale; })
+    .replace(/(\d+)\s*\/\s*\d+(?:\s*[+-]\s*\d+)*/g, (_, bale) => { thanSuffixes += 1; suffixed.add(bale); return bale; })
     .replace(/\bthans?\s+\d+(?:\s*(?:,|and|\+)\s*\d+)*/gi, () => { thanSuffixes += 1; return ' '; })
     .replace(/(\d+)\s*[xX]\s*\d+/g, '$1');
   const seen = new Set();
@@ -5817,7 +6102,7 @@ function parseTypedTransfer(text) {
     numbers.push(raw);
   }
   const truncated = Math.max(0, numbers.length - TYPED_BALES_MAX);
-  return { numbers: numbers.slice(0, TYPED_BALES_MAX), destHint, truncated, thanSuffixes };
+  return { numbers: numbers.slice(0, TYPED_BALES_MAX), destHint, truncated, thanSuffixes, suffixed };
 }
 
 /**
@@ -5830,7 +6115,7 @@ function parseTypedTransfer(text) {
  * @param {string} source
  * @returns {Promise<{lines:Array<object>, kept:Array<object>, twice:string[], notes:string[]}>}
  */
-async function typedLinesBt(loaded, source) {
+async function typedLinesBt(loaded, source, suffixed = new Set()) {
   const all = await inventoryRepository.getAll();
   const avail = (r) => String(r.status || 'available').trim().toLowerCase() === 'available';
   const lineMap = new Map();
@@ -5840,18 +6125,32 @@ async function typedLinesBt(loaded, source) {
     if (!lineMap.has(k)) lineMap.set(k, { design: String(design), shade: sh, qty: 0 });
     return lineMap.get(k);
   };
-  const out = { kept: [], twice: [], notes: [] };
+  const out = { kept: [], twice: [], notes: [], complete: [] };
+  // Review B3 — the bale key (spec 5a): `0746` and `746` are ONE bale, named
+  // once by the number first typed; a second spelling is said, never loaded twice.
+  const seenKeys = new Map();
   for (const b of loaded) {
-    const here = all.filter((r) => avail(r) && r.warehouse === source && String(r.packageNo) === String(b.packageNo));
-    const keys = [...new Set(here.map((r) => transferUnits.bKey(r)))];
+    const typed = String(b.typed || b.packageNo);
+    const lit = all.filter((r) => avail(r) && r.warehouse === source && String(r.packageNo) === String(b.packageNo));
+    const keys = [...new Set(lit.map((r) => transferUnits.bKey(r)))];
     if (keys.length !== 1) { if (keys.length > 1) out.twice.push(String(b.packageNo)); continue; }
+    if (seenKeys.has(keys[0])) {
+      out.notes.push(`  ℹ️ ${transferPurpose.md(typed)} is the same bale as ${transferPurpose.md(seenKeys.get(keys[0]))}`);
+      continue;
+    }
+    seenKeys.set(keys[0], typed);
+    const here = all.filter((r) => avail(r) && r.warehouse === source && String(r.packageNo || '').trim() && transferUnits.bKey(r) === keys[0]);
     const whole = all.filter((r) => String(r.packageNo || '').trim() && transferUnits.bKey(r) === keys[0]);
     const complete = whole.every((r) => avail(r) && r.warehouse === source);
+    const cut = suffixed.has(String(b.typed || '')) || suffixed.has(String(b.packageNo));
     out.kept.push(b);
     if (complete) {
       const ln = lineOf(here[0].design, here[0].shade);
       ln.qty += 1;
       ln.bales = [...(ln.bales || []), String(b.packageNo)];
+      out.complete.push(typed);
+      // A complete bale is never opened by a transfer (D2).
+      if (cut) out.notes.push(`  ℹ️ ${transferPurpose.md(typed)} travels whole — the than part was ignored`);
       continue;
     }
     for (const r of here) {
@@ -5861,10 +6160,12 @@ async function typedLinesBt(loaded, source) {
       const at = from.find((x) => x.packageNo === String(b.packageNo));
       if (at) at.thans += 1; else from.push({ packageNo: String(b.packageNo), thans: 1 });
     }
-    const no = transferPurpose.md(b.packageNo);
+    const no = transferPurpose.md(typed);
+    // Review B3 — every available than of an opened bale goes, whatever than was typed.
+    const ignored = cut ? ' (the than part was ignored)' : '';
     out.notes.push(here.length === 1
-      ? `  ℹ️ ${no} is open — its 1 than goes as a loose than`
-      : `  ℹ️ ${no} is open — its ${here.length} thans go as loose thans`);
+      ? `  ℹ️ ${no} is open — its 1 than goes as a loose than${ignored}`
+      : `  ℹ️ ${no} is open — ${cut ? 'all ' : ''}its ${here.length} thans go as loose thans${ignored}`);
   }
   out.lines = [...lineMap.values()];
   // D10 — the catalogue colour name is stored on the line when it is raised.
@@ -5922,7 +6223,7 @@ function typedHits(bales, digits) {
  */
 async function startFromText(bot, chatId, userId, rawText) {
   if (!auth.isAllowed(String(userId))) return false;
-  const { numbers, destHint, truncated, thanSuffixes } = parseTypedTransfer(rawText);
+  const { numbers, destHint, truncated, thanSuffixes, suffixed } = parseTypedTransfer(rawText);
   if (!numbers.length) return false;
 
   const bales = await typedBaleMap();
@@ -5942,7 +6243,8 @@ async function startFromText(bot, chatId, userId, rawText) {
   const skipped = [];
   for (const { digits, hits } of hitsByNo) {
     const inSource = hits.find((h) => h.warehouse === source);
-    if (inSource) { loaded.push(inSource); continue; }
+    // TRF-26 (review, B3) — the number as typed rides along (the B + t card names a bale by it).
+    if (inSource) { loaded.push({ ...inSource, typed: digits }); continue; }
     if (hits.length) { skipped.push({ no: digits, reason: `in ${hits[0].warehouse}, not ${source} — start a separate transfer` }); continue; }
     const anywhere = bales.find((b) => String(b.packageNo).replace(/\D/g, '') === digits);
     skipped.push({
@@ -5961,7 +6263,7 @@ async function startFromText(bot, chatId, userId, rawText) {
   const bt = await btFor(pSteps);
   let btPlan = null;
   if (bt && loaded.length) {
-    btPlan = await typedLinesBt(loaded, source);
+    btPlan = await typedLinesBt(loaded, source, suffixed);
     loaded.length = 0;
     loaded.push(...btPlan.kept);
     for (const no of btPlan.twice) skipped.push({ no, reason: 'is two bales here — pick it in the tile', two: true });
@@ -6020,15 +6322,23 @@ async function startFromText(bot, chatId, userId, rawText) {
   const skipLines = skipped.slice(0, SKIP_LIST_MAX).map((x) => (x.two ? `  ⚠️ ${x.no} ${x.reason}` : `  ⚠️ ${x.no} — ${x.reason} (skipped)`));
   if (skipped.length > SKIP_LIST_MAX) skipLines.push(`  ⚠️ …and ${skipped.length - SKIP_LIST_MAX} more skipped`);
   // TRF-23 — say so when a `/than` part was set aside, never silently.
-  if (thanSuffixes) skipLines.push(`  ℹ️ Whole bales move — the than part of ${thanSuffixes} number(s) was ignored`);
+  // Review B3 — with B + t the card says per bale what happens to a than part
+  // (btPlan.notes); a worded than part names no bale and is counted alone.
+  const wordedCuts = btPlan ? Math.max(0, thanSuffixes - suffixed.size) : thanSuffixes;
+  if (wordedCuts) {
+    skipLines.push(btPlan
+      ? `  ℹ️ The than part of ${wordedCuts} number(s) was ignored`
+      : `  ℹ️ Whole bales move — the than part of ${wordedCuts} number(s) was ignored`);
+  }
   if (btPlan) skipLines.push(...btPlan.notes);
   const destNote = dest ? `\n📍 Destination: *${dest}* (from your message)` : '';
   await render(bot, chatId, userId,
     `🚚 *Transfer Stock — preloaded ${loaded.length} of ${typedTotal} typed bale(s)*\nFrom *${source}*\n\n`
-    + `${linesBlock(lines)}\n📦 Bales: ${baleListPreview(loaded.map((b) => b.packageNo))}\n`
+    // Review B3 — with B + t only the COMPLETE bales are bales; an opened one is said in its ℹ️ line.
+    + `${linesBlock(lines)}\n${btPlan ? (btPlan.complete.length ? `📦 Bales: ${baleListPreview(btPlan.complete)}\n` : '') : `📦 Bales: ${baleListPreview(loaded.map((b) => b.packageNo))}\n`}`
     + (skipLines.length ? `\n${skipLines.join('\n')}\n` : '')
     + destNote
-    + '\n\n_This sends an ORDER — the dispatcher logs the actual bales when dispatching._\n\nContinue with taps:',
+    + `\n\n_This sends an ORDER — the dispatcher logs the actual ${linesCarryLoose(lines) ? 'goods' : 'bales'} when dispatching._\n\nContinue with taps:`,
     [[{ text: dest ? '➡ Continue' : '➡ Pick destination', callback_data: 'trf:pl:go' }], cancelRow(),
       [{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]]);
   return true;
@@ -6211,6 +6521,22 @@ async function handleCallback(bot, query) {
   }
 
   const session = sessionStore.get(userId);
+  // TRF-26 (review, A1) — a tap of the B + t picker drawn for another line,
+  // bale or search changes nothing; its toast says where the person is now.
+  const btToast = session && session.type === SESSION_TYPE && session.bt && Array.isArray(session.pl)
+    && data.startsWith('trf:bl:') ? btTapToast(session, data.slice('trf:bl:'.length)) : '';
+  if (btToast) {
+    await bot.answerCallbackQuery(query.id, { text: btToast }).catch(() => {});
+    return true;
+  }
+  // TRF-26 (review, B5) — a quantity chip of the OTHER mode (a card drawn
+  // before the valve changed, or another wizard's) changes nothing; it is
+  // answered so the person is not left with silence.
+  if (session && session.type === SESSION_TYPE
+      && (session.bt ? /^trf:qty:\d+$/.test(data) : (/^trf:(qb|qt|qtyb|qtyt):\d+$/.test(data) || data === 'trf:qe' || data === 'trf:qa'))) {
+    await bot.answerCallbackQuery(query.id, { text: 'That card is out of date — use the one on screen.' }).catch(() => {});
+    return true;
+  }
   try { await bot.answerCallbackQuery(query.id); } catch (_) { /* ignore */ }
   if (!session || session.type !== SESSION_TYPE) {
     // TRF-25 — the transfer is alive, held inside the ➕ New customer door (a

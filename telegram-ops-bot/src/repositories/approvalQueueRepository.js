@@ -261,6 +261,26 @@ async function actionJSONOp(requestId, patch) {
 }
 
 /**
+ * Google Sheets holds at most 50,000 characters in one cell, and a request's
+ * details (its ActionJSON) are ONE cell (column C). A write past it is
+ * refused by Google.
+ */
+const ACTION_JSON_MAX = 50000;
+
+/**
+ * TRF-26 (review, A3) — the length of the ActionJSON cell that merging
+ * `patch` into `existing` would write, measured as {@link updateActionJSON}
+ * writes it (the merged object as JSON). A caller about to write a large
+ * record compares it with {@link ACTION_JSON_MAX} BEFORE anything moves.
+ * @param {object} existing the request's ActionJSON as read
+ * @param {object} patch
+ * @returns {number}
+ */
+function actionJSONLength(existing, patch) {
+  return JSON.stringify({ ...(existing || {}), ...(patch || {}) }).length;
+}
+
+/**
  * Merge `patch` into the row's actionJSON and persist. Used by the
  * multi-stage supply-request flow to record stage transitions
  * (confirmedByDispatch, dispatchDecline, etc.) without bloating the
@@ -288,5 +308,5 @@ function updateActionJSON(requestId, patch) {
 
 module.exports = {
   append, appendOnce, getAllPending, getResolved, updateStatus, updateActionJSON, actionJSONOp, withDetails, getByRequestId,
-  getAllWithRowIndex, renameRequestIdAtRow, ensureHeader,
+  getAllWithRowIndex, renameRequestIdAtRow, ensureHeader, ACTION_JSON_MAX, actionJSONLength,
 };

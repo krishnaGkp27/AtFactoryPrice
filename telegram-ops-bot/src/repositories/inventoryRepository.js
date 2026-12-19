@@ -1326,11 +1326,13 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
     // bale that is complete again on THIS read (its other thans came home
     // inside the dispatch window): a complete bale is never opened.
     if (Array.isArray(opts.looseBales) && opts.looseBales.length) {
-      const completeOn = require('../services/transferUnits').completeOn;
+      const { completeOn, rosterOf } = require('../services/transferUnits');
+      // TRF-26 (review, B6) — one roster of this read for every group, never one per group.
+      const roster = rosterOf(all);
       const leave = new Set();
       for (const g of opts.looseBales) {
         const ids = (g && g.uids || []).map(String);
-        if (!ids.length || !completeOn(all, String(g.key), g.store)) continue;
+        if (!ids.length || !completeOn(all, String(g.key), g.store, roster)) continue;
         completeAgain.push({ key: String(g.key), uids: ids });
         ids.forEach((u) => leave.add(u));
       }

@@ -69,8 +69,15 @@ const numbersOnly = (units) => (units || []).map(str).filter((u) => u && !isLoos
 
 /* ── the holding of a store ────────────────────────────────────────────── */
 
+/**
+ * TRF-26 (review, B6) — how many times the whole-sheet roster was built; a
+ * test reads it to hold every screen to a fixed number of builds.
+ */
+const _stats = { rosterBuilds: 0 };
+
 /** Rows of the whole sheet with a bale number, by bale key. */
 function rosterOf(allRows) {
+  _stats.rosterBuilds += 1;
   const roster = new Map();
   for (const r of allRows || []) {
     if (!r || !str(r.packageNo)) continue;
@@ -94,8 +101,10 @@ function completeIn(roster, key, store) {
  * @param {string} key
  * @param {string} store
  */
-function completeOn(allRows, key, store) {
-  return completeIn(rosterOf(allRows), key, store);
+function completeOn(allRows, key, store, roster = null) {
+  // Review B6 — a caller that checks many keys on one read passes the roster
+  // it built once (rosterOf), never a rebuild per key.
+  return completeIn(roster || rosterOf(allRows), key, store);
 }
 
 /**
@@ -108,8 +117,11 @@ function completeOn(allRows, key, store) {
  *   opened:Array<{n:string,c:string,key:string,rows:Array<{r:number,u:string,th:string,y:number}>}>,
  *   loose:Array<object>, unnumbered:number, counts:{bales:number,thans:number}}}
  */
-function holdingOf(allRows, store, design, shade) {
-  const roster = rosterOf(allRows);
+function holdingOf(allRows, store, design, shade, opts = {}) {
+  // Review B6 — `opts.roster`: the roster of the WHOLE sheet, built once by a
+  // caller that asks for many designs or lines; `allRows` may then be any
+  // subset holding the rows of this design (completeness is read on the roster).
+  const roster = opts.roster || rosterOf(allRows);
   const wantShade = shade !== undefined;
   const complete = new Map();
   const opened = new Map();
@@ -151,28 +163,37 @@ function holdingOf(allRows, store, design, shade) {
 
 /** The chip figures of every design a store holds: `[{design, bales, thans, unnumbered}]`. */
 function designHoldings(allRows, store) {
+  // Review B6 — one roster and one pass for every design (it was one roster
+  // per design: seconds on a large sheet, on every draw of the list).
+  const roster = rosterOf(allRows);
   const designs = new Map();
   for (const r of allRows || []) {
     if (!r || statusOf(r) !== AVAILABLE || lower(r.warehouse) !== lower(store) || !str(r.design)) continue;
-    if (!designs.has(upper(r.design))) designs.set(upper(r.design), str(r.design));
+    const k = upper(r.design);
+    if (!designs.has(k)) designs.set(k, { design: str(r.design), rows: [] });
+    designs.get(k).rows.push(r);
   }
-  return [...designs.values()].map((design) => {
-    const h = holdingOf(allRows, store, design);
+  return [...designs.values()].map(({ design, rows }) => {
+    const h = holdingOf(rows, store, design, undefined, { roster });
     return { design, bales: h.counts.bales, thans: h.counts.thans, unnumbered: h.unnumbered };
   });
 }
 
 /** The chip figures of every shade of one design in a store: `[{shade, bales, thans, unnumbered}]`. */
 function shadeHoldings(allRows, store, design) {
+  // Review B6 — one roster for every shade, over this design's rows only.
+  const roster = rosterOf(allRows);
   const shades = new Map();
+  const mine = [];
   for (const r of allRows || []) {
     if (!r || statusOf(r) !== AVAILABLE || lower(r.warehouse) !== lower(store)) continue;
     if (upper(r.design) !== upper(design)) continue;
+    mine.push(r);
     const k = isNoShade(r.shade) ? '' : lower(r.shade);
     if (!shades.has(k)) shades.set(k, isNoShade(r.shade) ? '' : str(r.shade));
   }
   return [...shades.values()].map((shade) => {
-    const h = holdingOf(allRows, store, design, shade);
+    const h = holdingOf(mine, store, design, shade, { roster });
     return { shade, bales: h.counts.bales, thans: h.counts.thans, unnumbered: h.unnumbered };
   });
 }
@@ -250,6 +271,26 @@ function carriesLoose(aj) {
   return !!(pd && Array.isArray(pd.dispatched) && pd.dispatched.some((d) => intOf(d && d.thans) > 0));
 }
 
+/**
+ * TRF-26 (review, B1) — is some line of the load (logged, or the package
+ * waiting for an admin) MORE than its order? Option A (D4) lets the warehouse
+ * person load beyond the order; before TRF-26 a load never could.
+ */
+function loadOverOrder(aj) {
+  return dispatchedOf(aj).some((d) => isBtLine(d)
+    && (intOf(d.sent) > intOf(d.requested) || intOf(d.thans) > intOf(d.reqThans)));
+}
+
+/**
+ * TRF-26 (review, B1) — THE rule for every card that prints a logged load:
+ * it is drawn in B + t with its difference from the order in words when it
+ * carries loose thans OR some line went beyond its order. Only a load with no
+ * loose thans that is at most its order keeps today's words (section 6).
+ */
+function loadInBt(aj) {
+  return carriesLoose(aj) || loadOverOrder(aj);
+}
+
 /** `2B + 6t`, `3t`, `2B` (empty → `opts.empty`). */
 const qtyText = (counts, { empty = '' } = {}) => formatCounts(counts, empty);
 
@@ -279,10 +320,15 @@ function diffWords(d) {
   return `⚠️ ordered ${qtyText({ bales: reqB, thans: intOf(d.reqThans) }, { empty: '0B' })}`;
 }
 
-/** One line for the whole load when it differs from the order; '' otherwise. */
-function loadDiffLine(aj) {
+/**
+ * One line for the whole load when it differs from the order; '' otherwise.
+ * TRF-26 (review, A2) — `opts.verb` 'logged' while a package waits for an
+ * admin: nothing has been sent yet.
+ */
+function loadDiffLine(aj, opts = {}) {
   if (!aj || !aj.differs) return '';
-  return `⚠️ The load differs from the order: sent ${qtyText(loadCounts(aj), { empty: '0B' })} of ${qtyText(requestCounts(aj), { empty: '0B' })} ordered`;
+  const verb = opts.verb === 'logged' ? 'logged' : 'sent';
+  return `⚠️ The load differs from the order: ${verb} ${qtyText(loadCounts(aj), { empty: '0B' })} of ${qtyText(requestCounts(aj), { empty: '0B' })} ordered`;
 }
 
 /** `Total thans: 39 (20 in 4 bales + 19 loose)` when the load carries loose thans; '' otherwise. */
@@ -821,20 +867,70 @@ function settle(plan, flipped, groupDrops = [], opts = {}) {
 }
 
 /**
- * The words for goods that were loaded but not recorded at an admin's
- * replay (spec 5c "replay drops"): one line per bale of loose thans.
+ * TRF-26 (review, A2) — the moment the words of what was left out are read:
+ * `review` (the package waits for an admin: nothing has moved and the
+ * transfer can still be sent back), `done` (stock moved: an admin's own
+ * dispatch or the approval — it can no longer be sent back), `refused`
+ * (nothing was recorded: the refusal itself says what to do).
+ */
+const momentOf = (opts) => (['done', 'refused'].includes(opts && opts.moment) ? opts.moment : 'review');
+
+/**
+ * The words for loose thans that were loaded but not recorded (spec 5c
+ * "replay drops"): one line per bale and reason. TRF-26 (review, A2) — the
+ * instruction is true for its reason: only a bale complete again can be
+ * picked as a complete bale; a than gone, taken, moved or sharing an id must
+ * come off the truck; a than picked twice is recorded once and says nothing.
  * @param {Array<{n:string, th?:string, why:string}>} dropped
+ * @param {{moment?:'review'|'done'|'refused'}} [opts]
  * @returns {string[]}
  */
-function replayNotes(dropped) {
+function replayNotes(dropped, opts = {}) {
+  const moment = momentOf(opts);
   const byNum = new Map();
   for (const d of dropped || []) {
-    if (!d || d.th === undefined) continue;
+    if (!d || d.th === undefined || d.why === 'twice') continue;
     const k = `${numKey(d.n)}|${d.why}`;
     if (!byNum.has(k)) byNum.set(k, { n: d.n, why: d.why, count: 0 });
     byNum.get(k).count += 1;
   }
-  return [...byNum.values()].map((x) => `🚫 not recorded: ${x.n} · ${x.count}t (${x.why}). Take them off the truck, or send the transfer back and pick ${x.n} as a complete bale.`);
+  return [...byNum.values()].map((x) => {
+    const head = `🚫 not recorded: ${x.n} · ${x.count}t (${x.why}).`;
+    if (moment === 'refused') return head;
+    if (x.why !== 'bale complete again') return `${head} They are not on this transfer: take them off the truck.`;
+    return moment === 'done'
+      ? `${head} Take them off the truck; to send them, raise a new transfer and pick ${x.n} as a complete bale.`
+      : `${head} Take them off the truck, or send the transfer back and pick ${x.n} as a complete bale.`;
+  });
+}
+
+/**
+ * TRF-26 (review, A2) — the words for complete bales that were loaded but
+ * not recorded: one line per reason. A bale that is no longer complete goes
+ * again as loose thans; any other comes off the truck or goes again. A bale
+ * left out as `twice` is recorded once (on its other line): nothing is said.
+ * @param {Array<{n:string, th?:string, why:string}>} dropped
+ * @param {{moment?:string, list?:(ns:string[])=>string}} [opts] `list` prints the numbers (fitBalesAt)
+ * @returns {string[]}
+ */
+function leftOutBales(dropped, opts = {}) {
+  const moment = momentOf(opts);
+  const list = typeof opts.list === 'function' ? opts.list : (ns) => ns.join(', ');
+  const byWhy = new Map();
+  for (const d of dropped || []) {
+    if (!d || d.th !== undefined || d.why === 'twice') continue;
+    if (!byWhy.has(d.why)) byWhy.set(d.why, []);
+    if (!byWhy.get(d.why).includes(d.n)) byWhy.get(d.why).push(d.n);
+  }
+  return [...byWhy].map(([why, ns]) => {
+    const head = `🚫 not recorded: ${list(ns)} (${why}).`;
+    if (moment === 'refused') return head;
+    const one = ns.length === 1;
+    const again = why === 'no longer complete'
+      ? `send ${one ? 'its' : 'their'} thans in a new transfer as loose thans`
+      : `send ${one ? 'it' : 'them'} again in a new transfer`;
+    return `${head} ${one ? 'It is' : 'They are'} not on this transfer: take ${one ? 'it' : 'them'} off the truck, or ${again}.`;
+  });
 }
 
 module.exports = {
@@ -847,6 +943,8 @@ module.exports = {
   requestCounts,
   loadCounts,
   carriesLoose,
+  loadOverOrder,
+  loadInBt,
   qtyText,
   lineQtyText,
   shadeText,
@@ -872,6 +970,8 @@ module.exports = {
   unitFlipCounts,
   expectedNumbersByUid,
   completeOn,
+  rosterOf,
+  _stats,
   numKey,
   receiptItems,
   linesKeyPart,
@@ -880,4 +980,5 @@ module.exports = {
   uniqueAfterMint,
   settle,
   replayNotes,
+  leftOutBales,
 };

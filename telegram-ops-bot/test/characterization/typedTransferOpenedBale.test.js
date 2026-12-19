@@ -26,11 +26,12 @@ test('an opened bale goes as loose thans, a complete bale is pinned, and the car
     '🧵 9031-C',
     ' • 3 - Gray · 1B + 4t (8801) 📌 8803 (4t)',
     ' • 1 - White · 3t 📌 8815 (3t)',
-    '📦 Bales: 8801, 8803, 8815',
+    // Review B3 — only the complete bale is a bale; the opened ones are said below.
+    '📦 Bales: 8801',
     '  ℹ️ 8803 is open — its 4 thans go as loose thans',
     '  ℹ️ 8815 is open — its 3 thans go as loose thans',
     '📍 Destination: Lagos (from your message)',
-    'This sends an ORDER — the dispatcher logs the actual bales when dispatching.',
+    'This sends an ORDER — the dispatcher logs the actual goods when dispatching.', // review B5
     'Continue with taps:',
   ]);
   const s = F.sessionStore.get('777');

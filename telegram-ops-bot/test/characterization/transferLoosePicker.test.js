@@ -131,8 +131,9 @@ test('the header of spec 3.3 word for word, and nothing ticked before a tap', as
   ]);
   assert.deepEqual(F.labels(card), SPEC_KB);
   assert.deepEqual(F.datas(card), [
-    'trf:bl:c:0', 'trf:bl:c:1', 'trf:bl:la', 'trf:bl:o:0', 'trf:bl:od:0', 'trf:bl:o:1', 'trf:bl:od:1',
-    'trf:bl:nx', `trf:bl:nn:${id}`, `trf:dec:${id}`,
+    // Review A1 — every tap names the line it was drawn for (`:0` = line 1).
+    'trf:bl:c:0:0', 'trf:bl:c:0:1', 'trf:bl:la:0', 'trf:bl:o:0:0', 'trf:bl:od:0:0', 'trf:bl:o:0:1', 'trf:bl:od:0:1',
+    'trf:bl:nx:0', `trf:bl:nn:${id}`, `trf:dec:${id}`,
   ]);
   const s = session();
   assert.equal(s.bt, true);
@@ -262,10 +263,12 @@ test('a bale a waiting switch holds is drawn 🔒, is not ticked, and the card s
     assert.equal(session().pl[0].selT.length, 0, 'nor than by than');
     await tap('trf:bl:ob');
     // All loose thans skips the held bale, and the card still says why.
+    // Review A4 — the chip names what one tap loads (4) and the 2 held.
+    assert.deepEqual(F.labels(lastIn(bot, 'dd'))[1], ['⬜ 🧵 All 4 loose thans · 2 held']);
     await tap('trf:bl:la');
     card = lastIn(bot, 'dd');
     assert.equal(F.shownLines(card)[3], 'Loaded: 4t');
-    assert.deepEqual(F.labels(card).slice(1, 4), [['✅ 🧵 All 6 loose thans'], ['✅ 🧵 8803 · 4 thans', '➡️'], ['🔒 🧵 8810 · 2 thans', '➡️']]);
+    assert.deepEqual(F.labels(card).slice(1, 4), [['✅ 🧵 All 4 loose thans · 2 held'], ['✅ 🧵 8803 · 4 thans', '➡️'], ['🔒 🧵 8810 · 2 thans', '➡️']]);
     assert.match(F.visible(card), /🔒 8801, 8810: in a bale switch/);
   } finally {
     baleSwitch.frozenNumbers = realFrozen;
@@ -345,7 +348,7 @@ test('search: a complete bale ticks from the results, an opened bale opens on it
   await type('9505');
   let card = lastIn(bot, 'dd');
   assert.deepEqual(F.labels(card), [['⬜ 🧵 9505 · 3 thans ➡️'], ['🔄 New search', '◀ Back to bales']]);
-  assert.deepEqual(F.datas(card)[0], 'trf:bl:od:4');
+  assert.deepEqual(F.datas(card)[0], 'trf:bl:od:0s2:4'); // review A1: line 1, search 2, bale 4 of the line
   await tap('trf:bl:od:4');
   card = lastIn(bot, 'dd');
   assert.deepEqual(F.shownLines(card), ['🧵 Bale 9505 · 3 thans left', 'Loaded: 0 of 3']);
@@ -397,7 +400,7 @@ test('more than ordered: the review says so in words; the warehouse person\'s pa
   assert.equal(flips.length, 0, 'nothing moves before the photo');
   await sendPhoto(bot, 'dd');
   const seal = F.visible(bot.callsTo('editMessageText').filter((c) => /sent for admin approval/.test(c.args.text)).pop());
-  assert.match(seal, /\n3B \+ 10t logged · nothing moves until an admin approves\.\nTotal thans: 25 \(15 in 3 bales \+ 10 loose\)\n⚠️ The load differs from the order: sent 3B \+ 10t of 2B \+ 7t ordered\n/);
+  assert.match(seal, /\n3B \+ 10t logged · nothing moves until an admin approves\.\nTotal thans: 25 \(15 in 3 bales \+ 10 loose\)\n⚠️ The load differs from the order: logged 3B \+ 10t of 2B \+ 7t ordered\n/); // review A2: nothing moved yet
   // D6 — no card for the warehouse person prints a loose than's bale number.
   assert.doesNotMatch(seal, /8803|8810|8806/);
   assert.equal(flips.length, 0, 'a warehouse person\'s package moves nothing (TRF-18)');
@@ -474,13 +477,17 @@ test('a than sold between the pick and the dispatch is reported and not moved', 
   assert.deepEqual(onRoad(), ['8803/2@Lagos']);
   assert.equal(rowOf(8803, 3).status, 'sold');
   const seal = F.visible(bot.callsTo('editMessageText').filter((c) => /dispatched\*? — /.test(c.args.text)).pop());
-  assert.match(seal, /🚫 not recorded: 8803 · 1t \(gone\)\. Take them off the truck, or send the transfer back and pick 8803 as a complete bale\./);
+  // Review A2 — a than gone is not recorded and comes off the truck; it is no complete bale.
+  assert.match(seal, /🚫 not recorded: 8803 · 1t \(gone\)\. They are not on this transfer: take them off the truck\./);
   assert.match(seal, /dispatched — 1t logged/);
 });
 
 test('names with _ * [ and a backtick reach a bot that refuses what Telegram refuses', async () => {
   fresh();
   const odd = 'Gr_ay *[x`';
+  // Review A1 — enough bales for the drawn 🔎 Search button (the test used to
+  // tap a hand-built search callback from the review screen).
+  for (let i = 0; i < 4; i += 1) F.bale(8840 + i, '9031-C', '3', 'Kano office');
   const id = await raise([{ design: '9031-C', shade: '3', shadeName: odd, qty: 1, thans: 1 }]);
   const bot = F.newBot();
   const tap = await accept(bot, id);
@@ -490,6 +497,7 @@ test('names with _ * [ and a backtick reach a bot that refuses what Telegram ref
   await tap('trf:bl:ot:0');
   const review = lastIn(bot, 'dd');
   assert.equal(F.shownLines(review)[1], ` • 9031-C / 3 - ${odd}: 1B (8801) + 1t`);
+  await tap('trf:bl:bk');
   await tap('trf:bl:sr');
   assert.match(F.visible(lastIn(bot, 'dd')), new RegExp(`Search bale number — 9031-C · 3 - Gr_ay \\*\\[x\``));
 });

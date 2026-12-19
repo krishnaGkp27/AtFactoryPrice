@@ -160,7 +160,8 @@ test('the same shade added twice joins its line; ⬅ Back takes the last add out
   // What the request holds is taken off each kind.
   assert.ok(F.labels(F.screen(bot)).flat().includes('3 - Gray (1B + 3t)'));
   await F.tapChip(bot, '777', /^3 - Gray/);
-  assert.deepEqual(F.shownLines(F.screen(bot)).slice(0, 3), ['🚚 9031-C · 3 - Gray', 'Kano office holds 1B + 3t', 'Already in this transfer: 1B + 3t']);
+  // Review B5 — three true figures: what the store holds, what is in this transfer, what is still free.
+  assert.deepEqual(F.shownLines(F.screen(bot)).slice(0, 4), ['🚚 9031-C · 3 - Gray', 'Kano office holds 2B + 6t', 'Already in this transfer: 1B + 3t', 'Still free: 1B + 3t']);
   await tap('trf:qt:2'); await tap('trf:qa');
   assert.deepEqual(F.sessionStore.get('777').lines, [{ design: '9031-C', shade: '3', qty: 1, thans: 5, shadeName: 'Gray' }]);
   // ⬅ Back on the goods: the 2 thans come out and their screen is asked again.

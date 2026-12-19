@@ -208,17 +208,18 @@ test('the receiver\'s card of spec 3.5 word for word; nothing on the picker is t
     'Kano office → Lagos · 4B + 19t still on the road',
     ' • 9031-C / 3 - Gray: 8801, 8802 + 🧵 Gray · 6 loose',
     ' • 9031-C / 6 - Black: 8805 + 🧵 Black · 4 loose',
-    ' • 9043-B / Shade 9: 8830',
+    // Review B5 — the lines in the order of the card above.
     ' • 9031-C / 1 - White: 🧵 White · 3 loose',
     ' • 9031-C / 2 - Off White: 🧵 Off White · 3 loose',
     ' • 9031-C / 5 - Navy: 🧵 Navy · 3 loose',
+    ' • 9043-B / Shade 9: 8830',
     'Tick only what is physically in front of you. A line\'s loose thans are one tick: tick it only when every one of them is here. The rest stay in transit for the next delivery.',
     'Ticked: 0 of 4B + 19t',
   ]);
   assert.deepEqual(F.labels(picker), [
-    ['⬜ 8801', '⬜ 8802', '⬜ 8805'],
-    ['⬜ 8830', '⬜ 🧵 Gray · 6 loose', '⬜ 🧵 Black · 4 loose'],
-    ['⬜ 🧵 White · 3 loose', '⬜ 🧵 Off White · 3 loose', '⬜ 🧵 Navy · 3 loose'],
+    ['⬜ 8801', '⬜ 8802', '⬜ 🧵 Gray · 6 loose'],
+    ['⬜ 8805', '⬜ 🧵 Black · 4 loose', '⬜ 🧵 White · 3 loose'],
+    ['⬜ 🧵 Off White · 3 loose', '⬜ 🧵 Navy · 3 loose', '⬜ 8830'],
     ['↩ Not now'],
   ]);
   // A tick, then the confirm counts in B + t; a second tap undoes it.
@@ -372,7 +373,7 @@ test('gate ON: a part delivery of one complete bale and one line\'s loose thans,
   assert.ok(F.shownLines(rv2).includes('🟡 1/4B + 6/19t received · 🚚 3B + 13t still on the road'));
   assert.ok(F.shownLines(rv2).includes(' • 3 - Gray · 2B (8801 ✅, 8802 🛂) + 6t ✅'));
   await F.tapper(bot, '888')(`trf:rcno:${id}:2`);
-  await F.tapChip(bot, '888', /^📦 Report all bales in one receipt$/);
+  await F.tapChip(bot, '888', /^📦 Report everything in one receipt$/); // review B5: goods, not bales
   row = await F.approvalQueueRepository.getByRequestId(id);
   assert.equal(row.actionJSON.receiptReports[1].status, 'sent_back');
   assert.deepEqual([...new Set(status(8802))], ['in_transit@Lagos'], 'nothing moved');
@@ -431,7 +432,7 @@ test('gate OFF: a part delivery moves at once, a line whose count is short stays
   // The picker offers what is still on the road only.
   await F.tapper(bot, 'rr')(`trf:rcvp:${id}`);
   assert.deepEqual(F.labels(F.screen(bot, 'rr')).flat().filter((t) => t.startsWith('⬜')),
-    ['⬜ 8801', '⬜ 8805', '⬜ 8830', '⬜ 🧵 Gray · 6 loose', '⬜ 🧵 White · 3 loose', '⬜ 🧵 Off White · 3 loose']);
+    ['⬜ 8801', '⬜ 🧵 Gray · 6 loose', '⬜ 8805', '⬜ 🧵 White · 3 loose', '⬜ 🧵 Off White · 3 loose', '⬜ 8830']); // review B5: the card's order
   await pickerTap(bot, /^↩ Not now$/);
   // The rest: ✅ Received closes it.
   await F.tapper(bot, 'rr')(`trf:rcv:${id}`);

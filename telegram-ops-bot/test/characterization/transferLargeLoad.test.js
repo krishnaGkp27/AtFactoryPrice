@@ -141,6 +141,7 @@ function stock(nLines, per) {
 function reset(extra = {}) {
   for (const u of PEOPLE) sessionStore.clear(u.user_id);
   settings = { ...extra };
+  cellLimit = false; // review A3 — only the loose cases run on the cell-limited sheet
   fake._store.set('ApprovalQueue', [QUEUE_HEADER]);
 }
 
@@ -629,6 +630,26 @@ test('a card too long even with no bale number is not refused: its first lines g
 /* ── TRF-26 — loose loads: complete bales and loose thans, up to 40 lines and 30 loose thans a line ── */
 
 /**
+ * TRF-26 (review, A3) — a request's details are ONE sheet cell, and Google
+ * refuses a cell of more than 50,000 characters. The loose cases run on a
+ * sheet that refuses so, with row ids of their real length: they show which
+ * loads are recorded, and that a larger one is refused at the dispatch in
+ * true words with nothing moved. (The legacy cases above run as before.)
+ */
+const sheetsClient = S('repositories/sheetsClient');
+let cellLimit = false;
+const realUpdateRange = sheetsClient.updateRange;
+sheetsClient.updateRange = async (sheet, range, values) => {
+  if (cellLimit) {
+    for (const r of values || []) for (const v of r || []) {
+      if (String(v).length > 50000) throw new Error('Your input contains more than the maximum of 50000 characters in a single cell.');
+    }
+  }
+  return realUpdateRange(sheet, range, values);
+};
+const realId = (num, t) => `BAL-20261219-${num}-${((Number(num) * 31 + t * 7919) % 65536).toString(16).padStart(4, '0')}`;
+
+/**
  * `nLines` designs in Lagos, each with `complete` complete bales of 5 thans and
  * `opened` opened bales with 3 thans left (2 sold) — the loose thans of the line.
  * @returns {{lines, completeNums:string[], openedNums:string[], loose:number}}
@@ -640,7 +661,7 @@ function looseStock(nLines, complete, opened) {
   const add = (design, shade, num, sold) => {
     for (let t = 1; t <= 5; t += 1) {
       rowIndex += 1;
-      STORE.push({ rowIndex, baleUid: `U-${num}-${t}`, packageNo: String(num), thanNo: String(t), design, shade, warehouse: 'Lagos', status: t <= sold ? 'sold' : 'available', productType: 'fabric', yards: 30, pricePerYard: 0, arrivalBatch: 'Dec26' });
+      STORE.push({ rowIndex, baleUid: realId(num, t), packageNo: String(num), thanNo: String(t), design, shade, warehouse: 'Lagos', status: t <= sold ? 'sold' : 'available', productType: 'fabric', yards: 30, pricePerYard: 0, arrivalBatch: 'Dec26' });
     }
   };
   for (let i = 0; i < nLines; i += 1) {
@@ -654,14 +675,22 @@ function looseStock(nLines, complete, opened) {
   return { lines, completeNums, openedNums, loose: nLines * opened * 3 };
 }
 
+/** Tap the button whose label matches, as the last screen of `uid` draws it. */
+async function tapDrawn(bot, uid, re) {
+  const b = kbOf(lastScreen(bot, uid)).find((x) => re.test(x.text));
+  assert.ok(b, `no button ${re} on the screen`);
+  await tap(bot, uid, b.callback_data);
+}
+
 /**
  * One loose transfer, raised on the confirm card, loaded line by line in the
  * warehouse person's picker (every complete bale, then `All N loose thans`),
  * reviewed, parked for an admin, read by both admins in all three views, and
  * approved. Every bot is a recordingBot.
  */
-async function looseLifecycle(nLines, complete, opened) {
+async function looseLifecycle(nLines, complete, opened, { refused: tooLarge = false } = {}) {
   reset();
+  cellLimit = true;
   const { lines, completeNums, openedNums, loose } = looseStock(nLines, complete, opened);
   const bots = [];
   const nb = () => { const b = recordingBot(); bots.push(b); return b; };
@@ -688,8 +717,9 @@ async function looseLifecycle(nLines, complete, opened) {
   await tap(disp, 'abdul', `trf:acc:${id}`);
   for (let i = 0; i < nLines; i += 1) {
     assert.match(shown(lastScreen(disp, 'abdul')), new RegExp(`— line ${i + 1} of ${nLines}\\n`));
-    for (let k = 0; k < complete; k += 1) await tap(disp, 'abdul', `trf:bl:c:${k}`);
-    await tap(disp, 'abdul', 'trf:bl:la');
+    // Review A1 — the callbacks the drawn keyboard really carries (they name the line).
+    for (let k = 0; k < complete; k += 1) await tapDrawn(disp, 'abdul', new RegExp(` 📦 ${completeNums[i * complete + k]}$`));
+    await tapDrawn(disp, 'abdul', /🧵 All \d+ loose thans?$/);
   }
   const review = lastScreen(disp, 'abdul');
   const total = { bales: nLines * complete, thans: loose };
@@ -698,6 +728,18 @@ async function looseLifecycle(nLines, complete, opened) {
   assert.equal((shown(review).match(/^ • /gm) || []).length, nLines, 'no line is dropped from the review');
   await tap(disp, 'abdul', 'trf:bl:go');
   await photo(disp, 'abdul', 'LOAD-LOOSE');
+  if (tooLarge) {
+    // Review A3 — refused at the dispatch, in true words: nothing written, nothing moved.
+    const said = shown(lastScreen(disp, 'abdul'));
+    const what = total.bales ? `${total.bales}B \\+ ${total.thans}t \\(${total.bales * 5 + total.thans} thans\\)` : `${total.thans} loose thans`;
+    assert.match(said, new RegExp(`This load is too large to record in one transfer: ${what}\\. Send at most about \\d+ (loose )?thans in one transfer, and the rest in a second one\\.`));
+    assert.doesNotMatch(said, /try again/i);
+    const left = await approvalQueueRepository.getByRequestId(id);
+    assert.equal(left.actionJSON.stage, 'requested');
+    assert.ok(!left.actionJSON.pendingDispatch, 'nothing parked');
+    assert.equal(STORE.filter((r) => r.status === 'in_transit').length, 0, 'nothing moved');
+    return { refused: bots.flatMap((b) => b.refused), bots, id, tooLarge: true };
+  }
   const parked = await approvalQueueRepository.getByRequestId(id);
   assert.equal(parked.actionJSON.stage, 'admin_review', 'the package waits for an admin');
   assert.equal(parked.actionJSON.pendingDispatch.baleUids.length, nLines * complete * 5 + loose);
@@ -763,7 +805,21 @@ async function looseLifecycle(nLines, complete, opened) {
   return { refused: bots.flatMap((b) => b.refused), bots, id };
 }
 
-for (const [nLines, complete, opened] of [[40, 2, 10], [40, 0, 10], [12, 21, 10], [3, 1, 2]]) {
+// Review A3 — what one request cell records, with ids of their real length:
+// 40 lines of 6 loose thans, 12 lines of 2 complete bales and 18 loose thans,
+// two lines of 165 loose thans; refused at the dispatch: 40 lines of 9 loose
+// thans (360), one line of 420 loose thans, and the loads of 1,200 to 1,620
+// thans this file once claimed.
+const LOOSE_RECORDED = [[40, 0, 2], [12, 2, 6], [3, 1, 2], [2, 0, 55]];
+const LOOSE_TOO_LARGE = [[40, 0, 3], [1, 0, 140], [40, 2, 10], [40, 0, 10], [12, 21, 10]];
+for (const [nLines, complete, opened] of LOOSE_TOO_LARGE) {
+  test(`TRF-26 (review A3) — a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line is too large for one request: refused at the dispatch in true words, nothing written or moved`, async () => {
+    const { refused, tooLarge } = await looseLifecycle(nLines, complete, opened, { refused: true });
+    assert.equal(tooLarge, true);
+    assert.deepEqual(refused, [], 'nothing was refused by Telegram');
+  });
+}
+for (const [nLines, complete, opened] of LOOSE_RECORDED) {
   test(`TRF-26 — a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line: order, picker, review, package, the admin card in three views and the approval — nothing refused`, async () => {
     const { refused, bots } = await looseLifecycle(nLines, complete, opened);
     assert.deepEqual(refused, [], 'nothing was refused by Telegram');
@@ -892,7 +948,7 @@ async function looseReceipt(nLines, complete, opened) {
   return { refused: bots.flatMap((b) => b.refused), bots };
 }
 
-for (const [nLines, complete, opened] of [[40, 2, 10], [40, 0, 10], [12, 21, 10], [3, 1, 2]]) {
+for (const [nLines, complete, opened] of LOOSE_RECORDED) {
   test(`TRF-26 (step 4) — the receipt of a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line: the receiver's card, the picker page by page, the admins' card in three views, the lists — nothing refused, nothing cut in silence`, async () => {
     const { refused, bots } = await looseReceipt(nLines, complete, opened);
     assert.deepEqual(refused, [], 'nothing was refused by Telegram');

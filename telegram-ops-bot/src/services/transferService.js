@@ -1196,6 +1196,55 @@ function lockedUnits(aj, fn) {
  * @returns {Promise<{ok:boolean, aj?:object, review?:boolean, short?:boolean, differs?:boolean,
  *   dropped?:Array<object>, conflicts?:string[], message?:string}>}
  */
+/**
+ * TRF-26 (review, A3) — room for a request's details: the cell's limit less a
+ * margin for what a load's life adds beyond the projection below (several
+ * deliveries, a sent-back receipt, a reminder's stamps, the documents).
+ */
+const RECORD_ROOM = approvalQueueRepository.ACTION_JSON_MAX - 5000;
+
+/**
+ * TRF-26 (review, A3) — the record of a load of complete bales and loose
+ * thans as each later write will leave it: parked for an admin, on the road
+ * (every id, the units, the lines) and received (every id once more, the
+ * units in the receipt and its report). '' when every one fits the request's
+ * one cell; else the true refusal, naming the load and what does fit (a
+ * retry can never fit, so it never says "try again").
+ */
+function recordTooLarge(aj, park, preview, leftOn, opts = {}) {
+  const base = { ...aj };
+  const now = new Date().toISOString();
+  const parked = { stage: STAGES.ADMIN_REVIEW, pendingDispatch: { ...park, direct: true } };
+  const transit = {
+    stage: STAGES.IN_TRANSIT, bales: preview.bales, openedBales: preview.openedBales, baleUids: preview.uids,
+    units: preview.units, dispatched: preview.dispatched, short: preview.short, differs: preview.differs,
+    dispatchedAt: now, dispatchedOn: leftOn, approvedBy: String(opts.approvedBy || base.approvedBy || '0'.repeat(20)),
+    pendingDispatch: null,
+  };
+  const receivedAt = { at: now, on: leftOn, by: '0'.repeat(20) };
+  const received = {
+    ...transit,
+    receivedBales: preview.units, receivedUids: preview.uids, lastReceivedAt: now, pendingReceipt: 0, receiptReportedAt: now,
+    receipts: [{ ...receivedAt, bales: preview.units, rows: preview.uids.length }],
+    receiptReports: [{ n: 1, ...receivedAt, status: 'confirmed', bales: preview.units, all: true, doc: { fileId: 'x'.repeat(100), mime: 'application/pdf' } }],
+  };
+  const sizes = [parked, transit, received].map((p) => approvalQueueRepository.actionJSONLength(base, p));
+  const worst = Math.max(...sizes);
+  if (worst <= RECORD_ROOM) return '';
+  const thans = preview.uids.length;
+  const counts = transferUnits.loadCounts({ dispatched: preview.dispatched });
+  const own = approvalQueueRepository.actionJSONLength(base, { ...received, baleUids: [], receivedUids: [], units: [], receivedBales: [], dispatched: [], bales: [], openedBales: [], receipts: [], receiptReports: [], pendingDispatch: null });
+  // What fits, by the load's own cost per than; nine tenths of it, rounded
+  // down, because lines and opened bales cost too ("about", never a promise).
+  const perThan = Math.max(1, (worst - own) / Math.max(1, thans));
+  const fit = Math.max(0, Math.floor((0.9 * (RECORD_ROOM - own) / perThan) / 10) * 10);
+  const looseOnly = !counts.bales;
+  const what = looseOnly ? `${thans} loose thans` : `${transferUnits.qtyText(counts)} (${thans} thans)`;
+  logger.warn(`transferService: a load of ${thans} thans is too large for one request (${worst} characters)`);
+  return `This load is too large to record in one transfer: ${what}. `
+    + `Send at most about ${fit} ${looseOnly ? 'loose thans' : 'thans'} in one transfer, and the rest in a second one.`;
+}
+
 async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
   const inv = await inventoryRepository.getAll(true); // fresh, under the locks
   const plan = transferUnits.resolvePicks(inv, aj, picks);
@@ -1219,11 +1268,14 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
     ? String(opts.leftOn) : todayInLagos();  // TIME-1
   // The picks as stored: a loose than carries its REAL id from here on, so
   // the admin's replay finds it by id, never by its row position.
+  // TRF-26 (review, A3) — and by that id alone, with the number it named
+  // (checked again at the replay): row, than and container are needed only
+  // before the id is real, and would cost the request's one cell dearly.
   const storedPicks = {
     v: 2,
     lines: ready.lines.map((l) => ({
       b: l.complete.map((b) => ({ n: b.n, c: b.c })),
-      t: l.loosePicks.map((p) => ({ u: String(p.u), r: Number(p.r) || 0, n: String(p.n), th: String(p.th == null ? '' : p.th), c: String(p.c == null ? '' : p.c) })),
+      t: l.loosePicks.map((p) => ({ u: String(p.u), n: String(p.n) })),
     })),
   };
   const preview = transferUnits.settle(ready, ready.rows, []);
@@ -1232,6 +1284,11 @@ async function dispatchUnits(requestId, byUserId, picks, aj, opts = {}) {
     baleUids: preview.uids, dispatched: preview.dispatched, dropped: ready.dropped, leftOn,
     submittedBy: String(byUserId || ''), submittedAt: new Date().toISOString(),
   };
+  // TRF-26 (review, A3) — the request is ONE sheet cell: a load whose record
+  // would not fit (now, on the road, or once received) is refused here, in
+  // true words, before anything is written or moved.
+  const tooLarge = recordTooLarge(aj, park, preview, leftOn, opts);
+  if (tooLarge) return { ok: false, message: tooLarge, tooLarge: true };
   if (opts.stageOnly) {
     const patch = { stage: STAGES.ADMIN_REVIEW, pendingDispatch: park };
     await approvalQueueRepository.updateActionJSON(requestId, patch);

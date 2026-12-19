@@ -131,7 +131,28 @@ function setup() {
     return mine[mine.length - 1];
   }
   const sentTo = (bot, id) => bot.callsTo('sendMessage').filter((c) => String(c.args.chatId) === String(id));
-  const tapper = (bot, uid = '777') => (data) => controller.handleCallbackQuery(bot, cb(data, uid));
+  /**
+   * TRF-26 (review, A1) — the B + t picker's taps carry the screen they were
+   * drawn for (`trf:bl:c:<line>:<i>`). `untagged` drops that part, so a test
+   * can name a tap as `trf:bl:c:3`; `drawnTapper` then taps the callback the
+   * LAST drawn keyboard really carries for it — never a hand-built one. A tap
+   * with no such button on screen is sent as written (and changes nothing).
+   */
+  const BT_TAGGED = { c: 1, cp: 1, op: 1, o: 1, la: 0, nx: 0, pv: 0, sr: 0, od: 1, m: 1, bks: 0, ot: 1, otp: 1, oa: 0, oc: 0, ob: 0 };
+  function untagged(data) {
+    const m = /^trf:bl:(.*)$/.exec(String(data));
+    if (!m) return data;
+    const parts = m[1].split(':');
+    if (!Object.prototype.hasOwnProperty.call(BT_TAGGED, parts[0])) return data;
+    if (parts.length !== (BT_TAGGED[parts[0]] ? 3 : 2)) return data;
+    return `trf:bl:${[parts[0], ...parts.slice(2)].join(':')}`;
+  }
+  const drawnTapper = (bot, uid = '777') => async (data) => {
+    const drawn = kbRows(screen(bot, uid)).flat().map((b) => b.callback_data)
+      .find((d) => d === data || untagged(d) === data);
+    return controller.handleCallbackQuery(bot, cb(drawn || data, uid));
+  };
+  const tapper = drawnTapper;
   async function tapChip(bot, uid, re) {
     const b = kbRows(screen(bot, uid)).flat().find((x) => re.test(x.text));
     if (b) await controller.handleCallbackQuery(bot, cb(b.callback_data, uid));
@@ -157,7 +178,7 @@ function setup() {
   return {
     controller, fakeSheets, sessionStore, inventoryRepository, approvalQueueRepository, transferFlow, settingsRepository,
     STORE, SETTINGS, PEOPLE, NAMES, CUSTOMERS, bale, stock, reset,
-    newBot, kbRows, labels, datas, textOf, visible, screen, sentTo, tapper, tapChip, checkKeyboards, shownLines, transfers,
+    newBot, kbRows, labels, datas, textOf, visible, screen, sentTo, tapper, drawnTapper, untagged, tapChip, checkKeyboards, shownLines, transfers,
     dates, fmtDate, shortTransferRef, cb,
   };
 }

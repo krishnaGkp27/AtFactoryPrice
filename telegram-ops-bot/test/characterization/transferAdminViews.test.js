@@ -439,15 +439,18 @@ test('a load of loose thans only has a list too, and a bale list longer than one
 
   F.reset();
   F.STORE.length = 0;
-  // 900 complete bales of one than and 260 opened bales with one than left, all 5 digits.
-  for (let i = 0; i < 900; i += 1) F.bale(20000 + i, '9300', '2', 'Kano office', 1);
-  for (let i = 0; i < 260; i += 1) F.bale(40000 + i, '9300', '2', 'Kano office', 2, 1);
+  // 400 complete bales of one than and 10 opened bales with one than left, all 8 digits.
+  // (Review of the whole feature, A3: the 900B + 260t this test once parked does not
+  // fit the request's one sheet cell and is now refused at the dispatch; 400
+  // eight-digit numbers fit the cell and still need two messages.)
+  for (let i = 0; i < 400; i += 1) F.bale(20000000 + i, '9300', '2', 'Kano office', 1);
+  for (let i = 0; i < 10; i += 1) F.bale(40000000 + i, '9300', '2', 'Kano office', 2, 1);
   F.bale(900, '9006', '3', 'Lagos', 1);
-  const id = await raise([{ design: '9300', shade: '2', qty: 900, thans: 260 }]);
+  const id = await raise([{ design: '9300', shade: '2', qty: 400, thans: 10 }]);
   // The warehouse person's picks, through the service (500 taps are not the point here).
   const all = await F.inventoryRepository.getAll();
-  const complete = all.filter((r) => r.design === '9300' && Number(r.packageNo) < 40000);
-  const loose = all.filter((r) => r.design === '9300' && Number(r.packageNo) >= 40000 && r.status === 'available');
+  const complete = all.filter((r) => r.design === '9300' && Number(r.packageNo) < 40000000);
+  const loose = all.filter((r) => r.design === '9300' && Number(r.packageNo) >= 40000000 && r.status === 'available');
   const sub = await transferService.submitForAdminReview(id, 'dd', {
     v: 2,
     lines: [{
@@ -463,11 +466,11 @@ test('a load of loose thans only has a list too, and a bale list longer than one
     assert.ok(pieces.length >= 2, `${uid}: the list goes out in pieces`);
     const shownAll = pieces.map(F.visible).join('\n');
     const nums = (re) => (shownAll.match(re) || []);
-    assert.equal(new Set(nums(/\b2\d{4}\b/g)).size, 900, `${uid}: every complete bale's number`);
-    if (admin) assert.equal(new Set(nums(/\b4\d{4}\b/g)).size, 260, 'the admin: every bale a loose than came from');
+    assert.equal(new Set(nums(/\b2\d{7}\b/g)).size, 400, `${uid}: every complete bale's number`);
+    if (admin) assert.equal(new Set(nums(/\b4\d{7}\b/g)).size, 10, 'the admin: every bale a loose than came from');
     else {
-      assert.equal(nums(/\b4\d{4}\b/g).length, 0, 'anyone else: none (D6)');
-      assert.match(shownAll, /\n260 loose thans \(counted, no numbers\)\n?/);
+      assert.equal(nums(/\b4\d{7}\b/g).length, 0, 'anyone else: none (D6)');
+      assert.match(shownAll, /\n10 loose thans \(counted, no numbers\)\n?/);
     }
     assert.match(shownAll, / {4}Bales, continued: /);
     for (const p of pieces) assert.ok(F.visible(p).length <= 4096);
@@ -478,7 +481,7 @@ test('a load of loose thans only has a list too, and a bale list longer than one
   const drawn = lastEdit(bot);
   assert.ok(F.visible(drawn).length <= 4096);
   assert.match(F.visible(drawn), /Not every bale number is printed here: 📦 view all lists them\./);
-  assert.ok(F.labels(drawn).some((r) => r[0] === '📦 900B + 260t — view all'));
+  assert.ok(F.labels(drawn).some((r) => r[0] === '📦 400B + 10t — view all'));
   F.checkKeyboards(bot);
 });
 

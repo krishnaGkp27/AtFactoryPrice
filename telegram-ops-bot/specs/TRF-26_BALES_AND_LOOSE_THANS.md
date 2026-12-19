@@ -562,6 +562,20 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
   the goods on the road are named by no transfer (Data Health C3 names them; C15 covers only a
   direct park). Not done here: mark such a row for repair, and refuse a send-back whose parked
   rows are in transit.
+- **Left by the review of the whole feature, pass B** (19-Dec-2026), each in one line:
+  - The Supply Request cart and its relabelled "Transfer Cart" message still count bale numbers
+    (an opened bale as one bale): on that one path the owner reads `3B + 19t` on the chip, `8B` in
+    the cart and `4B + 19t` on the transfer. The cart is drawn by the controller: the owner's word
+    is needed.
+  - A typed order's pins of opened bales (`📌 8815 (3t)`) are printed on the ORDER's cards for
+    everyone, as rule 4 requires for typed numbers, until the load is logged.
+  - While a package waits for an admin, the lists and a non-admin's card head show the order and
+    the admin's card shows the load.
+  - Older than this feature (a legacy transfer behaves the same): a stale ✅ Approve tap shows a raw
+    error; bold inside italic in the receipt photo prompt; the detail card's title and the photo
+    captions print the long id; the receiver's old card is left as it was after a confirmed
+    receipt; ▶ Continue from the search step in the busy prompt; a stale ↩ Not now clears another
+    transfer's picks; the departure date printed twice on the receiver's card.
 
 ---
 
@@ -718,6 +732,9 @@ Tests: `test/characterization/transferAdminViews.test.js` (12); `transferLargeLo
 extended with 4 loose loads (40 lines × 2B + 30t, 40 lines × 30t, 12 lines × 21B + 30t, 3 lines),
 each through the order, the picker, the review, the parked package, both admins' cards in all
 three views and the approval, on the bot that keeps every refusal. No existing test changed.
+*(Corrected by the review of the whole feature, pass A: the three large loads cannot be recorded —
+a request's details are one sheet cell of at most 50,000 characters, and the test's fake sheet had
+no limit and short ids. They are now refused at the dispatch in true words; see that review.)*
 Where the build differs from section 5, the build is right:
 
 - **`adminLines`** takes `esc` (the Markdown escape), `mark` (a reconcile's 🟢) and `loose: false`
@@ -938,4 +955,169 @@ commit.
   `holdingOf`'s repeat guard, `uniqueAfterMint`'s legacy check, settle's group check, the qty-0
   skip behind the legacy guard, the complete-bale expectation's store and design, the empty-id
   guard, the put-back accounting, `requestNamesBale`'s three redundant sources): no test added.
+
+### Review of the whole feature (19-Dec-2026)
+
+A second independent review of the whole feature (four reviewers each followed by a skeptic, the
+owner's case played end to end, 213 planted faults). Its findings were worked in passes; each fix
+was first pinned by a test that failed on the code before it.
+
+#### Pass A — the warehouse person's picker, the dispatch and the record
+
+**Found and fixed**
+
+- **A repeated or late tap landed on the NEXT line** (major, reproduced: a double tap of `All 3
+  loose thans` on line 1 loaded line 2 unseen; a tap kept from line 1 ticked line 3). Auto-advance
+  (D11) redraws the same message, and the grid's callbacks were bare positions. Every tap of the
+  B + t picker now names the screen it was drawn for: `trf:bl:<verb>:<at>[:<n>]`, `<at>` = the
+  line (`2`), the line and the opened bale (`2.5`) or the line and the search (`2s3`) — the grid's
+  chips, `All N loose thans`, an opened bale's row and its ➡️, both lists' paging, `➡ Next` /
+  `✅ Review`, `◀ Prev line`, 🔎 Search, the opened-bale screen, the search results and their
+  `◀ Back to bales`. A tap whose `<at>` is not what is on screen changes nothing and is answered
+  with a toast (`That line is done — you are on line 2 now.`, `… — the review is on screen now.`,
+  `That screen is closed — use the card on screen.`, `Those results are out of date …`); an
+  untagged picker tap reads `That card is out of date`. The check (`btTapToast`) runs before the
+  tap is answered, so the toast is the tap's own answer; a grid ➡️ is taken only on the grid, a
+  result's ➡️ only on its own results. Callbacks stay under 64 bytes (the longest is
+  `trf:bl:ot:<line>.<bale>:<than>`). The legacy picker is unchanged byte for byte. Also: `▶
+  Continue` of the busy-switch card from the search step now draws the grid WITH the grid's step
+  (before, every grid tap was then dead — older than TRF-26; the legacy picker keeps its behaviour).
+- **What was left out, in true words** (`transferUnits.replayNotes(dropped, {moment})`,
+  `transferUnits.leftOutBales`, the flow's `dropNotes(dropped, cap, moment)`). A loose than `bale
+  complete again` keeps spec 5c's instruction while the package waits (moment `review`), and after
+  stock moved (moment `done`: an admin's own dispatch, the approval answer, the warehouse person's
+  message at the approval) reads `Take them off the truck; to send them, raise a new transfer and
+  pick 8803 as a complete bale.` — never "send the transfer back". `gone` / `taken` / `moved` /
+  `shared id` read `They are not on this transfer: take them off the truck.`; `twice` prints
+  nothing (it is recorded once). A complete bale left out reads `🚫 not recorded: 8802 (no longer
+  complete). It is not on this transfer: take it off the truck, or send its thans in a new transfer
+  as loose thans.` (any other reason: `… or send it again in a new transfer.`) instead of `🚫 not
+  loaded:` with no instruction. A refused dispatch (moment `refused`) names only what and why: the
+  refusal says what to do. The park seal's difference line reads `logged … of … ordered`
+  (`loadDiffLine(aj, {verb:'logged'})`): nothing has moved. The warehouse person's park seal of a
+  complete-bales-only load MORE than its order is now sealed in B + t with the difference (section
+  6: only a load not more than its order keeps today's words), as the admin's seal already was.
+  D6: the warehouse person's own message names a left-out than's bale number (the exception).
+- **The size of the record** (minor, measured): a request is ONE ApprovalQueue cell, and Google
+  refuses a cell over 50,000 characters. (a) The parked package keeps a loose pick as its row id
+  and the number it named only (`{u, n}`; the replay finds it by the id, which is always real by
+  then, and checks the number again); row, than and container were needed only before the id was
+  real. (b) `transferService.recordTooLarge` measures, before anything is written or moved, the
+  record as the park, the in-transit write and a received load would leave it
+  (`approvalQueueRepository.actionJSONLength`, `ACTION_JSON_MAX`; room = the limit less 5,000 for
+  deliveries, reports and documents) and refuses with `This load is too large to record in one
+  transfer: 600 loose thans. Send at most about 380 loose thans in one transfer, and the rest in a
+  second one.` (a load with complete bales: `21B + 30t (135 thans)` / `about N thans`) — never "try
+  again". It runs on the warehouse person's park, on the admin's direct dispatch and again on the
+  approval's replay. Measured with real-length ids (`BAL-YYYYMMDD-<n>-xxxx`): a park costs about
+  105 characters a loose than and 40 a complete-bale than; a request records 330 loose thans on two
+  lines, 240 on 40 lines (each line costs too), 12 lines of 2B + 18t, and refuses 420 on one line
+  and 360 on 40 lines ("about" is the load's own cost a than, less a tenth); the legacy path is
+  unchanged. (c) `transferLargeLoad.test.js`'s loose cases run on a sheet that refuses a cell
+  over 50,000 characters, with ids of real length: four loads are recorded and carried through the
+  receipt; five (40 × 9t, 1 × 420t, 40 × (2B + 30t), 40 × 30t, 12 × (21B + 30t)) are refused at the dispatch with nothing
+  written or moved. The legacy cases of that file are untouched.
+- **`All N loose thans` with a held bale** names what one tap loads: `All 4 loose thans · 2 held`;
+  every loose than held reads `🔒 🧵 6 loose thans held` (the 🔒 line says which bale and why).
+- **A complete bale of two shades** loaded on one line is drawn `☑️ 📦 8850 · line 1` on the other
+  line (and in the search results); a tap there changes nothing and says `8850 is loaded on line 1
+  — untick it there first.` The opened-bale screen of a bale whose thans have two shades reads
+  `🧵 Bale 8860 · 2 thans of 6 - Black left (4 in the bale)`.
+
+**Tests** — `test/characterization/transferLoosePickerTaps.test.js` (24, every chip tapped by the
+callback the drawn keyboard really carries, found by its label) and
+`test/unit/services/transferUnitsLeftOut.test.js` (7). Seen failing before their fix: the two A1
+replays, the old-bale-screen tap, the admin's dispatch with a bale no longer complete, the park seal
+"logged" and its more-than-ordered seal, the three record-size tests, and the unit wording tests.
+The tests the planted faults showed missing (S1–S13, S15, S16, S18): pages 2 of the complete bales,
+of the opened bales and of their ➡️, `#26` of a 29-than bale; `All` after one than; a ◪ row; a
+two-shade bale across two lines; a legacy row's than (ids minted at dispatch) moved; Review with
+nothing loaded; a held bale from the search; grid taps on the search and the review; no
+auto-advance after an untick; the typed order's header lines; the seals of a complete-bales-only
+load (more, and a bale left out); no `not loaded` beside a loose than's own line. Each was checked
+against its planted fault (29 faults, every one caught).
+**Feature tests changed:** `transferLoosePicker.test.js` (the drawn callbacks carry the line; `All
+4 loose thans · 2 held`; the park seal says `logged`; a gone than's words; its search test reaches
+🔎 by the drawn button, which the test had tapped hand-built from the review), the fixture
+(`transferLooseFixture.tapper` now taps the drawn callback for a picker tap, `untagged`),
+`transferLargeLoad.test.js` (above), `transferAdminViews.test.js` (its split bale list parked
+900B + 260t, a load the request's cell cannot hold — now refused; it parks 400 eight-digit bales
+and 10t, which fit the cell and still need two messages).
+
+**Left, and why**
+
+- `toggleComplete` still takes a bale off another line: no tap reaches that path any more (the toast
+  answers first); kept as a guard (planted fault F19 is now equivalent).
+- The admin's approval card of a package of complete bales only (today's card) does not print a bale
+  left out at the park: that card's layout is pass B's.
+- A receipt or reject write is not measured: the dispatch refuses a load whose received record would
+  not fit, with a margin; a load that is sent back and reported many times could still grow past it.
+- `in store` on a line still counts a two-shade bale loaded on the other line (the chip says where
+  it is).
+
+#### Pass B — the order, the admin and the receiver
+
+**Found and fixed** (each pinned first by a test that failed on the code before it)
+
+- **B1 (major, reproduced): a load of complete bales MORE than its order was hidden on the admins'
+  approval card** (` • Shade 9 ×2B (8830, 8831)`, no difference); the admin learnt of it only
+  after ✅ Approve. One rule now, in one place: `transferUnits.loadInBt(aj)` = the load carries
+  loose thans OR some line went beyond its order (`loadOverOrder`). Only a load with no loose thans
+  that is at most its order keeps today's words (section 6). It decides the admins' approval card
+  (`buildAdminReviewCard`), the approval answer, both seals (`completeDispatch`), the receiver's
+  card, the admins' receipt card, the detail card and every receipt text (through the flow's
+  `unitsBt` and `headOf`). Such a card reads ` • Shade 9 · 2B` / `    ⚠️ ordered 1B` (the
+  approval card), ` • Shade 9 · 2B (8830, 8831)  ⚠️ ordered 1B` and `⚠️ The load differs from the
+  order: sent 2B of 1B ordered` (the receiver). A load LESS than its order keeps today's card.
+- **B2: reconcile on a load with loose thans** (`reconcileLoad`, `looseReconcileLines`). A number
+  read from the document that is one of the load's opened bales (`openedBales` of the row or the
+  package, `looseFrom` of its lines) is no longer `Doc-only`. An admin reads `On the document, the
+  bales the loose thans came from: 8803, 8810` under `19 loose thans are counted, not read from the
+  document.`; anyone else reads no such number (D6) and ONE sentence: `8 loose thans (counted, no
+  numbers; not read from the document)`.
+- **B3: the typed line.** With B + t, the typed numbers are grouped by `transferUnits.bKey` (spec
+  5d): `746` and `0746` are one bale, counted once (an opened one: all its available thans, every
+  spelling), named by the number first typed; a second spelling reads `ℹ️ 0746 is the same bale as
+  746`. The preload card says one true line per case: `ℹ️ 8801 travels whole — the than part was
+  ignored`, `ℹ️ 8803 is open — all its 4 thans go as loose thans (the than part was ignored)`;
+  `📦 Bales:` lists the complete bales only (no line when there is none). `parseTypedTransfer`
+  returns which numbers carried a than part (`suffixed`); a worded than part, which names no bale,
+  reads `ℹ️ The than part of N number(s) was ignored`. The legacy card is unchanged.
+- **B4: the Supply Request cart door.** A choice on the quantity screen is checked against a fresh
+  read (`takeQtyBt`); when it no longer fits the screen is drawn again, and an ASKED line that holds
+  nothing any more is left out and named (`dropAskedLine`): the next asked line, else the
+  destination, else (nothing left) the design list with the reason above it. The same reason is
+  printed above the design list when nothing of the cart is in the store from the start
+  (`cartLeftOutNote`). A line whose only rows there carry no bale number reads `5500 · Shade 2 has
+  only thans without a bale number in Kano office: a transfer does not offer them, left out`.
+- **B5:** the quantity screen says three true figures once the request holds some of the shade
+  (`Kano office holds 2B + 6t` / `Already in this transfer: 1B` / `Still free: 1B + 6t`); a shade
+  chip cuts a long colour name, never its figure (`chipWithFigure`, 60 characters); a quantity chip
+  of the OTHER mode (a legacy `trf:qty:` in a B + t wizard, a B + t chip in a legacy one) is
+  answered `That card is out of date — use the one on screen.` and changes nothing; the confirm
+  card, the typed preload card and the dispatcher's order card read `logs the actual goods` for an
+  order with loose thans; the cancel reasons of a receipt of a load with loose thans read `📦 Report
+  everything in one receipt` / `🔢 The goods do not match` (same order, same callbacks:
+  `RECEIPT_CANCEL_REASONS_BT`); the part-delivery list and its chips follow the card above it (by
+  design as the card groups them, line by line, a line's complete bales before its loose thans).
+- **B6: speed.** `designHoldings` and `shadeHoldings` build the whole-sheet roster once and read
+  each design's rows only (`holdingOf(rows, …, {roster})`); the warehouse person's picker
+  (`startDispatchPickerBt`, also its per-bale count), the cart door and the write's
+  "complete again" check (`inventoryRepository.transitionBales`, `completeOn(…, roster)`) build it
+  once too. Measured on 40,000 rows and 200 designs: the design list 5.9 s → 0.45 s.
+  `transferUnits._stats.rosterBuilds` counts the builds; a test holds every screen to at most 2.
+
+**Tests** — `test/characterization/transferLooseOrderAdminReceiver.test.js` (20) and
+`test/unit/services/transferPassB.test.js` (3). Seen failing before their fix: every B1, B2, B3,
+B4 and B6 test, and B5's three figures, long name, other-mode toast, part-delivery order and cancel
+reasons. B5's "goods" wording and the B7 tests (S14, S17, S19, S20, S21, S22, S23) each caught
+their planted fault (10 faults planted, every one caught).
+**Feature tests changed:** `typedTransferOpenedBale.test.js` (`📦 Bales: 8801` — opened bales are
+no longer listed as bales; `logs the actual goods`), `transferLooseOrder.test.js` (the three
+figures), `transferLooseReceipt.test.js` (the part-delivery list and chips in the card's order; the
+cancel chip `📦 Report everything in one receipt`).
+
+**Left, and why** — the items of section 7 marked "pass B"; lists (`transferRow`) still count a
+complete-bales-only load beyond its order as `N bale(s)` / `2B` in today's form (a list row has
+no room for the difference; the cards say it).
 
