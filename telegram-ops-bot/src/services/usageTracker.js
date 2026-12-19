@@ -148,6 +148,7 @@ function track(evt) {
         logger.warn('usageTracker: buffer full — dropping oldest events (Postgres slow/down?)');
       }
     }
+    const fig = figuresOf(evt);
     buffer.push({
       ts: new Date(),
       userId: String(evt.userId || ''),
@@ -157,13 +158,50 @@ function track(evt) {
       event: String(evt.event),
       sessionType: evt.sessionType || null,
       requestId: evt.requestId || null,
-      durationMs: Number.isFinite(evt.durationMs) ? Math.round(evt.durationMs) : null,
-      steps: Number.isFinite(evt.steps) ? evt.steps : null,
-      meta: evt.meta && typeof evt.meta === 'object' ? evt.meta : {},
+      durationMs: fig.durationMs,
+      steps: fig.steps,
+      meta: fig.meta,
     });
   } catch (e) {
     logger.warn(`usageTracker.track failed (ignored): ${e.message}`);
   }
+}
+
+/**
+ * FIX-USAGEDUR (19-Dec-2026). `duration_ms` and `steps` are INT columns: the
+ * largest figure they hold is 2,147,483,647, which as a duration is 24.8
+ * days. An approval logs the AGE of its request as its duration, so a
+ * request approved after a month made Postgres refuse the whole batch that
+ * carried it, and every event of those fifteen seconds was lost (86 on the
+ * morning of 19-Dec-2026). The column is not widened: the nightly rollup
+ * casts it to int.
+ */
+const PG_INT_MAX = 2147483647;
+
+/** A figure an INT column can hold (a whole number from 0 to PG_INT_MAX), else null. */
+function intOrNull(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  const n = Math.round(v) || 0; // `|| 0`: a figure that rounds to minus zero is zero
+  return n >= 0 && n <= PG_INT_MAX ? n : null;
+}
+
+/**
+ * The two figures of an event as the table can hold them. A figure that is a
+ * number but does not fit is stored empty, and the real figure is kept in the
+ * event's note (`durationMsRaw` / `stepsRaw`) so nothing is lost to a reader.
+ * The note is handed back untouched when nothing was cut.
+ * @param {{durationMs?:number, steps?:number, meta?:object}} evt
+ * @returns {{durationMs:number|null, steps:number|null, meta:object}}
+ */
+function figuresOf(evt) {
+  const e = evt || {};
+  const meta = e.meta && typeof e.meta === 'object' ? e.meta : {};
+  const durationMs = intOrNull(e.durationMs);
+  const steps = intOrNull(e.steps);
+  const raw = {};
+  if (durationMs === null && Number.isFinite(e.durationMs)) raw.durationMsRaw = Math.round(e.durationMs);
+  if (steps === null && Number.isFinite(e.steps)) raw.stepsRaw = Math.round(e.steps);
+  return { durationMs, steps, meta: Object.keys(raw).length ? { ...meta, ...raw } : meta };
 }
 
 /** Classify a raw callback_data string into {surface, feature, event, meta}. */
@@ -343,6 +381,97 @@ function trackTextStep(userId) {
 
 const INSERT_COLS = '(ts, user_id, role, surface, feature, event, session_type, request_id, duration_ms, steps, meta)';
 
+const COLS_PER_ROW = 11;
+
+/**
+ * A text as Postgres takes it: the character U+0000 is refused in every text
+ * and JSON value, and half of a split emoji (a lone surrogate) is refused in
+ * JSON, so the first is taken out and the second becomes U+FFFD.
+ */
+function cleanText(s) {
+  return String(s)
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u0000/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/** An event's note as the JSON the table takes. Never throws: a note that cannot be written is `{}`. */
+function metaJson(meta) {
+  try {
+    const out = JSON.stringify(meta && typeof meta === 'object' ? meta : {},
+      (_key, value) => (typeof value === 'string' ? cleanText(value) : value));
+    return typeof out === 'string' ? out : '{}';
+  } catch (_) {
+    return '{}';
+  }
+}
+
+/** The eleven parameters of one event, in INSERT_COLS order. */
+function rowParams(e) {
+  // Every text column is filled by code today. A NUL in one of them would
+  // still be refused by Postgres, so a string is cleaned on its way out.
+  const t = (v) => (typeof v === 'string' ? cleanText(v) : v);
+  return [e.ts, t(e.userId), t(e.role), t(e.surface), t(e.feature), t(e.event),
+    t(e.sessionType), t(e.requestId), e.durationMs, e.steps, metaJson(e.meta)];
+}
+
+/** `($12,$13,…,$22)` for the row at `rowIndex` of one statement. */
+function placeholders(rowIndex) {
+  const first = rowIndex * COLS_PER_ROW;
+  const marks = [];
+  for (let i = 1; i <= COLS_PER_ROW; i++) marks.push('$' + (first + i));
+  return '(' + marks.join(',') + ')';
+}
+
+/**
+ * Postgres refused the DATA of a row (SQLSTATE class 22, a data exception,
+ * or class 23, an integrity constraint), as opposed to being slow, down or
+ * unreachable. Read from the error's code, never from its words.
+ */
+function isDataError(err) {
+  return /^2[23][0-9A-Z]{3}$/.test(String((err && err.code) || ''));
+}
+
+/** A batch refused for a row's data is tried again one row at a time, at most this many rows. */
+const SALVAGE_MAX = 500;
+/** With nothing saved yet, this many refusals in a row end the row-by-row pass. */
+const SALVAGE_GIVE_UP = 10;
+
+/**
+ * One multi-row INSERT is all or nothing: one row the table refuses loses
+ * every row sent with it. So a batch refused for its DATA is sent again row
+ * by row, and only the refused rows are lost. It stops at the first failure
+ * that is not about a row (the database went away). Returns the rows saved.
+ */
+async function salvage(batch, firstError) {
+  const tried = batch.slice(0, SALVAGE_MAX);
+  const sql = `INSERT INTO usage_events ${INSERT_COLS} VALUES ${placeholders(0)}`;
+  let saved = 0;
+  let refused = 0;
+  let stoppedBy = '';
+  for (const e of tried) {
+    try {
+      await postgresPool.query(sql, rowParams(e));
+      saved += 1;
+    } catch (err) {
+      if (!isDataError(err)) { stoppedBy = err.message; break; }
+      refused += 1;
+      // Not one row saved and the first SALVAGE_GIVE_UP all refused: the
+      // fault is shared by every row (a table changed by hand, a value the
+      // code puts in each event). Trying the rest would be up to 500 failed
+      // statements at every flush.
+      if (!saved && refused >= SALVAGE_GIVE_UP) {
+        stoppedBy = `the first ${refused} rows were all refused, the rest were not tried`;
+        break;
+      }
+    }
+  }
+  logger.warn(`usageTracker.flushNow: the batch was refused for a row's data (${firstError.message}) — `
+    + `saved ${saved} of ${batch.length} one by one, ${batch.length - saved} dropped (${refused} refused)`
+    + (stoppedBy ? `; stopped: ${stoppedBy}` : ''));
+  return saved;
+}
+
 /** Flush the buffer as one multi-row INSERT. Returns rows written. */
 async function flushNow() {
   if (!buffer.length) return 0;
@@ -351,16 +480,23 @@ async function flushNow() {
   const values = [];
   const params = [];
   batch.forEach((e, i) => {
-    const o = i * 11;
-    values.push(`($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},$${o + 8},$${o + 9},$${o + 10},$${o + 11})`);
-    params.push(e.ts, e.userId, e.role, e.surface, e.feature, e.event,
-      e.sessionType, e.requestId, e.durationMs, e.steps, JSON.stringify(e.meta));
+    values.push(placeholders(i));
+    params.push(...rowParams(e));
   });
   try {
     await postgresPool.query(`INSERT INTO usage_events ${INSERT_COLS} VALUES ${values.join(',')}`, params);
     _warnedFull = false;
     return batch.length;
   } catch (e) {
+    if (isDataError(e)) {
+      try {
+        const saved = await salvage(batch, e);
+        if (saved > 0) _warnedFull = false;
+        return saved;
+      } catch (err) {
+        logger.warn(`usageTracker.flushNow: saving the rows one by one failed too: ${err.message}`);
+      }
+    }
     logger.warn(`usageTracker.flushNow failed — ${batch.length} events dropped: ${e.message}`);
     return 0;
   }
@@ -408,5 +544,6 @@ module.exports = {
   _internals: {
     buffer, classifyCallback, handleSessionSet, handleSessionExpired,
     handleSessionCleared, flowState, PREFIX_FEATURES,
+    intOrNull, figuresOf, metaJson, cleanText, isDataError, PG_INT_MAX, SALVAGE_MAX, SALVAGE_GIVE_UP,
   },
 };
