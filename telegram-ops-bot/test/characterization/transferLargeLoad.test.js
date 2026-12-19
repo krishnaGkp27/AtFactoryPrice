@@ -776,3 +776,139 @@ for (const [nLines, complete, opened] of [[40, 2, 10], [40, 0, 10], [12, 21, 10]
     }
   });
 }
+
+/* ── TRF-26 (step 4) — the receipt side of the loose loads ─────────────── */
+
+/**
+ * A loose load on the road (looseLifecycle), then received: the receiver's
+ * card, the part-delivery picker page by page (one tick on every page), the
+ * admins' receipt card in its three views, the lists, the confirmation, the
+ * rest. Every bot keeps every refusal; nothing may be refused or cut in
+ * silence, and no receipt token may reach anyone.
+ */
+async function looseReceipt(nLines, complete, opened) {
+  const { bots, id } = await looseLifecycle(nLines, complete, opened);
+  const nb = () => { const b = recordingBot(); bots.push(b); return b; };
+  const loose = nLines * opened * 3;
+  const units = nLines * complete + (opened ? nLines : 0);
+  const total = { bales: nLines * complete, thans: loose };
+  const btQ = (c) => (c.bales ? `${c.bales}B${c.thans ? ` + ${c.thans}t` : ''}` : `${c.thans}t`);
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  // 1. The receiver's card: every line, in B + t, no loose than's number.
+  const incoming = bots.flatMap((b) => sentTo(b, 'musa')).filter((c) => /incoming/.test(textOf(c))).at(-1);
+  assert.ok(incoming, 'the receiver got the card');
+  const card = shown(incoming);
+  assert.match(card, new RegExp(`Lagos → Kano office · ${esc(btQ(total))}\\n`));
+  const cardLines = (card.match(/^ • /gm) || []).length;
+  assert.ok(cardLines === nLines || /📦 view all|not every/i.test(card), `every line, or the card says it is cut (${cardLines} of ${nLines})`);
+  assert.ok(kbOf(incoming).some((x) => x.callback_data === `trf:rcvp:${id}`), 'the part-delivery door');
+
+  // 2. The part-delivery picker: page by page, nothing ticked before a tap, every unit once.
+  const rcv = nb();
+  await tap(rcv, 'musa', `trf:rcvp:${id}`);
+  const pid = () => sessionStore.get('musa').flowMessageId;
+  const seen = [];
+  let ticked = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const screen = lastScreen(rcv, 'musa');
+    assert.ok([...shown(screen)].length <= 4096);
+    const chips = kbOf(screen).filter((x) => /^trf:rp:t:/.test(x.callback_data));
+    assert.ok(chips.length <= 24, 'a page holds at most 24 chips');
+    assert.ok(chips.every((x) => x.text.startsWith('⬜')), `nothing ticked before a tap (page ${page + 1})`);
+    seen.push(...chips.map((x) => x.text.slice(2)));
+    await tap(rcv, 'musa', chips[0].callback_data, pid());
+    ticked += 1;
+    const next = kbOf(lastScreen(rcv, 'musa')).find((x) => x.text === 'Next ▶');
+    if (!next) break;
+    await tap(rcv, 'musa', next.callback_data, pid());
+  }
+  assert.equal(seen.length, units, 'every unit has a chip, once');
+  assert.equal(new Set(seen).size, units, 'no two chips read the same');
+  assert.ok(!seen.some((t) => /\b3\d{4} ·|loose.*\b3\d{4}\b/.test(t) && /🧵/.test(t)), 'a loose chip names no bale number');
+  const go = kbOf(lastScreen(rcv, 'musa')).find((x) => x.callback_data === 'trf:rp:go');
+  assert.ok(go, 'the confirm');
+  await tap(rcv, 'musa', 'trf:rp:go', pid());
+  await photo(rcv, 'musa', 'RCV-1');
+  const r1 = await approvalQueueRepository.getByRequestId(id);
+  assert.equal(r1.actionJSON.pendingReceipt, 1, 'reported, waiting for an admin');
+  assert.equal(r1.actionJSON.receiptReports[0].bales.length, ticked);
+
+  // 3. The admins' receipt card in its three views, each drawn in place.
+  const rv = bots.flatMap((b) => sentTo(b, '777')).filter((c) => /Receipt 1 to confirm/.test(textOf(c))).at(-1);
+  assert.ok(rv, 'the admins got the receipt card');
+  assert.match(shown(rv), new RegExp(`🟡 0/${total.bales}B \\+ 0/${total.thans}t received|🟡 0/${total.thans}t received`));
+  let on = rv;
+  const viewer = nb();
+  for (const chip of ['🔁 Show in thans', '🔁 Show bale numbers', '🔁 Show bales + thans']) {
+    const b = kbOf(on).find((x) => x.text === chip);
+    assert.ok(b, `the chip ${chip}`);
+    const q = cb(b.callback_data, '777');
+    q.message.reply_markup = { inline_keyboard: on.args.opts.reply_markup.inline_keyboard };
+    q.message.text = shown(on); // Telegram hands back the text as shown
+    await controller.handleCallbackQuery(viewer, q);
+    on = viewer.callsTo('editMessageText').at(-1);
+    assert.ok(on, `${chip} redrew the card`);
+    assert.ok([...shown(on)].length <= 4096);
+    const n = (shown(on).match(/^ • /gm) || []).length;
+    assert.ok(n === nLines || /📦 view all|not every/i.test(shown(on)), `${chip}: every line or a said cut (${n})`);
+    assert.ok(kbOf(on).some((x) => x.callback_data === `trf:rcyes:${id}:1` || x.callback_data === `trf:rcok:${id}:1`), 'the confirm stays on the card');
+  }
+  assert.equal(textOf(on), textOf(rv), 'three taps bring the card back');
+
+  // 4. An admin confirms: part delivery; the lists count it in B + t.
+  const adm = nb();
+  await tap(adm, '888', `trf:rcyes:${id}:1`);
+  const r2 = await approvalQueueRepository.getByRequestId(id);
+  assert.equal(r2.status, 'pending');
+  assert.equal(r2.actionJSON.receivedBales.length, ticked);
+  const lst = nb();
+  await tap(lst, '777', 'trf:list');
+  const list = lastScreen(lst, '777');
+  const fraction = /\d+\/\d+B \+ \d+\/\d+t|\d+\/\d+t/;
+  assert.ok(kbOf(list).some((x) => fraction.test(x.text)), '📋 Transfers row in B + t');
+  assert.match(shown(list), /📦 .*received/);
+  await tap(lst, '888', 'act:approvals_inbox');
+  await tap(lst, '888', 'abx:cat:transfers');
+  const inbox = lastScreen(lst, '888');
+  assert.ok(kbOf(inbox).some((x) => fraction.test(x.text)), 'the inbox row in B + t');
+  assert.match(shown(inbox), /B complete bales · t loose thans/);
+  await tap(lst, '4242', 'myr:l:m:w:0');
+  assert.match(shown(lastScreen(lst, '4242')), /Transfer · LAG▸KAN · \d+\/\d+/);
+  const q = await transferFlow.myQueueSection('musa');
+  assert.ok(q.rows.flat().some((x) => /^📦 Receive · .* · (\d+\/\d+B \+ )?\d+\/\d+t$/.test(x.text)), 'My Tasks in B + t');
+  assert.ok(q.lines.some((l) => /received — confirm the rest as it arrives/.test(l)));
+  for (const uid of ['777', '888', '4242']) sessionStore.clear(uid);
+
+  // 5. The rest arrives: reported and confirmed: closed, every row live at the destination.
+  const rest = nb();
+  await tap(rest, 'musa', `trf:rcv:${id}`);
+  await photo(rest, 'musa', 'RCV-2');
+  await tap(rest, '777', `trf:rcyes:${id}:2`);
+  const r3 = await approvalQueueRepository.getByRequestId(id);
+  assert.equal(r3.status, 'approved');
+  assert.equal(STORE.filter((x) => x.status === 'in_transit').length, 0, 'nothing left on the road');
+  assert.equal(STORE.filter((x) => x.status === 'available' && x.warehouse === 'Kano office').length, nLines * complete * 5 + loose);
+  return { refused: bots.flatMap((b) => b.refused), bots };
+}
+
+for (const [nLines, complete, opened] of [[40, 2, 10], [40, 0, 10], [12, 21, 10], [3, 1, 2]]) {
+  test(`TRF-26 (step 4) — the receipt of a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line: the receiver's card, the picker page by page, the admins' card in three views, the lists — nothing refused, nothing cut in silence`, async () => {
+    const { refused, bots } = await looseReceipt(nLines, complete, opened);
+    assert.deepEqual(refused, [], 'nothing was refused by Telegram');
+    for (const b of bots) {
+      for (const c of b.calls) {
+        const a = c.args || {};
+        for (const t of [a.text, a.opts && a.opts.caption, a.opts && a.opts.text]) {
+          if (typeof t === 'string') assert.doesNotMatch(t, /t#\d/, 'no receipt token reaches anyone');
+        }
+        const flat = ((a.opts && a.opts.reply_markup) || {}).inline_keyboard || [];
+        assert.ok(flat.flat().length <= 100, 'at most 100 buttons');
+        for (const x of flat.flat()) {
+          assert.ok(Buffer.byteLength(String(x.callback_data || '')) <= 64);
+          assert.doesNotMatch(String(x.text), /t#\d/);
+        }
+      }
+    }
+  });
+}

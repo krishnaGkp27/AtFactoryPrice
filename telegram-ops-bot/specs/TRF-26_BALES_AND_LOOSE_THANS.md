@@ -733,6 +733,138 @@ Where the build differs from section 5, the build is right:
   callback registry line for `trf:vw` belongs in the root `CLAUDE.md`, outside this folder: not
   written here.
 
+### Step 4, part A — the receiver and the receipt (19-Dec-2026)
+
+Built as section 5h step 4 for the receiver and the receipt; the valve default stays 0 (part B
+turns it on), and `transferRow`, `transferPurpose`, the reminder, the notices' own builders and
+My Requests are not touched (part B). A row is *received the new way* when it carries `units` and
+its order or load carries loose thans (`transferFlow.unitsBt`); every other row, a units row of
+complete bales only included, keeps today's words on every receipt card (section 6).
+
+- **The receiver's card** (`receiverCard`, spec 3.5 word for word): the route in B + t, `Total
+  thans:` under it, each line through `dispatchedBlockBt` — ` • 3 - Gray · 2B (8801 ✅, 8802) + 6t
+  🛂` (the complete numbers with their ✅ / 🛂 marks; the loose thans one count with the mark of
+  their unit; never a loose than's bale number); a line that differs from its order ends with
+  `  ⚠️ ordered 2B + 6t`, a line with nothing loaded reads `nothing loaded`. Where today's card
+  says "short of stock" it prints `transferUnits.loadDiffLine` (only when the load differs). The
+  part-delivery door shows while more than one unit is on the road and no number repeats
+  (`unitsRepeat`, the service's rule). A waiting report is named `🛂 Receipt 1 (8801 + 🧵 Gray · 6
+  loose) is with the admins …` outside any italic (a colour name may hold a Markdown character).
+- **The part-delivery picker** (`showReceivePickerBt`): one chip per complete bale and one per
+  line's loose thans (`transferUnits.receiptItems` / `unitLabel`; when two lines would read the
+  same, the design and then `(line n)` are added), paged at 24, nothing ticked, a second tap
+  unticks; the text lists what is on the road line by line; `✅ Confirm 1B + 6t of 4B + 19t
+  arrived`, `Ticked: 1B + 6t of 4B + 19t`, the seal `1B + 6t ticked ✔` and the photo prompt
+  `… of the 1B + 6t received now (8801 + 🧵 Gray · 6 loose) … the other 3B + 13t stay on the road`.
+  The sentence under the list says a line's loose thans are one tick, ticked only when all of
+  them are here (D8).
+- **Every text that names a receipt** goes through `transferUnits` (`unitList` escaped →
+  `unitWords`, `unitCounts` → `unitQty`, `fractionText`): `receiptLine` (`✅ 1/4B + 6/19t received ·
+  🚚 3B + 13t still on the road (8802, 8805, 8830 + 🧵 Black · 4 loose …)`, and after a reject `✅
+  1B + 6t received at Lagos · ↩ 3B + 13t returned to Kano office`), `reportsBlock`, the admins'
+  receipt card (`receiptReviewCard`: head `· 4B + 19t`, `Total thans:`, `🟡 1/4B + 6/19t received ·
+  🚚 3B + 13t still on the road`), its drill-down (`This delivery (1B + 6t):`, one line per complete
+  bale and ` • 6 loose thans · 9031-C · 3 - Gray` per line of loose thans, `Already confirmed: …`,
+  `After this: 2/4B + 6/19t received — …`), `announceReceipt`, `completeReceipt` (report seal and
+  caption; the delivery's seal, caption and the dispatcher's `📦 This delivery:`; the closing seal
+  `the goods are now live`), the shared label `receivedLabel` (`received ✅ (all 4B + 19t, in 2
+  deliveries)`, `partly received 📦 (1/4B + 6/19t)`), `stateLabel`, `waitingLine` (`· 1/4B + 6/19t
+  received`, `3B + 13t back at … · 1B + 6t kept at …`), the detail card (`Total thans:` and `📦
+  Delivery 1: 1B + 6t · …`), and the ✅ Received prompt, the reject confirmation and its result
+  (`❌ … rejected — 3B + 13t reverted to Kano office. 1B + 6t received earlier stay at Lagos.`).
+  Photo captions (no parse mode) use `unitList` unescaped. The admins' mismatch warning was
+  already worded by `mismatchWords` (step 1 review); it is now tested through the real receipt.
+- **The view switch** on the admins' receipt card and on the receiver's card an ADMIN opens
+  (`showActionCard` passes `admin`; the receiver's own copies never carry it): `viewCardFor` gains
+  the in-transit stage. Its token is `transitTok` — `r<n>` while receipt n waits for the admins,
+  else `i<units received>x<reports made>` — so a card drawn before a delivery was confirmed or a
+  report was made or cancelled is out of date and can never bring back a ✅ Confirm of a settled
+  receipt. In views `t` / `n` the lines are `btViewBody`'s (admins: `Loose from:`); view `b` is the
+  receiver's block with its numbers and marks. A DM copy of the receipt card keeps its heading
+  (`📥 Receipt 1 to confirm`, read from the tapped message's text) and its `🔎 View details` row.
+- **The bale list on the road** needed no change (part B's `btBreakdown`): tested for the receiver
+  (no opened bale's number) and for an admin (`Loose from:`).
+
+Tests: `test/characterization/transferLooseReceipt.test.js` (11), on the bot that refuses what
+Telegram refuses, every message, caption and button grepped for `/t#\d/`, the D6 check over
+everything the receiver and the warehouse person are sent after the load is on the road. No
+existing test changed, none of the feature's own tests changed.
+Where the build differs from section 5, the build is right:
+
+- **The receipt card's default view** prints the receiver's block (complete numbers with ✅ / 🛂),
+  not `adminLines`' view `b` (no numbers): on a receipt the admin checks numbers against the
+  report. The other two views are the admin views of spec 3.4.
+- **A part-delivery chip** carries the line's whole loose count; a line whose count is short is
+  left unticked (D8) — the picker says so in one sentence; there is no per-than receipt.
+- **`(line n)`**: `unitLabel` adds the line number when design and colour still read the same
+  (two lines of one design with the same colour name); spec 3.5 named the design only.
+
+### Step 4, part B — every list and label, the valve, the end-to-end runs (19-Dec-2026)
+
+Built as section 5h step 4 for the lists and labels; the valve is ON. A row counts in B + t only
+when its order or its load carries loose thans (`transferUnits.carriesLoose`); every other row, a
+load of complete bales logged the new way included, keeps today's label and words (section 6).
+
+- **The row** (`transferRow`): `label` / `dutyLabel` / `qty` read `4B + 19t` (the logged load once
+  there is one, else the order — as the cards' head), and part-way through a receipt, or closed
+  after a part delivery, the fraction `2/4B + 6/19t` (`receivedUnits`: the received units while some
+  are here and some still to come; units the load never carried do not count). My Tasks' line reads
+  `🚚 2/4B + 6/19t received — confirm the rest as it arrives`. **The legend**: `LEGEND` is kept
+  word for word; `LEGEND_BT` (`B complete bales · t loose thans · 2/4B + 6/19t = received so far`) is
+  printed only by a list that holds a transfer with loose thans (`legendFor(rows)`): the 🛂 inbox's
+  transfers page. These follow without a change of their own: 📋 Transfers (its row buttons), My
+  Tasks, My Requests (`transferWords` reads `transferRow.qty`), the reminder's stale notice and the
+  late notice (`transferRow.label`). 📋 Transfers' text badge of a part delivery reads `📦 2/4B +
+  6/19t received`.
+- **The registry** (`approvalRegistry`): `transfer_stock` gains a one-line summary only for a
+  transfer that carries loose thans (`KAN▸LAG · 4B + 19t · Customer A`); any other transfer returns
+  '' and reads the generic line as before. No twin rule is declared (the default stands).
+- **The words of progress** (`transferPurpose`): `progressOf` counts receipt UNITS
+  (`transferUnits.unitsOf`: a legacy row's units are its bales, so its figures are the same) — a load
+  of loose thans alone was never "dispatched" before, as it has no complete bale number; when the load
+  carries loose thans it adds `toComeText` (`1B + 6t`, the key is absent otherwise, so a legacy
+  row's progress object is unchanged), and `dueWords` then reads ` · 1B + 6t still to come · ⚠️ 2d
+  late`. `shortSentLine` / `shortLoggedLine` of a load logged the new way that carries loose thans
+  are worded from the difference with the order, more included: `⚠️ sent 3B + 19t of 4B + 19t
+  ordered` / `⚠️ logged 2B + 8t of 2B + 9t ordered` (`btDiff`; '' when the load equals the order).
+- **The reminder and the notices** (`transferReminder`, `transferNotice`) needed no code: they print
+  through `transferRow.label`, `transferPurpose` and the flow's cards.
+- **The valve**: `DEFAULTS.TRANSFER_LOOSE_THANS = 1`. A blank cell and a failed read mean on; `0`
+  (or off / no / false) is off. The test harness keeps pinning it off for every test written before
+  the feature (`installFakeIntent`).
+
+Tests: `test/characterization/transferLooseEndToEnd.test.js` (5) runs the REAL
+`inventoryRepository` and `stockEngine` over the fake sheet (only `sheetsClient` is fake) through the
+real controller: a warehouse person's order of 2B + 6t and 3t loaded with one complete bale, all
+loose thans of a line and two single thans of an opened bale, approved, a part delivery confirmed,
+the rest — the Inventory cells of every row, the request's fields and the than left in the opened
+bale (available at the source under its own number) checked after each step; the same with an admin
+dispatching and a reject after a part delivery; section 6 — a store of complete bales only carried to
+received with the valve on and off (the same cells after every step, the same text message by
+message after Send, the same lists); a legacy row received with the valve on exactly as today; the
+reminder, the stale notice, the late notice and the registry's line in B + t, with a name holding
+`_ * [` and a backtick. `transferLargeLoad.test.js` gains 4 receipt runs of the loose loads (the
+receiver's card, the part-delivery picker page by page, the admins' receipt card in its three views,
+the lists, the closing) on the bot that keeps every refusal; its earlier cases are untouched.
+`transferRow.test.js` +4, `transferPurpose.test.js` +2 (earlier cases untouched).
+**Feature test changed:** `transferLooseValveOff.test.js` — its valve case now asserts the default 1
+(blank and a failed read = on, 0 = off), because this step changes that default.
+`settingsBlankCells.test.js`: the comment of the key's class only.
+Where the build differs from section 5, the build is right:
+
+- **The legend is not changed for every list**: today's `LEGEND` stays (a list of ordinary transfers
+  reads as before, section 6); the B + t legend is printed only when the list holds a transfer with
+  loose thans.
+- **`shortLoggedLine` reads `logged`**, not `sent`: nothing has moved while a package waits for an
+  admin (today's words say `bales logged`).
+- **`progressOf` counts units for every row**: for a legacy row and a load of complete bales the
+  units are the bale numbers, so the figures are the ones of before.
+- **The registry gets an entry for `transfer_stock`** with a one-line summary only (the design said
+  "no change"; the task asked for the summary): '' for any transfer without loose thans, so nothing
+  changes for those.
+- **A row closed after a part delivery** keeps its fraction (`❌ … 0/1B + 2/8t` on its label, `0/1B
+  + 2/8t` in My Requests' rejected list), as `transferRow.label` did for a legacy row (`6/10B`).
+
 ### Review of step 1 (19-Dec-2026)
 
 An independent review of step 1 (two reviewers, each finding attacked by a skeptic, then 143

@@ -2,8 +2,8 @@
 /**
  * TRF-26 (spec 5g, section 6; build step 2) — what does NOT change.
  *
- *   valve off (Settings TRANSFER_LOOSE_THANS = 0, the default until build
- *   step 4): the tile and the typed line draw today's screens;
+ *   valve off (Settings TRANSFER_LOOSE_THANS = 0; the default is 1 since
+ *   build step 4): the tile and the typed line draw today's screens;
  *   purpose steps off with the valve on: `bt = valve && purpose steps`, so the
  *   old tile and the typed line are byte for byte the same as with it off;
  *   an ORDINARY transfer (a store that holds complete bales only) raised with
@@ -30,22 +30,31 @@ const record = (bot) => bot.calls
   .filter((c) => ['sendMessage', 'editMessageText'].includes(c.method))
   .map((c) => ({ text: plainIds(c.args.text), kb: F.labels(c), data: F.datas(c).map(plainIds) }));
 
-test('the Settings cell: default 0 is off; 1 is on; blank is the default; the test seam wins', async () => {
+test('the Settings cell: default 1 is on; 0 is off; blank and a failed read are the default (on); the test seam wins', async () => {
+  // TRF-26 step 4 — the valve opened: the default turned from 0 to 1.
   F.reset();
   const { looseThans, looseThansOn } = F.transferFlow._internals;
   looseThans.force(null);
+  const realGetAll = F.settingsRepository.getAll;
   try {
-    assert.equal(F.settingsRepository.DEFAULTS.TRANSFER_LOOSE_THANS, 0, 'off until build step 4');
+    assert.equal(F.settingsRepository.DEFAULTS.TRANSFER_LOOSE_THANS, 1, 'on since build step 4');
+    assert.equal(await looseThansOn(), true);
+    F.SETTINGS.TRANSFER_LOOSE_THANS = '0';
+    assert.equal(await looseThansOn(), false, '0 is off');
+    F.SETTINGS.TRANSFER_LOOSE_THANS = 'off';
     assert.equal(await looseThansOn(), false);
     F.SETTINGS.TRANSFER_LOOSE_THANS = '1';
     assert.equal(await looseThansOn(), true);
-    F.SETTINGS.TRANSFER_LOOSE_THANS = 'off';
-    assert.equal(await looseThansOn(), false);
     F.SETTINGS.TRANSFER_LOOSE_THANS = '';
-    assert.equal(await looseThansOn(), false, 'blank = the default');
+    assert.equal(await looseThansOn(), true, 'blank = the default');
+    F.settingsRepository.getAll = async () => { throw new Error('Sheets down'); };
+    assert.equal(await looseThansOn(), true, 'a failed read = the default');
+    F.settingsRepository.getAll = realGetAll;
+    F.SETTINGS.TRANSFER_LOOSE_THANS = '0';
     looseThans.force(true);
-    assert.equal(await looseThansOn(), true);
+    assert.equal(await looseThansOn(), true, 'the test seam wins');
   } finally {
+    F.settingsRepository.getAll = realGetAll;
     looseThans.force(null);
   }
 });

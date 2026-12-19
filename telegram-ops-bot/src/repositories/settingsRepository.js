@@ -161,8 +161,9 @@ const DEFAULTS = {
   // bales and loose thans (`4B + 19t`); 0 = the doors and the warehouse
   // person's picker count and move whole bale numbers as before. A transfer
   // that already carries loose thans is always drawn and dispatched the new
-  // way. 0 until the picker and the receipt screens exist (build step 4).
-  TRANSFER_LOOSE_THANS: 0,
+  // way. On since build step 4 (the picker and the receipt screens exist): a
+  // blank cell and a failed read mean on.
+  TRANSFER_LOOSE_THANS: 1,
   // APG-1 (owner, 10-Nov-2026) — hours between two 🔔 Remind approvers
   // taps on ONE request ("increase the reminder hours from 4 to a day").
   // The requester's push re-sends the same card to the admins who have not

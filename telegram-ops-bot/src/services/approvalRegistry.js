@@ -155,6 +155,16 @@ const ENTRIES = Object.freeze({
         .map((x) => String(x || '').trim()).filter(Boolean).join(' · ');
     },
   },
+  // TRF-26 (19-Dec-2026) — a transfer that carries loose thans names its
+  // route and its goods in complete bales and loose thans (`LAG▸KAN · 4B + 19t`).
+  // Any other transfer returns '' and reads as before (the generic line).
+  transfer_stock: {
+    oneLine: (aj) => {
+      if (!require('./transferUnits').carriesLoose(aj || {})) return '';
+      const transferRow = require('./transferRow');
+      return [transferRow.route(aj), transferRow.qty(aj), aj.customer].map((x) => String(x || '').trim()).filter(Boolean).join(' · ');
+    },
+  },
   register_payment_account: {
     icon: '🏦',
     label: 'Payee account',

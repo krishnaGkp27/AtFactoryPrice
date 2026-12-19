@@ -1452,6 +1452,9 @@ function numsWithin(list, cap) {
 function dispatchedBlock(aj, opts = {}) {
   const ds = aj.dispatched || [];
   if (!ds.length) return linesBlock(aj.lines);
+  // TRF-26 (spec 3.5) — a load received in complete bales and loose thans
+  // prints each line in B + t with its complete numbers and its marks.
+  if (unitsBt(aj)) return dispatchedBlockBt(aj, opts);
   const cap = opts.cap === undefined ? Infinity : opts.cap;
   const byDesign = new Map();
   for (const d of ds) {
@@ -1483,6 +1486,95 @@ function dispatchedBlock(aj, opts = {}) {
   return out.join('\n');
 }
 
+/* ── TRF-26 — the receipt of a load in complete bales and loose thans ───── */
+
+/**
+ * TRF-26 — is this row received in complete bales and loose thans (it was
+ * logged the new way, and its order or its load carries loose thans)? A row
+ * that carries none keeps today's words on every receipt card (section 6).
+ */
+function unitsBt(aj) {
+  return !!aj && Array.isArray(aj.units) && transferUnits.carriesLoose(aj);
+}
+
+/** TRF-26 — `1B + 6t` of some receipt units (`0B` when there are none). */
+function unitQty(aj, units) {
+  return transferUnits.qtyText(transferUnits.unitCounts(aj, units), { empty: '0B' });
+}
+
+/**
+ * TRF-26 — `8801, 8802 + 🧵 Gray · 6 loose` escaped for a Markdown card:
+ * complete numbers (at most `cap`) and one label per line of loose thans.
+ * Never a token, never a loose than's bale number (D6).
+ */
+function unitWords(aj, units, cap = Infinity) {
+  return transferPurpose.md(transferUnits.unitList(aj, units, cap)) || '—';
+}
+
+/**
+ * TRF-26 — the same printed number on two lines of one load cannot be ticked
+ * apart (the service refuses a part delivery then). A record with no `baleAt`
+ * reads `746` and `0746` as one, as the service does.
+ */
+function unitsRepeat(aj, units) {
+  const list = (units || []).map(String);
+  const key = !transferUnits.hasBaleAt(aj)
+    ? (u) => (transferUnits.isLooseToken(u) ? u : transferUnits.numKey(u)) : (u) => u;
+  return new Set(list.map(key)).size !== list.length;
+}
+
+/**
+ * TRF-26 — the token a receiver / receipt card's view switch carries: the
+ * receipt waiting for an admin (`r2`), else how far the receipt has got
+ * (`i3x1`: units received, reports made). A card drawn before a delivery was
+ * confirmed or a report was made or cancelled is out of date.
+ */
+function transitTok(aj) {
+  const pend = transferService.pendingReport(aj);
+  if (pend) return `r${Number(pend.n) || 0}`;
+  return `i${transferService.receiptState(aj).received.length}x${transferService.receiptReports(aj).length}`;
+}
+
+/**
+ * TRF-26 (spec 3.5) — the dispatched lines of a load received in complete
+ * bales and loose thans: ` • 3 - Gray · 2B (8801 ✅, 8802) + 6t 🛂`. A
+ * complete bale is named by its number with its mark; a line's loose thans
+ * are one count with the mark of their unit, never a bale number (D6). A line
+ * that differs from its order says so after it, in words.
+ */
+function dispatchedBlockBt(aj, opts = {}) {
+  const ds = aj.dispatched || [];
+  const cap = opts.cap === undefined ? Infinity : opts.cap;
+  const got = new Set((Array.isArray(aj.receivedBales) ? aj.receivedBales : []).map(String));
+  const pend = transferService.pendingReport(aj);
+  const rep = new Set(pend ? (pend.bales || []).map(String) : []);
+  const mark = (u) => (got.has(String(u)) ? ' ✅' : rep.has(String(u)) ? ' 🛂' : '');
+  const byDesign = new Map();
+  ds.forEach((d, i) => {
+    if (!byDesign.has(d.design)) byDesign.set(d.design, []);
+    byDesign.get(d.design).push({ d, i });
+  });
+  const out = [];
+  let cut = false;
+  for (const [design, list] of byDesign) {
+    out.push(designHead(design));
+    for (const { d, i } of list) {
+      const parts = [];
+      const bales = Array.isArray(d.bales) ? d.bales.map(String) : [];
+      if (intOf(d.sent) > 0 || bales.length) {
+        const nums = numsWithin(bales.map((b) => `${transferPurpose.md(b)}${mark(b)}`), cap);
+        if (nums.cut) cut = true;
+        parts.push(`${intOf(d.sent) || bales.length}B${nums.text}`);
+      }
+      if (intOf(d.thans) > 0) parts.push(`${intOf(d.thans)}t${mark(transferUnits.looseToken(i))}`);
+      const diff = transferUnits.diffWords(d);
+      out.push(` • ${transferPurpose.md(transferUnits.shadeText(d))} · ${parts.length ? parts.join(' + ') : 'nothing loaded'}${diff ? `  ${diff}` : ''}`);
+    }
+  }
+  if (cut) out.push(transferPurpose.italic(opts.chip === false ? BALES_NOTE_CARD : BALES_NOTE_HERE));
+  return out.join('\n');
+}
+
 /**
  * TRF-21 — "✅ 6 of 10 received · 🚚 4 still on the road (P7, P8, P9, P10)".
  * Empty unless a delivery has been confirmed while something is still
@@ -1492,6 +1584,17 @@ function receiptLine(aj, row = null) {
   const st = transferService.receiptState(aj);
   if (!st.partial) return '';
   const status = row ? String(row.status || '') : 'pending';
+  if (unitsBt(aj)) {
+    // TRF-26 — counted in B + t; a line's loose thans are one unit, named
+    // by its colour and count, never by a bale number (D6).
+    const rest = `${unitQty(aj, st.remaining)}`;
+    const list = unitWords(aj, st.remaining, BALE_PREVIEW_MAX);
+    if (status === 'rejected') {
+      return `\n✅ *${unitQty(aj, st.received)} received* at ${transferPurpose.md(aj.to)} · ↩ ${rest} returned to ${transferPurpose.md(aj.from)} (${list})`;
+    }
+    if (status !== 'pending') return '';
+    return `\n✅ *${transferUnits.fractionText(aj, st.received)} received* · 🚚 ${rest} still on the road (${list})`;
+  }
   if (status === 'rejected') {
     // The rest went home when the transfer was rejected — say so, never
     // "still on the road" under a ❌ Closed line.
@@ -1643,7 +1746,9 @@ function reportsBlock(aj, names = {}) {
     const verdict = r.status === 'confirmed' ? `✅ confirmed by ${nameOf(r.confirmedBy)}`
       : r.status === 'sent_back' ? `✖ cancelled by ${nameOf(r.sentBackBy)}${r.reason ? ` — ${mdEscape(r.reason)}` : ''}`
         : '🛂 awaiting an admin';
-    const bales = r.all && !(r.bales || []).length ? 'everything outstanding' : baleListPreview(r.bales || []);
+    // TRF-26 — a report of a loose load names its units, never a token.
+    const bales = r.all && !(r.bales || []).length ? 'everything outstanding'
+      : unitsBt(aj) ? unitWords(aj, r.bales || [], BALE_PREVIEW_MAX) : baleListPreview(r.bales || []);
     return `${r.doc && (r.doc.fileId || r.doc.url) ? '📎' : '📄'} Receipt ${r.n} · ${nameOf(r.by)} · ${fmtDate(r.on || r.at)} · ${bales} · ${verdict}`;
   });
   return `\n\n${lines.join('\n')}`;
@@ -2378,17 +2483,40 @@ async function handleReviewReconcile(bot, query, requestId) {
  *   Words added to `text` AFTER it is built are not counted: never do that.
  */
 function receiverCard(requestId, aj, statusLine = '', opts = {}) {
-  const shortNote = aj.short ? '\n⚠️ _Partially dispatched — some lines were short of stock._' : '';
+  // TRF-26 (spec 3.5) — a load received in complete bales and loose thans:
+  // the total of thans under the route, and the difference from the order in
+  // words where today's card says "short of stock" (option A, D4).
+  const bt = unitsBt(aj);
+  const diffLine = bt ? transferUnits.loadDiffLine(aj) : '';
+  const shortNote = bt ? (diffLine ? `\n${diffLine}` : '')
+    : (aj.short ? '\n⚠️ _Partially dispatched — some lines were short of stock._' : '');
+  const total = bt ? transferUnits.totalLine(aj) : '';
+  const head = `${headOf(aj)}${total ? `\n${total}` : ''}`;
   const status = statusLine ? `${statusLine}\n` : '';
   const front = (o) => (typeof opts.prefix === 'function' ? opts.prefix(o) : '');
+  // TRF-26 (spec 3.4) — an ADMIN who opens the card of a load logged the new
+  // way gets the view switch; in another view the lines are drawn in it.
+  const viewing = opts.admin === true && loggedBt(aj);
+  const view = viewing ? viewOf(opts.view) : 'b';
+  const block = (o) => {
+    if (view === 'b') return dispatchedBlock(aj, o);
+    const body = btViewBody(aj, view, { cap: o.cap });
+    return `${body.text}${body.cut ? `\n${transferPurpose.italic(BALES_NOTE_HERE)}` : ''}`;
+  };
+  const viewRows = viewing ? viewRow(requestId, view, transitTok(aj)) : [];
   // TRF-22 — a report is with the admins: the receiver's card shows it and
   // offers nothing to tap until they decide (no second report over the same bales).
   const pend = transferService.pendingReport(aj);
   if (pend) {
+    // TRF-26 — the units of a loose load are named outside any italic (a
+    // colour name with a Markdown character must not break the card).
+    const waits = bt
+      ? `\n\n🛂 Receipt ${pend.n} (${unitWords(aj, pend.bales || [], BALE_PREVIEW_MAX)}) is with the admins to confirm — nothing to do until they decide. You will be told.`
+      : `\n\n🛂 _Receipt ${pend.n} (${baleListPreview(pend.bales || [])}) is with the admins to confirm — nothing to do until they decide. You will be told._`;
     return {
-      text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}`
-        + `\n\n🛂 _Receipt ${pend.n} (${baleListPreview(pend.bales || [])}) is with the admins to confirm — nothing to do until they decide. You will be told._`),
-      kb: { inline_keyboard: [...balesChipRow(requestId, aj), ...docRows(requestId, aj)] },
+      text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${head}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${block(o)}${shortNote}${receiptLine(aj)}`
+        + waits),
+      kb: { inline_keyboard: [...viewRows, ...balesChipRow(requestId, aj), ...docRows(requestId, aj)] },
     };
   }
   // TRF-21 (owner, 30-Sep-2026) — the goods seldom arrive in one batch. ✅
@@ -2400,9 +2528,9 @@ function receiverCard(requestId, aj, statusLine = '', opts = {}) {
   // One printed number on two lines is two bales (two containers); a
   // number-keyed tick list cannot tell them apart, so that load is
   // received in one go.
-  const repeated = new Set(st.bales).size !== st.bales.length;
+  const repeated = bt ? unitsRepeat(aj, st.bales) : new Set(st.bales).size !== st.bales.length;
   const prompt = st.partial
-    ? `\n\n✅ Received confirms the remaining ${st.remaining.length} — a photo/PDF of the goods is required:`
+    ? `\n\n✅ Received confirms the remaining ${bt ? unitQty(aj, st.remaining) : st.remaining.length} — a photo/PDF of the goods is required:`
     : `${repeated ? '\n_This load carries the same bale number twice — it is received in one go._' : ''}`
       + '\n\nConfirm when the goods arrive and match — a photo/PDF of the received goods is required:';
   const someRow = st.remaining.length > 1 && !repeated
@@ -2418,11 +2546,11 @@ function receiverCard(requestId, aj, statusLine = '', opts = {}) {
     ? `\n\n✖ Receipt ${lastReport.n} was cancelled${lastReport.reason ? ` — ${mdEscape(lastReport.reason)}` : ''}`
     : '';
   return {
-    text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${headOf(aj)}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${dispatchedBlock(aj, o)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`),
+    text: fitBales((o) => `${front(o)}📦 *Transfer ${shortTransferRef(requestId)} incoming*\n${status}${head}${purposeBlock(aj, opts.row)}${departedLine(aj)}\n${block(o)}${shortNote}${receiptLine(aj)}${cancelled}${prompt}`),
     kb: { inline_keyboard: [[
       { text: '✅ Received', callback_data: `trf:rcv:${requestId}` },
       { text: '⚠️ Reject', callback_data: `trf:rej:${requestId}` },
-    ], ...someRow,
+    ], ...someRow, ...viewRows,
     // TRF-11 bale chip + TRF-9 docs — let the receiver check the load
     // against the numbers and the dispatcher's file BEFORE tapping Received.
     ...balesChipRow(requestId, aj), ...docRows(requestId, aj)] },
@@ -2440,6 +2568,8 @@ function stateLabel(row) {
     // TRF-21 — part of the load is here; the row is neither "in transit"
     // nor "received" and must say so.
     const st = transferService.receiptState(row.actionJSON);
+    // TRF-26 — a load received in complete bales and loose thans: `2/4B + 6/19t`.
+    if (st.partial && unitsBt(row.actionJSON)) return `partly received 📦 (${transferUnits.fractionText(row.actionJSON, st.received)})`;
     if (st.partial) return `partly received 📦 (${st.received.length} of ${st.bales.length})`;
     return 'in transit 🚚';
   }
@@ -2492,7 +2622,10 @@ function waitingLine(row, names = {}) {
     const by = row.approver ? ` by ${String(row.approver)}` : '';
     // TRF-21 — rejected after a partial delivery: only the rest went home.
     const st = transferService.receiptState(aj);
-    const where = st.received.length
+    // TRF-26 — what went home and what stayed, counted in B + t.
+    const where = st.received.length && unitsBt(aj)
+      ? `${unitQty(aj, st.remaining)} back at ${mdEscape(aj.from || 'the source')} · ${unitQty(aj, st.received)} kept at ${mdEscape(aj.to || 'the destination')}`
+      : st.received.length
       ? `${st.remaining.length} bale(s) back at ${mdEscape(aj.from || 'the source')} · ${st.received.length} kept at ${mdEscape(aj.to || 'the destination')}`
       : `bales back at ${mdEscape(aj.from || 'the source')}`;
     return `❌ ${B(`Closed${by}`)} · ${where}`
@@ -2515,7 +2648,9 @@ function waitingLine(row, names = {}) {
     // and the clock restarts at the last confirmation, not at dispatch.
     const st = transferService.receiptState(aj);
     if (st.partial) {
-      return `🚚 ${B(`With ${raw(aj.receiver)} to confirm the rest`)} · ${st.received.length} of ${st.bales.length} received${left}`
+      // TRF-26 — `2/4B + 6/19t received` for a load with loose thans.
+      const got = unitsBt(aj) ? transferUnits.fractionText(aj, st.received) : `${st.received.length} of ${st.bales.length}`;
+      return `🚚 ${B(`With ${raw(aj.receiver)} to confirm the rest`)} · ${got} received${left}`
         + `${waitedFor(aj.lastReceivedAt || aj.dispatchedAt || row.createdAt)}`;
     }
     return `🚚 ${B(`With ${raw(aj.receiver)} to confirm arrival`)}${left}`
@@ -2702,7 +2837,9 @@ async function detailCard(row, opts = {}) {
   const head = [
     `🚚 *${row.requestId}* — ${stateLabel(row)}`,
     waitingLine(row, await nameMap([aj.dispatcher, aj.receiver, row.user])),
-    headOf(aj) + purposeBlock(aj, row, opts.seesName !== false) + departedLine(aj),
+    // TRF-26 — a load received in B + t carries its total of thans.
+    headOf(aj) + (unitsBt(aj) && transferUnits.totalLine(aj) ? `\n${transferUnits.totalLine(aj)}` : '')
+      + purposeBlock(aj, row, opts.seesName !== false) + departedLine(aj),
     // Names typed on the Users sheet, outside any bold: a `_` or a `*` in
     // one must not make Telegram refuse the transfer's own view.
     `Dispatcher: ${transferPurpose.md(String(names[String(aj.dispatcher)]))} · Receiver: ${transferPurpose.md(String(names[String(aj.receiver)]))}`,
@@ -2718,7 +2855,9 @@ async function detailCard(row, opts = {}) {
     receipts.forEach((r, i) => {
       // A Drive id can carry `_`: as raw text it would pair with another
       // and blank the card (legacy Markdown) — a link entity is not parsed.
-      tail.push(`📦 Delivery ${i + 1}: ${(r.bales || []).length} bale(s) · ${fmtDate(r.on || r.at)} · ${mdEscape(nm[String(r.by)] || String(r.by || ''))}`
+      // TRF-26 — a delivery of a loose load is counted in B + t, never by token.
+      const what = unitsBt(aj) ? unitQty(aj, r.bales || []) : `${(r.bales || []).length} bale(s)`;
+      tail.push(`📦 Delivery ${i + 1}: ${what} · ${fmtDate(r.on || r.at)} · ${mdEscape(nm[String(r.by)] || String(r.by || ''))}`
         + `${r.doc && r.doc.url ? ` · [📸 photo](${r.doc.url})` : ''}`);
     });
   }
@@ -3050,10 +3189,13 @@ async function handleAction(bot, query, requestId, action) {
     // an earlier delivery are live at the destination and stay there.
     const st = transferService.receiptState(aj);
     const n = st.remaining.length;
+    // TRF-26 — a loose load is counted in B + t (a line's loose thans are one unit).
+    const bt = unitsBt(aj);
     const kept = st.received.length
-      ? ` The ${st.received.length} bale(s) already received stay at *${aj.to}*.` : '';
+      ? (bt ? ` The ${unitQty(aj, st.received)} already received stay at *${aj.to}*.`
+        : ` The ${st.received.length} bale(s) already received stay at *${aj.to}*.`) : '';
     await bot.editMessageText(
-      `⚠️ *Reject ${shortTransferRef(requestId)}?*\nThe records will return ${n} bale(s) to *${aj.from}* — only do this if the goods are NOT being accepted at ${aj.to}.${kept}`,
+      `⚠️ *Reject ${shortTransferRef(requestId)}?*\nThe records will return ${bt ? unitQty(aj, st.remaining) : `${n} bale(s)`} to *${aj.from}* — only do this if the goods are NOT being accepted at ${aj.to}.${kept}`,
       {
         chat_id: chatId, message_id: query.message.message_id, parse_mode: 'Markdown',
         reply_markup: { inline_keyboard: [
@@ -3096,7 +3238,8 @@ async function handleAction(bot, query, requestId, action) {
   // the mandatory photo/PDF arrives; nothing changes until then.
   if (action === 'rcv') {
     const st = transferService.receiptState(aj);
-    const rest = st.partial ? `the remaining ${st.remaining.length} bale(s)` : 'the received goods';
+    // TRF-26 — `the remaining 1B + 13t` for a loose load.
+    const rest = st.partial ? `the remaining ${unitsBt(aj) ? unitQty(aj, st.remaining) : `${st.remaining.length} bale(s)`}` : 'the received goods';
     await armDocGate(bot, chatId, userId, requestId, 'receive', {
       sealMessageId: query.message.message_id,
       sealText: `📦 *${shortTransferRef(requestId)}* — receipt pending 📸`,
@@ -3133,10 +3276,13 @@ async function handleAction(bot, query, requestId, action) {
       : `${res.mismatch.flippedBales}/${res.mismatch.expectedBales} bales`} matched) — admins should check the AuditLog._`
     : '';
   // TRF-21 — after a partial delivery the reject sends back only the rest.
+  // TRF-26 — a loose load says what went home and what stayed in B + t.
+  const btAbort = unitsBt(aj);
   const keptNote = res.kept && res.kept.length
-    ? ` ${res.kept.length} bale(s) received earlier stay at *${aj.to}*.` : '';
-  const revertedWord = res.kept && res.kept.length
-    ? `${(res.returned || []).length} bale(s) reverted` : 'bales reverted';
+    ? ` ${btAbort ? unitQty(aj, res.kept) : `${res.kept.length} bale(s)`} received earlier stay at *${aj.to}*.` : '';
+  const revertedWord = btAbort ? `${unitQty(aj, res.returned || [])} reverted`
+    : res.kept && res.kept.length
+      ? `${(res.returned || []).length} bale(s) reverted` : 'bales reverted';
   const card = res.kind === 'declined'
     ? `❌ *${shortTransferRef(requestId)} declined* — nothing was moved.\n${headOf(aj)}\n${linesBlock(aj.lines)}`
     : fitBales((o) => `❌ *${shortTransferRef(requestId)} rejected* — ${revertedWord} to *${aj.from}*.${keptNote}\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mmNote}`);
@@ -4182,6 +4328,20 @@ function btRefusal(res) {
   return `${transferPurpose.md((res && res.message) || 'Nothing was moved.')}${notes.length ? `\n${notes.join('\n')}` : ''}`;
 }
 
+/**
+ * The label of a receipt's notices: `received ✅`, `received ✅ (all 10, in 2
+ * deliveries)`, `partly received 📦 (6 of 10)`. TRF-26 — a loose load counts
+ * in B + t: `(all 4B + 19t, in 2 deliveries)`, `(2/4B + 6/19t)`.
+ */
+function receivedLabel(aj, st, closed) {
+  const deliveries = st.receipts.length;
+  const bt = unitsBt(aj);
+  if (closed) {
+    return deliveries > 1 ? `received ✅ (all ${bt ? unitQty(aj, st.bales) : st.bales.length}, in ${deliveries} deliveries)` : 'received ✅';
+  }
+  return `partly received 📦 (${bt ? transferUnits.fractionText(aj, st.received) : `${st.received.length} of ${st.bales.length}`})`;
+}
+
 /** Apply the receipt once the gate photo has landed (TRF-6). */
 async function completeReceipt(bot, session, userId) {
   const requestId = session.requestId;
@@ -4195,6 +4355,18 @@ async function completeReceipt(bot, session, userId) {
     const rep = await transferService.reportReceipt(requestId, userId, picks);
     if (!rep.ok) return { ok: false, message: rep.message };
     const st = transferService.receiptState(await ensureLineBales(rep.aj));
+    if (unitsBt(rep.aj)) {
+      // TRF-26 — the report of a loose load names its units: complete
+      // numbers and each line's loose thans by colour and count (D6).
+      const raj = rep.aj;
+      return {
+        ok: true, reported: true, report: rep.n, delivery: 0,
+        captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — receipt ${rep.n}: ${transferUnits.unitList(raj, rep.bales, cap)} (awaiting an admin)`),
+        sealText: `📦 *${shortTransferRef(requestId)} — receipt ${rep.n} reported*\n`
+          + `${unitQty(raj, rep.bales)}: ${unitWords(raj, rep.bales, BALE_PREVIEW_MAX)}${st.received.length ? ` · ${unitQty(raj, st.received)} received earlier` : ''}\n`
+          + '🛂 _With the admins to confirm — nothing moves until one of them taps ✅. You will be told._',
+      };
+    }
     return {
       ok: true, reported: true, report: rep.n, delivery: 0,
       captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — receipt ${rep.n}: ${balesWithin(rep.bales, cap)} (awaiting an admin)`),
@@ -4208,9 +4380,11 @@ async function completeReceipt(bot, session, userId) {
   const aj = await ensureLineBales(res.aj); // TRF-12 — pre-storage transfers
   const st = transferService.receiptState(aj);
   const deliveries = st.receipts.length;
-  const label = res.closed
-    ? (deliveries > 1 ? `received ✅ (all ${st.bales.length}, in ${deliveries} deliveries)` : 'received ✅')
-    : `partly received 📦 (${st.received.length} of ${st.bales.length})`;
+  const label = receivedLabel(aj, st, res.closed);
+  // TRF-26 — what one delivery carried: units by name, never a token (D6).
+  const bt = unitsBt(aj);
+  const listOf = (units, cap) => (bt ? unitWords(aj, units, cap) : balesWithin(units, cap));
+  const captionOf = (units, cap) => (bt ? transferUnits.unitList(aj, units, cap) : balesWithin(units, cap));
   await notifyAdmins(bot, requestId, aj, label, userId);
   if (row) await notifyRequester(bot, row, requestId, aj, label, userId);
   // TRF-21 — the dispatcher hears about every delivery too: what landed and
@@ -4224,7 +4398,7 @@ async function completeReceipt(bot, session, userId) {
     try {
       const ctx = await pushContext(requestId, aj);
       await bot.sendMessage(aj.dispatcher,
-        fitBales((o) => `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx.row)}${ctx.status ? `\n${ctx.status}` : ''}\n📦 This delivery: ${balesWithin(res.received, o.cap)}${heldTail(aj, ctx.row)}`),
+        fitBales((o) => `${shortCard(requestId, aj, label)}${noticeLines(aj, ctx.row)}${ctx.status ? `\n${ctx.status}` : ''}\n📦 This delivery: ${listOf(res.received, o.cap)}${heldTail(aj, ctx.row)}`),
         { parse_mode: 'Markdown', reply_markup: await noticeKb(requestId, aj, ctx.row, aj.dispatcher) });
     } catch (_) { /* best-effort */ }
   }
@@ -4246,9 +4420,9 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       partial: true,
       delivery: res.delivery,
-      captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`),
-      sealWith: (tail = '') => fitBales((o) => `📦 *${shortTransferRef(requestId)} — ${st.received.length} of ${st.bales.length} received* — `
-        + `${balesWithin(res.received, o.cap)} now live at *${aj.to}*; ${res.remaining.length} still on the road.`
+      captionNote: captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${captionOf(res.received, cap)}`),
+      sealWith: (tail = '') => fitBales((o) => `📦 *${shortTransferRef(requestId)} — ${bt ? transferUnits.fractionText(aj, st.received) : `${st.received.length} of ${st.bales.length}`} received* — `
+        + `${listOf(res.received, o.cap)} now live at *${aj.to}*; ${bt ? unitQty(aj, res.remaining) : res.remaining.length} still on the road.`
         + `${mismatchNote}\n_Your transfer card is updated — use it for the next delivery._` + tail),
     };
   }
@@ -4257,15 +4431,15 @@ async function completeReceipt(bot, session, userId) {
       ok: true,
       delivery: res.delivery,
       captionNote: '',
-      sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — every bale was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}` + tail),
+      sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — ${bt ? 'everything' : 'every bale'} was already live at *${aj.to}*; the transfer is now closed.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}` + tail),
     };
   }
   const seriesNote = deliveries > 1 ? ` (in ${deliveries} deliveries)` : '';
   return {
     ok: true,
     delivery: res.delivery,
-    captionNote: deliveries > 1 ? captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${balesWithin(res.received, cap)}`) : '',
-    sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — bales are now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}` + tail),
+    captionNote: deliveries > 1 ? captionBales(captionLead('receive', requestId), (cap) => ` — delivery ${deliveries}: ${captionOf(res.received, cap)}`) : '',
+    sealWith: (tail = '') => fitBales((o) => `✅ *${shortTransferRef(requestId)} received* — ${bt ? 'the goods are' : 'bales are'} now live at *${aj.to}*${seriesNote}.\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${mismatchNote}` + tail),
   };
 }
 
@@ -4293,12 +4467,24 @@ async function startReceivePicker(bot, chatId, userId, row, messageId, backCb = 
     }
   }
   for (const b of st.remaining) if (!seen.has(b)) { seen.add(b); items.push({ pkg: b, design: '', shade: '' }); }
+  if (unitsBt(aj)) {
+    // TRF-26 (D8) — one chip per complete bale (`8801`) and ONE per line's
+    // loose thans (`🧵 Gray · 6 loose`, the design added when two would read
+    // the same): a line whose count is short is left unticked and stays on
+    // the road. Each item carries what it counts, for the B + t figures.
+    items.length = 0;
+    for (const it of transferUnits.receiptItems(aj, st.remaining)) {
+      const c = transferUnits.unitCounts(aj, [it.unit]);
+      items.push({ pkg: it.unit, label: it.label, group: it.group, b: c.bales, t: c.thans });
+    }
+  }
   // Review (30-Sep) — the picker is its OWN message: the receiver's card
   // keeps its buttons, and a picker that times out is tombstoned by the
   // janitor without taking the card with it.
   sessionStore.set(userId, {
     type: SESSION_TYPE, step: 'receive_pick', requestId: row.requestId,
     from: aj.from, to: aj.to, _rcv: items, _rcvSel: [], _rcvPage: 0, _backCb: backCb || null,
+    _rcvBt: unitsBt(aj), // TRF-26
     _cardMessageId: messageId || null,
     flowMessageId: null,
     ttlMs: 30 * 60 * 1000, // counting bales off a truck — outlasts the default TTL
@@ -4321,6 +4507,7 @@ async function refreshCard(bot, chatId, messageId, userId, requestId, backCb) {
 async function showReceivePicker(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session || session.step !== 'receive_pick') return;
+  if (session._rcvBt) return showReceivePickerBt(bot, chatId, userId, session);
   const items = session._rcv || [];
   const sel = new Set(session._rcvSel || []);
   const pages = Math.max(1, Math.ceil(items.length / RCV_CHIPS_PER_PAGE));
@@ -4365,6 +4552,81 @@ async function showReceivePicker(bot, chatId, userId) {
     rows);
 }
 
+/**
+ * TRF-26 — what some items of the arrival picker count, in B + t: a complete
+ * bale is 1B, a line's loose thans its count of t.
+ */
+function rcvQty(items, units, empty = '0B') {
+  const want = new Set((units || []).map(String));
+  const c = { bales: 0, thans: 0 };
+  for (const it of items || []) {
+    if (!want.has(String(it.pkg))) continue;
+    c.bales += intOf(it.b);
+    c.thans += intOf(it.t);
+  }
+  return transferUnits.qtyText(c, { empty });
+}
+
+/** TRF-26 — the items' words: `8801, 8802 + 🧵 Gray · 6 loose`, at most `cap` numbers; never a token. */
+function rcvWords(items, units, cap = Infinity) {
+  const want = new Set((units || []).map(String));
+  const picked = (items || []).filter((it) => want.has(String(it.pkg)));
+  const nums = picked.filter((it) => !transferUnits.isLooseToken(it.pkg)).map((it) => it.pkg);
+  const labels = picked.filter((it) => transferUnits.isLooseToken(it.pkg)).map((it) => it.label);
+  return transferPurpose.md([nums.length ? balesWithin(nums, cap) : '', ...labels].filter(Boolean).join(' + ')) || '—';
+}
+
+/**
+ * TRF-26 (spec 3.5, D8) — the arrival tick list of a load in complete bales
+ * and loose thans: one chip per complete bale (`⬜ 8801`) and one per line's
+ * loose thans (`⬜ 🧵 Gray · 6 loose`); nothing ticked before the receiver
+ * taps, every tick undone by a second tap (rule 2). The text lists what is
+ * still on the road line by line, and the counts are in B + t.
+ */
+async function showReceivePickerBt(bot, chatId, userId, session) {
+  const items = session._rcv || [];
+  const sel = new Set(session._rcvSel || []);
+  const pages = Math.max(1, Math.ceil(items.length / RCV_CHIPS_PER_PAGE));
+  const page = Math.min(Math.max(Number(session._rcvPage) || 0, 0), pages - 1);
+  session._rcvPage = page;
+  sessionStore.set(userId, session);
+  const start = page * RCV_CHIPS_PER_PAGE;
+  const visible = items.slice(start, start + RCV_CHIPS_PER_PAGE);
+  const rows = chunk(visible.map((it, j) => ({
+    text: `${sel.has(it.pkg) ? '✅' : '⬜'} ${it.label || it.pkg}`, callback_data: `trf:rp:t:${start + j}`,
+  })), 3);
+  if (pages > 1) {
+    rows.push([
+      ...(page > 0 ? [{ text: '◀ Previous', callback_data: `trf:rp:pg:${page - 1}` }] : []),
+      { text: `${page + 1} / ${pages}`, callback_data: 'trf:noop' },
+      ...(page < pages - 1 ? [{ text: 'Next ▶', callback_data: `trf:rp:pg:${page + 1}` }] : []),
+    ]);
+  }
+  const all = items.map((it) => it.pkg);
+  if (sel.size) {
+    rows.push([{ text: `✅ Confirm ${rcvQty(items, [...sel])} of ${rcvQty(items, all)} arrived`, callback_data: 'trf:rp:go' }]);
+  }
+  rows.push([{ text: '↩ Not now', callback_data: `trf:rp:nn:${session.requestId}` }]);
+  const byLine = new Map();
+  for (const it of items) {
+    const k = it.group || 'Other';
+    if (!byLine.has(k)) byLine.set(k, []);
+    byLine.get(k).push(it.pkg);
+  }
+  const numsOf = (list) => list.filter((u) => !transferUnits.isLooseToken(u)).length;
+  const linesAt = (cap) => [...byLine].map(([k, list]) => ` • ${transferPurpose.md(k)}: ${rcvWords(items, list, cap)}`).join('\n');
+  const cutNote = (cap) => ([...byLine.values()].some((list) => numsOf(list) > cap)
+    ? '\n_Not every number is listed above: the buttons carry them all, page by page._' : '');
+  const pageNote = pages > 1 ? `\n_Showing ${start + 1}–${start + visible.length} of ${items.length}._` : '';
+  await render(bot, chatId, userId,
+    fitBales((o) => `📦 *${shortTransferRef(session.requestId)} — what is here now?*\n`
+    + `${transferPurpose.bold(session.from)} → ${transferPurpose.bold(session.to)} · ${rcvQty(items, all)} still on the road\n${linesAt(o.cap)}${cutNote(o.cap)}\n\n`
+    + 'Tick only what is physically in front of you. A line\'s loose thans are one tick: tick it only when every one of them is here. '
+    + 'The rest stay in transit for the next delivery.\n'
+    + `Ticked: *${rcvQty(items, [...sel], '0')}* of ${rcvQty(items, all)}${pageNote}`),
+    rows);
+}
+
 /** TRF-21 — ticks confirmed: arm the photo gate for exactly those bales. */
 async function askReceiptDoc(bot, chatId, userId) {
   const session = sessionStore.get(userId);
@@ -4373,12 +4635,20 @@ async function askReceiptDoc(bot, chatId, userId) {
   if (!picked.length) { await showReceivePicker(bot, chatId, userId); return; }
   const requestId = session.requestId;
   const rest = (session._rcv || []).length - picked.length;
+  // TRF-26 — a loose load counts what was ticked, and what stays, in B + t.
+  const items = session._rcv || [];
+  const bt = !!session._rcvBt;
+  const others = items.map((it) => it.pkg).filter((u) => !picked.includes(u));
+  const tickedQty = bt ? rcvQty(items, picked) : `${picked.length} bale(s)`;
   await armDocGate(bot, chatId, userId, requestId, 'receive', {
     sealMessageId: session.flowMessageId,
-    sealText: `📦 *${shortTransferRef(requestId)}* — ${picked.length} bale(s) ticked ✔ · receipt pending 📸`,
+    sealText: `📦 *${shortTransferRef(requestId)}* — ${tickedQty} ticked ✔ · receipt pending 📸`,
     promptText: `📸 *Photo required — ${shortTransferRef(requestId)}*\n`
-      + `Send a photo or PDF of the ${picked.length} bale(s) received now (${baleListPreview(picked)}).\n`
-      + `_They go live at *${session.to}* when it arrives; the other ${rest} stay on the road._`,
+      + (bt
+        ? `Send a photo or PDF of the ${tickedQty} received now (${rcvWords(items, picked, BALE_PREVIEW_MAX)}).\n`
+          + `They go live at ${transferPurpose.bold(session.to)} when it arrives; the other ${rcvQty(items, others)} stay on the road.`
+        : `Send a photo or PDF of the ${picked.length} bale(s) received now (${baleListPreview(picked)}).\n`
+          + `_They go live at *${session.to}* when it arrives; the other ${rest} stay on the road._`),
     kb: [[{ text: '↩ Not now', callback_data: `trf:nn:${requestId}` }]],
     keep: {
       rcvBales: picked, cardMessageId: session._cardMessageId || null,
@@ -4675,11 +4945,27 @@ async function receiptReviewCard(requestId, row, names, viewerId, opts = {}) {
   const st = transferService.receiptState(aj);
   // Words in front of the card (the heading of the message it is sent in) are fitted with it.
   const front = typeof opts.prefix === 'string' ? opts.prefix : '';
-  const text = fitBales((o) => `${front}🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${st.bales.length} bale(s)*`
-    + `${purposeBlock(aj, row)}\n`
+  // TRF-26 (spec 3.4, 3.5) — a loose load: the head and the progress in
+  // B + t, the total of thans, and (a load logged the new way) the view
+  // switch; in another view the lines are drawn in it.
+  const bt = unitsBt(aj);
+  const viewing = loggedBt(aj);
+  const view = viewing ? viewOf(opts.view) : 'b';
+  const block = (o) => {
+    if (view === 'b') return dispatchedBlock(aj, o);
+    const body = btViewBody(aj, view, { cap: o.cap });
+    return `${body.text}${body.cut ? `\n${transferPurpose.italic(BALES_NOTE_HERE)}` : ''}`;
+  };
+  const qty = bt ? unitQty(aj, st.bales) : `${st.bales.length} bale(s)`;
+  const total = bt ? transferUnits.totalLine(aj) : '';
+  const progress = bt
+    ? `🟡 ${transferUnits.fractionText(aj, st.received)} received · 🚚 ${unitQty(aj, st.remaining)} still on the road`
+    : `🟡 ${st.received.length} of ${st.bales.length} received · 🚚 ${st.remaining.length} still on the road`;
+  const text = fitBales((o) => `${front}🚚 *${shortTransferRef(requestId)} · ${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')} · ${qty}*`
+    + `${total ? `\n${total}` : ''}${purposeBlock(aj, row)}\n`
     + `${waitingLine(row, names)}\n${departedLine(aj).replace(/^\n/, '')}${aj.dispatcher ? ` · dispatched by ${mdEscape(names[String(aj.dispatcher)] || String(aj.dispatcher))}` : ''}\n`
-    + `🟡 ${st.received.length} of ${st.bales.length} received · 🚚 ${st.remaining.length} still on the road\n\n`
-    + `${dispatchedBlock(aj, o)}${reportsBlock(aj, names)}`);
+    + `${progress}\n\n`
+    + `${block(o)}${reportsBlock(aj, names)}`);
   const rows = [];
   if (pend) {
     if (String(pend.by) === String(viewerId)) rows.push([{ text: `🔒 Receipt ${pend.n} — you reported it; another admin confirms`, callback_data: 'trf:noop' }]);
@@ -4689,6 +4975,7 @@ async function receiptReviewCard(requestId, row, names, viewerId, opts = {}) {
       rows.push([{ text: `✖ Cancel Receipt ${pend.n}`, callback_data: `trf:rcno:${requestId}:${pend.n}` }]);
     }
   }
+  if (viewing) rows.push(...viewRow(requestId, view, transitTok(aj)));
   rows.push(...balesChipRow(requestId, aj), ...docRows(requestId, aj));
   return { text, rows };
 }
@@ -4718,8 +5005,13 @@ async function sendReceiptReviewCards(bot, requestId, reporterId) {
 
 /** Design · shade of a bale from the dispatched lines, '' when unknown. */
 function lineOfBale(aj, bale) {
-  for (const d of (Array.isArray(aj.dispatched) ? aj.dispatched : [])) {
-    if ((d.bales || []).map(String).includes(String(bale))) return `${d.design} · ${shadeLabel(d.shade)}`;
+  // TRF-26 — a loose load names its colour (D10) and knows its tokens' lines.
+  const bt = unitsBt(aj);
+  const ds = Array.isArray(aj.dispatched) ? aj.dispatched : [];
+  const i = bt ? transferUnits.tokenIndex(bale) : -1;
+  if (i >= 0) return ds[i] ? `${ds[i].design} · ${transferUnits.shadeText(ds[i])}` : '';
+  for (const d of ds) {
+    if ((d.bales || []).map(String).includes(String(bale))) return `${d.design} · ${bt ? transferUnits.shadeText(d) : shadeLabel(d.shade)}`;
   }
   return '';
 }
@@ -4761,14 +5053,38 @@ async function showReceiptReview(bot, query, requestId, n) {
   }
   const grouped = (cap) => `${[...byLine].map(([k, list]) => ` • ${k} ×${list.length}: ${balesWithin(list, cap)}`).join('\n')}`
     + ([...byLine.values()].some((list) => list.length > cap) ? `\n_${BALES_NOTE_CARD}_` : '');
+  const bt = unitsBt(aj);
+  // TRF-26 — a loose load: one line per complete bale and one per line's
+  // loose thans (`6 loose thans · 9031-C · 3 - Gray`), the counts in B + t.
+  const unitLine = (u) => {
+    const i = transferUnits.tokenIndex(u);
+    if (i < 0) return ` • ${transferPurpose.md(u)}${lineAt(u) ? ` · ${lineAt(u)}` : ''}`;
+    const n = intOf(((aj.dispatched || [])[i] || {}).thans);
+    return ` • ${n} loose than${n === 1 ? '' : 's'}${lineAt(u) ? ` · ${lineAt(u)}` : ''}`;
+  };
+  const groupedBt = (cap) => `${[...byLine].map(([k, list]) => ` • ${k} · ${unitQty(aj, list)}: ${unitWords(aj, list, cap)}`).join('\n')}`
+    + ([...byLine.values()].some((list) => transferUnits.numbersOnly(list).length > cap) ? `\n${transferPurpose.italic(BALES_NOTE_CARD)}` : '');
+  const afterUnits = [...st.received, ...pend.bales.map(String).filter((u) => !st.received.includes(u))];
+  const afterLine = () => {
+    if (!bt) {
+      return after >= st.bales.length
+        ? `After this: ${st.bales.length} of ${st.bales.length} received — the transfer closes ✅`
+        : `After this: ${after} of ${st.bales.length} received — ${st.bales.length - after} still on the road`;
+    }
+    const rest = st.bales.filter((u) => !afterUnits.includes(u));
+    return rest.length
+      ? `After this: ${transferUnits.fractionText(aj, afterUnits)} received — ${unitQty(aj, rest)} still on the road`
+      : `After this: ${transferUnits.fractionText(aj, afterUnits)} received — the transfer closes ✅`;
+  };
   const text = fitBales((o) => `📥 *Receipt ${pend.n} of ${shortTransferRef(requestId)} — to confirm*\n`
     + `Reported by ${mdEscape(names[String(pend.by)] || String(pend.by))} · ${fmtDate(pend.on || pend.at)}${waitedFor(pend.at)}\n`
     + `${mdEscape(aj.from || '?')} → ${mdEscape(aj.to || '?')}\n\n`
-    + `This delivery (${pend.bales.length}):\n${o.cap === Infinity ? perBale : grouped(o.cap)}\n→ flips to available at *${mdEscape(aj.to || '?')}*\n\n`
-    + (st.received.length ? `Already confirmed: ${baleListPreview(st.received)} (${st.received.length})\n` : '')
-    + (after >= st.bales.length
-      ? `After this: ${st.bales.length} of ${st.bales.length} received — the transfer closes ✅`
-      : `After this: ${after} of ${st.bales.length} received — ${st.bales.length - after} still on the road`)
+    + (bt
+      ? `This delivery (${unitQty(aj, pend.bales)}):\n${o.cap === Infinity ? pend.bales.map(unitLine).join('\n') : groupedBt(o.cap)}\n→ flips to available at *${mdEscape(aj.to || '?')}*\n\n`
+        + (st.received.length ? `Already confirmed: ${unitWords(aj, st.received, BALE_PREVIEW_MAX)} (${unitQty(aj, st.received)})\n` : '')
+      : `This delivery (${pend.bales.length}):\n${o.cap === Infinity ? perBale : grouped(o.cap)}\n→ flips to available at *${mdEscape(aj.to || '?')}*\n\n`
+        + (st.received.length ? `Already confirmed: ${baleListPreview(st.received)} (${st.received.length})\n` : ''))
+    + afterLine()
     + (pend.doc && (pend.doc.fileId || pend.doc.url) ? `\n\n📎 Receipt ${pend.n} document — sent below` : '\n\n⚠️ _No document on this report yet._'));
   await bot.editMessageText(text, {
     chat_id: chatId, message_id: query.message.message_id, parse_mode: 'Markdown',
@@ -4790,20 +5106,21 @@ async function announceReceipt(bot, requestId, res, adminId) {
   const st = transferService.receiptState(aj);
   const names = await nameMap([adminId, aj.receiver, aj.dispatcher, row && row.user]);
   const admin = mdEscape(names[String(adminId)] || String(adminId));
-  const deliveries = st.receipts.length;
-  const label = res.closed
-    ? (deliveries > 1 ? `received ✅ (all ${st.bales.length}, in ${deliveries} deliveries)` : 'received ✅')
-    : `partly received 📦 (${st.received.length} of ${st.bales.length})`;
+  const label = receivedLabel(aj, st, res.closed);
+  const bt = unitsBt(aj);
   // TRF-25 (row B7) — the short line under the first line; once the goods
   // are all here, the sentence that nothing is held.
   const shortLine = noticeLines(aj, row ? { ...row, actionJSON: aj } : null);
   // The bales of this receipt are listed in full while the message fits one
   // Telegram message (a receipt of several hundred bales would not).
   const textAt = (cap, short) => {
-    const bales = (res.received || []).length ? balesWithin(res.received, cap) : '';
+    // TRF-26 — a loose load names its units (never a token) and counts in B + t.
+    const bales = (res.received || []).length ? (bt ? unitWords(aj, res.received, cap) : balesWithin(res.received, cap)) : '';
+    const rest = bt ? `${unitQty(aj, st.remaining)} still on the road (${unitWords(aj, st.remaining, BALE_PREVIEW_MAX)})`
+      : `${st.remaining.length} still on the road (${baleListPreview(st.remaining)})`;
     return res.closed
-      ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}Every bale is received — the transfer is closed.${heldTail(aj, row)}`
-      : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales} now live at *${mdEscape(aj.to)}* · ${st.remaining.length} still on the road (${baleListPreview(st.remaining)}).\n_Your card is updated — use it for the next delivery._`;
+      ? `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales ? `${bales} now live at *${mdEscape(aj.to)}*. ` : ''}${bt ? 'Everything' : 'Every bale'} is received — the transfer is closed.${heldTail(aj, row)}`
+      : `✅ *${shortTransferRef(requestId)} — receipt ${res.report.n} confirmed by ${admin}*${short}\n${bales} now live at *${mdEscape(aj.to)}* · ${rest}.\n_Your card is updated — use it for the next delivery._`;
   };
   const receiverText = fitBales((o) => textAt(o.cap, shortLine));
   const targets = new Set([String(aj.receiver || ''), String(aj.dispatcher || '')]);
@@ -5039,9 +5356,27 @@ async function settledCard(requestId, row, userId, view = 'b') {
  * receipt cards (step 4) add their stage here.
  * @returns {Promise<{text:string, rows:Array, ownFirst:boolean}|null>}
  */
-async function viewCardFor(requestId, row, view, userId, tok) {
+async function viewCardFor(requestId, row, view, userId, tok, opts = {}) {
   const aj = row.actionJSON || {};
   if (!loggedBt(aj)) return null;
+  if (row.status === 'pending' && aj.stage === 'in_transit') {
+    // TRF-26 (step 4) — on the road: the admins' receipt confirmation card
+    // while a receipt waits for them, else the receiver's card as an admin
+    // opens it. Its token follows the receipt (transitTok): a card drawn
+    // before a delivery was confirmed, or a report made or cancelled, is out
+    // of date and never brings back a ✅ Confirm of a receipt now settled.
+    if (String(tok) !== transitTok(aj)) return null;
+    if (transferService.pendingReport(aj)) {
+      const rv = await receiptReviewCard(requestId, row, await nameMap(cardPeople(row)), userId, { view, prefix: opts.prefix });
+      return { text: rv.text, rows: rv.rows, ownFirst: false };
+    }
+    const names = await nameMap([aj.dispatcher, aj.receiver, row.user]);
+    const standIn = String(aj.receiver) !== String(userId)
+      ? `\n👤 _You are acting for ${names[String(aj.receiver)] || 'the assigned person'} — this is their card._`
+      : '';
+    const card = receiverCard(requestId, await ensureLineBales(aj), `${waitingLine(row, names)}${standIn}`, { row, view, admin: true });
+    return { text: card.text, rows: card.kb.inline_keyboard, ownFirst: false };
+  }
   const pd = aj.pendingDispatch;
   if (row.status === 'pending' && aj.stage === 'admin_review' && pd && !pd.direct) {
     if (String(tok) !== pkgToken(pd)) return null;
@@ -5075,7 +5410,12 @@ async function handleViewSwitch(bot, query, requestId, view, tok) {
     await bot.answerCallbackQuery(query.id, { text: '🚚 Transfer not found or already closed.', show_alert: true }).catch(() => {});
     return true;
   }
-  const card = await viewCardFor(requestId, row, viewOf(view), userId, tok);
+  // TRF-26 — the admins' receipt card is DM'd under a heading of its own
+  // (`📥 Receipt 2 to confirm`): a redraw keeps it.
+  const shownText = String((query.message && query.message.text) || '');
+  const head = shownText.match(/^📥 Receipt (\d+) to confirm\n/);
+  const card = await viewCardFor(requestId, row, viewOf(view), userId, tok,
+    head ? { prefix: `📥 *Receipt ${head[1]} to confirm*\n` } : {});
   if (!card) {
     await bot.answerCallbackQuery(query.id, {
       text: 'This card is out of date — open the transfer again from 📋 Transfers.', show_alert: true,
@@ -5086,9 +5426,12 @@ async function handleViewSwitch(bot, query, requestId, view, tok) {
   const tapped = (query.message && query.message.reply_markup && query.message.reply_markup.inline_keyboard) || [];
   // showActionCard's navigation row always carries 📋 Transfers; a DM copy has none.
   const nav = tapped.find((r) => Array.isArray(r) && r.some((b) => b && b.callback_data === 'trf:list'));
+  // TRF-26 — a DM receipt card ends with 🔎 View details: kept too.
+  const info = nav ? null : tapped.find((r) => Array.isArray(r) && r.some((b) => b && /^trf:info:/.test(String(b.callback_data || ''))));
   const own = nav ? await purposeRows(requestId, row, userId) : [];
   const rows = card.ownFirst ? [...own, ...card.rows] : [...card.rows, ...own];
   if (nav) rows.push(nav);
+  if (info) rows.push(info);
   try {
     await bot.editMessageText(card.text, {
       chat_id: query.message.chat.id, message_id: query.message.message_id,
@@ -5213,7 +5556,8 @@ async function showActionCard(bot, query, requestId, opts = {}) {
   if (toDispatch) {
     card = dispatcherCard(requestId, aj, names[String(aj.receiver)], status, { row });
   } else {
-    card = receiverCard(requestId, await ensureLineBales(aj), status, { row }); // TRF-12
+    // TRF-26 — an admin opening the receiver's card gets the view switch.
+    card = receiverCard(requestId, await ensureLineBales(aj), status, { row, admin: auth.isAdmin(userId) }); // TRF-12
   }
   await editInPlace(card.text, { inline_keyboard: [...card.kb.inline_keyboard, ...own, navRow] });
   return true;
@@ -5240,7 +5584,8 @@ async function showList(bot, chatId, userId, messageId) {
     const pendRep = aj.stage === 'in_transit' ? transferService.pendingReport(aj) : null; // TRF-22
     const badge = pendRep ? `🛂 receipt ${pendRep.n} awaiting admin`
       : aj.stage === 'in_transit'
-        ? (rst && rst.partial ? `📦 ${rst.received.length} of ${rst.bales.length} received` : '🚚 in transit') // TRF-21
+        // TRF-21; TRF-26 — a load with loose thans counts the part delivery `1/4B + 6/19t`.
+        ? (rst && rst.partial ? (unitsBt(aj) ? `📦 ${transferUnits.fractionText(aj, rst.received)} received` : `📦 ${rst.received.length} of ${rst.bales.length} received`) : '🚚 in transit')
         : aj.stage === 'admin_review' ? '🛂 awaiting approval' : '⏳ awaiting dispatch';
     const holder = pendRep ? 'an admin' : aj.stage === 'in_transit' ? names[String(aj.receiver)]
       : aj.stage === 'admin_review' ? 'an admin' : names[String(aj.dispatcher)];
