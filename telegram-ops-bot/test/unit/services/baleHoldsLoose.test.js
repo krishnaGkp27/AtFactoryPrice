@@ -108,3 +108,61 @@ test('C15: a stalled direct dispatch names its bales and the loose thans of its 
   const legacy = sentinel._internals.checkUnfinishedDispatch({ inventory, pending: [{ requestId: 'TR-9', actionJSON: { action: 'transfer_stock', from: 'Store A', to: 'Store B', pendingDispatch: { direct: true, submittedAt: pd.submittedAt, bales: ['8801'], baleUids: ['C1'] } } }], now });
   assert.match(legacy[0], /carries a dispatch of bale\(s\) 8801 that was started/, 'a legacy park reads as before');
 });
+
+/* ── Review of step 1 (19-Dec-2026) ─────────────────────────────────────── */
+
+const WITH_AT = {
+  ...DISPATCHED,
+  dispatched: [{ ...DISPATCHED.dispatched[0], baleAt: [[0, 2]] }],
+};
+const C14_INV = () => [
+  { rowIndex: 2, baleUid: 'C1', packageNo: '8801' }, { rowIndex: 3, baleUid: 'C2', packageNo: '8801' },
+  { rowIndex: 4, baleUid: 'L1', packageNo: '8803' }, { rowIndex: 5, baleUid: 'L2', packageNo: '8803' },
+];
+const NOW = Date.parse('2026-12-19T12:00:00Z');
+
+test('review F5: C14 finds a complete bale\'s row renumbered to an opened bale of the same load', () => {
+  const inventory = C14_INV().map((r) => (r.baleUid === 'C2' ? { ...r, packageNo: '8803' } : r));
+  assert.deepEqual(sentinel._internals.checkTransferNumbers({ inventory: C14_INV(), pending: [{ requestId: 'TR-9', actionJSON: WITH_AT }], now: NOW }), []);
+  const f = sentinel._internals.checkTransferNumbers({ inventory, pending: [{ requestId: 'TR-9', actionJSON: WITH_AT }], now: NOW });
+  assert.equal(f.length, 1);
+  assert.match(f[0], /8803 \(row 3\)/);
+  // …and a loose row renumbered to the complete bale's number.
+  const loose = C14_INV().map((r) => (r.baleUid === 'L2' ? { ...r, packageNo: '8801' } : r));
+  assert.match(sentinel._internals.checkTransferNumbers({ inventory: loose, pending: [{ requestId: 'TR-9', actionJSON: WITH_AT }], now: NOW })[0], /8801 \(row 5\)/);
+});
+
+test('review F5 / survivors: C14 checks a parked package (direct or for review) the same way', () => {
+  const pd = { bales: ['8801'], openedBales: ['8803'], baleUids: ['C1', 'C2', 'L1', 'L2'], dispatched: WITH_AT.dispatched };
+  for (const extra of [{ direct: true }, {}]) {
+    const pending = [{ requestId: 'TR-9', actionJSON: { action: 'transfer_stock', from: 'Store A', to: 'Store B', stage: 'admin_review', pendingDispatch: { ...pd, ...extra } } }];
+    assert.deepEqual(sentinel._internals.checkTransferNumbers({ inventory: C14_INV(), pending, now: NOW }), [], 'a clean park');
+    const swapped = C14_INV().map((r) => (r.baleUid === 'C1' ? { ...r, packageNo: '8803' } : r));
+    const f = sentinel._internals.checkTransferNumbers({ inventory: swapped, pending, now: NOW });
+    assert.equal(f.length, 1);
+    assert.match(f[0], /8803 \(row 2\)/);
+    // The park's opened bales are named: a loose-only park of 8803 is clean.
+    const loose = [{ requestId: 'TR-9', actionJSON: { action: 'transfer_stock', from: 'Store A', to: 'Store B', pendingDispatch: { ...extra, bales: [], openedBales: ['8803'], baleUids: ['L1', 'L2'] } } }];
+    assert.deepEqual(sentinel._internals.checkTransferNumbers({ inventory: C14_INV(), pending: loose, now: NOW }), []);
+    const renum = C14_INV().map((r) => (r.baleUid === 'L1' ? { ...r, packageNo: '7777' } : r));
+    assert.match(sentinel._internals.checkTransferNumbers({ inventory: renum, pending: loose, now: NOW })[0], /7777/);
+  }
+});
+
+test('review (survivors): a token in a bales list never reaches a C14 finding', () => {
+  const aj = { ...WITH_AT, bales: ['8801', 't#0'] };
+  const renum = C14_INV().map((r) => (r.baleUid === 'L1' ? { ...r, packageNo: '7777' } : r));
+  const f = sentinel._internals.checkTransferNumbers({ inventory: renum, pending: [{ requestId: 'TR-9', actionJSON: aj }], now: NOW });
+  assert.doesNotMatch(f[0], /t#/);
+});
+
+test('review (survivors): an opened bale on two loose lines is still on the road until both tokens arrived', () => {
+  const two = {
+    ...DISPATCHED, units: ['8801', 't#0', 't#1'],
+    dispatched: [DISPATCHED.dispatched[0], { design: '9031-C', shade: '6', requested: 0, sent: 0, bales: [], baleThans: 0, reqThans: 1, thans: 1, thanUids: ['L3'], looseFrom: [{ packageNo: '8803', thans: 1 }] }],
+    receivedBales: ['t#0'],
+  };
+  const scope = [{ rowIndex: 4, packageNo: '8803', thanNo: 3, status: 'available', warehouse: 'Store A' }];
+  const p = baleEdit.numberProblem({ to: '12345', from: '8803', scopeRows: scope, allRows: scope, pending: [{ requestId: 'TR-20261219-001', status: 'pending', actionJSON: two }] });
+  assert.match(p.message, /is on the road/);
+});

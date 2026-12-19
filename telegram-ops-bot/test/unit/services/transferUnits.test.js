@@ -181,10 +181,12 @@ test('uidsOfUnits: a token is its line\'s thans still on the road; a number neve
     { baleUid: 'L1', packageNo: '8803' }, { baleUid: 'L2', packageNo: '8803' },
   ];
   const aj = { units: ['8801', 't#0'], dispatched: [{ thans: 2, thanUids: ['L1', 'L2'] }] };
-  assert.deepEqual(U.uidsOfUnits(aj, ['8801'], rows, ['B1', 'B2', 'L1', 'L2']), { uids: ['B1', 'B2'], empty: [] });
-  assert.deepEqual(U.uidsOfUnits(aj, ['t#0'], rows, ['B1', 'L2']), { uids: ['L2'], empty: [] });
-  assert.deepEqual(U.uidsOfUnits(aj, ['8803'], rows, ['L1', 'L2']), { uids: [], empty: ['8803'] }, 'an opened number is never a unit');
-  assert.deepEqual(U.uidsOfUnits(aj, ['t#0', '8801'], rows, ['B1']), { uids: ['B1'], empty: ['t#0'] });
+  // Review of step 1: the result also carries `stale` and `all`; here only uids and empty are asserted.
+  const ue = (r) => ({ uids: r.uids, empty: r.empty });
+  assert.deepEqual(ue(U.uidsOfUnits(aj, ['8801'], rows, ['B1', 'B2', 'L1', 'L2'])), { uids: ['B1', 'B2'], empty: [] });
+  assert.deepEqual(ue(U.uidsOfUnits(aj, ['t#0'], rows, ['B1', 'L2'])), { uids: ['L2'], empty: [] });
+  assert.deepEqual(ue(U.uidsOfUnits(aj, ['8803'], rows, ['L1', 'L2'])), { uids: [], empty: ['8803'] }, 'an opened number is never a unit');
+  assert.deepEqual(ue(U.uidsOfUnits(aj, ['t#0', '8801'], rows, ['B1'])), { uids: ['B1'], empty: ['t#0'] });
 });
 
 test('receiptItems: one item per unit, grouped by line', () => {
@@ -269,7 +271,7 @@ test('settle: kept, dropped, opened bales, units, totals, short and differs', ()
   assert.deepEqual(all.units, ['8801', '8805', 't#0']);
   assert.equal(all.uids.length, 6);
   assert.deepEqual(all.dispatched[0], {
-    design: '9031-C', shade: '3', requested: 2, sent: 2, bales: ['8801', '8805'], baleThans: 4,
+    design: '9031-C', shade: '3', requested: 2, sent: 2, bales: ['8801', '8805'], baleAt: [[0, 2], [2, 2]], baleThans: 4,
     reqThans: 3, thans: 2, thanUids: ['O1', 'O2'], looseFrom: [{ packageNo: '8803', thans: 2 }], mixedBales: ['8805'],
   });
   assert.equal(all.short, true);
@@ -303,4 +305,122 @@ test('settle: a load equal to its order neither differs nor is short; a line of 
 test('replayNotes: one instruction per bale of loose thans dropped', () => {
   assert.deepEqual(U.replayNotes([{ n: '8803', th: '1', why: 'bale complete again' }, { n: '8803', th: '2', why: 'bale complete again' }, { n: '8801', why: 'gone' }]),
     ['🚫 not recorded: 8803 · 2t (bale complete again). Take them off the truck, or send the transfer back and pick 8803 as a complete bale.']);
+});
+
+/* ── Review of step 1 (19-Dec-2026) ─────────────────────────────────────── */
+
+const BAT = {
+  units: ['746', '0746', 't#0'], baleUids: ['A1', 'A2', 'Z1', 'Z2', 'L1'],
+  dispatched: [
+    { design: 'D', shade: '3', bales: ['746'], baleAt: [[0, 2]], thans: 1, thanUids: ['L1'], looseFrom: [{ packageNo: '8803', thans: 1 }] },
+    { design: 'E', shade: '3', bales: ['0746'], baleAt: [[2, 2]], thans: 0, thanUids: [], looseFrom: [] },
+  ],
+};
+const BAT_ROWS = () => [
+  { baleUid: 'A1', packageNo: '746' }, { baleUid: 'A2', packageNo: '746' },
+  { baleUid: 'Z1', packageNo: '0746' }, { baleUid: 'Z2', packageNo: '0746' },
+  { baleUid: 'L1', packageNo: '8803' },
+];
+
+test('review F1: uidsOfUnits resolves a number through baleAt by its literal text; 746 is not 0746', () => {
+  const all = ['A1', 'A2', 'Z1', 'Z2', 'L1'];
+  const r = U.uidsOfUnits(BAT, ['746'], BAT_ROWS(), all);
+  assert.deepEqual(r.uids, ['A1', 'A2']);
+  assert.deepEqual(r.empty, []);
+  assert.deepEqual(r.stale, []);
+  assert.deepEqual(U.uidsOfUnits(BAT, ['0746'], BAT_ROWS(), all).uids, ['Z1', 'Z2']);
+  assert.deepEqual(U.uidsOfUnits(BAT, ['746'], BAT_ROWS(), ['A2', 'Z1']).uids, ['A2'], 'intersected with the remaining ids');
+});
+
+test('review F1: a row of a unit that no longer carries its number is reported stale, not resolved', () => {
+  const rows = BAT_ROWS();
+  rows[1].packageNo = '9999';
+  rows[4].packageNo = '7777';
+  const r = U.uidsOfUnits(BAT, ['746', 't#0'], rows, ['A1', 'A2', 'Z1', 'Z2', 'L1']);
+  assert.deepEqual(r.uids, ['A1']);
+  assert.deepEqual(r.stale, [{ unit: '746', uid: 'A2' }, { unit: 't#0', uid: 'L1' }]);
+  assert.deepEqual(r.empty, []);
+  // A unit all of whose rows are gone from the road is empty.
+  assert.deepEqual(U.uidsOfUnits(BAT, ['0746'], rows, ['A1']).empty, ['0746']);
+});
+
+test('review F1: a request with no baleAt falls back to the number match of before', () => {
+  const aj = { units: ['8801'], dispatched: [{ bales: ['8801'], thans: 0, thanUids: [] }] };
+  const rows = [{ baleUid: 'B1', packageNo: '8801' }, { baleUid: 'B2', packageNo: '08801' }];
+  assert.deepEqual(U.uidsOfUnits(aj, ['8801'], rows, ['B1', 'B2']).uids, ['B1', 'B2']);
+});
+
+test('review F1: settle records baleAt per complete bale, parallel to bales', () => {
+  const rows = inv();
+  const plan = U.resolvePicks(rows, AJ, { v: 2, lines: [{ b: [{ n: '8801', c: 'Dec26' }, { n: '8805', c: 'Dec26' }], t: [{ u: 'O1', n: '8803', th: '1', c: 'Dec26' }] }] });
+  const ready = U.uniqueAfterMint(rows, new Map(), plan);
+  const done = U.settle(ready, ready.rows, []);
+  assert.deepEqual(done.dispatched[0].baleAt, [[0, 2], [2, 2]]);
+  assert.deepEqual(done.uids.slice(2, 4), ['M1', 'M2']);
+  const some = U.settle(ready, ready.rows.filter((r) => r.baleUid !== 'C1b'), []);
+  assert.deepEqual(some.dispatched[0].bales, ['8805']);
+  assert.deepEqual(some.dispatched[0].baleAt, [[0, 2]]);
+  assert.deepEqual(some.uids.slice(0, 2), ['M1', 'M2']);
+});
+
+test('review F3/F4: settle words what the write left: shared id, bale complete again', () => {
+  const rows = inv();
+  const plan = U.resolvePicks(rows, AJ, { v: 2, lines: [{ b: [{ n: '8801', c: 'Dec26' }], t: [{ u: 'O1', n: '8803', th: '1', c: 'Dec26' }, { u: 'O2', n: '8803', th: '2', c: 'Dec26' }] }] });
+  const ready = U.uniqueAfterMint(rows, new Map(), plan);
+  const done = U.settle(ready, ready.rows.filter((r) => !['C1a', 'C1b', 'O1', 'O2'].includes(r.baleUid)), [], { shared: ['C1a', 'O1'], completeAgain: ['O2'] });
+  assert.deepEqual(done.dropped.map((d) => [d.n, d.why]), [['8801', 'shared id'], ['8803', 'shared id'], ['8803', 'bale complete again']]);
+});
+
+test('review (survivors): no token for a line with no loose thans; carriesLoose reads the dispatched lines', () => {
+  const rows = inv();
+  const aj = { from: 'Store A', lines: [{ design: '9031-C', shade: '3', qty: 1 }] };
+  const plan = U.resolvePicks(rows, aj, { v: 2, lines: [{ b: [{ n: '8801', c: 'Dec26' }] }] });
+  const done = U.settle(U.uniqueAfterMint(rows, new Map(), plan), plan.rows, []);
+  assert.deepEqual(done.units, ['8801']);
+  assert.equal(U.carriesLoose({ lines: [{ qty: 2 }], dispatched: [{ thans: 3 }] }), true);
+  assert.equal(U.carriesLoose({ lines: [{ qty: 2 }], pendingDispatch: { dispatched: [{ thans: 1 }] } }), true);
+  assert.equal(U.carriesLoose({ lines: [{ qty: 2 }], dispatched: [{ thans: 0 }] }), false);
+  assert.equal(U.isLooseToken('x t#1'), false);
+  assert.equal(U.isLooseToken('t#1 x'), false);
+});
+
+test('review (survivors): resolvePicks — a complete bale of another shade, a legacy pick in another container, a pick with a real id now, another store', () => {
+  const rows = inv();
+  rows.push(row('8806', 1, { rowIndex: 12, uid: 'N1', shade: '6' }), row('8806', 2, { rowIndex: 13, uid: 'N2', shade: '6' }));
+  const shade = U.resolvePicks(rows, AJ, { v: 2, lines: [{ b: [{ n: '8806', c: 'Dec26' }] }] });
+  assert.deepEqual(shade.dropped.map((d) => [d.n, d.why]), [['8806', 'not this shade']]);
+  assert.equal(shade.rows.length, 0);
+  // The row of a legacy pick now holds the same number and than in another container.
+  const moved = inv();
+  moved[5].arrivalBatch = 'Jul26';
+  const c = U.resolvePicks(moved, AJ, { v: 2, lines: [{ t: [{ u: 'BAL-LEGACY-7', r: 7, n: '8804', th: '1', c: 'Dec26' }] }] });
+  assert.deepEqual(c.dropped.map((d) => d.why), ['gone']);
+  // The row has been given a real id since: the row-index pick is gone.
+  const minted = inv();
+  minted[5].baleUid = 'REAL-7'; minted[5]._legacy = false;
+  assert.deepEqual(U.resolvePicks(minted, AJ, { v: 2, lines: [{ t: [{ u: 'BAL-LEGACY-7', r: 7, n: '8804', th: '1', c: 'Dec26' }] }] }).dropped.map((d) => d.why), ['gone']);
+  // A loose id pick whose row is in another store, or of another design.
+  const away = inv();
+  away[2].warehouse = 'Store C';
+  away[3].design = 'OTHER';
+  assert.deepEqual(U.resolvePicks(away, AJ, { v: 2, lines: [{ t: [{ u: 'O1', n: '8803', th: '1', c: 'Dec26' }, { u: 'O2', n: '8803', th: '2', c: 'Dec26' }] }] }).dropped.map((d) => d.why), ['moved', 'moved']);
+  // An id held by two rows of the read.
+  const two = inv();
+  two[1].baleUid = 'O1';
+  assert.deepEqual(U.resolvePicks(two, AJ, { v: 2, lines: [{ t: [{ u: 'O1', n: '8803', th: '1', c: 'Dec26' }] }] }).dropped.map((d) => d.why), ['shared id']);
+});
+
+test('review F5: expectedNumbersByUid — a complete bale\'s ids want its own number, a line\'s loose ids its looseFrom numbers', () => {
+  const m = U.expectedNumbersByUid(BAT);
+  assert.deepEqual([...m.get('A1')], [U.numKey('746')]);
+  assert.deepEqual([...m.get('Z2')], [U.numKey('0746')]);
+  assert.deepEqual([...m.get('L1')], [U.numKey('8803')]);
+  assert.equal(U.expectedNumbersByUid({ bales: ['1'], baleUids: ['x'] }).size, 0, 'a legacy row: nothing per id');
+});
+
+test('review F1: a baleAt span outside baleUids resolves nothing (never another bale\'s ids)', () => {
+  const aj = { ...BAT, dispatched: [{ ...BAT.dispatched[0], baleAt: [[4, 2]] }, BAT.dispatched[1]] };
+  const r = U.uidsOfUnits(aj, ['746'], BAT_ROWS(), ['A1', 'A2', 'Z1', 'Z2', 'L1']);
+  assert.deepEqual(r.uids, []);
+  assert.deepEqual(r.empty, ['746']);
 });

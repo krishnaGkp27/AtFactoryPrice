@@ -88,6 +88,17 @@ function completeIn(roster, key, store) {
 }
 
 /**
+ * Is the bale of this key complete in `store` on this read (every row of the
+ * key, any status, `available` there)? For the write's own check (F3).
+ * @param {Array<object>} allRows
+ * @param {string} key
+ * @param {string} store
+ */
+function completeOn(allRows, key, store) {
+  return completeIn(rosterOf(allRows), key, store);
+}
+
+/**
  * What a store holds of a design (and, when given, one shade of it).
  * @param {Array<object>} allRows EVERY Inventory row, every status
  * @param {string} store
@@ -400,40 +411,177 @@ function fractionText(aj, receivedUnits) {
   return parts.join(' + ');
 }
 
+/** The ids a load moved: the logged load's, else the package waiting for an admin. */
+function baleUidsOf(aj) {
+  const a = aj || {};
+  if (Array.isArray(a.dispatched)) return (Array.isArray(a.baleUids) ? a.baleUids : []).map(String);
+  const pd = a.pendingDispatch;
+  return (pd && Array.isArray(pd.baleUids) ? pd.baleUids : []).map(String);
+}
+
+/** Does the record say where each complete bale sits in baleUids (`baleAt`, review of step 1)? */
+const hasBaleAt = (aj) => dispatchedOf(aj).some((d) => d && Array.isArray(d.baleAt));
+
+/** `[start, count]` of one complete bale, checked against the length of baleUids; null when unusable. */
+function spanOf(at, total) {
+  if (!Array.isArray(at) || at.length !== 2) return null;
+  const s = Number(at[0]);
+  const c = Number(at[1]);
+  if (!Number.isInteger(s) || !Number.isInteger(c) || s < 0 || c < 1 || s + c > total) return null;
+  return [s, c];
+}
+
+/**
+ * The ids a unit names ON THE RECORD, whatever number the rows carry now: a
+ * token is its line's `thanUids`; a number is the `baleAt` slice of every
+ * dispatched bale written with that SAME literal text (`746` is not `0746`).
+ * Null for a number on a record with no `baleAt` (the caller falls back).
+ */
+function recordedUidsOf(aj, unit) {
+  const ds = dispatchedOf(aj);
+  const i = tokenIndex(unit);
+  if (i >= 0) return ((ds[i] && ds[i].thanUids) || []).map(String);
+  // TRF-26 (review of step 1) — a number is resolved through the place its
+  // bale's rows hold in baleUids, never by the number the rows carry now:
+  // two bales of one load whose numbers are equal after normalising (746 and
+  // 0746 in two containers) are two units.
+  if (!hasBaleAt(aj)) return null;
+  const all = baleUidsOf(aj);
+  const want = str(unit);
+  const out = [];
+  for (const d of ds) {
+    const bales = Array.isArray(d && d.bales) ? d.bales : [];
+    const at = Array.isArray(d && d.baleAt) ? d.baleAt : [];
+    bales.forEach((b, j) => {
+      if (str(b) !== want) return;
+      const span = spanOf(at[j], all.length);
+      if (span) out.push(...all.slice(span[0], span[0] + span[1]));
+    });
+  }
+  return out;
+}
+
+/** The numbers (numKey) the rows of a unit must still carry: its own, or its line's `looseFrom`. */
+function wantedNumbers(aj, unit) {
+  const i = tokenIndex(unit);
+  if (i < 0) return new Set([numKey(str(unit))]);
+  const d = dispatchedOf(aj)[i];
+  return new Set(((d && d.looseFrom) || []).map((x) => numKey(str(x && x.packageNo))).filter(Boolean));
+}
+
 /**
  * The rows a receipt (or a return home) of these units moves: a token is its
- * line's `thanUids` still on the road; a number is the rows on the road that
- * carry it and ride as no loose than. Units that resolve to nothing are
- * listed in `empty`.
+ * line's `thanUids` still on the road; a number is its complete bale's rows
+ * (`baleAt`) still on the road. A row found on the record that no longer
+ * carries the unit's number (hand-edited on the road) is `stale`: reported,
+ * never resolved. Units with no row on the road at all are in `empty`. A
+ * record with no `baleAt` falls back to the number match of step 1.
  * @param {object} aj
  * @param {string[]} units
  * @param {Array<object>} rows a fresh read of the Inventory sheet
  * @param {string[]} remainingUids the transfer's uids not received yet
- * @returns {{uids:string[], empty:string[]}}
+ * @returns {{uids:string[], empty:string[], stale:Array<{unit:string, uid:string}>, all:string[]}}
  */
 function uidsOfUnits(aj, units, rows, remainingUids) {
   const remaining = new Set((remainingUids || []).map(String));
   const ds = dispatchedOf(aj);
   const loose = new Set();
   for (const d of ds) for (const u of (d && d.thanUids) || []) loose.add(String(u));
+  const byUid = new Map();
+  for (const r of rows || []) if (r && !byUid.has(String(r.baleUid))) byUid.set(String(r.baleUid), r);
   const uids = [];
+  const all = [];
   const seen = new Set();
+  const seenAll = new Set();
   const empty = [];
-  const add = (u) => { if (!seen.has(u)) { seen.add(u); uids.push(u); } };
+  const stale = [];
   for (const unit of units || []) {
-    const i = tokenIndex(unit);
+    const rec = recordedUidsOf(aj, unit);
     let hit;
-    if (i >= 0) {
-      hit = ((ds[i] && ds[i].thanUids) || []).map(String).filter((u) => remaining.has(u));
+    if (rec) {
+      hit = [...new Set(rec)].filter((u) => remaining.has(u));
     } else {
       const k = numKey(str(unit));
       hit = (rows || []).filter((r) => r && remaining.has(String(r.baleUid)) && !loose.has(String(r.baleUid))
         && str(r.packageNo) && numKey(str(r.packageNo)) === k).map((r) => String(r.baleUid));
     }
     if (!hit.length) empty.push(String(unit));
-    hit.forEach(add);
+    const want = rec ? wantedNumbers(aj, unit) : null;
+    for (const u of hit) {
+      if (!seenAll.has(u)) { seenAll.add(u); all.push(u); }
+      const r = byUid.get(u);
+      // TRF-26 (review of step 1) — a row that no longer carries its unit's
+      // number is not moved by a part delivery: it is named, never silent.
+      if (want && want.size && r && !want.has(numKey(str(r.packageNo)))) { stale.push({ unit: String(unit), uid: u }); continue; }
+      if (!seen.has(u)) { seen.add(u); uids.push(u); }
+    }
   }
-  return { uids, empty };
+  return { uids, empty, stale, all };
+}
+
+/**
+ * Every id the record gives these units (no remaining filter): for a reject,
+ * the rows that belong to a unit already received. A record with no
+ * `baleAt` falls back to the rows of the load carrying the number.
+ */
+function unitRecordUids(aj, units, rows) {
+  const loose = new Set();
+  for (const d of dispatchedOf(aj)) for (const u of (d && d.thanUids) || []) loose.add(String(u));
+  const own = new Set(baleUidsOf(aj));
+  const out = new Set();
+  for (const unit of units || []) {
+    const rec = recordedUidsOf(aj, unit);
+    if (rec) { rec.forEach((u) => out.add(u)); continue; }
+    const k = numKey(str(unit));
+    for (const r of rows || []) {
+      if (r && own.has(String(r.baleUid)) && !loose.has(String(r.baleUid)) && str(r.packageNo) && numKey(str(r.packageNo)) === k) out.add(String(r.baleUid));
+    }
+  }
+  return [...out];
+}
+
+/**
+ * `{expected, flipped}` in B + t for a receipt or a return of these units:
+ * a complete bale counts when every row the record gives it (still on the
+ * road) flipped; a loose than counts once per flipped row of its line.
+ */
+function unitFlipCounts(aj, units, rows, remainingUids, flippedUids) {
+  const remaining = new Set((remainingUids || []).map(String));
+  const flipped = new Set((flippedUids || []).map(String));
+  const expected = unitCounts(aj, units);
+  const got = { bales: 0, thans: 0 };
+  for (const unit of units || []) {
+    const ids = unitRecordUids(aj, [unit], rows).filter((u) => remaining.has(u));
+    if (isLooseToken(unit)) got.thans += ids.filter((u) => flipped.has(u)).length;
+    else if (ids.length && ids.every((u) => flipped.has(u))) got.bales += 1;
+  }
+  return { expected, flipped: got };
+}
+
+/**
+ * Data Health C14 (review of step 1): for a load (or a park) whose lines say
+ * where each complete bale sits (`baleAt`) and which bales its loose thans
+ * came from (`looseFrom`), the numbers each id must carry. An id that is not
+ * in the map is checked against the load's numbers as before.
+ * @returns {Map<string, Set<string>>} uid → the numKeys it may carry
+ */
+function expectedNumbersByUid(x) {
+  const out = new Map();
+  const ds = Array.isArray(x && x.dispatched) ? x.dispatched : [];
+  const all = (Array.isArray(x && x.baleUids) ? x.baleUids : []).map(String);
+  for (const d of ds) {
+    if (!d) continue;
+    const bales = Array.isArray(d.bales) ? d.bales : [];
+    const at = Array.isArray(d.baleAt) ? d.baleAt : [];
+    bales.forEach((b, j) => {
+      const span = spanOf(at[j], all.length);
+      if (!span || isLooseToken(b)) return;
+      for (const u of all.slice(span[0], span[0] + span[1])) out.set(u, new Set([numKey(str(b))]));
+    });
+    const from = new Set(((d.looseFrom) || []).map((y) => numKey(str(y && y.packageNo))).filter(Boolean));
+    if (from.size) for (const u of (d.thanUids || []).map(String)) out.set(u, from);
+  }
+  return out;
 }
 
 /** The receive picker's items: `{unit, label, group}` per unit still on the road. */
@@ -602,6 +750,10 @@ function settle(plan, flipped, groupDrops = [], opts = {}) {
   const lines = plan.order || [];
   const done = new Set((flipped || []).map((r) => str(r.baleUid)));
   const stuck = new Set([...(opts.stuck || [])].map(str));
+  // TRF-26 (review of step 1) — what the write itself left out is worded as
+  // the write saw it: an id shared on its read, a bale complete again there.
+  const shared = new Set([...(opts.shared || [])].map(str));
+  const completeAgain = new Set([...(opts.completeAgain || [])].map(str));
   const left = new Set((groupDrops || []).map((g) => str(g && g.key)));
   const dropped = [...plan.dropped];
   const dispatched = [];
@@ -613,6 +765,7 @@ function settle(plan, flipped, groupDrops = [], opts = {}) {
   plan.lines.forEach((pl, i) => {
     const l = lines[i] || {};
     const kept = [];
+    const keptAt = [];
     let baleThans = 0;
     const mixed = [];
     const looseRows = [];
@@ -620,17 +773,24 @@ function settle(plan, flipped, groupDrops = [], opts = {}) {
       const all = b.rows.every((r) => done.has(str(r.baleUid)));
       if (all && !left.has(b.key)) {
         kept.push(b.n);
+        // TRF-26 (review of step 1) — where this bale's rows sit in baleUids:
+        // a receipt or a reject resolves the bale through it, never by number.
+        keptAt.push([uids.length, b.rows.length]);
         baleThans += b.rows.length;
         b.rows.forEach((r) => uids.push(str(r.baleUid)));
         if (b.rows.some((r) => !sameShade(r.shade, l.shade))) mixed.push(b.n);
         continue;
       }
-      dropped.push({ line: i, n: b.n, why: 'no longer complete' });
+      dropped.push({ line: i, n: b.n, why: b.rows.some((r) => shared.has(str(r.baleUid))) ? 'shared id' : 'no longer complete' });
       for (const r of b.rows) if (stuck.has(str(r.baleUid))) looseRows.push(r);
     }
     for (const r of pl.loose) {
       if (done.has(str(r.baleUid))) looseRows.push(r);
-      else dropped.push({ line: i, n: str(r.packageNo), th: str(r.thanNo), why: 'taken' });
+      else {
+        const u = str(r.baleUid);
+        const why = shared.has(u) ? 'shared id' : (completeAgain.has(u) ? 'bale complete again' : 'taken');
+        dropped.push({ line: i, n: str(r.packageNo), th: str(r.thanNo), why });
+      }
     }
     const from = new Map();
     for (const r of looseRows) {
@@ -645,7 +805,7 @@ function settle(plan, flipped, groupDrops = [], opts = {}) {
     const d = {
       design: l.design, shade: l.shade,
       ...(str(l.shadeName) ? { shadeName: str(l.shadeName) } : {}),
-      requested: intOf(l.qty), sent: kept.length, bales: kept, baleThans,
+      requested: intOf(l.qty), sent: kept.length, bales: kept, baleAt: keptAt, baleThans,
       reqThans: intOf(l.thans), thans: looseRows.length, thanUids: looseRows.map((r) => str(r.baleUid)),
       looseFrom: [...from.values()],
     };
@@ -707,6 +867,12 @@ module.exports = {
   unitCounts,
   fractionText,
   uidsOfUnits,
+  hasBaleAt,
+  unitRecordUids,
+  unitFlipCounts,
+  expectedNumbersByUid,
+  completeOn,
+  numKey,
   receiptItems,
   linesKeyPart,
   isV2Picks,

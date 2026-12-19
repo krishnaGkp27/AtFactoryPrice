@@ -45,11 +45,6 @@ const VOLATILE_KEYS = new Set([
   // entered it, are what was decided at approval, never what was asked.
   'rateFill', 'rateFillBy',
   'stage', 'dispatchedAt', 'bales', 'dispatched', 'short',
-  // TRF-26 — what a dispatch recorded of a load (its units, its opened
-  // bales, whether it differs from the order) is never what was asked.
-  // `baleUids` stays part of the match, as before: two loads on the road
-  // hold different rows and are not one request.
-  'units', 'openedBales', 'differs',
   'createdAt', 'created_at', 'timestamp', 'ts', 'updatedAt',
   'sale_doc_file_id', 'sale_doc_file_unique_id',
   'photo_file_id', 'file_id', 'fileHash', 'file_hash',

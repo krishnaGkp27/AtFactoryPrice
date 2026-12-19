@@ -3128,7 +3128,9 @@ async function handleAction(bot, query, requestId, action) {
   // TRF-INT1 — a revert that flipped fewer rows than dispatch logged is
   // surfaced, never silent (sheet touched outside the pipeline).
   const mmNote = res.mismatch
-    ? `\n⚠️ _Records only partially reverted (${res.mismatch.flippedBales}/${res.mismatch.expectedBales} bales matched) — admins should check the AuditLog._`
+    ? `\n⚠️ _Records only partially reverted (${res.mismatch.expected
+      ? `${transferUnits.qtyText(res.mismatch.flipped, { empty: '0B' })} of ${transferUnits.qtyText(res.mismatch.expected, { empty: '0B' })}`
+      : `${res.mismatch.flippedBales}/${res.mismatch.expectedBales} bales`} matched) — admins should check the AuditLog._`
     : '';
   // TRF-21 — after a partial delivery the reject sends back only the rest.
   const keptNote = res.kept && res.kept.length
@@ -3707,6 +3709,20 @@ function dropNotes(dropped, cap = Infinity) {
   return out;
 }
 
+/**
+ * The words of a receive mismatch: today's `expected 3 bale(s), records
+ * matched 2` for a legacy row. TRF-26 (review of step 1) — a units row
+ * counts in B + t (`expected 2B + 3t, records matched 1B + 3t`) and names
+ * the goods whose rows no longer carry their number.
+ */
+function mismatchWords(m, aj) {
+  if (!m || !m.expected || !m.flipped) return `expected ${m.expectedBales} bale(s), records matched ${m.flippedBales}`;
+  const q = (c) => transferUnits.qtyText(c, { empty: '0B' });
+  const stale = [...new Set((m.stale || []).map((x) => String(x.unit)))];
+  const tail = stale.length ? `; number changed on the road: ${transferPurpose.md(transferUnits.unitList(aj || {}, stale))}` : '';
+  return `expected ${q(m.expected)}, records matched ${q(m.flipped)}${tail}`;
+}
+
 /** TRF-26 — `⚠️ The load differs from the order: …` for a load (logged or parked); '' when it does not. */
 function loadDiff(aj) {
   const ds = (aj.dispatched || (aj.pendingDispatch || {}).dispatched || []);
@@ -4220,7 +4236,7 @@ async function completeReceipt(bot, session, userId) {
     for (const adminId of config.access.adminIds) {
       try {
         await bot.sendMessage(adminId,
-          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
+          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — ${mismatchWords(res.mismatch, res.aj)}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
           { parse_mode: 'Markdown' });
       } catch (_) { /* best-effort */ }
     }
@@ -4832,7 +4848,7 @@ async function handleReceiptConfirm(bot, query, requestId, n) {
     for (const adminId of config.access.adminIds) {
       try {
         await bot.sendMessage(adminId,
-          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — expected ${res.mismatch.expectedBales} bale(s), records matched ${res.mismatch.flippedBales}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
+          `⚠️ *${shortTransferRef(requestId)} receive mismatch* — ${mismatchWords(res.mismatch, res.aj)}. The Inventory sheet was changed outside the transfer pipeline; check the AuditLog (transfer.receive\\_mismatch).`,
           { parse_mode: 'Markdown' });
       } catch (_) { /* best-effort */ }
     }
@@ -6233,6 +6249,6 @@ module.exports = {
     waitingLine, waitedFor, stateLabel, pushStatus,
     sendReceiverHeadsUp, // TRF-25
     purposeSteps, purposeUi, factsUi, sentReceipt, LINES_MAX, qtyChipValues, addToCart, undoLastAdd, removeLine, cartPeek, // TRF-25
-    looseThans, looseThansOn, typedLinesBt, startCartBt, qtyOf, // TRF-26
+    looseThans, looseThansOn, typedLinesBt, startCartBt, qtyOf, mismatchWords, // TRF-26
   },
 };

@@ -149,3 +149,91 @@ test('a guarded flip with no ids moves nothing (never the by-number fallback)', 
     assert.deepEqual(moved.dropped, []);
   });
 });
+
+/* ── Review of step 1 (19-Dec-2026) ─────────────────────────────────────── */
+
+test('review F3: looseBales — a loose than whose bale is complete again on the write\'s read is not flipped and is named', async () => {
+  const key = transferUnits.bKey({ design: 'D100', n: '802', c: 'Dec26' });
+  const rows = SHEET();
+  rows[3][7] = 'available'; // 802/2 came home: 802 is complete in Store A
+  await withInventory(rows, async (calls) => {
+    const moved = await inventoryRepo.transitionBales(['801', '802'], 'available', 'in_transit', 'Store B', {
+      uids: ['U-801-1', 'U-802-1'], uniqueUids: true,
+      looseBales: [{ key, store: 'Store A', uids: ['U-802-1'] }],
+    });
+    assert.deepEqual(moved.map((r) => r.baleUid), ['U-801-1']);
+    assert.deepEqual(moved.completeAgain, [{ key, uids: ['U-802-1'] }]);
+    assert.deepEqual(Object.keys(moved), ['0']);
+    assert.equal(calls.batch.length, 1);
+  });
+  await withInventory(SHEET(), async () => {
+    // 802 still has a sold than: the loose than goes.
+    const moved = await inventoryRepo.transitionBales(['802'], 'available', 'in_transit', 'Store B', {
+      uids: ['U-802-1'], looseBales: [{ key, store: 'Store A', uids: ['U-802-1'] }],
+    });
+    assert.deepEqual(moved.map((r) => r.baleUid), ['U-802-1']);
+    assert.deepEqual(moved.completeAgain, []);
+  });
+});
+
+test('review F3: an expectation object may carry the shade and the container; each compared when given', async () => {
+  await withInventory(SHEET(), async () => {
+    const expect = new Map([
+      ['U-801-1', { n: '801', design: 'D100', warehouse: 'Store A', shade: '3', container: 'dec26' }],
+      ['U-801-2', { n: '801', design: 'D100', warehouse: 'Store A', shade: '6' }],
+      ['U-802-1', { n: '802', design: 'D100', warehouse: 'Store A', container: 'Jul26' }],
+    ]);
+    const moved = await inventoryRepo.transitionBales(['801', '802'], 'available', 'in_transit', 'Store B',
+      { uids: ['U-801-1', 'U-801-2', 'U-802-1'], expect, uniqueUids: true });
+    assert.deepEqual(moved.map((r) => r.baleUid), ['U-801-1']);
+  });
+});
+
+test('review (survivors): an object expectation compares the bale number', async () => {
+  await withInventory(SHEET(), async () => {
+    const moved = await inventoryRepo.transitionBales([], 'available', 'in_transit', 'Store B',
+      { uids: ['U-801-1'], expect: new Map([['U-801-1', { n: '802', design: 'D100', warehouse: 'Store A' }]]), uniqueUids: true });
+    assert.equal(moved.length, 0);
+  });
+});
+
+test('review (survivors): uniqueUids counts ids over the whole sheet (a sold row sharing the id counts)', async () => {
+  const rows = [...SHEET(), invRow('805', 1, 'sold', { uid: 'U-801-1' })];
+  await withInventory(rows, async (calls) => {
+    const moved = await inventoryRepo.transitionBales(['801'], 'available', 'in_transit', 'Store B', { uids: ['U-801-1'], uniqueUids: true });
+    assert.equal(moved.length, 0);
+    assert.deepEqual(moved.dropped, ['U-801-1']);
+    assert.equal(calls.batch.length, 0);
+  });
+});
+
+test('review (survivors): wholeGroups — a group id now on a row of another bale leaves the whole group', async () => {
+  const key = transferUnits.bKey({ design: 'D100', n: '801', c: 'Dec26' });
+  const rows = SHEET();
+  rows[1][0] = '899'; // 801/2 renumbered: its id left the bale key
+  await withInventory(rows, async (calls) => {
+    const moved = await inventoryRepo.transitionBales(['801'], 'available', 'in_transit', 'Store B', {
+      uids: ['U-801-1', 'U-801-2'], uniqueUids: true,
+      wholeGroups: [{ key, uids: ['U-801-1', 'U-801-2'], store: 'Store A' }],
+    });
+    assert.equal(moved.length, 0);
+    assert.deepEqual(moved.groupDrops.map((g) => g.key), [key]);
+    assert.equal(calls.batch.length, 0);
+  });
+});
+
+test('review (survivors): wholeGroups guards on its own (no uniqueUids)', async () => {
+  const key802 = transferUnits.bKey({ design: 'D100', n: '802', c: 'Dec26' });
+  await withInventory(SHEET(), async (calls) => {
+    const moved = await inventoryRepo.transitionBales(['802'], 'available', 'in_transit', 'Store B', {
+      uids: ['U-802-1'], wholeGroups: [{ key: key802, uids: ['U-802-1'], store: 'Store A' }],
+    });
+    assert.equal(moved.length, 0);
+    assert.equal(moved.groupDrops.length, 1);
+    assert.equal(calls.batch.length, 0);
+    // …and with no ids at all it moves nothing (never by number).
+    const none = await inventoryRepo.transitionBales(['802'], 'available', 'in_transit', 'Store B', { wholeGroups: [] });
+    assert.equal(none.length, 0);
+    assert.equal(calls.batch.length, 0);
+  });
+});

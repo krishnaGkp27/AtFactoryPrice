@@ -168,7 +168,8 @@ test('replay (admin approves): exactly the picked rows move; units, opened bales
     const t = w.calls.transitions[0];
     assert.equal(t.opts.uniqueUids, true);
     assert.equal(t.opts.wholeGroups.length, 2);
-    assert.deepEqual(t.opts.expect.get('U-8803-1'), { n: '8803', design: '9031-C', warehouse: 'Store A' });
+    // Review of step 1 (F3): a loose than's expectation also names the line's shade and its container.
+    assert.deepEqual(t.opts.expect.get('U-8803-1'), { n: '8803', design: '9031-C', warehouse: 'Store A', shade: '3', container: 'Dec26' });
     assertFlipsClean(w.calls);
     assert.equal(U.totalLine(aj), 'Total thans: 7 (4 in 2 bales + 3 loose)');
   } finally { restore(); }
@@ -334,7 +335,8 @@ test('partial receipt by token: only the loose thans of that line move; the bale
   const res2 = await transferService.confirmReceipt('TR-20261219-001', 'recv1');
   assert.equal(res2.closed, true);
   assert.deepEqual(w.calls.transitions[1].pkgs, ['8801', '8802']);
-  assert.equal(w.calls.txns[1].qty, 4);
+  // Review of step 1 (F6): a delivery of complete bales only counts bales (it was 4 thans).
+  assert.equal(w.calls.txns[1].qty, 2);
   assert.equal(w.row.status, 'approved');
   assertFlipsClean(w.calls);
 });
@@ -511,4 +513,368 @@ test('createTransferRequest: lines of loose thans kept, the mark stored; a line 
     lines: [{ design: '9043-B', shade: '9', qty: 1 }],
   });
   assert.equal(plain.aj.unitMode, undefined, 'only "bt" is a mark');
+});
+
+/* ── Review of step 1 (19-Dec-2026) ─────────────────────────────────────
+   Each test below was written against the step-1 code and seen to fail
+   there before the fix it covers. */
+
+const transfersPg = require('../../../src/repositories/transfersPgRepository');
+
+function pgEvents() {
+  const events = [];
+  transfersPg.upsert = async () => true;
+  transfersPg.event = async (ref, kind, actor, detail) => { events.push({ kind, detail: JSON.parse(JSON.stringify(detail)) }); return true; };
+  return events;
+}
+
+/** Two complete bales whose numbers differ only by a leading zero (two containers). */
+const ZERO_SHEET = () => [
+  cells('746', 1), cells('746', 2),
+  cells('0746', 1, { c: 'Jan27' }), cells('0746', 2, { c: 'Jan27' }),
+];
+const ZERO_PICKS = () => ({ v: 2, lines: [{ b: [{ n: '746', c: 'Dec26' }, { n: '0746', c: 'Jan27' }] }] });
+
+async function zeroLoad() {
+  const w = world(ZERO_SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 2 }]));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', ZERO_PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  w.calls.transitions.length = 0;
+  return w;
+}
+
+test('review F1: the load records where each complete bale sits in baleUids (baleAt), the park too, and no second copy of the ids', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  const pd = w.row.actionJSON.pendingDispatch;
+  assert.deepEqual(pd.dispatched[0].baleAt, [[0, 2], [2, 2]]);
+  assert.deepEqual(pd.baleUids.slice(0, 2), ['U-8801-1', 'U-8801-2']);
+  await transferService.approveDispatch('TR-20261219-001', 'admin9');
+  const aj = w.row.actionJSON;
+  assert.deepEqual(aj.dispatched[0].baleAt, [[0, 2], [2, 2]]);
+  assert.deepEqual(aj.baleUids.slice(2, 4), ['U-8802-1', 'U-8802-2']);
+  assert.equal(JSON.stringify(aj).split('U-8801-1').length - 1, 1, 'each id is stored once');
+});
+
+test('review F1: receiving bale 746 does not receive bale 0746 of the same load; 0746 arrives later on its own', async () => {
+  const w = await zeroLoad();
+  assert.deepEqual(w.row.actionJSON.units, ['746', '0746']);
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.mismatch, null);
+  assert.equal(w.statusOf('U-746-1'), 'available');
+  assert.equal(w.statusOf('U-0746-1'), 'in_transit', 'the other bale is still on the road');
+  assert.equal(w.statusOf('U-0746-2'), 'in_transit');
+  assert.deepEqual(w.row.actionJSON.receivedUids, ['U-746-1', 'U-746-2']);
+  const res2 = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['0746'] });
+  assert.equal(res2.ok, true);
+  assert.equal(res2.mismatch, null);
+  assert.equal(w.statusOf('U-0746-2'), 'available');
+});
+
+test('review F1: a reject after receiving 746 sends 0746 home', async () => {
+  const w = await zeroLoad();
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.equal(res.mismatch, null);
+  assert.equal(w.whOf('U-0746-1'), 'Store A');
+  assert.equal(w.statusOf('U-0746-1'), 'available');
+  assert.equal(w.whOf('U-746-1'), 'Store B');
+});
+
+test('review F2: the closing receipt flips every remaining row by id; a row whose number changed on the road is moved and reported', async () => {
+  for (const to of ['8822', '8803']) {
+    const w = await dispatched();
+    w.store[3][COL.A] = to; // 8802/2 renumbered by hand while on the road
+    const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1');
+    assert.equal(res.ok, true);
+    assert.equal(res.closed, true);
+    assert.equal(w.statusOf('U-8802-2'), 'available', `${to}: no row is left on the road`);
+    assert.equal(w.whOf('U-8802-2'), 'Store B');
+    assert.ok(res.mismatch, `${to}: never silent`);
+    assert.deepEqual(res.mismatch.stale, [{ unit: '8802', uid: 'U-8802-2' }]);
+    assert.ok(w.calls.audits.some((a) => a.event === 'transfer.receive_mismatch'));
+    assertFlipsClean(w.calls);
+  }
+});
+
+test('review F2: a part delivery leaves a renumbered row on the road and reports its unit', async () => {
+  const w = await dispatched();
+  w.store[3][COL.A] = '8822';
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8802'] });
+  assert.equal(res.ok, true);
+  assert.equal(w.statusOf('U-8802-1'), 'available');
+  assert.equal(w.statusOf('U-8802-2'), 'in_transit', 'the stale row is not flipped');
+  assert.ok(res.mismatch);
+  assert.deepEqual(res.mismatch.stale, [{ unit: '8802', uid: 'U-8802-2' }]);
+  assert.deepEqual(res.mismatch.expected, { bales: 1, thans: 0 });
+  assert.deepEqual(res.mismatch.flipped, { bales: 0, thans: 0 });
+  assert.ok(!w.row.actionJSON.receivedUids.includes('U-8802-2'), 'still on the road on the record');
+  assert.ok(w.calls.audits.some((a) => a.event === 'transfer.receive_mismatch'));
+});
+
+test('review F2: a reject with nothing received sends every remaining row home by id, a renumbered one too', async () => {
+  const w = await dispatched();
+  w.store[0][COL.A] = '9999'; // 8801/1
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.equal(res.mismatch, null);
+  assert.equal(w.statusOf('U-8801-1'), 'available');
+  assert.equal(w.whOf('U-8801-1'), 'Store A');
+  assert.equal(w.calls.transitions[0].opts.uids.length, 7);
+  assertFlipsClean(w.calls);
+});
+
+test('review F2: a reject after a part delivery keeps the rows of a received unit where they are, whatever number they carry now', async () => {
+  const w = await dispatched();
+  w.store[1][COL.A] = '8802'; // 8801/2 now reads 8802
+  const rec = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801'] });
+  assert.ok(rec.mismatch, 'the stale row was reported at the receipt');
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.equal(w.statusOf('U-8801-2'), 'in_transit', 'a row of the received bale is not sent home as 8802');
+  assert.equal(w.whOf('U-8802-1'), 'Store A');
+  assert.equal(w.whOf('U-8803-1'), 'Store A');
+  assertFlipsClean(w.calls);
+});
+
+test('review F2: a reject after a part delivery records the mismatch when a remaining unit resolves no row', async () => {
+  const w = await dispatched();
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801'] });
+  // An inconsistent record: t#0's rows counted received, the token not.
+  w.row.actionJSON.receivedUids = [...w.row.actionJSON.receivedUids, ...w.row.actionJSON.dispatched[0].thanUids];
+  const res = await transferService.abort('TR-20261219-001', 'admin9');
+  assert.equal(res.ok, true);
+  assert.ok(res.mismatch, 'never silent');
+  assert.deepEqual(res.mismatch.empty, ['t#0']);
+  assert.ok(w.calls.audits.some((a) => a.event === 'transfer.reject_mismatch'));
+  assertFlipsClean(w.calls);
+});
+
+test('review F2: the mismatch, the audit and the mirror count B + t, never a token as a bale', async () => {
+  const events = pgEvents();
+  const w = await dispatched();
+  // t#0's rows hand-set available before the receipt.
+  w.store[4][COL.H] = 'available'; w.store[5][COL.H] = 'available'; w.store[7][COL.H] = 'available';
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801', 't#0'] });
+  assert.ok(res.mismatch);
+  assert.equal(res.mismatch.expectedBales, 1, 'the token is not a bale');
+  assert.deepEqual(res.mismatch.expected, { bales: 1, thans: 3 });
+  assert.deepEqual(res.mismatch.flipped, { bales: 1, thans: 0 });
+  const part = events.find((e) => e.kind === 'partly_received');
+  assert.equal(part.detail.bales, 1);
+  assert.deepEqual(part.detail.remaining, { bales: 1, thans: 0 });
+  const audit = w.calls.audits.find((a) => a.event === 'transfer.partly_received');
+  assert.deepEqual(audit.meta.bales, ['8801']);
+  w.row.actionJSON.receivedBales = ['8801']; // the token back on the road for the report
+  await transferService.reportReceipt('TR-20261219-001', 'recv1', { bales: ['8802', 't#0'] });
+  assert.equal(events.find((e) => e.kind === 'receipt_reported').detail.bales, 1, 'the token is not a bale');
+});
+
+test('review F3: an opened bale that becomes complete again inside the window is not opened by the write', async () => {
+  const sheet = [cells('8803', 1), cells('8803', 2), cells('8803', 3, { status: 'in_transit', wh: 'Store B' })];
+  const w = world(sheet, ROW([{ design: '9031-C', shade: '3', qty: 0, thans: 2 }]));
+  const orig = inventoryRepository.ensureRowUids;
+  inventoryRepository.ensureRowUids = async (rows, opts) => {
+    const out = await orig(rows, opts);
+    w.store[2][COL.H] = 'available'; w.store[2][COL.I] = 'Store A'; // another transfer's reject brings 8803/3 home
+    return out;
+  };
+  try {
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9',
+      { v: 2, lines: [{ t: [{ u: 'U-8803-1', r: 2, n: '8803', th: '1', c: 'Dec26' }, { u: 'U-8803-2', r: 3, n: '8803', th: '2', c: 'Dec26' }] }] },
+      { leftOn: '2026-12-19' });
+    assert.equal(res.ok, false, 'nothing moved');
+    assert.equal(w.statusOf('U-8803-1'), 'available');
+    assert.equal(w.statusOf('U-8803-2'), 'available');
+    assert.deepEqual(res.dropped.map((d) => d.why), ['bale complete again', 'bale complete again']);
+    assert.equal(w.row.actionJSON.pendingDispatch, null);
+  } finally { inventoryRepository.ensureRowUids = orig; }
+});
+
+test('review F3: the loose expectation carries the line\'s shade and the row\'s container; the write is told the loose bales', async () => {
+  const w2 = world(SHEET(), ROW(LINES));
+  await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  const t = w2.calls.transitions[0];
+  assert.deepEqual(t.opts.expect.get('U-8803-1'), { n: '8803', design: '9031-C', warehouse: 'Store A', shade: '3', container: 'Dec26' });
+  assert.deepEqual(t.opts.looseBales.map((g) => g.uids.length), [2, 1]);
+});
+
+test('review F4: a pick refused as "twice" or "not a bale number" is no conflict; a than the write dropped for a shared id reads "shared id"', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const picks = PICKS();
+  picks.lines[0].b.push({ n: '08801', c: 'Dec26' }, { n: 't#0', c: '' });
+  const origT = inventoryRepository.transitionBales;
+  inventoryRepository.transitionBales = async (pkgs, from, to, wh, opts = {}) => {
+    // A hand edit inside the window gives 8803/1's id to a sold row as well.
+    if (to === 'in_transit') w.store[6][COL.R] = 'U-8803-1';
+    return origT(pkgs, from, to, wh, opts);
+  };
+  try {
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9', picks, { leftOn: '2026-12-19' });
+    assert.equal(res.ok, true, res.message);
+    assert.deepEqual(res.conflicts, [], 'twice / not a bale number are not goods lost to another action');
+    assert.deepEqual(res.dropped.filter((d) => d.th !== undefined).map((d) => [d.n, d.why]), [['8803', 'shared id']]);
+  } finally { inventoryRepository.transitionBales = origT; }
+});
+
+test('review F6: a delivery of complete bales only counts bales, even on a load that carries loose thans', async () => {
+  const w = await dispatched();
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801', '8802'] });
+  assert.equal(w.calls.txns[0].qty, 2);
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1');
+  assert.equal(w.calls.txns[1].qty, 3, 'the delivery of the loose thans counts thans');
+});
+
+test('review F6: a delivery of one line\'s loose thans names that line alone on the Transactions row', async () => {
+  const lines = [{ design: '9031-C', shade: '3', qty: 1, thans: 1 }, { design: '9031-C', shade: '3', qty: 0, thans: 1 }];
+  const picks = { v: 2, lines: [
+    { b: [{ n: '8801', c: 'Dec26' }], t: [{ u: 'U-8803-1', r: 6, n: '8803', th: '1', c: 'Dec26' }] },
+    { t: [{ u: 'U-8803-2', r: 7, n: '8803', th: '2', c: 'Dec26' }] },
+  ] };
+  const w = world([...SHEET(), cells('5501', 1, { design: '7000-A', shade: '9' }), cells('5501', 2, { design: '7000-A', shade: '9', status: 'sold' })],
+    ROW([lines[0], { design: '7000-A', shade: '9', qty: 0, thans: 1 }]));
+  picks.lines[1] = { t: [{ u: 'U-5501-1', r: 12, n: '5501', th: '1', c: 'Dec26' }] };
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', picks, { leftOn: '2026-12-19' });
+  assert.equal(res.ok, true, res.message);
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['t#1'] });
+  assert.equal(w.calls.txns[0].design, '7000-A');
+  assert.equal(w.calls.txns[0].color, '9');
+  assert.equal(w.calls.txns[0].qty, 1);
+});
+
+/* ── Review of step 1: tests for planted faults no test caught ─────────── */
+
+test('survivor: a replay whose write flips nothing keeps the dispatcher\'s package and the stage', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  const before = JSON.stringify(w.row.actionJSON.pendingDispatch);
+  const origT = inventoryRepository.transitionBales;
+  inventoryRepository.transitionBales = async () => []; // every picked row taken between the read and the write
+  try {
+    const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+    assert.equal(res.ok, false);
+    assert.equal(w.row.actionJSON.stage, 'admin_review');
+    assert.equal(JSON.stringify(w.row.actionJSON.pendingDispatch), before, 'the package is not erased');
+    assert.ok(!w.calls.ajPatches.some((p) => p.patch.pendingDispatch && p.patch.pendingDispatch.direct), 'a replay never parks');
+  } finally { inventoryRepository.transitionBales = origT; }
+});
+
+test('survivor: a replay refused by a switch raised between the two freezes keeps the package', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  await transferService.submitForAdminReview('TR-20261219-001', 'disp1', PICKS(), { leftOn: '2026-12-19' });
+  const before = JSON.stringify(w.row.actionJSON.pendingDispatch);
+  const origEnsure = inventoryRepository.ensureRowUids;
+  inventoryRepository.ensureRowUids = async (rows, opts) => {
+    w.pending = [{ requestId: 'R-SW3', status: 'pending', actionJSON: { action: 'switch_bales', warehouse: 'Store A', a: { packageNo: '8801' }, b: { packageNo: '9997' } } }];
+    return origEnsure(rows, opts);
+  };
+  try {
+    const res = await transferService.approveDispatch('TR-20261219-001', 'admin9');
+    assert.equal(res.ok, false);
+    assert.match(res.message, /bale switch/);
+    assert.equal(JSON.stringify(w.row.actionJSON.pendingDispatch), before);
+    assert.equal(w.row.actionJSON.stage, 'admin_review');
+  } finally { inventoryRepository.ensureRowUids = origEnsure; }
+});
+
+test('survivor: a direct dispatch whose park cannot be written moves nothing', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  approvalQueueRepository.updateActionJSON = async () => { throw new Error('sheet refused'); };
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, false);
+  assert.equal(res.message, 'Nothing was moved: the transfer could not be updated. Try again in a minute.');
+  assert.equal(w.calls.transitions.length, 0, 'no flip');
+});
+
+test('survivor: the first freeze stops a dispatch before any id is written or the row is parked', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  w.pending = [{ requestId: 'R-SW4', status: 'pending', actionJSON: { action: 'switch_bales', warehouse: 'Store A', a: { packageNo: '8804' }, b: { packageNo: '9996' } } }];
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /bale switch/);
+  assert.equal(w.calls.batches.length, 0, 'no id written');
+  assert.equal(w.calls.ajPatches.length, 0, 'not parked');
+  assert.equal(w.store[7][COL.R], '');
+});
+
+test('survivor: a package whose every row could not be told apart is not parked', async () => {
+  const w = world(SHEET(), ROW([{ design: '9031-C', shade: '3', qty: 0, thans: 1 }]));
+  const origEnsure = inventoryRepository.ensureRowUids;
+  inventoryRepository.ensureRowUids = async (rows) => new Map(rows.map((r) => [r.rowIndex, 'U-8801-1'])); // an id already on the sheet
+  try {
+    const res = await transferService.submitForAdminReview('TR-20261219-001', 'disp1',
+      { v: 2, lines: [{ t: [{ u: 'BAL-LEGACY-9', r: 9, n: '8804', th: '1', c: 'Dec26' }] }] }, { leftOn: '2026-12-19' });
+    assert.equal(res.ok, false);
+    assert.match(res.message, /could not be told apart/);
+    assert.equal(w.calls.ajPatches.length, 0);
+    assert.equal(w.row.actionJSON.stage, 'requested');
+  } finally { inventoryRepository.ensureRowUids = origEnsure; }
+});
+
+test('survivor: nothing resolves → the exact refusal, with what was left out', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', { v: 2, lines: [{ b: [{ n: '9999', c: 'Dec26' }] }] });
+  assert.equal(res.ok, false);
+  assert.equal(res.message, 'No stock left for any line — decline the transfer instead.');
+  assert.deepEqual(res.dropped.map((d) => [d.n, d.why]), [['9999', 'gone']]);
+  assert.equal(w.calls.ajPatches.length, 0);
+});
+
+test('survivor: a write that flips nothing is never recorded as dispatched; the direct park comes off', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const origT = inventoryRepository.transitionBales;
+  inventoryRepository.transitionBales = async () => [];
+  try {
+    const res = await transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' });
+    assert.equal(res.ok, false);
+    assert.equal(w.row.actionJSON.stage, 'requested');
+    assert.equal(w.row.actionJSON.pendingDispatch, null);
+    assert.equal(w.row.actionJSON.units, undefined);
+  } finally { inventoryRepository.transitionBales = origT; }
+});
+
+test('survivor: a flip that throws after its rows landed keeps the direct park; one that moved nothing takes it off', async () => {
+  const w = world(SHEET(), ROW(LINES));
+  const origT = inventoryRepository.transitionBales;
+  inventoryRepository.transitionBales = async (...args) => { await origT(...args); throw new Error('answer lost'); };
+  try {
+    await assert.rejects(transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' }), /answer lost/);
+    assert.ok(w.row.actionJSON.pendingDispatch && w.row.actionJSON.pendingDispatch.direct, 'goods on the road stay named');
+  } finally { inventoryRepository.transitionBales = origT; }
+  const w2 = world(SHEET(), ROW(LINES));
+  inventoryRepository.transitionBales = async () => { throw new Error('refused'); };
+  try {
+    await assert.rejects(transferService.dispatch('TR-20261219-001', 'admin9', PICKS(), { leftOn: '2026-12-19' }), /refused/);
+    assert.equal(w2.row.actionJSON.pendingDispatch, null, 'nothing moved: the park comes off');
+  } finally { inventoryRepository.transitionBales = origT; }
+});
+
+test('survivor: the reject audit counts what went home and what stayed in B + t', async () => {
+  const w = await dispatched();
+  await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['8801'] });
+  await transferService.abort('TR-20261219-001', 'admin9');
+  const a = w.calls.audits.find((x) => x.event === 'transfer.rejected');
+  assert.deepEqual(a.meta.returned, { bales: 1, thans: 3 });
+  assert.deepEqual(a.meta.kept, { bales: 1, thans: 0 });
+});
+
+test('survivor: a legacy row with a qty-0 line and no thans refuses array picks', async () => {
+  const legacyRow = ROW([{ design: '9031-C', shade: '3', qty: 0 }]);
+  delete legacyRow.actionJSON.unitMode;
+  const w = world(SHEET(), legacyRow);
+  const res = await transferService.dispatch('TR-20261219-001', 'admin9', [['8801']]);
+  assert.equal(res.ok, false);
+  assert.equal(res.message, 'This load must be picked again.');
+  assert.equal(w.calls.transitions.length, 0);
+});
+
+test('review F1: a units row recorded before baleAt cannot be received in part when two of its numbers are one after normalising', async () => {
+  const w = await zeroLoad();
+  for (const d of w.row.actionJSON.dispatched) delete d.baleAt; // a row written by step 1
+  const res = await transferService.confirmReceipt('TR-20261219-001', 'recv1', { bales: ['746'] });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /receive it in one go/);
+  assert.equal(w.calls.transitions.length, 0);
 });

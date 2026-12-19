@@ -189,3 +189,12 @@ test('RET-8 review 1 (R1-3): the rate an admin entered on one of two duplicated 
   assert.equal(duplicateIndex([a, b]).get('a').length, 2, 'still one duplicate group');
   assert.equal(duplicateIndex([a, b]).get('b').length, 2);
 });
+
+/* TRF-26 review of step 1 — the fingerprint is not trimmed by transfer
+   bookkeeping: a sale's bill-check `docVerify.differs` stays part of it. */
+test('TRF-26 review: a sale\'s docVerify.differs stays in the fingerprint', () => {
+  const { canonical } = _internals;
+  assert.notEqual(canonical({ docVerify: { ok: true, differs: 2 } }), canonical({ docVerify: { ok: true, differs: 0 } }));
+  assert.notEqual(canonical({ units: ['1'] }), canonical({ units: ['2'] }));
+  assert.notEqual(canonical({ openedBales: ['1'] }), canonical({}));
+});

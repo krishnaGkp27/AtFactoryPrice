@@ -567,8 +567,8 @@ function checkTransferNumbers({ inventory, pending, now }) {
     // from: the opened bales are named too (never the `t#<i>` tokens).
     const withOpened = (x) => [...(Array.isArray(x.bales) ? x.bales : []), ...(Array.isArray(x.openedBales) ? x.openedBales : [])];
     const claims = [
-      { bales: withOpened(aj), uids: aj.baleUids },
-      ...(aj.pendingDispatch ? [{ bales: withOpened(aj.pendingDispatch), uids: aj.pendingDispatch.baleUids }] : []),
+      { bales: withOpened(aj), uids: aj.baleUids, dispatched: aj.dispatched },
+      ...(aj.pendingDispatch ? [{ bales: withOpened(aj.pendingDispatch), uids: aj.pendingDispatch.baleUids, dispatched: aj.pendingDispatch.dispatched }] : []),
     ];
     const odd = new Map(); // number the row carries now → rows
     const named = new Set();
@@ -578,10 +578,16 @@ function checkTransferNumbers({ inventory, pending, now }) {
       if (!bales.length || !uids.length) continue;
       bales.forEach((b) => named.add(b));
       const want = new Set(bales.map(numKeyOf));
+      // TRF-26 (review of step 1) — a load that says where each complete
+      // bale sits (`baleAt`) and where its loose thans came from (`looseFrom`)
+      // is checked per id: a complete bale's row renumbered to an opened
+      // bale of the same load is found. An id it does not cover (a legacy
+      // row) is checked against the load's numbers, as before.
+      const perUid = require('./transferUnits').expectedNumbersByUid({ dispatched: c.dispatched, baleUids: uids });
       for (const u of uids) {
         const r = byUid.get(u);
         if (!r || isRecent(r.updatedAt, now)) continue;
-        if (want.has(numKeyOf(r.packageNo))) continue;
+        if ((perUid.get(u) || want).has(numKeyOf(r.packageNo))) continue;
         const k = String(r.packageNo).trim() || '(blank)';
         if (!odd.has(k)) odd.set(k, []);
         if (!odd.get(k).includes(r.rowIndex)) odd.get(k).push(r.rowIndex);

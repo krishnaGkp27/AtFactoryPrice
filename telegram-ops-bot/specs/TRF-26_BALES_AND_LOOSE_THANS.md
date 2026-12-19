@@ -280,7 +280,7 @@ Everything rides the transfer's own ApprovalQueue row (`actionJSON`). No column,
 | `baleUids` | uid of **every** row moved, complete and loose; its length = total thans | as today |
 | `openedBales` | distinct numbers of **every** bale with a row riding as a loose than (incl. a bale whose flip-back failed, 5c). Named for the holds and C14; never counted | absent |
 | `units` | receipt units: complete numbers, then `t#<i>` per dispatched line with loose thans > 0 | absent (`bales` is the unit list) |
-| `dispatched[i]` | `{design, shade, shadeName?, requested, sent, bales}` as today (`requested`/`sent` = complete bales), plus `baleThans`, `reqThans`, `thans`, `thanUids`, `looseFrom:[{packageNo, thans}]`, `mixedBales` | as today |
+| `dispatched[i]` | `{design, shade, shadeName?, requested, sent, bales}` as today (`requested`/`sent` = complete bales), plus `baleAt` (review of step 1: one `[start, count]` into the top-level `baleUids` per entry of `bales` — where that complete bale's rows sit; no id is stored twice), `baleThans`, `reqThans`, `thans`, `thanUids`, `looseFrom:[{packageNo, thans}]`, `mixedBales` | as today |
 | `short` | as today, extended: some line has `sent < requested` **or** `thans < reqThans` (read by the shortfall readers only) | as today |
 | `differs` | some line's load ≠ its order (more, less or another mix) — what every card prints in words | absent |
 | `pendingDispatch` | as today, plus `mode:'bt'`, v2 `picks` (loose `u` rewritten to the real minted uid before parking), `openedBales`, `dropped:[{n, th?, why}]` | as today |
@@ -336,7 +336,7 @@ No I/O, writes nothing (not a stock writer). Depends on `unitDisplayService.form
 | `unitList(aj, units, cap)` | the unit-aware replacement of `baleListPreview` / `balesWithin` for unit lists (`8801, 8802 + 🧵 Gray · 6 loose`) | today's list |
 | `unitCounts(aj, units)` | number = 1B; token = `dispatched[i].thans` t | `{bales:n, thans:0}` |
 | `fractionText(aj, receivedUnits)` | `2/4B + 6/19t` (a zero-total part left out) | `6/10B` |
-| `uidsOfUnits(aj, units, rows, remainingUids)` | token → `dispatched[i].thanUids ∩ remaining`; number → rows with uid in remaining, **not in any `thanUids`**, `bKey`-number equal; also `empty:[unit]` | number path = today |
+| `uidsOfUnits(aj, units, rows, remainingUids)` | token → `dispatched[i].thanUids ∩ remaining`; number → the `baleAt` slice of every dispatched bale written with the SAME literal text, `∩ remaining` (review of step 1; a row with no `baleAt` falls back to the number match: uid in remaining, not in any `thanUids`, `bKey`-number equal); a row found that no longer carries its unit's number (a number unit's own; a token's line `looseFrom`) is `stale:[{unit, uid}]`, not resolved; also `empty:[unit]` and `all` | number path = today |
 | `receiptItems(aj, remaining)` | picker items `{unit, label, group}` | numbers |
 | `linesKeyPart(l)` | `''` or `\|t6` | `''` |
 | `isV2Picks(p)` | v2 shape? | false |
@@ -359,9 +359,9 @@ No I/O, writes nothing (not a stock writer). Depends on `unitDisplayService.form
 | `approveDispatch`, `sendBackFromReview`, `pkgToken` | unchanged; the replay passes `pending.picks` with `{parked:true}`, v2 routes to `dispatchUnits`, every rule checked again. A replay refused by a freeze leaves `pendingDispatch` (picks, `submittedAt`) untouched |
 | replay drops | a loose than dropped at the replay (e.g. `bale complete again` after another transfer was rejected home) produces an instruction on the approval answer and the dispatcher's seal: `🚫 not recorded: 8803 · 4t (bale complete again). Take them off the truck, or send the transfer back and pick 8803 as a complete bale.` |
 | `receiptState` | `bales = unitsOf(aj)`; returns `bt = Array.isArray(aj.units)` |
-| `confirmReceiptInner` | duplicate block on `units`. When `bt`: `uids = uidsOfUnits(...)` on whole and part paths; the number list passed to `transition` is `numbersOnly(picked)` on **every** path; the `hasUids && !uids.length → []` guard kept. Mismatch when `bt`: `flipped.length !== uids.length ‖ empty.length`. Transactions: for a delivery of a row that `carriesLoose`, Qty = **total thans** of the delivery (a number), the `2B + 6t` breakdown in the audit and mirror; other rows keep today's number. Mirror/audit gain `thans` |
+| `confirmReceiptInner` | duplicate block on `units`. When `bt` (review of step 1): the CLOSING delivery flips every remaining uid by id (as the legacy whole receipt); a part delivery flips `uidsOfUnits(...).uids` (rows that still carry their unit's number); the number list passed to `transition` is `numbersOnly(picked)` on **every** path; the `hasUids && !uids.length → []` guard kept. Mismatch when `bt`: a row did not flip, a unit resolved nothing, or a row was stale — counted in B + t (`expected` / `flipped` `{bales, thans}`, `expectedBales` = complete bales), with `stale` and `empty`. Transactions: decided per DELIVERY — Qty = **total thans** of the delivery when it carries loose thans, else today's bale count; design and colour of the lines whose units arrived. Mirror/audit count complete bales as `bales` and gain `thans` / `counts` |
 | `reportReceipt`, `confirmReportedReceipt`, `sendBackReceipt` | no code change (unit strings) |
-| `abortInner` | when `bt`, with or without an earlier delivery: `homeUids = uidsOfUnits(aj, remaining, …)`, numbers = `numbersOnly(remaining)`; empty uids → no flip. Audit counts = `unitCounts` |
+| `abortInner` | when `bt` (review of step 1): nothing received yet → every remaining uid home by id (legacy); after a part delivery → the remaining uids minus the rows the RECORD gives a received unit (`baleAt` / `thanUids`), and a remaining unit that resolves no row records the reject mismatch (B + t); numbers = `numbersOnly(remaining)`; empty uids → no flip. Audit counts = `unitCounts` |
 | mirror | no change (`lines_hash` follows `linesKey`) |
 | `inventoryRepository.ensureRowUids(rows, opts)` | `opts.taken` (every uid on the sheet) → mint with `mintUniqueUid`; without it unchanged |
 | `inventoryRepository.transitionBales(…, opts)` | three new opts, checked on the function's **own fresh read** just before `batchUpdateRanges`; absent = today's behaviour byte for byte. `expect` values may be `{n, design, warehouse}` (design and warehouse compared too). `uniqueUids:true` drops (and returns in `dropped`) any uid held by >1 row of that read. `wholeGroups:[{key, uids, store}]`: a group is flipped only when the rows with that `bKey` (any status) are exactly its uids and all eligible and in `store`; otherwise the whole group is left and returned in `groupDrops`. Returns `moved` as today plus `dropped`/`groupDrops` on a separate property so existing callers read nothing new |
@@ -408,7 +408,7 @@ Every name and shade goes through `transferPurpose.md` / `bold`.
 | `transferReminder`, `transferNotice`, `myRequests`, `approvalsInboxFlow`, `approvalRegistry`, `transfersPgRepository`, `transferRepair` | no change (through the builders above, or one fixed fingerprint) |
 | `consistencySentinel` | C14 claims `{bales:[...bales, ...openedBales], uids}` (row and `pendingDispatch`); C15 names `bales` and `loose thans of <openedBales>`; C3 unchanged |
 | `baleEditService` | `requestNamesBale` reads `openedBales` (row and pd), `l.looseFrom`, `d.looseFrom`, skips tokens; `baleSwitch.namesBale` / `transferNaming` follow. Hold message: an opened bale counts as received when its line's token is in `receivedBales` (no false "on the road") |
-| `utils/duplicateApprovals` | `units`, `openedBales`, `baleUids`, `differs` join `VOLATILE_KEYS` |
+| `utils/duplicateApprovals` | no change (review of step 1: the keys step 1 added also dropped other request types' fields from the fingerprint — a sale's `docVerify.differs` — and were taken out again) |
 | `inventoryRepository` | `ensureRowUids{taken}`, `transitionBales{expect objects, uniqueUids, wholeGroups}` (5c) |
 | `settingsRepository` / `settingsBlankCells.test.js` | `TRANSFER_LOOSE_THANS` (0 until build step 4, then 1) / class `'number'` |
 | `test/helpers/controllerHarness` | `looseThans.force(false)` inside `installFakeIntent`, beside `typedRouter.forceMode('1')`, reset in its restore function |
@@ -529,9 +529,13 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
 - **The holds.** While loose thans of an opened bale are on the road, a bale switch or a
   bale-number correction of that bale is held at both stores until the transfer closes — the same
   hold rule 1 already gives a bale with a than on the road.
-- **The Transactions row of a delivery.** For a delivery that carries loose thans, Qty is the total
-  number of thans of that delivery (a number); the `2B + 6t` split is in the audit line and the
-  Postgres mirror. A delivery of complete bales only keeps counting bales, as today.
+- **The Transactions row of a delivery.** Decided per DELIVERY, not per load. A delivery that
+  carries loose thans (one `t#<i>` unit or more) has Qty = the total number of thans of that
+  delivery (a number: the thans of its complete bales plus its loose thans); the `2B + 6t` split is
+  in the audit line and the Postgres mirror. A delivery of complete bales only counts bales, as
+  today, even on a load that also carries loose thans. The row's design and colour are those of
+  the lines whose units arrived in that delivery: a delivery of one line's loose thans names that
+  line alone.
 - **A count that is short at receipt** stays unticked and on the road; the admins see the transfer
   open with that line still to come, as a missing bale today.
 
@@ -550,6 +554,14 @@ Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`
 - **A new number for the repacked sack.**
 - **The movement ledger** still writes one row per bale for a move of some of its thans.
 - **Rows with no bale number** are not offered by the transfer doors.
+- **A flip that fails after it wrote** (older than this feature; a legacy load behaves the same):
+  when the dispatch write lands but its answer is an error, or the movement log / the stock shadow
+  throws after it, the rows are on the road while the row still stands at `admin_review` with its
+  package (an admin's replay) or carries a direct park. A second ✅ Approve then finds every pick
+  `gone` and refuses, and ↩️ Send back clears the package without looking where the rows are, so
+  the goods on the road are named by no transfer (Data Health C3 names them; C15 covers only a
+  direct park). Not done here: mark such a row for repair, and refuse a send-back whose parked
+  rows are in transit.
 
 ---
 
@@ -573,12 +585,11 @@ Where the build differs from section 5, the build is right:
   a v2 result also carries `conflicts` (the dropped complete bales) for the existing reader.
 - **`totalLine`**: `Total thans: 3 (3 loose)` for a load with no complete bale; `5 in 1 bale` for one.
 - **A guarded flip with no row ids moves nothing** (it never falls back to flipping by number).
-- **Receipt and reject of a units row** resolve every unit through `uidsOfUnits`; a complete
-  bale's row whose number was hand-edited on the road is not received and is reported as a mismatch.
+- **Receipt and reject of a units row** resolve every unit through `uidsOfUnits`. *(Corrected by
+  the review of step 1, below: a renumbered row was neither received nor reported.)*
 - **Audit and mirror** of a units row gain `thans` and `counts`; the Transactions row of a
-  delivery with loose thans counts thans (section 6).
-- **`duplicateApprovals`**: `units`, `openedBales`, `differs` are bookkeeping; `baleUids` stays
-  part of the match, as before (two loads on the road hold different rows).
+  delivery with loose thans counts thans (section 6, decided per delivery since the review).
+- **`duplicateApprovals`**: *(taken out again by the review of step 1, below.)*
 - Left as found: `ensureRowUids` without `taken` can still hand two rows one id (legacy callers);
   the v2 dispatch passes `taken` and the write checks again.
 
@@ -721,3 +732,78 @@ Where the build differs from section 5, the build is right:
 - The approval inbox and My Requests open the transfer through `showActionCard` as before; the
   callback registry line for `trf:vw` belongs in the root `CLAUDE.md`, outside this folder: not
   written here.
+
+### Review of step 1 (19-Dec-2026)
+
+An independent review of step 1 (two reviewers, each finding attacked by a skeptic, then 143
+planted faults of which 45 survived the tests) reproduced the faults below with probe scripts.
+Each fix was first pinned by a test that failed on the step-1 code. Gates after the fixes: see the
+commit.
+
+**Found and fixed**
+
+- **A receipt or a reject took the rows of the wrong bale** (major). A number unit was resolved to
+  every remaining row whose number was equal after normalising, across every line: receiving `746`
+  also received `0746` of the same load (two containers), silently. Now settle records per complete
+  bale WHERE its rows sit in the load's id list (`dispatched[i].baleAt`, `[start, count]` parallel
+  to `bales`, also in the parked package; no id is stored twice), and `uidsOfUnits` resolves a
+  number through `baleAt` of every line whose `bales` hold the SAME literal text (`746` is not
+  `0746`), a token through `thanUids`. Only a row with no `baleAt` falls back to the old number
+  match (and its partial-receipt guard then reads `746` and `0746` as one). A row of a unit that no
+  longer carries the unit's number is reported `stale` (unit and row id).
+- **Rows left on the road with no warning** (major). The closing delivery now flips every remaining
+  row id by id, as the legacy whole receipt does, and records the receive mismatch when a row was
+  stale or did not flip. A part delivery flips only the ticked units' rows that still carry their
+  number; a stale row stays on the road and the mismatch names its unit (the admins' warning is the
+  existing `transfer.receive_mismatch` message, now worded in B + t with `number changed on the
+  road: …`). A reject with nothing received sends every remaining row home by id (legacy); after a
+  part delivery it sends home the remaining ids minus the rows the record gives a received unit,
+  and a remaining unit that resolves no row records the reject mismatch. The mismatch record, the
+  audit lines and the Postgres mirror of a units row count complete bales as `bales` and loose
+  thans as `thans` / `counts`, never a token as a bale (receipt, part receipt, report, reject).
+- **A bale complete again inside the dispatch window was opened** (minor). `transitionBales` gains a
+  third opt-in check on its own read, `looseBales: [{key, store, uids}]`: a loose row whose bale is
+  complete in that store on that read is not flipped and is returned in `completeAgain` (a third
+  non-enumerable list). An expectation object may also carry `shade` (compared with `sameShade`)
+  and `container`; `dispatchUnits` passes the line's shade and the container the row had on the
+  plan's read. Settle words such a row `bale complete again`. With none of the options the write is
+  byte for byte the write of before.
+- **Wording of what was left out.** What the write dropped for a shared id reaches settle and reads
+  `shared id` (a complete bale with such a row too). A v2 result's `conflicts` (printed by the
+  existing readers as "taken by another transaction") holds only complete bales lost to another
+  action (`gone`, `no longer complete`, `taken`), never `twice`, `not a bale number`, `not this
+  shade` or `shared id`.
+- **Data Health C14.** For a row (or a parked package, direct or for review) with `baleAt` /
+  `looseFrom`, each id is checked against the number it must carry: a complete bale's id its own
+  number, a line's loose id the numbers of that line's `looseFrom`
+  (`transferUnits.expectedNumbersByUid`). A complete bale's row renumbered to an opened bale of the
+  same load is found. Legacy rows are unchanged.
+- **The Transactions row** is decided per delivery (section 6 corrected).
+- **`utils/duplicateApprovals.js`** is back exactly as before the feature: the keys step 1 added
+  also dropped other request types' fields (a sale's `docVerify.differs`) from the fingerprint, and
+  brought nothing (a dispatched row already differs by its row ids and its date).
+- **Tests for the planted faults that survived:** a failed admin replay keeps the parked package
+  (write flips nothing; a switch between the two freezes), a park write that fails flips nothing,
+  the first freeze stops before any id is written or parked, a package that cannot be told apart
+  is not parked, the exact refusal when nothing resolves, an empty flip is never recorded as
+  dispatched, the park after a throwing flip (kept when rows landed, taken off when nothing moved),
+  the reject audit in B + t, a token only for lines with loose thans, `carriesLoose` over the
+  dispatched lines, `not this shade` for a complete bale, the container and id rules of a legacy
+  row pick, the store and design rules of a loose pick, the bale-number comparison of an object
+  expectation, `uniqueUids` over the whole sheet, `wholeGroups` when an id left the bale and on its
+  own, C14 with a parked package and with a token in `bales`, the "on the road" wording of an
+  opened bale on two loose lines, the Transactions design of a one-line loose delivery.
+- **Feature tests changed** (each because a fix changed what they assert): `transferUnits.test.js`
+  (`uidsOfUnits` returns `stale` / `all` too; settle's line carries `baleAt`),
+  `transferServiceLoose.test.js` (the loose expectation carries shade and container; the closing
+  delivery of complete bales books 2 bales, not 4 thans).
+
+**Left, and why**
+
+- The pre-existing fault of a flip that throws after writing (section 7): it behaves the same for a
+  legacy load and is older than this feature.
+- Survivors judged equivalent or defence in depth by the review (`completeIn` on an empty key,
+  `holdingOf`'s repeat guard, `uniqueAfterMint`'s legacy check, settle's group check, the qty-0
+  skip behind the legacy guard, the complete-bale expectation's store and design, the empty-id
+  guard, the put-back accounting, `requestNamesBale`'s three redundant sources): no test added.
+
