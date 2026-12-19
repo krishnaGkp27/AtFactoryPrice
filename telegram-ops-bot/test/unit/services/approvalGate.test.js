@@ -363,6 +363,35 @@ test('⧉ Reject as duplicate: stamps which request stays open and hands over to
   assert.equal(REJECTED.length, 0);
 });
 
+test('⧉ Reject as duplicate asks the question the reject itself asks: an admin by the Users sheet alone writes nothing', async () => {
+  // The reject this chip hands over to takes only an id in ADMIN_IDS. A
+  // person with the admin role on the Users sheet, who is not on that list,
+  // used to get past this chip's own check, stamp the reason on the row, and
+  // then be refused by the reject: the request stayed open carrying it.
+  reset();
+  await gate.raise({ userId: '555', action: 'request_payment', payload: PAY, requestId: 'REQ-1' });
+  QUEUE[0].createdAt = '2026-11-10T09:04:00.000Z';
+  QUEUE.push({ requestId: 'REQ-2', user: '555', status: 'pending', createdAt: '2026-11-10T09:04:02.000Z', actionJSON: { action: 'request_payment', payment_id: 'PAY-2', ...PAY } });
+  const auth = require('../../../src/middlewares/auth');
+  const realIsAdmin = auth.isAdmin;
+  auth.isAdmin = (id) => String(id) === '4444' || realIsAdmin(id); // 4444: admin on the Users sheet only
+  try {
+    const bot = createFakeBot();
+    await gate.handleCallback(bot, cq('4444', 'apg:dup:REQ-2'));
+    assert.equal(REJECTED.length, 0, 'the reject is not reached');
+    assert.equal(QUEUE[1].actionJSON.rejectNote, undefined, 'and no reason is left on the row');
+    const said = bot.calls.filter((c) => c.method === 'answerCallbackQuery').map((c) => c.args.opts);
+    assert.deepEqual(said, [{ text: 'Admins only.', show_alert: true }]);
+    // an admin of ADMIN_IDS is taken as before
+    await gate.handleCallback(createFakeBot(), cq('888', 'apg:dup:REQ-2'));
+    assert.deepEqual(REJECTED, [{ data: 'reject:REQ-2', action: 'reject' }]);
+    assert.equal(QUEUE[1].actionJSON.rejectNote, 'Duplicate of R-REQ1, which is still open');
+  } finally {
+    auth.isAdmin = realIsAdmin;
+    REJECTED = [];
+  }
+});
+
 test('twin card: names the open request, who raised it, where it stands, and that nothing new was raised', () => {
   const text = gate.twinCardText({ requestId: 'REQ-1', raisedBy: '555', createdAt: '2026-11-09T15:20:00Z', state: 'pending', signed: 1, aj: { action: 'request_payment', ...PAY } },
     { raisedByName: 'Muhammad', required: 2 });
