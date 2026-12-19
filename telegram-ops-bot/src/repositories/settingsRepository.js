@@ -167,6 +167,11 @@ const DEFAULTS = {
   // again is treated as a double tap: the second tap is handed the first
   // one's request, and no second row or admin card is made. 0 = off.
   APPROVAL_DOUBLE_TAP_SECONDS: 20,
+  // APR-OLD (owner, 19-Dec-2026) — a waiting request this many days old (or
+  // older) asks the admin "approve anyway?" before its ✅ Approve is taken:
+  // the card says what it is, who raised it and when. 0 = never ask. An
+  // empty cell is the default; so is a cell that is not a number.
+  APPROVAL_OLD_DAYS: 14,
   // PRC-2 (owner, 16-Nov-2026) — hours a request ASKED of one named admin
   // (💵 Payment Received → "Who should approve it?") waits on that admin
   // alone, with no signature, before reminders and 🔔 Remind approvers go

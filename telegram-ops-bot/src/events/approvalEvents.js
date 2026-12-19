@@ -233,14 +233,21 @@ async function notifyEmployee(bot, requestingUser, requestId, message, opts) {
   }
 }
 
-/** Resolve the approval queue item and requesting user, with fallback. */
+/**
+ * Resolve the approval queue item and requesting user, with fallback.
+ * `readFailed` (APR-OLD review, 19-Dec-2026) is true when BOTH reads failed:
+ * no item then means "could not be read", not "is not there".
+ */
 async function resolveRequest(requestId) {
   let item = null;
   let requestingUser = null;
+  let firstFailed = false;
+  let readFailed = false;
   try {
     item = await approvalQueueRepository.getByRequestId(requestId);
     if (item) requestingUser = item.user;
   } catch (e) {
+    firstFailed = true;
     logger.error(`resolveRequest: failed to fetch request ${requestId}`, e.message);
   }
   if (!item) {
@@ -249,10 +256,11 @@ async function resolveRequest(requestId) {
       item = pending.find((p) => p.requestId === requestId);
       if (item) requestingUser = item.user;
     } catch (e) {
+      readFailed = firstFailed;
       logger.error(`resolveRequest: fallback getAllPending also failed for ${requestId}`, e.message);
     }
   }
-  return { item, requestingUser };
+  return { item, requestingUser, readFailed: !item && readFailed };
 }
 
 async function getDesignsForSale(item) {
@@ -1076,6 +1084,20 @@ async function handleEnrichmentCallback(bot, callbackQuery) {
       const resumable = item && String(item.status || '').toLowerCase() === 'pending'
         && SALE_ACTIONS.includes(((item.actionJSON) || {}).action)
         && config.access.adminIds.includes(adminId);
+      // APR-OLD — picking an old sale's wizard up again leads straight to
+      // its approval, and no Approve tap of today stands behind it: the age
+      // question comes first. ✅ Approve anyway goes through the ordinary
+      // handler, which starts the wizard on this card.
+      if (resumable) {
+        let askedOld = false;
+        try {
+          askedOld = (await require('../services/oldRequestGate')
+            .check(bot, callbackQuery, item, adminId, { requestId: rid })).ask;
+        } catch (e) {
+          logger.warn(`APR-OLD: the age question failed for ${rid} (wizard picked up again), it goes on: ${e.message}`);
+        }
+        if (askedOld) return true;
+      }
       await ack(resumable ? 'Resuming…' : 'That request is no longer open.');
       if (resumable) {
         await startApprovalEnrichment(bot, adminId, chatId, rid, item, requestingUser,
@@ -2138,7 +2160,22 @@ async function handleApprovalCallback(bot, callbackQuery, action, opts) {
     return;
   }
 
-  const { item, requestingUser } = await resolveRequest(requestId);
+  const { item, requestingUser, readFailed } = await resolveRequest(requestId);
+
+  // APR-OLD review (19-Dec-2026) — an Approve on a request that could not be
+  // READ approves nothing. With no row every guard below is skipped (each
+  // one starts with `item &&`: decided already, the admin's own request, a
+  // super-admin action, the age question), and the executor reads the queue
+  // itself: a read that succeeded a moment later ran the request unguarded.
+  if (action === 'approve' && readFailed) {
+    try {
+      await bot.answerCallbackQuery(callbackQuery.id, {
+        text: 'Could not read this request just now. Nothing was approved. Tap ✅ Approve again in a moment.',
+        show_alert: true,
+      });
+    } catch (e) { logger.warn(`unreadable-request alert failed: ${e.message}`); }
+    return { refused: 'unreadable' };
+  }
 
   // APF-1 (owner report, 08-Aug-2026): a request that is no longer pending
   // is DEAD on every card, everywhere. Before this guard a stale tap passed
@@ -2252,6 +2289,25 @@ async function handleApprovalCallback(bot, callbackQuery, action, opts) {
       });
     } catch (e) { logger.warn(`super-admin refusal alert failed: ${e.message}`); }
     return;
+  }
+
+  // APR-OLD (owner, 19-Dec-2026; BUSINESS_RULES §27) — an old request asks
+  // before it is approved. Placed after every refusal above (a tap that
+  // would be refused is never asked about) and before the first step that
+  // signs, writes or opens anything: the confirm card is drawn and NOTHING
+  // is recorded. ✅ Approve anyway re-enters here as this admin's Approve
+  // (oldRequestGate.decide), carrying what this tap carried. The gate fails
+  // OPEN on a fault of its own: a confirmation must never be the reason
+  // nothing can be approved.
+  if (action === 'approve' && item) {
+    let askedOld = false;
+    try {
+      askedOld = (await require('../services/oldRequestGate')
+        .check(bot, callbackQuery, item, adminId, { requestId, via: opts && opts._via, opts })).ask;
+    } catch (e) {
+      logger.warn(`APR-OLD: the age question failed for ${requestId}, the approval goes on: ${e.message}`);
+    }
+    if (askedOld) return { asked: true }; // the inbox keeps its card as it is
   }
 
   // PRC-2 (owner, 16-Nov-2026) — an employee may leave a customer payment's
@@ -2914,6 +2970,23 @@ async function handleSupplyAssign(bot, callbackQuery) {
     const holder = (ajCur.assignedDispatch && (ajCur.assignedDispatch.name || ajCur.assignedDispatch.user_id)) || 'someone else';
     await bot.sendMessage(chatId, `ℹ️ Already assigned to ${holder} — this picker card is stale, no assignment was made.`);
     return;
+  }
+
+  // APR-OLD — a pick on the picker of an OLD supply request is the admin's
+  // approval of it (a picker card can sit in a chat for months). Asked once
+  // per admin and request, so a pick made right after ✅ Approve anyway is
+  // taken; a re-pick after the supplier declined is not asked about (the
+  // request was approved already). ✅ Approve anyway goes through the
+  // ordinary handler, which assigns the named person or draws a fresh picker.
+  if (String(ajCur.stage || '') !== 'admin_repick') {
+    let askedOld = false;
+    try {
+      askedOld = (await require('../services/oldRequestGate')
+        .check(bot, callbackQuery, item, adminId, { requestId })).ask;
+    } catch (e) {
+      logger.warn(`APR-OLD: the age question failed for ${requestId} (supplier pick), the pick goes on: ${e.message}`);
+    }
+    if (askedOld) return;
   }
 
   // Stage 3 change: keep the queue row in `pending` until the
@@ -3662,20 +3735,42 @@ async function handleContactTriageCallback(bot, callbackQuery) {
   }
   const key = `${adminId}|${requestId}`;
   const approve = async (patch) => {
+    // APR-OLD — a routing chip on an old person request is an Approve: the
+    // question comes BEFORE the routing is saved, so a tap that is only
+    // asked about writes nothing. ✅ Approve anyway comes back here with the
+    // same chip. An admin's own request is left to the handler below, whose
+    // refusal ("you cannot approve your own request") comes before any
+    // question; where it lets the tap through, it asks, and the routing
+    // saved here is taken off again (`asked`, below).
+    if (String(item.user) !== adminId) {
+      let askedOld = false;
+      try {
+        askedOld = (await require('../services/oldRequestGate')
+          .check(bot, callbackQuery, item, adminId, { requestId, via: op })).ask;
+      } catch (e) {
+        logger.warn(`APR-OLD: the age question failed for ${requestId} (routing chip), the approval goes on: ${e.message}`);
+      }
+      if (askedOld) return;
+    }
     // ACA-1 — what the row carried before this tap, for the keys it writes.
     const before = {};
     Object.keys(patch).forEach((k) => { before[k] = aj[k] === undefined || aj[k] === null ? '' : aj[k]; });
     await approvalQueueRepository.updateActionJSON(requestId, patch);
+    const placing = pendingTriage.get(key);
     pendingTriage.delete(key);
     // Delegate with a rewritten payload so the FULL approve path runs —
     // stale guard, self-approval, super-admin, dual-admin, executor, cards.
-    const out = await handleApprovalCallback(bot, { ...callbackQuery, data: `approve:${requestId}` }, 'approve');
+    const out = await handleApprovalCallback(bot, { ...callbackQuery, data: `approve:${requestId}` }, 'approve', { _via: op });
     // ACA-1 — a tap the self-approval guard REFUSED decided nothing, so the
     // routing it saved comes off the row again: the next admin's plain
-    // Approve still files the person as they were requested.
-    if (out && out.refused) {
+    // Approve still files the person as they were requested. APR-OLD — the
+    // same for a tap that was only ASKED about (the age question): nothing
+    // was decided, and the place picked in the network is kept so that
+    // ✅ Approve anyway finds it.
+    if (out && (out.refused || out.asked)) {
       try { await approvalQueueRepository.updateActionJSON(requestId, before); }
-      catch (e) { logger.warn(`ctg: could not undo a refused routing on ${requestId}: ${e.message}`); }
+      catch (e) { logger.warn(`ctg: could not undo a routing that decided nothing on ${requestId}: ${e.message}`); }
+      if (out.asked && placing) pendingTriage.set(key, placing);
     }
   };
 
