@@ -250,7 +250,290 @@ loose thans (`⬜ 🧵 Gray · 6 loose`). Lists, My Tasks, My Requests, reminder
 
 ## 5. Technical design
 
-Written by the design pass (below, section 5a onward).
+Written by a design pass on 19-Dec-2026 and attacked by two independent reviewers before any code
+(stock safety; regressions and the contract): 30 findings, 4 of them major, all adopted — section 5k.
+Section 3 is the owner's contract; where this section and section 3 differ, section 3 wins.
+
+### 5a. Data model
+
+Everything rides the transfer's own ApprovalQueue row (`actionJSON`). No column, sheet or action code is added. The new pure module (5b) is the only code that reads the new fields. A row with none of them (a *legacy row*) is read exactly as today.
+
+**The bale key used everywhere in this build** (`transferUnits.bKey`): `UPPER(design) | stockImportService.baleKey(number) | UPPER(container)`. `0746` and `746` are one bale (as at `expect`, `frozenProblem` and Edit Bale). The roster, completeness, pick resolution, `wholeGroups` and `typedBaleMap` all use it; `baleIdentity.baleKey` (literal number) is never used by TRF-26 code.
+
+**The mark.** `aj.unitMode = 'bt'` is written by `createTransferRequest` when the wizard that raised the order had B + t on (5g).
+
+**An order line.** New keys are written only when set:
+
+| key | meaning |
+|---|---|
+| `design`, `shade`, `qty` | unchanged. `qty` = **complete bales** ordered; may be 0 on a `bt` line |
+| `bales` | unchanged: typed complete-bale pins, capped to `qty` |
+| `thans` | loose thans ordered (integer ≥ 1; left out when 0) |
+| `looseFrom` | typed opened-bale pins `[{packageNo:'8815', thans:3}]` (guidance only) |
+| `shadeName` | catalogue colour name taken when the order is raised (D10) |
+
+**After dispatch** (top level, and the same set inside `pendingDispatch` while an admin reviews):
+
+| field | meaning | legacy row |
+|---|---|---|
+| `bales` | **complete bale numbers only**, flat | as today |
+| `baleUids` | uid of **every** row moved, complete and loose; its length = total thans | as today |
+| `openedBales` | distinct numbers of **every** bale with a row riding as a loose than (incl. a bale whose flip-back failed, 5c). Named for the holds and C14; never counted | absent |
+| `units` | receipt units: complete numbers, then `t#<i>` per dispatched line with loose thans > 0 | absent (`bales` is the unit list) |
+| `dispatched[i]` | `{design, shade, shadeName?, requested, sent, bales}` as today (`requested`/`sent` = complete bales), plus `baleThans`, `reqThans`, `thans`, `thanUids`, `looseFrom:[{packageNo, thans}]`, `mixedBales` | as today |
+| `short` | as today, extended: some line has `sent < requested` **or** `thans < reqThans` (read by the shortfall readers only) | as today |
+| `differs` | some line's load ≠ its order (more, less or another mix) — what every card prints in words | absent |
+| `pendingDispatch` | as today, plus `mode:'bt'`, v2 `picks` (loose `u` rewritten to the real minted uid before parking), `openedBales`, `dropped:[{n, th?, why}]` | as today |
+| `receivedBales`, `receiptReports[].bales`, `receipts[].bales` | hold **units** (numbers and `t#i`) | numbers |
+| `receivedUids` | uids of every unit received, loose ones included (C3 keeps working) | as today |
+
+**The v2 pick shape**, told apart by `!Array.isArray(p) && p.v === 2`:
+`{v:2, lines:[{b:[{n:'8801', c:'Dec26'}], t:[{u:'BAL-…', r:412, n:'8803', th:'4', c:'Dec26'}]}]}`. `r`/`u` are what the picker saw (`u` may be `BAL-LEGACY-*` in the session). Callback data never carries them.
+
+**The loose-than token** `t#<i>` (`i` = index into `dispatched`). `#` is never part of a printed number; `transferUnits.isLooseToken` strips tokens before every number comparison, every `transition` number list (every path, 5c) and every hold. A complete-bale number matching `/^t#\d+$/i` is refused at dispatch.
+
+**Example row** (in transit, Kano office → Lagos):
+
+```json
+{"action":"transfer_stock","from":"Kano office","to":"Lagos","unitMode":"bt","stage":"in_transit",
+ "lines":[{"design":"9031-C","shade":"3","shadeName":"Gray","qty":2,"thans":6},
+          {"design":"9031-C","shade":"1","shadeName":"White","qty":0,"thans":3,"looseFrom":[{"packageNo":"8815","thans":3}]},
+          {"design":"9043-B","shade":"9","qty":1,"bales":["8830"]}],
+ "bales":["8801","8802","8830"],"openedBales":["8803","8810","8815"],
+ "baleUids":["…26 uids…"],"units":["8801","8802","8830","t#0","t#1"],
+ "dispatched":[
+  {"design":"9031-C","shade":"3","shadeName":"Gray","requested":2,"sent":2,"bales":["8801","8802"],"baleThans":10,
+   "reqThans":6,"thans":8,"thanUids":["…8…"],"looseFrom":[{"packageNo":"8803","thans":4},{"packageNo":"8810","thans":4}]},
+  {"design":"9031-C","shade":"1","shadeName":"White","requested":0,"sent":0,"bales":[],"baleThans":0,
+   "reqThans":3,"thans":3,"thanUids":["…3…"],"looseFrom":[{"packageNo":"8815","thans":3}]},
+  {"design":"9043-B","shade":"9","requested":1,"sent":1,"bales":["8830"],"baleThans":5,"reqThans":0,"thans":0,"thanUids":[],"looseFrom":[]}],
+ "short":false,"differs":true,"dispatchedOn":"2026-12-19",
+ "receivedBales":["8801","t#1"],"receivedUids":["…"],"receipts":[{"bales":["8801","t#1"],"rows":8}]}
+```
+
+### 5b. New pure module `src/services/transferUnits.js`
+
+No I/O, writes nothing (not a stock writer). Depends on `unitDisplayService.formatCounts`, `stockImportService.baleKey` (lazy), `shadeWords` (`sameShade`, `isNoShade`, `shadeLabel`), `shadeButtons.formatShadeRef`.
+
+| export | returns | legacy row / line |
+|---|---|---|
+| `bKey(row \| {design,n,c})` | the one bale key (5a) | n/a |
+| `holdingOf(allRows, store, design, shade?)` | `{complete:[{n,c,key,uids,thans,shades,mixed}], opened:[{n,c,key,rows:[{r,u,th,y}]}], loose:[rows], unnumbered, counts:{bales,thans}}`. Roster over ALL rows by `bKey`. **Complete** at `store` = every row of the key `available` in that store. Judged across all shades, then split by shade (a complete bale belongs to shade S when one row `sameShade` S; `mixed` = also other shades). Loose = available rows of design+shade in `store` whose bale is not complete. Empty-number rows left out, counted in `unnumbered` | n/a |
+| `designHoldings` / `shadeHoldings` | chip figures `[{design,bales,thans,unnumbered}]` / `[{shade,…}]` | n/a |
+| `normaliseLine(l)` | `{design, shade('' when none), qty≥0, bales?, thans?, looseFrom?, shadeName?}`; kept when `qty>0 ‖ thans>0` | a line with no thans is byte-identical to today's `cleanLines` |
+| `lineCounts` · `requestCounts(aj)` · `loadCounts(aj)` | `{bales, thans}` · over `lines` · `{bales, thans, baleThans}` over `dispatched`, else `pendingDispatch.dispatched` | thans 0 |
+| `carriesLoose(aj)` | some line thans > 0 or some (pending) dispatched thans > 0 | `false` |
+| `qtyText(counts)` | `formatCounts` (`2B + 6t`, `3t`) | — |
+| `lineQtyText(l)` | `· 2B + 6t` when the line has thans, else `×3` | `×qty` |
+| `shadeText(l)` | `formatShadeRef(shade, shadeName)` when stored, else `shadeLabel(shade)` | `Shade 3` / `Mixed` |
+| `diffWords(d)` · `loadDiffLine(aj)` | `''` or `⚠️ ordered 2B + 6t` · `⚠️ The load differs from the order: sent 1B + 12t of 2B ordered` | `''` |
+| `totalLine(aj)` | `Total thans: 39 (20 in 4 bales + 19 loose)` when the load carries loose thans | `''` |
+| `VIEWS=['b','t','n']`, `nextView`, `viewChip` | the chip names the NEXT view | — |
+| `adminLines(d, view, {cap})` | one dispatched line in view b / t / n; `cap` per fitBalesAt | — |
+| `looseToken(i)`, `isLooseToken(u)`, `tokenIndex(u)`, `numbersOnly(units)` | the `t#i` grammar; `numbersOnly` strips tokens | — |
+| `unitsOf(aj)` | `aj.units` when an array, else `aj.bales` | `aj.bales` |
+| `unitLabel(aj, u)` | a number, or `🧵 Gray · 6 loose`; when two units of one load would read the same, the design is added (`🧵 9043-B Gray · 3 loose`) | the number |
+| `unitList(aj, units, cap)` | the unit-aware replacement of `baleListPreview` / `balesWithin` for unit lists (`8801, 8802 + 🧵 Gray · 6 loose`) | today's list |
+| `unitCounts(aj, units)` | number = 1B; token = `dispatched[i].thans` t | `{bales:n, thans:0}` |
+| `fractionText(aj, receivedUnits)` | `2/4B + 6/19t` (a zero-total part left out) | `6/10B` |
+| `uidsOfUnits(aj, units, rows, remainingUids)` | token → `dispatched[i].thanUids ∩ remaining`; number → rows with uid in remaining, **not in any `thanUids`**, `bKey`-number equal; also `empty:[unit]` | number path = today |
+| `receiptItems(aj, remaining)` | picker items `{unit, label, group}` | numbers |
+| `linesKeyPart(l)` | `''` or `\|t6` | `''` |
+| `isV2Picks(p)` | v2 shape? | false |
+| `resolvePicks(inv, aj, picks)` | flip rules of 5c on a fresh read: `{lines:[{complete:[{n,c,key,rows}], loose:[rows]}], dropped, rows, numbers, groups}` (`numbers` = complete ∪ opened; `groups` = `[{key, uids, store}]` per complete bale) | n/a |
+| `uniqueAfterMint(inv, uidByRow, plan)` | early drop of rows whose final uid is held by >1 row of the read (`why:'shared id'`); the binding check is in the write (5c) | n/a |
+| `settle(plan, flipped, groupDrops)` | `{dispatched, bales, openedBales, units, uids, short, differs, dropped}`. A complete bale is kept only if the write kept its whole group; a dropped group is reported `no longer complete`, never recorded as loose thans. Every bale with a flipped loose row joins `openedBales` and its line's `looseFrom` | n/a |
+
+### 5c. transferService and inventoryRepository
+
+| function | change |
+|---|---|
+| `createTransferRequest` | `cleanLines = lines.map(normaliseLine)` filtered on `design && (qty>0 ‖ thans>0)`; explicit `unitMode` param (only `'bt'` accepted) stored on `aj`. `loadKey` through the changed `linesKey` |
+| duplicate guard | none here: `transferGhosts.linesKey` keeps `qty>0 ‖ thans>0` and appends `linesKeyPart`. Every existing key unchanged; `2B` ≠ `2B + 6t` (D12) |
+| `dispatchPickAndFlip` | first statement: `if (isV2Picks(manualPicks)) return dispatchUnits(...)`. **Legacy branch guard:** array picks on a row that `carriesLoose(aj)` or has any `qty<=0` line are refused (`This load must be picked again.`), and a line with `qty<=0` is skipped before its pick loop. Legacy rows never have such lines, so today's behaviour is unchanged |
+| **`dispatchUnits`** (new, same file) | Runs under `requestId` → `bulk_receive_goods` → `dispatch-wh:<from>` (the order baleSwitch already uses), so Edit Bale cannot append to or rewrite a bale inside the window. `direct = !opts.parked`; when `parked` (the approval replay) there is **no park write and `unpark` is a no-op**, exactly as `dispatchPickAndFlip`. Steps: 1) fresh `getAll(true)`. 2) `plan = resolvePicks`. 3) no rows → refuse. 4) `frozenProblem(plan.numbers)`. 5) `ensureRowUids(plan.rows, {taken})`. 6) `uniqueAfterMint`; refuse if nothing left; every uid non-empty. 7) stageOnly → park `{mode:'bt', picks (minted u), bales, openedBales, baleUids, dispatched, dropped, leftOn, submittedBy, submittedAt:new}` + stage `admin_review`; return. Direct (not parked) → park the same with `direct:true`. 8) `frozenProblem` again. 9) `stockEngine.transition(numbersOnly(plan.numbers), AVAILABLE, IN_TRANSIT, aj.to, {uids, expect, wholeGroups: plan.groups, uniqueUids:true, on, fromWarehouse, ref})`; never with `uids.length === 0`. 10) **Safety net:** if any group shows part-flipped in the result (only possible through a race the write check missed), flip exactly those uids back `IN_TRANSIT → AVAILABLE` at `aj.from` by uid (event `reject`) and report the bale `no longer complete`; if the flip-back fails the rows are recorded as loose thans and the number joins `openedBales` (never silent). 11) `settle`; nothing kept → `unpark` and refuse as today. 12) patch `{stage, bales, openedBales, baleUids, units, dispatched, short, differs, dispatchedAt, dispatchedOn, approvedBy?, pendingDispatch:null}`; audit `transfer.dispatched {dispatched, short, differs, dropped}`. Error path after the flip as today |
+| `expect` for v2 | uid → `{n, design, warehouse}` taken from the **pick** (`pick.n`, line design, `aj.from`), not from the fresh read |
+| complete-bale rule (flip and replay, fresh read) | pick `{n,c}` on line `l` passes iff rows with `bKey` = (l.design, n, c) exist; every row of that key is `available` in `aj.from`; one row `sameShade(l.shade)`; key not taken earlier in this load; `n` not a token. Else dropped: `gone` · `no longer complete` · `not this shade` · `twice` |
+| loose-than rule (flip and replay) | found by a real `u` held by exactly one row, else (legacy pick before the park) by rowIndex `r` with the same number, than number and container and no real uid. Row is `available`, in `aj.from`, design = l.design, `sameShade`, non-empty number, **`baleKey(row.packageNo) === baleKey(pick.n)`**, its bale not complete in `aj.from`, not picked twice. Else dropped (`gone`, `moved`, `bale complete again`) |
+| cap | none by the order (option A); a row can be picked once |
+| `approveDispatch`, `sendBackFromReview`, `pkgToken` | unchanged; the replay passes `pending.picks` with `{parked:true}`, v2 routes to `dispatchUnits`, every rule checked again. A replay refused by a freeze leaves `pendingDispatch` (picks, `submittedAt`) untouched |
+| replay drops | a loose than dropped at the replay (e.g. `bale complete again` after another transfer was rejected home) produces an instruction on the approval answer and the dispatcher's seal: `🚫 not recorded: 8803 · 4t (bale complete again). Take them off the truck, or send the transfer back and pick 8803 as a complete bale.` |
+| `receiptState` | `bales = unitsOf(aj)`; returns `bt = Array.isArray(aj.units)` |
+| `confirmReceiptInner` | duplicate block on `units`. When `bt`: `uids = uidsOfUnits(...)` on whole and part paths; the number list passed to `transition` is `numbersOnly(picked)` on **every** path; the `hasUids && !uids.length → []` guard kept. Mismatch when `bt`: `flipped.length !== uids.length ‖ empty.length`. Transactions: for a delivery of a row that `carriesLoose`, Qty = **total thans** of the delivery (a number), the `2B + 6t` breakdown in the audit and mirror; other rows keep today's number. Mirror/audit gain `thans` |
+| `reportReceipt`, `confirmReportedReceipt`, `sendBackReceipt` | no code change (unit strings) |
+| `abortInner` | when `bt`, with or without an earlier delivery: `homeUids = uidsOfUnits(aj, remaining, …)`, numbers = `numbersOnly(remaining)`; empty uids → no flip. Audit counts = `unitCounts` |
+| mirror | no change (`lines_hash` follows `linesKey`) |
+| `inventoryRepository.ensureRowUids(rows, opts)` | `opts.taken` (every uid on the sheet) → mint with `mintUniqueUid`; without it unchanged |
+| `inventoryRepository.transitionBales(…, opts)` | three new opts, checked on the function's **own fresh read** just before `batchUpdateRanges`; absent = today's behaviour byte for byte. `expect` values may be `{n, design, warehouse}` (design and warehouse compared too). `uniqueUids:true` drops (and returns in `dropped`) any uid held by >1 row of that read. `wholeGroups:[{key, uids, store}]`: a group is flipped only when the rows with that `bKey` (any status) are exactly its uids and all eligible and in `store`; otherwise the whole group is left and returned in `groupDrops`. Returns `moved` as today plus `dropped`/`groupDrops` on a separate property so existing callers read nothing new |
+
+### 5d. transferFlow (screen by screen)
+
+The session keeps `bt` (5g). With `bt` false every screen is byte-identical to today.
+
+| screen / builder | change |
+|---|---|
+| `showDesigns` / `showShades` | read `getAll()`; chips `9031-C · Cashmere (3B + 19t)`, `3 - Gray (2B + 6t)` (names from `approvalCards.shadeNamesFor`, kept in `session._names`); what the request already holds is taken off each kind |
+| `showQty` | always the 3.1 frame: `🚚 9031-C · 3 - Gray` / `Kano office holds 2B + 6t` / `Chosen: 1B + 3t`, `✅ Everything · 2B + 6t` (`trf:qe`). **Both kinds:** a B row (`trf:qb:<n>`), a t row (`trf:qt:<n>`), `➕ Add to transfer` (`trf:qa`, when choice > 0). **One kind only:** Everything + that one row, where a chip adds the line at once (`trf:qtyb:<n>` / `trf:qtyt:<n>`; fewest taps, spec "shows only that row"). `ℹ️ 1 of these bales also holds other shades: it travels whole.` and `ℹ️ 2 thans without a bale number are not offered.` when they apply. Chips `qtyChipValues`, 5 a row (≤ 60 buttons) |
+| `heldQty` / `addToCart` / `undoLastAdd` / `removeLine` | carry `thans`, `shadeName`; `heldQty` → `{bales, thans}`; undo subtracts both, a 0 + 0 line goes |
+| `cartPeek`, `showRemove`, `showDest` head, `showConfirm` | through `lineQtyText` / `qtyText(requestCounts)` |
+| `startPrefilled` (cart door) | with `bt` and `unit === 'package'`, per line against `holdingOf` (P = complete + opened bales): `qty === P` → `{qty:B, thans:T}`; `qty ≤ B` → `{qty, thans:0}`; **anything else (incl. `qty > P`)** joins `session._ask`, and the 3.1 frame is drawn per asked line (`The cart asked for 3 packages: choose bales and thans.`, ❌ Cancel only); the choice **replaces** the asked line (never merged), then `showDest`. A line holding nothing is dropped and named |
+| `typedBaleMap` / `startFromText` | when `bt`, entries grouped by `bKey` (not `warehouse\|packageNo`); a typed number matching several keys in the store is listed `⚠️ 832 is two bales here — pick it in the tile` and not loaded. Complete → pinned as today; opened → its available rows, under each row's own shade, `thans += k`, `looseFrom.push`; card `ℹ️ 8803 is open — its 4 thans go as loose thans` |
+| `linesBlock`, `designHead` | ` • ${shadeText(l)} ${lineQtyText(l)}`, pins `(8801)` and `📌 8815 (3t)` |
+| `headOf`, `totalBales`, `compactOf`, `shortCard`, `myQueueSection`, `sentReceipt`, `dispatcherCard`, `detailCard` (incl. `📦 Delivery i:` → `unitCounts`), `stateLabel`, `waitingLine` (incl. `N bale(s) back at …` → `qtyText(unitCounts)`) | when `carriesLoose`: `· 4B + 19t` (load once logged, else order), fractions `fractionText`, `totalLine` after the head on load cards |
+| `startDispatchPicker` | reads `getAll()`, decides `bt` (5g); per line `cb`, `ob` (each with rows), `selB` / `selT`, held numbers from `baleSwitch.frozenNumbers` |
+| `showBalePicker` (bt) | header exactly as spec 3.3: `🚚 16Dec·01 — line 1 of 6` / `9031-C · 3 - Gray` / `Ordered 2B + 6t · in store 2B + 6t` / `Loaded: 0B + 0t` / `📦 complete bale · 🧵 loose thans`, plus `📌 Ordered: 8801 · 8815 (3t)` when the order carries pins and `⚠️ 8815 is not here` for a missing pin. Chips `⬜/✅ 📦 8801` (`trf:bl:c:<i>`, 3 a row, 21 a page `trf:bl:cp:<n>`); `⬜/✅ 🧵 All N loose thans` (`trf:bl:la`, skips 🔒 and says so); `⬜/◪/✅ 🧵 8803 · 4 thans` (`trf:bl:o:<j>`) + `➡️` (`trf:bl:od:<j>`), 8 a page (`trf:bl:op:<n>`); `🔒` held; `➡ Next`, `✅ Review`, `◀ Prev line`, `↩ Not now`, `❌ Decline`. Untick on second tap; no cap. **Auto-advance (D11):** after an adding tap, if load = order (> 0) the next line with a choice opens (or the review) |
+| opened-bale detail (step `dispatch_open`) | `🧵 Bale 8803 · 4 thans left` / `Loaded: 2 of 4`; `☑️/⬜ #4 · 30y` 2 a row (`trf:bl:ot:<k>`, 24 a page `trf:bl:otp:<n>`), `📦 Take all 4` (`trf:bl:oa`), `🧹 Clear` (`trf:bl:oc`), `⬅ Back` (`trf:bl:ob`). Auto-advance from here closes the detail and opens the next line |
+| routing | `od:`, `ot:`, `oa:`, `oc:`, `ob`, `otp:` are routed **before** the `dispatch_search` early return; `dispatch_open` joins the accepted step list and `DISPATCH_CHAIN_STEPS`. `j` always indexes the line's `ob` list, never `_matches` |
+| search (bt) | complete matches toggle (`trf:bl:m:<i>`); an opened match is a row `trf:bl:od:<j>` (j into `ob`); search shown from `SEARCH_MIN` complete + opened |
+| `showDispatchConfirm` (bt) | `dispatch 4B + 21t?`, per line `• 9031-C / 3 - Gray: 2B (8801, 8802) + 8t  ⚠️ ordered 2B + 6t` (fitBalesAt), `Total thans:`, route, date |
+| `completeDispatch` | v2 `manualPicks` from the session; seals `qtyText(loadCounts)`, `🚫 not loaded: 8805 (no longer complete)` and the replay instruction (5c) from `dropped` |
+| `buildAdminReviewCard` (bt) | `adminLines(d, view)` over the STORED `pendingDispatch.dispatched`, `Total thans:`, `diffWords`, `dropped`, `🔁 <next view>` row. Also on `receiptReviewCard`, `receiverCard` (admins only) and the settled `showActionCard` |
+| view switch | `trf:vw:<id>:<v>:<tok\|->`. Id is `TR-…` (15) or a legacy UUID (36); tok ≈ 8: worst 7+36+1+1+1+8 = 54 bytes. Session-free; admin checked per tap; `findTransfer`; draws the stage's card with `opts.view` and edits the tapped message. **The back button is copied from the tapped message's own keyboard** (its ⬅ Back callback: `trf:list`, `abx:cat:transfers` or `myr:l:…` all survive); `own` rows rebuilt from `query.from.id` via `purposeRows`. A stale `tok` → toast `This card is out of date`. A view tap clears 🧮 Reconcile marks (a read; re-run it) |
+| `showBaleNumbers` / `balesChipRow` / `buildBaleBreakdown` | for a bt row the chip and list gate on `baleUids.length` (a loose-only load has a chip); label `📦 4B + 19t — view all`. `buildBaleBreakdown` counts as bales only uids outside every `thanUids`. **Admins** get view `n` with `Loose from: 8803 (4t)`; **everyone else** gets the complete numbers plus `19 loose thans (counted, no numbers)` (D6). `splitForMessages` cut regex accepts `Bales:` / `Loose from:` |
+| reconcile | complete numbers only (via the fixed `buildBaleBreakdown`) + `19 loose thans are counted, not read from the document.` |
+| `receiverCard` / `dispatchedBlock` | ` • 3 - Gray · 2B (8801 ✅, 8802) + 6t 🛂`; shortNote: when bt, `loadDiffLine(aj)` from `differs` instead of `short of stock`; pending-report line `Receipt n (…)` through `unitList`. Partial door when > 1 unit remains and no unit repeats |
+| `startReceivePicker` / `showReceivePicker` | items `receiptItems`; `⬜ 8801` / `⬜ 🧵 Gray · 6 loose`; `_rcvSel` holds units |
+| unit text sites | `receiptLine`, `reportsBlock`, `receiptReviewCard`, `showReceiptReview`, `lineOfBale`, `announceReceipt`, `askReceiptDoc` seal and photo prompt (`… ticked`), `completeReceipt` seals and the photo captions (`captionBales` / `balesWithin` of `rep.bales` / `res.received`), `handleAction` reject / abort texts: through `unitList` / `unitLabel` / `qtyText(unitCounts)` / `fractionText` |
+| `looseThans` seam | `_internals.looseThans.force(v)`, mirroring `purposeSteps` |
+
+Every name and shade goes through `transferPurpose.md` / `bold`.
+
+### 5e. Other modules
+
+| module | change |
+|---|---|
+| `transferGhosts` | `linesKey` keeps `qty>0 ‖ thans>0`, appends `linesKeyPart` |
+| `transferRow` | `baleCount` / `receivedCount` / `qty` gain a `carriesLoose` branch (`4B + 19t`, `2/4B + 6/19t`); `T` kept for `transfer_than`; `duty` uses `fractionText`; `LEGEND` adds `t loose thans` |
+| `transferPurpose` | `progressOf` over `unitsOf` + `toComeText`; `dueWords` `2B + 6t still to come`; `shortSentLine` / `shortLoggedLine` (bt) from `differs`: `⚠️ sent 3B + 19t of 4B + 19t ordered` |
+| `transferReminder`, `transferNotice`, `myRequests`, `approvalsInboxFlow`, `approvalRegistry`, `transfersPgRepository`, `transferRepair` | no change (through the builders above, or one fixed fingerprint) |
+| `consistencySentinel` | C14 claims `{bales:[...bales, ...openedBales], uids}` (row and `pendingDispatch`); C15 names `bales` and `loose thans of <openedBales>`; C3 unchanged |
+| `baleEditService` | `requestNamesBale` reads `openedBales` (row and pd), `l.looseFrom`, `d.looseFrom`, skips tokens; `baleSwitch.namesBale` / `transferNaming` follow. Hold message: an opened bale counts as received when its line's token is in `receivedBales` (no false "on the road") |
+| `utils/duplicateApprovals` | `units`, `openedBales`, `baleUids`, `differs` join `VOLATILE_KEYS` |
+| `inventoryRepository` | `ensureRowUids{taken}`, `transitionBales{expect objects, uniqueUids, wholeGroups}` (5c) |
+| `settingsRepository` / `settingsBlankCells.test.js` | `TRANSFER_LOOSE_THANS` (0 until build step 4, then 1) / class `'number'` |
+| `test/helpers/controllerHarness` | `looseThans.force(false)` inside `installFakeIntent`, beside `typedRouter.forceMode('1')`, reset in its restore function |
+| scripts | ghost/parity scripts: no change. `stock-writers-scan`: no change (no new writer file; S55 order kept) |
+| docs | BUSINESS_RULES §1 (an opened bale's thans left at the source stay held while its loose thans travel, at both stores, until the transfer closes), §2, §4, §6c, §8 (TRF-26 bullet; a movement row of an opened bale carries its thans count and its Current flag is not where its thans are; a `transfer_stock` Transactions row of a loose load counts thans), rulings rows; `CLAUDE.md` callback registry (`trf:qb/qt/qe/qa/qtyb/qtyt`, `trf:bl:c/la/o/od/ot/oa/oc/ob/cp/op/otp`, `trf:vw`), Settings row, pending-task row |
+
+### 5f. The controller addition
+
+Only the `srf_cart:transfer` hand-over (around line 11550):
+
+```js
+const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity, shadeName: c.shadeName }));
+…
+await require('../flows/transferFlow').start(bot, chatId, uid, null, {
+  from: session.warehouse, lines: transferLines,
+  unit: 'package', // TRF-26 — a cart quantity counts bale numbers, opened bales included
+});
+```
+
+With B + t off, `startPrefilled` ignores both keys and rebuilds `{design, shade, qty}`; `supplyCart.transferHandoff.test.js` stays green unchanged (harness pin).
+
+### 5g. The valve `TRANSFER_LOOSE_THANS`
+
+`looseThansOn()` beside `purposeStepsOn()`: blank = default; `0/false/no/off` = off; failed read = on; `force()` in tests. The B + t screens live in the TRF-25 wizard, so **both doors use one rule: `bt = looseThansOn() && pSteps`** (the tile, the cart door and the typed line alike); the old pre-TRF-25 wizard never receives a `thans` line. Stated in the Settings row: `TRANSFER_PURPOSE_STEPS = 0` brings back the old tile whole, loose thans included.
+
+| entry point | read | effect |
+|---|---|---|
+| `start()` / `startFromText()` | once at start → `session.bt` | B + t screens, names, cart resolution, opened bales as loose thans; Send stores `unitMode:'bt'` |
+| `startDispatchPicker()` | at Accept → `session.bt = carriesLoose(order) ‖ (aj.unitMode === 'bt' && looseThansOn())` | new picker + v2 picks, else today's |
+| everything else | never | follows the row's own fields |
+
+| row | valve on | valve 0 |
+|---|---|---|
+| legacy | today's picker, cards, receipt | the same |
+| `bt`, order without thans | new picker; old wording unless the load carries loose thans | today's picker |
+| `bt` with thans, or a logged loose load | new way | still the new way (D13) |
+
+### 5h. Build order
+
+Each step ends with `npm test`, `npm run smoke`, `npm run lint` at 0 errors. **`DEFAULTS.TRANSFER_LOOSE_THANS = 0` through steps 1–3 and switched to 1 in step 4's commit; nothing is deployed before step 4**, so no loose order can be raised before its picker exists.
+
+1. **Pure module + service + repository + holds.** Tests: `test/unit/services/transferUnits.test.js` (classification incl. `0746`/`746` with one sold, multi-shade, split stores, two containers, no-number rows; texts; tokens; `unitLabel` disambiguation; `uidsOfUnits`; `settle`; legacy outputs). `test/unit/services/transferServiceLoose.test.js` (park; replay; replay refused by a freeze leaves `pendingDispatch` unchanged; a bale opened/edited between review and approval dropped as `no longer complete` and never recorded loose; a sale inside the window → whole group left; a than sold → dropped; two legacy thans of one bale → distinct uids, only the ticked one moves; a loose row renumbered by a switch → `moved`; `transition` never sees an empty uid list or a token (captured args, receipt and abort, whole and part); a qty-0 line with array picks refused; partial token receipt; reject after partial; report → confirm; cancel; legacy array picks byte-identical). `test/unit/repositories/transitionBalesGuards.test.js` (`wholeGroups`, `uniqueUids`, `expect` objects; no opts = today). `test/unit/repositories/ensureRowUidsUnique.test.js`. `test/unit/services/transferGhostsLoose.test.js`. `test/unit/services/baleHoldsLoose.test.js` (freeze and edit hold see an opened bale; the hold lifts when the transfer closes or is rejected; C14 clean; C15 names them; "on the road" wording after the token is received). **Existing test changed:** `settingsBlankCells.test.js` (new key's class).
+2. **Order entry.** Valve, tile screens, cart door (5f), typed line, order / sent / dispatcher cards. Tests: `transferLooseOrder.test.js` (chips, both-kinds and one-kind frames, Everything, merge/undo, `unnumbered` note, `4B + 19t`, strict Markdown bot), `supplyCartLooseHandoff.test.js` (qty = P, qty ≤ B, qty between, qty > P asked and replaced), `typedTransferOpenedBale.test.js` (incl. a number of two bales), `transferLooseValveOff.test.js` (force(false), and purpose steps off with the valve on: tile and typed line identical to today).
+3. **Warehouse person and admin.** Tests: `transferLoosePicker.test.js` (header text, no pre-ticks, all-loose, opened bale, untick, auto-advance incl. from the detail, 🔒, paging, search on an opened bale, more than ordered with diff words, replay instruction), `transferAdminViews.test.js` (cycle; admin-only; stale token; back from `trf:list`, `abx:` and `myr:`; own rows kept; 36-char id ≤ 64 bytes; ≤ 100 buttons asserted by hand; reconcile on a mixed load). **Existing test extended:** `transferLargeLoad.test.js` (loose loads up to 40 lines × 30 thans through every step, nothing refused).
+4. **Receiver and every list; valve default → 1.** Tests: `transferLooseReceipt.test.js` (end to end with TRF-22 on and off; short line stays on the road; reject after partial; receiver's 📦 list shows no opened-bale number; every message and caption grepped for `/t#\d/`). **Existing tests extended:** `transferRow.test.js`, the `transferPurpose` tests. Then the staff infographic PDF from captured cards.
+
+### 5i. Invariants for the reviewer
+
+1. A legacy row and array picks run today's paths; only `isV2Picks` / `Array.isArray(aj.units)` / `carriesLoose` enter new branches; `transitionBales` without the new opts behaves as today.
+2. A loose than is flipped only by its uid; `rowsOfPkg` never touches a v2 pick; array picks never ride a loose or qty-0 line.
+3. `transition` never receives an empty `uids` or a token in a v2 dispatch, receipt or abort.
+4. Every uid flipped in a v2 dispatch is held by exactly one row **of the write's own read** (`uniqueUids`).
+5. A complete bale moves only whole: the write itself flips its group all or nothing on its own read (`wholeGroups`), the dispatch holds `bulk_receive_goods`, and any part-flip that still slips through is flipped back and reported; it is never recorded as loose thans unless the flip-back itself fails (then named in `openedBales`).
+6. Write order in `dispatchUnits`: freeze → `ensureRowUids` → park (naming `bales` + `openedBales` + `baleUids`) → freeze → flip; the replay (`parked`) neither parks nor unparks.
+7. Every bale with a row riding loose is in `openedBales` (row and park); `requestNamesBale` and C14 read it.
+8. No token reaches a number comparison, a `transition` number list or a hold.
+9. A receipt/abort of unit `u` flips exactly `uidsOfUnits(u)`.
+10. Reject after a partial delivery sends home only uids of units still on the road.
+11. `bales`, `requested`, `sent` mean complete bales; total thans = `baleUids.length` = Σ(`baleThans` + `thans`).
+12. Every loose row flipped carries the number its pick named (`expect` from the pick).
+13. No pick ticked before a tap; every tap undoable; no design/shade outside the line.
+14. No non-admin card prints a bale number for a loose than (D6).
+15. Messages fit through `fitBalesAt` / `splitForMessages`; callbacks ≤ 64 bytes; keyboards ≤ 100 buttons; names through `transferPurpose`; quantities through `formatCounts`.
+
+### 5j. Deliberately not done
+
+- The destination store's selling and stock screens (spec §7); a repack number; one movement row per than; holding goods for a customer (the transfer names its destination store, as the owner asked; a customer stays optional).
+- Rows with no bale number: not offered, counted in a note.
+- A line's loose thans are one receipt unit (D8); the "same complete number twice → no partial receipt" block stays.
+- Snap transfers and `transferRepair` stay on whole numbers.
+- On order screens a complete bale holding two shades counts under each (the load tells the truth).
+- Loose thans are not reconciled against the dispatch document; a view tap clears reconcile marks.
+- Legacy rows are not converted. Edit Bale's own uid minting is not changed (the write-time `uniqueUids` check covers the transfer).
+
+### 5k. Review of the design
+
+| # | finding | verdict |
+|---|---|---|
+| 1 | complete bale can go in part between read and flip | **adopted** — `wholeGroups` checked in `transitionBales`' own read, `bulk_receive_goods` taken in v2 dispatch, flip-back safety net |
+| 2 | two bale keys (roster literal vs normalised) | **adopted** — one `bKey` with `stockImportService.baleKey` for roster and picks (verified: `baleKeyOf` uses the raw number) |
+| 3 | part-taken bale not named after the flip | **adopted** — settle puts every bale with a loose row in `openedBales`/`looseFrom`; part-taken now normally flipped back |
+| 4 | uid uniqueness judged on a stale snapshot | **adopted** — `uniqueUids` on the write's read; Edit Bale minting left alone (the write check suffices) |
+| 5 | tokens reach `transition` on receive / whole-load reject | **adopted** — `numbersOnly` on every path + captured-args test |
+| 6 | legacy body takes a bale for a qty-0 line | **adopted** — refusal guard + skip `qty<=0` lines (verified the push-then-break order) |
+| 7 | uid-built bale lists show opened bales; loose-only load has no chip | **adopted** — `buildBaleBreakdown` and the chip gate fixed |
+| 8 | replay silently drops loaded loose thans | **adopted** — instruction text on approval answer and seal |
+| 9 | opened bale held at both stores until close | **adopted** — BUSINESS_RULES §1 + test that the hold lifts |
+| 10 | movement row of an opened bale | **adopted** — documented in §8, no code |
+| 11 | text Qty reads back wrong | **adopted** — Qty = total thans (number), breakdown in audit/mirror, rule in §8 |
+| 12 | 📦 list shows loose numbers to non-admins; loose-only load no list | **adopted** — admin-only view `n`, gate on `baleUids` (verified `balesChipRow` is on receiver cards) |
+| 13 | raw `t#i` on unlisted surfaces | **adopted** — `unitList` helper, every site named, `/t#\d/` grep test |
+| 14 | replay would park/unpark | **adopted** — `direct = !opts.parked` (verified in `dispatchPickAndFlip`) |
+| 15 | part-moved bale recorded as loose | **adopted** — merged with #1 (flip back, report `no longer complete`) |
+| 16 | loose rule ignores the number | **adopted** — number check + `expect` from the pick |
+| 17 | valve coupled to purpose steps, doors differ | **adopted** — one rule `on && pSteps` in all doors, stated in the Settings row |
+| 18 | step 2 unsafe before step 3 | **adopted** — default 0 until step 4, no deploy before it |
+| 19 | search guard swallows `od:` | **adopted** — routed before the guard; `j` into `ob` (verified the early return) |
+| 20 | view switch loses My Requests back, own rows, reconcile marks | **adopted, better fix** — back copied from the tapped keyboard (no bytes), `own` rebuilt, marks cleared and said |
+| 21 | one-kind screen differs from 3.1 | **adopted** — 3.1 frame with Everything + one row whose chip adds at once |
+| 22 | screen details left to guess | **adopted** — header/legend/📌, auto-advance from detail, label disambiguation, `typedBaleMap` by `bKey`, asked line replaced |
+| 23 | `short` misfires, receiver says "short of stock" | **adopted** — receiver and short lines print `differs` words when bt |
+| 24 | harness pin location | **adopted** — inside `installFakeIntent` (verified) |
+| 25 | callback length assumed UUID | **adopted** — both id forms, 54 bytes worst case, test with 36-char id |
+| 26 | existing tests to name | **adopted** — `settingsBlankCells`, `transferLargeLoad`, `transferRow` named per step |
+| 27 | Qty text (second critic) | **adopted** — same as #11 |
+| 28 | "on the road" wording after the token arrives | **adopted** — hold message reads the token |
+| 29 | unnumbered rows counted differently from Supply Request | **adopted** — `ℹ️ … not offered` note on the quantity screen |
+| 30 | cart qty > P becomes everything | **adopted** — qty > P is asked (spec: "any other quantity is asked") |
+
+---
+
+## 6. Decided by the agent (the owner asked to see functionality and screens only)
+
+- **An ordinary transfer reads as before.** A transfer whose order and load carry no loose thans
+  keeps today's words on every card (`· 9 bale(s)`, ` • Shade 3 ×3`); only the order screens and
+  the warehouse person's picker change form. Tests drive an all-complete-bales store through the
+  whole chain with the valve ON, and compare its cards after Send with the valve OFF.
+- **The holds.** While loose thans of an opened bale are on the road, a bale switch or a
+  bale-number correction of that bale is held at both stores until the transfer closes — the same
+  hold rule 1 already gives a bale with a than on the road.
+- **The Transactions row of a delivery.** For a delivery that carries loose thans, Qty is the total
+  number of thans of that delivery (a number); the `2B + 6t` split is in the audit line and the
+  Postgres mirror. A delivery of complete bales only keeps counting bales, as today.
+- **A count that is short at receipt** stays unticked and on the road; the admins see the transfer
+  open with that line still to come, as a missing bale today.
 
 ---
 
