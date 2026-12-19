@@ -304,21 +304,29 @@ function capped(list, cap = Infinity, noun = 'item(s)') {
  * `n` with the bale numbers.
  * @returns {string[]}
  */
-function adminLines(d, view = 'b', { cap = Infinity } = {}) {
+function adminLines(d, view = 'b', { cap = Infinity, esc = (s) => s, loose = true, mark = null } = {}) {
   const sent = intOf(d && d.sent);
   const thans = intOf(d && d.thans);
   const baleThans = intOf(d && d.baleThans);
-  const head = ` • ${shadeText(d)}`;
+  // TRF-26 — `esc` lets a Markdown card escape the shade and the numbers;
+  // `mark` dots a number a reconcile read; `loose: false` leaves out the
+  // `Loose from:` line (a reader who is not an admin, D6).
+  const head = ` • ${esc(shadeText(d))}`;
   const bt = qtyText({ bales: sent, thans }, { empty: '0B' });
   if (view === 't') {
-    return [`${head} · ${baleThans + thans} thans (${baleThans} in ${sent} bale${sent === 1 ? '' : 's'} + ${thans} loose)`];
+    // A part that is zero is left out (`3 thans (3 loose)`), as totalLine does.
+    const total = baleThans + thans;
+    const parts = [];
+    if (sent) parts.push(`${baleThans} in ${sent} bale${sent === 1 ? '' : 's'}`);
+    if (thans) parts.push(`${thans} loose`);
+    return [`${head} · ${total} than${total === 1 ? '' : 's'}${parts.length ? ` (${parts.join(' + ')})` : ''}`];
   }
   const out = [`${head} · ${bt}`];
   if (view === 'n') {
     const bales = (d && Array.isArray(d.bales)) ? d.bales : [];
-    if (bales.length) out.push(`    Bales: ${capped(bales, cap)}`);
-    const from = (d && Array.isArray(d.looseFrom)) ? d.looseFrom : [];
-    if (from.length) out.push(`    Loose from: ${capped(from.map((x) => `${x.packageNo} (${intOf(x.thans)})`), cap)}`);
+    if (bales.length) out.push(`    Bales: ${capped(bales.map((n) => esc(typeof mark === 'function' ? mark(String(n)) : String(n))), cap, 'bale(s)')}`);
+    const from = loose && d && Array.isArray(d.looseFrom) ? d.looseFrom : [];
+    if (from.length) out.push(`    Loose from: ${capped(from.map((x) => `${esc(String(x.packageNo))} (${intOf(x.thans)})`), cap, 'bale(s)')}`);
   }
   return out;
 }

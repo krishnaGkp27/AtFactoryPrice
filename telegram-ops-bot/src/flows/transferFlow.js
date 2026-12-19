@@ -41,6 +41,8 @@
  *   trf:bnx:<id>                 NAV-2 ⬅ Back — closes the breakdown peek
  *   trf:bn:<id>                  TRF-11 bale numbers popup (trf:bl:* is the
  *                                dispatch bale PICKER — do not reuse)
+ *   trf:vw:<id>:<b|t|n>:<tok|->  TRF-26 the admin's view switch of a load in
+ *                                complete bales and loose thans (session-free)
  *   trf:dd:<iso> · trf:dm:<ym> · trf:dq   TRF-16 departure-date picker
  *                                (the date the goods PHYSICALLY left the
  *                                store — owner, 03-Aug)
@@ -1662,7 +1664,15 @@ async function receiptReviewOn() {
  *  chat). Empty before dispatch — bales are logged when the dispatcher
  *  accepts. */
 function balesChipRow(requestId, aj) {
-  const { bales } = effectiveBales(aj);
+  const { bales, uids } = effectiveBales(aj);
+  // TRF-26 — a load logged in B + t is gated on the rows it moves (a load of
+  // loose thans alone has no complete bale number and still has a list) and,
+  // when it carries loose thans, is labelled `📦 4B + 19t — view all`.
+  if (loggedBt(aj) && transferUnits.carriesLoose(aj)) {
+    if (!uids.length) return [];
+    const qty = transferUnits.qtyText(transferUnits.loadCounts(aj), { empty: '0B' });
+    return [[{ text: `📦 ${qty} — view all`, callback_data: `trf:bn:${requestId}` }]];
+  }
   if (!bales.length) return [];
   const label = `📦 ${bales.length} bale${bales.length === 1 ? '' : 's'} — view all`;
   // trf:bn — NOT trf:bl, which is the dispatch picker's namespace.
@@ -1704,6 +1714,8 @@ function effectiveBales(aj) {
 
 async function buildBaleBreakdown(requestId, row, opts = {}) {
   const aj = (row && row.actionJSON) || {};
+  // TRF-26 — a load that carries loose thans is listed from its STORED lines.
+  if (loggedBt(aj) && transferUnits.carriesLoose(aj)) return btBreakdown(requestId, aj, opts);
   const { bales, uids } = effectiveBales(aj);
   const verified = opts.verified || [];
 
@@ -1776,6 +1788,44 @@ async function buildBaleBreakdown(requestId, row, opts = {}) {
 }
 
 /**
+ * TRF-26 (spec 5d) — the bale list of a load that carries loose thans, from
+ * its stored lines: `📦 *16Dec·01* — 4B + 19t`, the route, the total of thans,
+ * each line in the bale-numbers view. An ADMIN reads where the loose thans
+ * came from (`Loose from: 8803 (4)`); anyone else reads the complete bales'
+ * numbers and one line that counts the loose thans, with no number (D6).
+ * Reconcile reads the complete bales' numbers only and says how many loose
+ * thans it does not cover. Same shape as buildBaleBreakdown.
+ */
+function btBreakdown(requestId, aj, opts = {}) {
+  const admin = opts.admin === true;
+  const { bales } = effectiveBales(aj);
+  const counts = transferUnits.loadCounts(aj);
+  const verified = opts.verified || [];
+  const mark = verified.length ? (n) => saleDocReconcile.dotted([n], verified) : null;
+  const where = aj.from && aj.to ? `${aj.from} → ${aj.to}` : (aj.from || '');
+  const head = (design) => {
+    const cat = designCategoriesRepository.categoryOfSync(design);
+    return `🧵 ${transferPurpose.bold(design)}${cat ? ` · ${cat}` : ''}`;
+  };
+  const loose = `${counts.thans} loose than${counts.thans === 1 ? '' : 's'}`;
+  const render = (cap = Infinity) => {
+    const body = btViewBody(aj, 'n', { cap, admin, mark, head, diff: false });
+    let text = `📦 ${transferPurpose.bold(shortTransferRef(requestId))} — ${transferUnits.qtyText(counts, { empty: '0B' })}\n`;
+    if (where) text += `${transferPurpose.italic(where)}\n`;
+    if (Array.isArray(opts.purposeLines) && opts.purposeLines.length) text += `${opts.purposeLines.join('\n')}\n`;
+    const total = transferUnits.totalLine(aj);
+    if (total) text += `${total}\n`;
+    text += saleDocReconcile.statusLines(opts.status, bales.length, { partial: false });
+    text += `\n${body.text}\n`;
+    if (!admin && counts.thans) text += `${loose} (counted, no numbers)\n`;
+    if (opts.status && opts.status.done && counts.thans) text += `${loose} ${counts.thans === 1 ? 'is' : 'are'} counted, not read from the document.\n`;
+    if (body.cut) text += `${transferPurpose.italic(BALES_NOTE_HERE)}\n`;
+    return { text, cut: body.cut };
+  };
+  return { text: render().text, all: bales.map(String), render };
+}
+
+/**
  * A bale list too long for one Telegram message, in pieces that each fit.
  * Cut between lines; a single line longer than a message (one shade of
  * several hundred bales) is cut after a comma, and what is left of the
@@ -1813,7 +1863,8 @@ function splitForMessages(text, max = CARD_MAX) {
       add(rest.slice(0, at + 1));
       push();
       // ` • Shade 1 ×600B (10000, …` continues as ` • Shade 1, continued: …`.
-      const label = (line.match(/^( • .*?) ×\d+B \(/) || [])[1];
+      // TRF-26 — `    Bales: …` / `    Loose from: …` continue as `    Bales, continued: …`.
+      const label = (line.match(/^( • .*?) ×\d+B \(/) || line.match(/^(\s+(?:Bales|Loose from)):/) || [])[1];
       rest = `${label ? `${label}, continued: ` : '   '}${rest.slice(at + 1).replace(/^ /, '')}`;
     }
   }
@@ -1859,7 +1910,10 @@ async function closeBaleNumbers(bot, query) {
 /** TRF-17 — the breakdown as its own ephemeral card, swept like a doc view. */
 async function showBaleNumbers(bot, query, requestId) {
   const row = await transferService.findTransfer(requestId);
-  const bales = row ? effectiveBales(row.actionJSON).bales : [];
+  // TRF-26 — a load logged in B + t is gated on the rows it moved: a load of
+  // loose thans alone has no complete bale number and still has a list.
+  const eff = row ? effectiveBales(row.actionJSON) : { bales: [], uids: [] };
+  const bales = row && loggedBt(row.actionJSON) && transferUnits.carriesLoose(row.actionJSON) ? eff.uids : eff.bales;
   if (!row || !bales.length) {
     await bot.answerCallbackQuery(query.id, {
       text: row ? '📦 No bales logged yet — they are picked at dispatch.' : '🚚 Transfer not found or already purged.',
@@ -1868,7 +1922,8 @@ async function showBaleNumbers(bot, query, requestId) {
     return true;
   }
   await bot.answerCallbackQuery(query.id).catch(() => {});
-  const { text } = await buildBaleBreakdown(requestId, row);
+  // TRF-26 (D6) — where loose thans came from is for an admin's eyes only.
+  const { text } = await buildBaleBreakdown(requestId, row, { admin: auth.isAdmin(String(query.from.id)) });
   // This is where EVERY number is: a list too long for one message goes out
   // in several, and the buttons ride the last.
   const parts = splitForMessages(text);
@@ -1913,7 +1968,7 @@ async function reconcileBaleNumbers(bot, query, requestId) {
   await bot.answerCallbackQuery(query.id).catch(() => {});
 
   const paint = async (status, verified) => {
-    const bd = await buildBaleBreakdown(requestId, row, { status, verified });
+    const bd = await buildBaleBreakdown(requestId, row, { status, verified, admin: auth.isAdmin(userId) });
     const text = fitBales(({ cap }) => bd.render(cap).text);
     await bot.editMessageText(text, {
       chat_id: chatId, message_id: messageId, parse_mode: 'Markdown',
@@ -1937,10 +1992,119 @@ function pkgToken(pending) {
   return t.toString(36);
 }
 
+/* ── TRF-26 — a load in complete bales and loose thans, as admins read it ─ */
+
+/**
+ * TRF-26 — was the load on this row logged the new way (B + t)? A package
+ * waiting for an admin says so on its park (`mode: 'bt'`, v2 picks); a load
+ * on the road or settled carries its receipt units (`units`). A legacy row
+ * never does, and keeps every card it had.
+ */
+function loggedBt(aj) {
+  const a = aj || {};
+  const pd = a.pendingDispatch;
+  if (a.stage === 'admin_review' && pd && !pd.direct) return pd.mode === 'bt' || transferUnits.isV2Picks(pd.picks);
+  return Array.isArray(a.units);
+}
+
+/** TRF-26 — the lines of the load: the logged load, else the package waiting for an admin. */
+function loadLinesOf(aj) {
+  const a = aj || {};
+  if (Array.isArray(a.dispatched)) return a.dispatched;
+  return (a.pendingDispatch && Array.isArray(a.pendingDispatch.dispatched)) ? a.pendingDispatch.dispatched : [];
+}
+
+const viewOf = (v) => (transferUnits.VIEWS.includes(v) ? v : 'b');
+
+/**
+ * TRF-26 (spec 3.4) — the load's lines in one admin view, grouped by design:
+ * `b` bales + thans · `t` in thans · `n` with the bale numbers (`Bales:` and,
+ * for an admin only, `Loose from:` — D6). Names, shades and numbers are
+ * escaped; `cap` per fitBalesAt.
+ * @returns {{text:string, cut:boolean}} `cut` = some numbers are not printed
+ */
+function btViewBody(aj, view, opts = {}) {
+  const cap = opts.cap === undefined ? Infinity : opts.cap;
+  const admin = opts.admin !== false;
+  const head = typeof opts.head === 'function' ? opts.head : designHead;
+  const byDesign = new Map();
+  for (const d of loadLinesOf(aj)) {
+    if (!byDesign.has(d.design)) byDesign.set(d.design, []);
+    byDesign.get(d.design).push(d);
+  }
+  const out = [];
+  let cut = false;
+  for (const [design, list] of byDesign) {
+    out.push(head(design));
+    for (const d of list) {
+      const bales = Array.isArray(d.bales) ? d.bales.length : 0;
+      const from = admin && Array.isArray(d.looseFrom) ? d.looseFrom.length : 0;
+      // A card that cannot hold one number a line reads as the default view,
+      // says so, and offers 📦 view all (never `2 bale(s)` on a line).
+      const bare = view === 'n' && cap <= 0 && (bales || from);
+      out.push(...transferUnits.adminLines(d, bare ? 'b' : view, { cap, esc: transferPurpose.md, loose: admin, mark: opts.mark || null }));
+      if (view === 'n' && (bales > cap || from > cap)) cut = true;
+      // Option A (D4) — a line that differs from its order says so under it.
+      const diff = opts.diff === false ? '' : transferUnits.diffWords(d);
+      if (diff) out.push(`    ${diff}`);
+    }
+  }
+  return { text: out.join('\n'), cut };
+}
+
+/** TRF-26 — `🔁 Show in thans`: the one button that names the NEXT view (session-free). */
+function viewRow(requestId, view, tok) {
+  return [[{ text: transferUnits.viewChip(view), callback_data: `trf:vw:${requestId}:${transferUnits.nextView(view)}:${tok || '-'}` }]];
+}
+
+/**
+ * TRF-26 — the doc rows of a B + t admin card: `📄 Dispatch doc` and `🧮
+ * Reconcile dispatch doc` side by side (spec 3.4); the rest as docRows draws them.
+ */
+function btDocRows(requestId, aj, reconcile) {
+  const rows = docRows(requestId, aj).map((r) => [...r]);
+  if (!reconcile) return rows;
+  const first = rows[0];
+  if (first && first.length === 1 && first[0].callback_data === `trf:vd:d:${requestId}`) first.push(reconcile);
+  else rows.push([reconcile]);
+  return rows;
+}
+
+/**
+ * TRF-26 (spec 3.4) — the admin's dispatch approval card of a package logged
+ * in B + t. The head of today's card; the route with the load in B + t; the
+ * total of thans; each line in the chosen view from the STORED package; the
+ * difference from the order under a line; what was left out and why.
+ */
+function btReviewText(row, head, view, opts = {}) {
+  const aj = row.actionJSON || {};
+  const pending = aj.pendingDispatch || {};
+  const counts = transferUnits.loadCounts(aj);
+  const purpose = transferPurpose.linesOf(row, { seesName: opts.seesName !== false });
+  const verified = opts.verified || [];
+  const mark = verified.length ? (n) => saleDocReconcile.dotted([n], verified) : null;
+  const done = opts.status && opts.status.done;
+  return fitBalesAt(({ cap }) => {
+    const body = btViewBody(aj, view, { cap, mark });
+    const notes = dropNotes(pending.dropped, cap);
+    // Reconcile reads the complete bales' numbers only (spec 3.4).
+    if (done && counts.thans) notes.push(`${counts.thans} loose than${counts.thans === 1 ? ' is' : 's are'} counted, not read from the document.`);
+    if (body.cut) notes.push(transferPurpose.italic(BALES_NOTE_HERE));
+    const text = `${head}${transferPurpose.bold(aj.from)} → ${transferPurpose.bold(aj.to)} · ${transferUnits.qtyText(counts, { empty: '0B' })}\n`
+      + `${[transferUnits.totalLine(aj), ...purpose].filter(Boolean).map((l) => `${l}\n`).join('')}`
+      + `${saleDocReconcile.statusLines(opts.status, (pending.bales || []).length, { partial: false })}`
+      + `${body.text}${notes.length ? `\n${notes.join('\n')}` : ''}`;
+    return text;
+  });
+}
+
 /**
  * The card an admin sees when a non-admin dispatcher completes a package.
  * TRF-17 layout; reconciliation ON TAP only (owner, 05-Aug-2026 — the
  * later ruling; no OCR runs at card time).
+ * TRF-26 — a package logged in B + t carries the view switch (`opts.view`),
+ * and when it holds loose thans it is drawn in B + t (spec 3.4). A package
+ * of complete bales keeps today's words in the default view (section 6).
  */
 async function buildAdminReviewCard(requestId, row, opts = {}) {
   const aj = row.actionJSON || {};
@@ -1953,6 +2117,30 @@ async function buildAdminReviewCard(requestId, row, opts = {}) {
   // Package token: approve/send-back act on THIS package. A card from
   // before a send-back must never approve a re-logged package unseen.
   const tok = pkgToken(pending);
+  if (loggedBt(aj)) {
+    const loose = transferUnits.carriesLoose(aj);
+    // A reconcile reads numbers: its marks are drawn on the bale-numbers view.
+    const view = loose && opts.status ? 'n' : viewOf(opts.view);
+    if (loose || view !== 'b') {
+      const head = `🛂 *Transfer ${shortTransferRef(requestId)} — awaiting your approval*\n`
+        + `📅 Left the store: ${fmtDate(pending.leftOn)}\n`
+        + `🙋 Logged by ${who}\n`;
+      const fitted = btReviewText(row, head, view, opts);
+      const cut = fitted.cap !== Infinity && btViewBody(aj, view, { cap: fitted.cap }).cut;
+      const reconcile = aj.dispatchDoc && aj.dispatchDoc.fileId ? {
+        text: opts.status && opts.status.done ? '🔁 Re-check dispatch doc' : '🧮 Reconcile dispatch doc',
+        callback_data: `trf:adrc:${requestId}`,
+      } : null;
+      const kb = [
+        [{ text: '✅ Approve dispatch', callback_data: `trf:adok:${requestId}:${tok}` },
+          { text: '↩️ Send back', callback_data: `trf:adrj:${requestId}:${tok}` }],
+        ...viewRow(requestId, view, tok),
+        ...(cut ? balesChipRow(requestId, aj) : []),
+        ...btDocRows(requestId, aj, reconcile),
+      ];
+      return { text: fitted.text, kb: { inline_keyboard: kb } };
+    }
+  }
   const purposeLines = transferPurpose.linesOf(row, { seesName: opts.seesName !== false });
   if (purposeLines.length) {
     const sl = transferPurpose.shortLoggedLine(aj);
@@ -1970,6 +2158,9 @@ async function buildAdminReviewCard(requestId, row, opts = {}) {
   const kb = [
     [{ text: '✅ Approve dispatch', callback_data: `trf:adok:${requestId}:${tok}` },
       { text: '↩️ Send back', callback_data: `trf:adrj:${requestId}:${tok}` }],
+    // TRF-26 — a package of complete bales logged the new way keeps today's
+    // words, and still offers the other views.
+    ...(loggedBt(aj) ? viewRow(requestId, 'b', tok) : []),
     ...(cut ? balesChipRow(requestId, aj) : []),
     ...docRows(requestId, aj),
   ];
@@ -2047,6 +2238,34 @@ async function handleReviewApprove(bot, query, requestId, tok) {
     ? `\n🚫 _NOT dispatched (taken by another transaction since review): ${res.conflicts.join(', ')}._`
     : '';
   const dispatcher = aj.approvedBy !== String(aj.dispatcher || '') ? aj.dispatcher : null;
+  // TRF-26 — a load of loose thans, one the replay trimmed, or one that is
+  // more than the order: B + t per line, the total of thans, and what was
+  // left out with the instruction of spec 5c. A load of complete bales as
+  // picked keeps today's words (section 6).
+  if (Array.isArray(aj.units) && (transferUnits.carriesLoose(aj) || (res.dropped || []).length || (aj.differs && !res.short))) {
+    const notes = (cap) => [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, cap)].filter(Boolean);
+    if (dispatcher) {
+      await bot.sendMessage(dispatcher, fitBales((o) => {
+        const ns = notes(o.cap);
+        return `✅ *${shortTransferRef(requestId)} approved* — the goods are now in transit to ${transferPurpose.md(aj.to)}.${noticeLines(aj, row)}${ns.length ? `\n${ns.join('\n')}` : ''}`;
+      }), { parse_mode: 'Markdown' }).catch(() => {});
+    }
+    await bot.editMessageText(
+      fitBales((o) => {
+        const lines = (aj.dispatched || []).map((d) => btLoadLine(d, o.cap));
+        const ns = notes(o.cap);
+        const cut = lines.some((l) => l.cut) ? `\n${transferPurpose.italic(BALES_NOTE_HERE)}` : '';
+        return `🚚 *${shortTransferRef(requestId)} — approved by you, dispatched*\n${headOf(aj)}\n`
+          + `${lines.map((l) => l.text).join('\n')}${cut}${ns.length ? `\n${ns.join('\n')}` : ''}`;
+      }),
+      { chat_id: query.message.chat.id, message_id: query.message.message_id, parse_mode: 'Markdown',
+        reply_markup: { inline_keyboard: [
+          ...balesChipRow(requestId, aj), ...docRows(requestId, aj),
+          [{ text: '🔎 View details', callback_data: `trf:info:${requestId}` }],
+        ] } },
+    ).catch(() => {});
+    return true;
+  }
   if (dispatcher) {
     // The dispatcher packed the physical load — bales dropped between
     // review and approval are exactly what they must hear about.
@@ -2752,7 +2971,7 @@ async function sendTransferDoc(bot, query, requestId, kind) {
  */
 function busyWithAnotherTransfer(userId, requestId) {
   const s = sessionStore.get(String(userId));
-  const BUSY_STEPS = ['dispatch_pick', 'dispatch_search', 'dispatch_confirm', 'dispatch_date', 'await_doc', 'receive_pick'];
+  const BUSY_STEPS = ['dispatch_pick', 'dispatch_search', 'dispatch_open', 'dispatch_confirm', 'dispatch_date', 'await_doc', 'receive_pick'];
   return (s && s.type === SESSION_TYPE && s.requestId
     && String(s.requestId) !== String(requestId)
     && BUSY_STEPS.includes(s.step)) ? s : null;
@@ -2769,7 +2988,8 @@ async function handleBusySwitch(bot, query, verb, rest) {
       await bot.sendMessage(chatId, '🚚 That session is no longer live — open 📋 My Tasks to pick it up.');
       return true;
     }
-    if (['dispatch_pick', 'dispatch_search'].includes(session.step)) await showBalePicker(bot, chatId, userId);
+    if (session.step === 'dispatch_open') await showOpenBale(bot, chatId, userId); // TRF-26
+    else if (['dispatch_pick', 'dispatch_search'].includes(session.step)) await showBalePicker(bot, chatId, userId);
     else if (session.step === 'receive_pick') await showReceivePicker(bot, chatId, userId); // TRF-21
     else if (session.step === 'dispatch_confirm') await showDispatchConfirm(bot, chatId, userId);
     else if (session.step === 'dispatch_date') await showDepartureDates(bot, chatId, userId);
@@ -2940,6 +3160,13 @@ async function handleAction(bot, query, requestId, action) {
  */
 async function startDispatchPicker(bot, chatId, userId, row, messageId) {
   const aj = row.actionJSON;
+  // TRF-26 (spec 5g) — a row that carries loose thans is always picked in
+  // complete bales and loose thans; a row raised with B + t is picked so
+  // while the valve is on. Every other row keeps today's picker untouched.
+  if (transferUnits.carriesLoose(aj) || (aj.unitMode === 'bt' && await looseThansOn())) {
+    await startDispatchPickerBt(bot, chatId, userId, row, messageId);
+    return;
+  }
   const inv = await availableInventory();
   const pl = (aj.lines || []).map((l) => {
     const cands = transferService.availableBales(inv, aj.from, l.design, l.shade);
@@ -2998,6 +3225,7 @@ const SEARCH_MIN = 7;
 /** Render the current line's bale-picker screen. */
 async function showBalePicker(bot, chatId, userId) {
   const session = sessionStore.get(userId);
+  if (session.bt) { await showBalePickerBt(bot, chatId, userId); return; } // TRF-26
   const line = session.pl[session.idx];
   const selSet = new Set(line.sel);
   const visible = line.cands.slice(0, BALE_CHIPS_MAX);
@@ -3071,6 +3299,421 @@ function heldNote(session, pkgs) {
   return `\n🔒 ${mdEscape(`${list.join(', ')}: in a bale switch that waits for an admin (${refs.join(', ')}). It cannot be loaded until the switch is decided.`)}`;
 }
 
+/* ── TRF-26: the warehouse person's picker in complete bales + loose thans ── */
+
+// Spec 3.3 / 5d. Complete bales are chips (`📦 8801`), 21 a page; opened
+// bales are rows (`🧵 8803 · 4 thans` + `➡️` to open it), 8 a page; the
+// thans of one opened bale, 24 a page. Indexes in callback data always point
+// into the WHOLE lists the session keeps (never a page, never `_matches`).
+const BT_CHIPS_PAGE = 21;
+const BT_OPENED_PAGE = 8;
+const BT_THANS_PAGE = 24;
+
+const intOf = (v) => Math.max(0, parseInt(v, 10) || 0);
+const thansWord = (n) => `${n} than${n === 1 ? '' : 's'}`;
+
+/** TRF-26 — `0B + 0t` until something is loaded, then `2B`, `6t`, `1B + 4t`. */
+function loadedText(c) {
+  return c.bales + c.thans ? transferUnits.qtyText(c) : '0B + 0t';
+}
+
+/** TRF-26 — what one line has loaded: `{bales, thans, baleThans}`. */
+function lineLoad(p) {
+  const keys = new Set(p.selB);
+  const baleThans = p.cb.filter((c) => keys.has(c.key)).reduce((s, c) => s + c.thans, 0);
+  return { bales: p.selB.length, thans: p.selT.length, baleThans };
+}
+
+/** TRF-26 — the thans of opened bale `ob` this line has loaded. */
+function openedLoaded(p, ob) {
+  const sel = new Set(p.selT);
+  return ob.rows.filter((r) => sel.has(String(r.r))).length;
+}
+
+/**
+ * TRF-26 (spec 5g) — the picker of a row raised with B + t. Per line, the
+ * store's complete bales and opened bales of that design and shade, judged
+ * on EVERY row of the sheet (transferUnits.holdingOf). Nothing is ticked:
+ * the warehouse person loads what he physically loads (rule 2); the order
+ * is a guide (option A), so nothing caps his load but the store.
+ */
+async function startDispatchPickerBt(bot, chatId, userId, row, messageId) {
+  const aj = row.actionJSON;
+  const all = await inventoryRepository.getAll();
+  const pl = (aj.lines || []).map((l) => {
+    const h = transferUnits.holdingOf(all, aj.from, l.design, l.shade);
+    const cb = h.complete.map((c) => ({ n: c.n, c: c.c, key: c.key, thans: c.thans, mixed: !!c.mixed }));
+    const ob = h.opened.map((o) => ({ n: o.n, c: o.c, key: o.key, rows: o.rows.map((r) => ({ r: r.r, u: r.u, th: r.th, y: r.y })) }));
+    const pins = Array.isArray(l.bales) ? l.bales.map(String) : [];
+    const loosePins = Array.isArray(l.looseFrom) ? l.looseFrom.map((x) => ({ n: String(x.packageNo), thans: intOf(x.thans) })) : [];
+    const numKey = require('../services/stockImportService').baleKey;
+    const hasNum = (list, n) => list.some((x) => numKey(x.n) === numKey(n));
+    return {
+      design: l.design, shade: l.shade, shadeName: l.shadeName || '',
+      qty: intOf(l.qty), thans: intOf(l.thans),
+      cb, ob, unnumbered: h.unnumbered,
+      pins, loosePins,
+      missing: [...pins.filter((n) => !hasNum(cb, n)), ...loosePins.map((x) => x.n).filter((n) => !hasNum(ob, n))],
+      selB: [], selT: [],
+      cPage: 0, oPage: 0,
+      choice: true, // every line is seen and ticked by a human
+    };
+  });
+  // EDB-3 — a bale named by a waiting bale switch cannot leave the store.
+  const held = await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
+  sessionStore.set(userId, {
+    type: SESSION_TYPE, step: 'dispatch_pick', bt: true,
+    requestId: row.requestId, from: aj.from, to: aj.to, held,
+    leftOn: dateCalendar.lagosISO(0),
+    pl, idx: 0, flowMessageId: messageId || null,
+    ttlMs: 30 * 60 * 1000,
+  });
+  if (!pl.length) { await showDispatchConfirm(bot, chatId, userId); return; }
+  await showBalePicker(bot, chatId, userId);
+}
+
+/** TRF-26 — the header of a line (spec 3.3, word for word) and its notes. */
+function btLineHead(session, line) {
+  const order = { bales: line.qty, thans: line.thans };
+  const inStore = { bales: line.cb.length, thans: line.ob.reduce((s, o) => s + o.rows.length, 0) };
+  const out = [
+    `🚚 ${transferPurpose.bold(shortTransferRef(session.requestId))} — line ${session.idx + 1} of ${session.pl.length}`,
+    `${transferPurpose.md(line.design)} · ${transferPurpose.md(transferUnits.shadeText(line))}`,
+    `Ordered ${transferUnits.qtyText(order, { empty: '0B' })} · in store ${transferUnits.qtyText(inStore, { empty: '0B' })}`,
+    `Loaded: ${loadedText(lineLoad(line))}`,
+    '📦 complete bale · 🧵 loose thans',
+  ];
+  // TRF-14 — a typed order's numbers are guidance only, never pre-ticked.
+  const pins = [...line.pins.map(transferPurpose.md), ...line.loosePins.map((x) => `${transferPurpose.md(x.n)} (${x.thans}t)`)];
+  if (pins.length) out.push(`📌 Ordered: ${pins.join(' · ')}`);
+  if (line.missing.length) out.push(`⚠️ ${transferPurpose.md(line.missing.join(', '))} ${line.missing.length === 1 ? 'is' : 'are'} not here`);
+  const mixed = line.cb.filter((c) => c.mixed).map((c) => c.n);
+  if (mixed.length) out.push(`ℹ️ ${transferPurpose.md(`${mixed.join(', ')} also ${mixed.length === 1 ? 'holds' : 'hold'} other shades: ${mixed.length === 1 ? 'it travels' : 'they travel'} whole.`)}`);
+  return out;
+}
+
+/** TRF-26 — spec 3.3: one line of the load in complete bales and loose thans. */
+async function showBalePickerBt(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  const line = session.pl[session.idx];
+  const text = btLineHead(session, line);
+  const rows = [];
+  const keys = new Set(line.selB);
+  const pgC = listPager.paginate(line.cb, line.cPage, BT_CHIPS_PAGE);
+  line.cPage = pgC.page;
+  rows.push(...chunk(pgC.items.map((c, i) => ({
+    text: `${keys.has(c.key) ? '✅' : heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`,
+    callback_data: `trf:bl:c:${pgC.start + i}`,
+  })), 3));
+  const navC = listPager.navRow(pgC, (n) => `trf:bl:cp:${n}`);
+  if (navC.length) { rows.push(navC); text.push(`📦 ${listPager.pageLine(pgC)}`); }
+  if (line.ob.length) {
+    const total = line.ob.reduce((s, o) => s + o.rows.length, 0);
+    const free = line.ob.filter((o) => !heldBy(session, o.n)).reduce((s, o) => s + o.rows.length, 0);
+    const got = line.selT.length;
+    const state = got && got >= free ? '✅' : got ? '◪' : '⬜';
+    rows.push([{ text: `${state} 🧵 All ${total} loose than${total === 1 ? '' : 's'}`, callback_data: 'trf:bl:la' }]);
+    const pgO = listPager.paginate(line.ob, line.oPage, BT_OPENED_PAGE);
+    line.oPage = pgO.page;
+    pgO.items.forEach((o, i) => {
+      const k = openedLoaded(line, o);
+      const mark = k && k === o.rows.length ? '✅' : k ? '◪' : heldBy(session, o.n) ? '🔒' : '⬜';
+      rows.push([
+        { text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)}`, callback_data: `trf:bl:o:${pgO.start + i}` },
+        { text: '➡️', callback_data: `trf:bl:od:${pgO.start + i}` },
+      ]);
+    });
+    const navO = listPager.navRow(pgO, (n) => `trf:bl:op:${n}`);
+    if (navO.length) { rows.push(navO); text.push(`🧵 ${listPager.pageLine(pgO)}`); }
+  }
+  if (line.unnumbered) text.push(`ℹ️ ${line.unnumbered === 1 ? '1 than without a bale number is' : `${line.unnumbered} thans without a bale number are`} not offered.`);
+  sessionStore.set(userId, session);
+  if (line.cb.length + line.ob.length >= SEARCH_MIN) rows.push([{ text: '🔎 Search bale #', callback_data: 'trf:bl:sr' }]);
+  rows.push([{ text: nextChoiceIdx(session, session.idx) === -1 ? '✅ Review' : '➡ Next', callback_data: 'trf:bl:nx' }]);
+  if (prevChoiceIdx(session, session.idx) !== -1) rows.push([{ text: '◀ Prev line', callback_data: 'trf:bl:pv' }]);
+  rows.push([{ text: '↩ Not now', callback_data: `trf:bl:nn:${session.requestId}` },
+    { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]);
+  await render(bot, chatId, userId,
+    `${text.join('\n')}${heldNote(session, [...line.cb.map((c) => c.n), ...line.ob.map((o) => o.n)])}`, rows);
+}
+
+/** TRF-26 — spec 3.3: the thans of one opened bale, ticked one by one. */
+async function showOpenBale(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  const line = session.pl[session.idx];
+  const ob = line.ob[session._ob];
+  if (!ob) { session.step = 'dispatch_pick'; sessionStore.set(userId, session); await showBalePickerBt(bot, chatId, userId); return; }
+  session.step = 'dispatch_open';
+  const sel = new Set(line.selT);
+  const pg = listPager.paginate(ob.rows, session._otPage, BT_THANS_PAGE);
+  session._otPage = pg.page;
+  sessionStore.set(userId, session);
+  const isHeld = !!heldBy(session, ob.n);
+  const yards = (y) => (Number(y) > 0 ? ` · ${Math.round(Number(y) * 100) / 100}y` : '');
+  const rows = chunk(pg.items.map((r, i) => ({
+    text: `${sel.has(String(r.r)) ? '☑️' : isHeld ? '🔒' : '⬜'} #${r.th || '?'}${yards(r.y)}`,
+    callback_data: `trf:bl:ot:${pg.start + i}`,
+  })), 2);
+  const nav = listPager.navRow(pg, (n) => `trf:bl:otp:${n}`);
+  if (nav.length) rows.push(nav);
+  rows.push([{ text: `📦 Take all ${ob.rows.length}`, callback_data: 'trf:bl:oa' }, { text: '🧹 Clear', callback_data: 'trf:bl:oc' }]);
+  rows.push([{ text: '⬅ Back', callback_data: 'trf:bl:ob' }]);
+  await render(bot, chatId, userId,
+    `🧵 Bale ${transferPurpose.bold(ob.n)} · ${thansWord(ob.rows.length)} left\n`
+    + `Loaded: ${openedLoaded(line, ob)} of ${ob.rows.length}${listPager.pageSuffix(pg, '\n')}${heldNote(session, [ob.n])}`,
+    rows);
+}
+
+/**
+ * TRF-26 (D11) — after a tap that ADDED goods: when the line's load equals
+ * its order, the next line opens by itself (or the review). True when it moved.
+ */
+async function advanceIfMet(bot, chatId, userId, session) {
+  const line = session.pl[session.idx];
+  if (!line || line.qty + line.thans <= 0) return false;
+  if (line.selB.length !== line.qty || line.selT.length !== line.thans) return false;
+  delete session._ob;
+  session.step = 'dispatch_pick';
+  const next = nextChoiceIdx(session, session.idx);
+  if (next === -1) {
+    sessionStore.set(userId, session);
+    await showDispatchConfirm(bot, chatId, userId);
+    return true;
+  }
+  session.idx = next;
+  sessionStore.set(userId, session);
+  await showBalePickerBt(bot, chatId, userId);
+  return true;
+}
+
+/**
+ * TRF-26 — the taps of the B + t picker (`trf:bl:<rest>`). Returns false when
+ * `rest` is not one of them. Indexes point into the session's whole lists; a
+ * held bale is asked about again at the tap (a switch may have been decided).
+ */
+async function handlePickBt(bot, chatId, userId, session, rest) {
+  const line = session.pl[session.idx];
+  const redraw = () => (session.step === 'dispatch_open' ? showOpenBale(bot, chatId, userId) : showBalePickerBt(bot, chatId, userId));
+  // A held bale stays where it is; `stillHeld` writes nothing over a newer tap.
+  const blocked = async (n) => !!heldBy(session, n) && stillHeld(userId, session, n);
+  // `<verb>` or `<verb>:<n>`; anything else is not a tap of this picker.
+  const parsed = /^([a-z]+)(?::(\d+))?$/.exec(rest);
+  if (!parsed) return false;
+  const verb = parsed[1];
+  const num = parsed[2] === undefined ? null : parseInt(parsed[2], 10);
+  if (session.step === 'dispatch_open') {
+    // The opened-bale screen takes its own taps only.
+    const ob = line.ob[session._ob];
+    if (!ob) return true;
+    if (verb === 'ot' && num !== null) {
+      const r = ob.rows[num];
+      if (!r) return true;
+      const k = String(r.r);
+      const at = line.selT.indexOf(k);
+      if (at >= 0) { line.selT.splice(at, 1); sessionStore.set(userId, session); await showOpenBale(bot, chatId, userId); return true; }
+      if (await blocked(ob.n)) return true;
+      line.selT.push(k);
+      sessionStore.set(userId, session);
+      if (!(await advanceIfMet(bot, chatId, userId, session))) await showOpenBale(bot, chatId, userId);
+      return true;
+    }
+    if (verb === 'otp' && num !== null) {
+      session._otPage = num;
+      sessionStore.set(userId, session);
+      await showOpenBale(bot, chatId, userId);
+      return true;
+    }
+    if (rest === 'oa') {
+      if (await blocked(ob.n)) return true;
+      const have = new Set(line.selT);
+      ob.rows.forEach((r) => { if (!have.has(String(r.r))) line.selT.push(String(r.r)); });
+      sessionStore.set(userId, session);
+      if (!(await advanceIfMet(bot, chatId, userId, session))) await showOpenBale(bot, chatId, userId);
+      return true;
+    }
+    if (rest === 'oc') {
+      const mine = new Set(ob.rows.map((r) => String(r.r)));
+      line.selT = line.selT.filter((k) => !mine.has(k));
+      sessionStore.set(userId, session);
+      await showOpenBale(bot, chatId, userId);
+      return true;
+    }
+    if (rest === 'ob') {
+      delete session._ob;
+      session.step = 'dispatch_pick';
+      sessionStore.set(userId, session);
+      await showBalePickerBt(bot, chatId, userId);
+      return true;
+    }
+    return true;
+  }
+  // Open an opened bale: from the line, and from a search result. Routed
+  // before the search guard; `j` always points into the line's `ob`.
+  if (verb === 'od' && num !== null) {
+    if (!['dispatch_pick', 'dispatch_search'].includes(session.step)) return true;
+    const j = num;
+    if (!line.ob[j]) return true;
+    session._ob = j;
+    session._otPage = 0;
+    sessionStore.set(userId, session);
+    await showOpenBale(bot, chatId, userId);
+    return true;
+  }
+  if (verb === 'm' && num !== null) {
+    // A complete bale found by the search: tick / untick it.
+    if (session.step !== 'dispatch_search') return true;
+    const c = line.cb[(session._matches || [])[num]];
+    if (!c) return true;
+    const adding = !line.selB.includes(c.key);
+    if (adding && await blocked(c.n)) return true;
+    toggleComplete(session, line, c);
+    sessionStore.set(userId, session);
+    if (adding && await advanceIfMet(bot, chatId, userId, session)) return true;
+    await showBaleSearchResults(bot, chatId, userId);
+    return true;
+  }
+  if (/^(c|cp|op|o):\d+$/.test(rest) || rest === 'la') {
+    // Grid taps need the grid: a tap left on another screen changes nothing.
+    if (session.step !== 'dispatch_pick') return true;
+  }
+  if (verb === 'c' && num !== null) {
+    const c = line.cb[num];
+    if (!c) return true;
+    const adding = !line.selB.includes(c.key);
+    if (adding && await blocked(c.n)) return true;
+    toggleComplete(session, line, c);
+    sessionStore.set(userId, session);
+    if (adding && await advanceIfMet(bot, chatId, userId, session)) return true;
+    await redraw();
+    return true;
+  }
+  if ((verb === 'cp' || verb === 'op') && num !== null) {
+    if (verb === 'cp') line.cPage = num; else line.oPage = num;
+    sessionStore.set(userId, session);
+    await redraw();
+    return true;
+  }
+  if (rest === 'la') {
+    // Every loose than of the line, in one tap (D5); a second tap unticks
+    // them all. A bale a waiting switch holds is skipped, and the card says so.
+    const free = line.ob.filter((o) => !heldBy(session, o.n));
+    const keys = free.flatMap((o) => o.rows.map((r) => String(r.r)));
+    const have = new Set(line.selT);
+    if (keys.length && keys.every((k) => have.has(k))) {
+      line.selT = [];
+      sessionStore.set(userId, session);
+      await redraw();
+      return true;
+    }
+    keys.forEach((k) => { if (!have.has(k)) line.selT.push(k); });
+    sessionStore.set(userId, session);
+    if (keys.length && await advanceIfMet(bot, chatId, userId, session)) return true;
+    await redraw();
+    return true;
+  }
+  if (verb === 'o' && num !== null) {
+    // Every than of one opened bale; a second tap unticks them.
+    const ob = line.ob[num];
+    if (!ob) return true;
+    const mine = ob.rows.map((r) => String(r.r));
+    const have = new Set(line.selT);
+    if (mine.every((k) => have.has(k))) {
+      const drop = new Set(mine);
+      line.selT = line.selT.filter((k) => !drop.has(k));
+      sessionStore.set(userId, session);
+      await redraw();
+      return true;
+    }
+    if (await blocked(ob.n)) return true;
+    mine.forEach((k) => { if (!have.has(k)) line.selT.push(k); });
+    sessionStore.set(userId, session);
+    if (!(await advanceIfMet(bot, chatId, userId, session))) await redraw();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * TRF-26 — tick / untick a complete bale on a line. A bale that also holds
+ * another shade is listed under each of its shades; it travels once, so a
+ * tick here takes it off any other line it was ticked on (his own tap).
+ */
+function toggleComplete(session, line, c) {
+  const at = line.selB.indexOf(c.key);
+  if (at >= 0) { line.selB.splice(at, 1); return; }
+  for (const p of session.pl) if (p !== line) p.selB = p.selB.filter((k) => k !== c.key);
+  line.selB.push(c.key);
+}
+
+/** TRF-26 — the v2 picks of the B + t picker (spec 5a); callback data never carried them. */
+function picksOfBt(session) {
+  return {
+    v: 2,
+    lines: (session.pl || []).map((p) => {
+      const keys = new Set(p.selB);
+      const sel = new Set(p.selT);
+      return {
+        b: p.cb.filter((c) => keys.has(c.key)).map((c) => ({ n: c.n, c: c.c })),
+        t: p.ob.flatMap((o) => o.rows.filter((r) => sel.has(String(r.r)))
+          .map((r) => ({ u: String(r.u || ''), r: Number(r.r) || 0, n: o.n, th: String(r.th == null ? '' : r.th), c: o.c }))),
+      };
+    }),
+  };
+}
+
+/**
+ * TRF-26 — one line of a load: ` • 9031-C / 3 - Gray: 2B (8801, 8802) + 8t  ⚠️ ordered 2B + 6t`.
+ * Only complete bales are numbered (D6); `cap` per fitBalesAt.
+ */
+function btLoadLine(d, cap = Infinity) {
+  const parts = [];
+  const nums = numsWithin((d.bales || []).map((n) => transferPurpose.md(String(n))), cap);
+  if (d.sent > 0) parts.push(`${d.sent}B${nums.text}`);
+  if (d.thans > 0) parts.push(`${d.thans}t`);
+  const diff = transferUnits.diffWords(d);
+  return {
+    text: ` • ${transferPurpose.md(d.design)} / ${transferPurpose.md(transferUnits.shadeText(d))}: ${parts.length ? parts.join(' + ') : 'nothing loaded'}${diff ? `  ${diff}` : ''}`,
+    cut: nums.cut,
+  };
+}
+
+/** TRF-26 — the picker's lines as dispatched-line shapes, for btLoadLine and totalLine. */
+function pickedLoad(session) {
+  return session.pl.map((p) => {
+    const keys = new Set(p.selB);
+    const ld = lineLoad(p);
+    return {
+      design: p.design, shade: p.shade, shadeName: p.shadeName,
+      requested: p.qty, sent: ld.bales, bales: p.cb.filter((c) => keys.has(c.key)).map((c) => c.n),
+      baleThans: ld.baleThans, reqThans: p.thans, thans: ld.thans,
+    };
+  });
+}
+
+/**
+ * TRF-26 — what was left out of a load, and why: complete bales as
+ * `🚫 not loaded: 8805 (no longer complete)`; loose thans with the
+ * instruction of spec 5c (transferUnits.replayNotes).
+ */
+function dropNotes(dropped, cap = Infinity) {
+  const byWhy = new Map();
+  for (const d of dropped || []) {
+    if (!d || d.th !== undefined) continue;
+    if (!byWhy.has(d.why)) byWhy.set(d.why, []);
+    if (!byWhy.get(d.why).includes(d.n)) byWhy.get(d.why).push(d.n);
+  }
+  const out = [...byWhy].map(([why, ns]) => `🚫 not loaded: ${transferPurpose.md(balesWithin(ns, cap))} (${transferPurpose.md(why)})`);
+  out.push(...transferUnits.replayNotes(dropped).map(transferPurpose.md));
+  return out;
+}
+
+/** TRF-26 — `⚠️ The load differs from the order: …` for a load (logged or parked); '' when it does not. */
+function loadDiff(aj) {
+  const ds = (aj.dispatched || (aj.pendingDispatch || {}).dispatched || []);
+  const differs = ds.some((d) => intOf(d.sent) !== intOf(d.requested) || intOf(d.thans) !== intOf(d.reqThans));
+  return differs ? transferUnits.loadDiffLine({ ...aj, differs: true }) : '';
+}
+
 /** TRF-7 — prompt for a partial bale number to search this line. */
 async function showBaleSearchPrompt(bot, chatId, userId) {
   const session = sessionStore.get(userId);
@@ -3079,16 +3722,64 @@ async function showBaleSearchPrompt(bot, chatId, userId) {
   session._q = null;
   session._matches = [];
   sessionStore.set(userId, session);
+  // TRF-26 — the B + t picker says what is loaded, never `n/qty`.
+  const head = session.bt
+    ? `🔎 *Search bale number* — ${transferPurpose.md(`${line.design} · ${transferUnits.shadeText(line)}`)}\nLoaded: ${loadedText(lineLoad(line))}`
+    : `🔎 *Search bale number* — ${line.design} · ${shadeLabel(line.shade)}\nSelected: *${line.sel.length}/${line.qty}*`;
   await render(bot, chatId, userId,
-    `🔎 *Search bale number* — ${line.design} · ${shadeLabel(line.shade)}\n`
-    + `Selected: *${line.sel.length}/${line.qty}*\n\n`
+    `${head}\n\n`
     + 'Type part of the bale number (e.g. `58`) — matches appear as checkboxes.',
     [[{ text: '◀ Back to bales', callback_data: 'trf:bl:bks' }]]);
+}
+
+/**
+ * TRF-26 — search results of the B + t picker: a complete bale is a
+ * checkbox (`trf:bl:m:<i>`, `i` into `_matches`, which holds indexes into
+ * `cb`); an opened bale is a row that opens it (`trf:bl:od:<j>`, `j` into `ob`).
+ */
+async function showBaleSearchResultsBt(bot, chatId, userId) {
+  const session = sessionStore.get(userId);
+  const line = session.pl[session.idx];
+  const q = String(session._q || '').toLowerCase();
+  const hit = (n) => String(n).toLowerCase().includes(q);
+  const cIdx = line.cb.map((c, i) => (hit(c.n) ? i : -1)).filter((i) => i >= 0).slice(0, 24);
+  const oIdx = line.ob.map((o, j) => (hit(o.n) ? j : -1)).filter((j) => j >= 0).slice(0, Math.max(0, 24 - cIdx.length));
+  session._matches = cIdx;
+  sessionStore.set(userId, session);
+  const keys = new Set(line.selB);
+  const rows = chunk(cIdx.map((i, k) => {
+    const c = line.cb[i];
+    return { text: `${keys.has(c.key) ? '✅' : heldBy(session, c.n) ? '🔒' : '⬜'} 📦 ${c.n}`, callback_data: `trf:bl:m:${k}` };
+  }), 3);
+  for (const j of oIdx) {
+    const o = line.ob[j];
+    const k = openedLoaded(line, o);
+    const mark = k && k === o.rows.length ? '✅' : k ? '◪' : heldBy(session, o.n) ? '🔒' : '⬜';
+    rows.push([{ text: `${mark} 🧵 ${o.n} · ${thansWord(o.rows.length)} ➡️`, callback_data: `trf:bl:od:${j}` }]);
+  }
+  let note = '';
+  const count = cIdx.length + oIdx.length;
+  if (!count) {
+    const other = session.pl.findIndex((p, k) => k !== session.idx
+      && [...p.cb, ...p.ob].some((x) => String(x.n).toLowerCase().includes(q)));
+    note = other >= 0
+      ? `\n_Not in this line — that bale is under ${session.pl[other].design}/${shadeWord(session.pl[other].shade)} (line ${other + 1})._`
+      : await baleStateNote(q, session.from);
+  }
+  rows.push([
+    { text: '🔄 New search', callback_data: 'trf:bl:sr' },
+    { text: '◀ Back to bales', callback_data: 'trf:bl:bks' },
+  ]);
+  await render(bot, chatId, userId,
+    `🔎 ${transferPurpose.bold(`"${session._q}"`)} — ${count} match(es) · ${transferPurpose.md(`${line.design}/${shadeWord(line.shade)}`)}\n`
+    + `Loaded: ${loadedText(lineLoad(line))}${note}${heldNote(session, [...cIdx.map((i) => line.cb[i].n), ...oIdx.map((j) => line.ob[j].n)])}\n\nTap to tick / untick, ➡️ to open:`,
+    rows);
 }
 
 /** TRF-7 — checkbox results for the current query; ticking adds to the dispatch. */
 async function showBaleSearchResults(bot, chatId, userId) {
   const session = sessionStore.get(userId);
+  if (session.bt) { await showBaleSearchResultsBt(bot, chatId, userId); return; }
   const line = session.pl[session.idx];
   const q = String(session._q || '').toLowerCase();
   const matches = line.cands.filter((p) => String(p).toLowerCase().includes(q)).slice(0, 24);
@@ -3199,6 +3890,7 @@ async function showDispatchConfirm(bot, chatId, userId) {
   session.step = 'dispatch_confirm';
   delete session.docKind; delete session.gate;
   sessionStore.set(userId, session);
+  if (session.bt) { await showDispatchConfirmBt(bot, chatId, userId, session); return; } // TRF-26
   const picked = session.pl.flatMap((p) => p.sel);
   const perLineAt = (cap) => session.pl.map((p) => (p.sel.length < p.qty
     ? ` • ${p.design}/${shadeWord(p.shade)}: ${p.sel.length}/${p.qty} ⚠️ short`
@@ -3239,6 +3931,41 @@ async function showDispatchConfirm(bot, chatId, userId) {
     + `*${session.from}* → *${session.to}*\n`
     + `📅 Left the store: *${fmtDate(leftOn)}*${isToday ? ' (today)' : ''}\n`
     + '📸 _A load photo/PDF is required next._'),
+    [[{ text: '🚚 Dispatch', callback_data: 'trf:bl:go' }],
+      [{ text: '📅 Change date', callback_data: 'trf:dq' }],
+      [{ text: '◀ Back', callback_data: 'trf:bl:bk' }, { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]]);
+}
+
+/**
+ * TRF-26 — spec 3.3: the review before dispatch, in complete bales and loose
+ * thans. Every difference from the order is said in words on its line; the
+ * total of thans is the check figure (D7). Fitted as one message.
+ */
+async function showDispatchConfirmBt(bot, chatId, userId, session) {
+  const load = pickedLoad(session);
+  const ref = transferPurpose.bold(shortTransferRef(session.requestId));
+  const total = { bales: load.reduce((s, d) => s + d.sent, 0), thans: load.reduce((s, d) => s + d.thans, 0) };
+  if (!total.bales && !total.thans) {
+    // Nothing loaded: nothing to dispatch (the bot never loads for him).
+    await render(bot, chatId, userId,
+      `🚚 ${ref} — nothing loaded yet\n${load.map((d) => btLoadLine(d).text).join('\n')}\n\n`
+      + transferPurpose.italic('Tick what is physically loaded, line by line — the bot never picks for you.'),
+      [[{ text: '◀ Back to bales', callback_data: 'trf:bl:bk' }],
+        [{ text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]]);
+    return;
+  }
+  const leftOn = session.leftOn || dateCalendar.lagosISO(0);
+  const totalLine = transferUnits.totalLine({ dispatched: load });
+  const build = ({ cap }) => {
+    const lines = load.map((d) => btLoadLine(d, cap));
+    const cut = lines.some((l) => l.cut)
+      ? `\n${transferPurpose.italic('Not every bale number is printed here: ◀ Back shows what is ticked on each line.')}` : '';
+    return `🚚 ${ref} — dispatch ${transferUnits.qtyText(total)}?\n${lines.map((l) => l.text).join('\n')}${cut}\n`
+      + `${totalLine ? `${totalLine}\n` : ''}`
+      + `${transferPurpose.md(session.from)} → ${transferPurpose.md(session.to)} · ${fmtDate(leftOn)}\n\n`
+      + `📸 ${transferPurpose.italic('A load photo/PDF is required next.')}`;
+  };
+  await render(bot, chatId, userId, fitBales(build),
     [[{ text: '🚚 Dispatch', callback_data: 'trf:bl:go' }],
       [{ text: '📅 Change date', callback_data: 'trf:dq' }],
       [{ text: '◀ Back', callback_data: 'trf:bl:bk' }, { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]]);
@@ -3330,10 +4057,13 @@ async function armDocGate(bot, chatId, userId, requestId, docKind, p) {
 async function askDispatchDoc(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   const requestId = session.requestId;
-  const picked = session.pl.flatMap((p) => p.sel);
+  // TRF-26 — the B + t picker says what was loaded (`2B + 6t picked ✔`).
+  const pickedWords = session.bt
+    ? transferUnits.qtyText(pickedLoad(session).reduce((c, d) => ({ bales: c.bales + d.sent, thans: c.thans + d.thans }), { bales: 0, thans: 0 }), { empty: '0B' })
+    : `${session.pl.flatMap((p) => p.sel).length} bale(s)`;
   await armDocGate(bot, chatId, userId, requestId, 'dispatch', {
     sealMessageId: session.flowMessageId,
-    sealText: `🚚 *${shortTransferRef(requestId)}* — ${picked.length} bale(s) picked ✔`,
+    sealText: `🚚 *${shortTransferRef(requestId)}* — ${pickedWords} picked ✔`,
     promptText: `📸 *Photo required — ${shortTransferRef(requestId)}*\n`
       + `Send a photo or PDF of the load now to complete the dispatch.\n`
       + `_Nothing moves until it arrives._`,
@@ -3345,6 +4075,7 @@ async function askDispatchDoc(bot, chatId, userId) {
     keep: {
       pl: session.pl, from: session.from, to: session.to,
       idx: session.idx || 0, leftOn: session.leftOn || null,
+      ...(session.bt ? { bt: true, held: session.held } : {}), // TRF-26
     },
   });
 }
@@ -3352,7 +4083,10 @@ async function askDispatchDoc(bot, chatId, userId) {
 /** Apply the dispatch once the gate photo has landed (TRF-6). */
 async function completeDispatch(bot, session, userId) {
   const requestId = session.requestId;
-  const manualPicks = (session.pl || []).map((p) => p.sel);
+  // TRF-26 — the B + t picker hands over v2 picks (complete bales by number
+  // and container, loose thans by row); every rule is checked again on a
+  // fresh read by the service.
+  const manualPicks = session.bt ? picksOfBt(session) : (session.pl || []).map((p) => p.sel);
   const row = await transferService.findTransfer(requestId);
   // TRF-18 (owner, 05-Aug-2026) — a NON-ADMIN's dispatch does not move
   // stock: the package parks for admin approval. An admin in the dispatcher
@@ -3360,7 +4094,23 @@ async function completeDispatch(bot, session, userId) {
   if (!auth.isAdmin(userId)) {
     const sub = await transferService.submitForAdminReview(requestId, userId, manualPicks,
       { leftOn: session.leftOn || null });
-    if (!sub.ok) return { ok: false, message: sub.message };
+    if (!sub.ok) return { ok: false, message: btRefusal(sub) };
+    // TRF-26 — a package of loose thans (or one the service trimmed) says
+    // what was logged in B + t and what was left out and why. A package of
+    // complete bales that went as picked keeps today's words (section 6).
+    if (session.bt && (transferUnits.carriesLoose(sub.aj) || (sub.dropped || []).length)) {
+      const aj = sub.aj;
+      return {
+        ok: true,
+        adminReview: true,
+        sealWith: (tail = '') => fitBales((o) => {
+          const notes = [transferUnits.totalLine(aj), loadDiff(aj), ...dropNotes(sub.dropped, o.cap)].filter(Boolean);
+          return `🛂 *${shortTransferRef(requestId)} — sent for admin approval*\n${headOf(aj)}\n`
+            + `${transferUnits.qtyText(transferUnits.loadCounts(aj), { empty: '0B' })} logged · nothing moves until an admin approves.`
+            + `${notes.length ? `\n${notes.join('\n')}` : ''}${tail}`;
+        }),
+      };
+    }
     const n = (sub.aj.pendingDispatch.bales || []).length;
     return {
       ok: true,
@@ -3371,7 +4121,7 @@ async function completeDispatch(bot, session, userId) {
   }
   const res = await transferService.dispatch(requestId, userId, manualPicks,
     { leftOn: session.leftOn || null });
-  if (!res.ok) return { ok: false, message: res.message };
+  if (!res.ok) return { ok: false, message: session.bt ? btRefusal(res) : res.message };
   const aj = res.aj;
   try {
     const card = receiverCard(requestId, aj, await pushStatus(requestId, aj));
@@ -3385,11 +4135,35 @@ async function completeDispatch(bot, session, userId) {
   const conflictNote = res.conflicts && res.conflicts.length
     ? `\n🚫 _NOT dispatched (taken by another transaction just now): ${res.conflicts.join(', ')} — re-pick if they must still go._`
     : '';
+  // TRF-26 — a load of loose thans, one the service trimmed, or one that is
+  // more than the order: B + t per line, the total of thans, what was left
+  // out and why. A load of complete bales as picked keeps today's seal.
+  if (session.bt && (transferUnits.carriesLoose(aj) || (res.dropped || []).length || (aj.differs && !res.short))) {
+    return {
+      ok: true,
+      sealWith: (tail = '') => fitBales((o) => {
+        const lines = (aj.dispatched || []).map((d) => btLoadLine(d, o.cap));
+        const notes = [transferUnits.totalLine(aj), transferUnits.loadDiffLine(aj), ...dropNotes(res.dropped, o.cap)].filter(Boolean);
+        return `🚚 *${shortTransferRef(requestId)} dispatched* — ${transferUnits.qtyText(transferUnits.loadCounts(aj), { empty: '0B' })} logged\n${headOf(aj)}\n`
+          + `${lines.map((l) => l.text).join('\n')}${notes.length ? `\n${notes.join('\n')}` : ''}${tail}`;
+      }),
+    };
+  }
   // TRF-12 — bale numbers ride each row now; no flat list on the seal.
   return {
     ok: true,
     sealWith: (tail = '') => fitBales((o) => `🚚 *${shortTransferRef(requestId)} dispatched* — bales logged\n${headOf(aj)}\n${dispatchedBlock(aj, { ...o, chip: false })}${shortNote}${conflictNote}` + tail),
   };
+}
+
+/**
+ * TRF-26 — a refused B + t dispatch: the service's reason, and what it left
+ * out and why when it says (every pick was gone, say). Plain words: the
+ * caller prints it after `⚠️ <id> —` in a Markdown message.
+ */
+function btRefusal(res) {
+  const notes = dropNotes(res && res.dropped);
+  return `${transferPurpose.md((res && res.message) || 'Nothing was moved.')}${notes.length ? `\n${notes.join('\n')}` : ''}`;
 }
 
 /** Apply the receipt once the gate photo has landed (TRF-6). */
@@ -4214,6 +4988,103 @@ async function myQueueSection(userId) {
 }
 
 /**
+ * The card of a SETTLED transfer (received, declined, rejected) as a list or
+ * a request number opens it. Its rows are the card's own (bale chip, docs);
+ * the caller adds the reader's own rows in front and the navigation after.
+ * TRF-26 — an admin opening a load logged in B + t gets the view switch and,
+ * when the load carries loose thans or another view is chosen, the load's
+ * lines in that view. Everyone else, and a legacy row, reads today's card.
+ * @returns {Promise<{text:string, rows:Array}>}
+ */
+async function settledCard(requestId, row, userId, view = 'b') {
+  const aj = row.actionJSON || {};
+  const settledNames = await nameMap([aj.dispatcher, aj.receiver, row.user]);
+  // The waiting line already carries the verdict, the person and the date
+  // — repeating stateLabel() in the title would say it twice.
+  const base = `🚚 *${shortTransferRef(requestId)}*\n${waitingLine(row, settledNames)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}`;
+  const rows = [...balesChipRow(requestId, aj), ...docRows(requestId, aj)];
+  if (!auth.isAdmin(userId) || !loggedBt(aj)) return { text: base, rows };
+  const v = viewOf(view);
+  if (!transferUnits.carriesLoose(aj) && v === 'b') return { text: base, rows: [...viewRow(requestId, v, '-'), ...rows] };
+  const text = fitBales(({ cap }) => {
+    const body = btViewBody(aj, v, { cap });
+    const total = transferUnits.totalLine(aj);
+    return `${base}\n${total ? `${total}\n` : ''}${body.text}${body.cut ? `\n${transferPurpose.italic(BALES_NOTE_HERE)}` : ''}`;
+  });
+  return { text, rows: [...viewRow(requestId, v, '-'), ...rows] };
+}
+
+/**
+ * TRF-26 (spec 3.4, 5d) — the card a view tap redraws, for the stage the
+ * transfer is at NOW. `tok` is the package token the tapped card was drawn
+ * with (`-` for a card with no package): a card that is out of date (the
+ * package was approved, sent back or re-logged since) gets null, so a view
+ * tap can never bring back a live ✅ Approve on a settled package. The
+ * receipt cards (step 4) add their stage here.
+ * @returns {Promise<{text:string, rows:Array, ownFirst:boolean}|null>}
+ */
+async function viewCardFor(requestId, row, view, userId, tok) {
+  const aj = row.actionJSON || {};
+  if (!loggedBt(aj)) return null;
+  const pd = aj.pendingDispatch;
+  if (row.status === 'pending' && aj.stage === 'admin_review' && pd && !pd.direct) {
+    if (String(tok) !== pkgToken(pd)) return null;
+    const card = await buildAdminReviewCard(requestId, row, { view });
+    return { text: card.text, rows: card.kb.inline_keyboard, ownFirst: false };
+  }
+  if (row.status !== 'pending') {
+    if (String(tok) !== '-') return null;
+    const card = await settledCard(requestId, row, userId, view);
+    return { text: card.text, rows: card.rows, ownFirst: true };
+  }
+  return null;
+}
+
+/**
+ * TRF-26 — `trf:vw:<id>:<view>:<tok|->`: an admin's view switch. Session-free;
+ * admin checked on every tap; changes nothing. The tapped message is edited
+ * in place: its navigation row (⬅ Back to wherever it was opened from —
+ * 📋 Transfers, 🛂 Approvals, 📨 My Requests) is copied from its own keyboard,
+ * the reader's own rows are drawn again, and reconcile marks are cleared (a
+ * reading of the document is not part of a view: run it again).
+ */
+async function handleViewSwitch(bot, query, requestId, view, tok) {
+  const userId = String(query.from.id);
+  if (!auth.isAdmin(userId)) {
+    await bot.answerCallbackQuery(query.id, { text: 'Admin only.', show_alert: true }).catch(() => {});
+    return true;
+  }
+  const row = await transferService.findTransfer(requestId);
+  if (!row) {
+    await bot.answerCallbackQuery(query.id, { text: '🚚 Transfer not found or already closed.', show_alert: true }).catch(() => {});
+    return true;
+  }
+  const card = await viewCardFor(requestId, row, viewOf(view), userId, tok);
+  if (!card) {
+    await bot.answerCallbackQuery(query.id, {
+      text: 'This card is out of date — open the transfer again from 📋 Transfers.', show_alert: true,
+    }).catch(() => {});
+    return true;
+  }
+  await bot.answerCallbackQuery(query.id).catch(() => {});
+  const tapped = (query.message && query.message.reply_markup && query.message.reply_markup.inline_keyboard) || [];
+  // showActionCard's navigation row always carries 📋 Transfers; a DM copy has none.
+  const nav = tapped.find((r) => Array.isArray(r) && r.some((b) => b && b.callback_data === 'trf:list'));
+  const own = nav ? await purposeRows(requestId, row, userId) : [];
+  const rows = card.ownFirst ? [...own, ...card.rows] : [...card.rows, ...own];
+  if (nav) rows.push(nav);
+  try {
+    await bot.editMessageText(card.text, {
+      chat_id: query.message.chat.id, message_id: query.message.message_id,
+      parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows },
+    });
+  } catch (e) {
+    if (!isNotModified(e)) logger.warn(`transferFlow: view switch of ${requestId} could not be drawn — ${e.message}`);
+  }
+  return true;
+}
+
+/**
  * Re-send the actionable card for a transfer (tapped from the My Tasks
  * queue). Session-free — rebuilt from the live queue row every time.
  * Only the assigned actor (or an admin) gets the card.
@@ -4266,11 +5137,8 @@ async function showActionCard(bot, query, requestId, opts = {}) {
     await bot.answerCallbackQuery(query.id).catch(() => {});
     // TRF-11 bale chip + TRF-9 docs — a settled transfer keeps its numbers
     // and files one tap away.
-    const settledNames = await nameMap([aj.dispatcher, aj.receiver, row.user]);
-    // The waiting line already carries the verdict, the person and the date
-    // — repeating stateLabel() in the title would say it twice.
-    await editInPlace(`🚚 *${shortTransferRef(requestId)}*\n${waitingLine(row, settledNames)}\n${compactOf(aj)}${purposeBlock(aj, row, transferAudience.seesName(row, userId))}`,
-      { inline_keyboard: [...own, ...balesChipRow(requestId, aj), ...docRows(requestId, aj), navRow] });
+    const settled = await settledCard(requestId, row, userId, 'b');
+    await editInPlace(settled.text, { inline_keyboard: [...own, ...settled.rows, navRow] });
     return true;
   }
   // TRF-18 — a parked package is the ADMIN's move, nobody else's. The admin
@@ -4943,6 +5811,9 @@ async function handleCallback(bot, query) {
   if (mAdrj) return handleReviewSendBack(bot, query, mAdrj[1], mAdrj[2]);
   const mAdrc = data.match(/^trf:adrc:(.+)$/);
   if (mAdrc) return handleReviewReconcile(bot, query, mAdrc[1]);
+  // TRF-26 — the admin's view switch (session-free, changes nothing).
+  const mVw = data.match(/^trf:vw:([^:]+):([btn]):([a-z0-9]+|-)$/);
+  if (mVw) return handleViewSwitch(bot, query, mVw[1], mVw[2], mVw[3]);
   const mBnr = data.match(/^trf:bnr:(.+)$/);
   if (mBnr) return reconcileBaleNumbers(bot, query, mBnr[1]);
   const mBn = data.match(/^trf:bn:(.+)$/);
@@ -4995,7 +5866,7 @@ async function handleCallback(bot, query) {
   // are the one legitimate off-anchor surface — TRF-7 sends them
   // separately. The requester-side create wizard stays un-guarded: its
   // steps carry no cross-request risk of this class.
-  const DISPATCH_CHAIN_STEPS = ['dispatch_pick', 'dispatch_search', 'dispatch_confirm', 'dispatch_date', 'await_doc', 'receive_pick'];
+  const DISPATCH_CHAIN_STEPS = ['dispatch_pick', 'dispatch_search', 'dispatch_open', 'dispatch_confirm', 'dispatch_date', 'await_doc', 'receive_pick'];
   if (DISPATCH_CHAIN_STEPS.includes(session.step)
       && data !== 'trf:noop' && !data.startsWith('trf:bl:m:')
       && session.flowMessageId && query.message && query.message.message_id
@@ -5247,8 +6118,17 @@ async function handleCallback(bot, query) {
       if (data === 'trf:bl:bk') await showDispatchConfirm(bot, chatId, userId);
       return true;
     }
-    if (!['dispatch_pick', 'dispatch_confirm', 'dispatch_search'].includes(session.step)) return true;
+    if (!['dispatch_pick', 'dispatch_confirm', 'dispatch_search', 'dispatch_open'].includes(session.step)) return true;
     const rest = data.slice('trf:bl:'.length);
+    // TRF-26 — the taps of the B + t picker, routed BEFORE the search guard
+    // below (a search result opens an opened bale). The opened-bale screen
+    // takes its own taps only; a legacy picker takes none of these.
+    if (session.bt) {
+      if (await handlePickBt(bot, chatId, userId, session, rest)) return true;
+      if (session.step === 'dispatch_open' || /^t:/.test(rest)) return true;
+    } else if (session.step === 'dispatch_open') {
+      return true;
+    }
     // TRF-7 — bale-number search: open prompt / toggle a match / back to grid.
     if (rest === 'sr') { await showBaleSearchPrompt(bot, chatId, userId); return true; }
     if (rest === 'bks') {

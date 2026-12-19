@@ -625,3 +625,154 @@ test('a card too long even with no bale number is not refused: its first lines g
   assert.ok(len(one) <= 4096 && one.startsWith('wwww'));
 });
 
+
+/* ── TRF-26 — loose loads: complete bales and loose thans, up to 40 lines and 30 loose thans a line ── */
+
+/**
+ * `nLines` designs in Lagos, each with `complete` complete bales of 5 thans and
+ * `opened` opened bales with 3 thans left (2 sold) — the loose thans of the line.
+ * @returns {{lines, completeNums:string[], openedNums:string[], loose:number}}
+ */
+function looseStock(nLines, complete, opened) {
+  STORE.length = 0;
+  const lines = []; const completeNums = []; const openedNums = [];
+  let n = 30000; let rowIndex = 1;
+  const add = (design, shade, num, sold) => {
+    for (let t = 1; t <= 5; t += 1) {
+      rowIndex += 1;
+      STORE.push({ rowIndex, baleUid: `U-${num}-${t}`, packageNo: String(num), thanNo: String(t), design, shade, warehouse: 'Lagos', status: t <= sold ? 'sold' : 'available', productType: 'fabric', yards: 30, pricePerYard: 0, arrivalBatch: 'Dec26' });
+    }
+  };
+  for (let i = 0; i < nLines; i += 1) {
+    const design = `9${String(100 + i)}`;
+    const shade = String((i % 7) + 1);
+    for (let k = 0; k < complete; k += 1) { n += 1; add(design, shade, n, 0); completeNums.push(String(n)); }
+    for (let k = 0; k < opened; k += 1) { n += 1; add(design, shade, n, 2); openedNums.push(String(n)); }
+    // A long colour name on every line: the widest card a line can make.
+    lines.push({ design, shade, shadeName: `Deep Ocean Blue Variant ${i}`, qty: complete, thans: opened * 3 });
+  }
+  return { lines, completeNums, openedNums, loose: nLines * opened * 3 };
+}
+
+/**
+ * One loose transfer, raised on the confirm card, loaded line by line in the
+ * warehouse person's picker (every complete bale, then `All N loose thans`),
+ * reviewed, parked for an admin, read by both admins in all three views, and
+ * approved. Every bot is a recordingBot.
+ */
+async function looseLifecycle(nLines, complete, opened) {
+  reset();
+  const { lines, completeNums, openedNums, loose } = looseStock(nLines, complete, opened);
+  const bots = [];
+  const nb = () => { const b = recordingBot(); bots.push(b); return b; };
+
+  // 1. The order (B + t), sent from the confirm card.
+  const raise = nb();
+  sessionStore.set('4242', {
+    type: 'transfer_flow', step: 'confirm', pSteps: true, bt: true, flowMessageId: 5, ttlMs: 30 * 60 * 1000,
+    from: 'Lagos', to: 'Kano office', lines,
+    dispatcher: { user_id: 'abdul', name: 'Abdul' }, receiver: { user_id: 'musa', name: 'Musa' },
+    purpose: { code: 'customer' }, customer: 'Sample Buyer Ltd', customerId: 'CUST-0042', expectedOn: dates.lagosDayPlus(3),
+    idemKey: `loose-${nLines}-${complete}-${opened}`,
+  });
+  await tap(raise, '4242', 'trf:send');
+  const row = (await approvalQueueRepository.getAllPending()).filter((r) => r.actionJSON && r.actionJSON.action === 'transfer_stock').at(-1);
+  assert.ok(row, 'the transfer was raised');
+  const id = row.requestId;
+  assert.equal(row.actionJSON.unitMode, 'bt');
+  assert.equal(row.actionJSON.lines.length, nLines, 'every line is on the order');
+  assert.ok(sentTo(raise, 'abdul').length === 1, 'the dispatcher got the card');
+
+  // 2. Abdul loads every line: each complete bale, then all its loose thans (the next line opens by itself).
+  const disp = nb();
+  await tap(disp, 'abdul', `trf:acc:${id}`);
+  for (let i = 0; i < nLines; i += 1) {
+    assert.match(shown(lastScreen(disp, 'abdul')), new RegExp(`— line ${i + 1} of ${nLines}\\n`));
+    for (let k = 0; k < complete; k += 1) await tap(disp, 'abdul', `trf:bl:c:${k}`);
+    await tap(disp, 'abdul', 'trf:bl:la');
+  }
+  const review = lastScreen(disp, 'abdul');
+  const total = { bales: nLines * complete, thans: loose };
+  const bt = total.bales ? `${total.bales}B \\+ ${total.thans}t` : `${total.thans}t`;
+  assert.match(shown(review), new RegExp(`— dispatch ${bt}\\?\\n`), 'the review was drawn');
+  assert.equal((shown(review).match(/^ • /gm) || []).length, nLines, 'no line is dropped from the review');
+  await tap(disp, 'abdul', 'trf:bl:go');
+  await photo(disp, 'abdul', 'LOAD-LOOSE');
+  const parked = await approvalQueueRepository.getByRequestId(id);
+  assert.equal(parked.actionJSON.stage, 'admin_review', 'the package waits for an admin');
+  assert.equal(parked.actionJSON.pendingDispatch.baleUids.length, nLines * complete * 5 + loose);
+  assert.equal(STORE.filter((r) => r.status === 'in_transit').length, 0, 'nothing moves before approval');
+
+  // 3. Both admins' cards, in all three views, each drawn in place.
+  const tok = (Date.parse(parked.actionJSON.pendingDispatch.submittedAt) || 0).toString(36);
+  const made = total.bales ? `${total.bales * 5} in ${total.bales} bale${total.bales === 1 ? '' : 's'} \\+ ${total.thans} loose` : `${total.thans} loose`;
+  const head = new RegExp(`\\nLagos → Kano office · ${bt}\\nTotal thans: ${total.bales * 5 + total.thans} \\(${made}\\)\\n`);
+  for (const a of ['777', '888']) {
+    const card = sentTo(disp, a).find((c) => /awaiting your approval/.test(textOf(c)));
+    assert.ok(card, `${a} got the approval card`);
+    assert.match(shown(card), head);
+    assert.equal((shown(card).match(/^ • /gm) || []).length, nLines, 'no line is dropped');
+    let on = card;
+    const viewer = nb();
+    for (const [chip, next] of [['🔁 Show in thans', 'n'], ['🔁 Show bale numbers', 'b'], ['🔁 Show bales + thans', 't']]) {
+      const b = kbOf(on).find((x) => x.text === chip);
+      assert.ok(b, `the chip ${chip}`);
+      const q = cb(b.callback_data, a);
+      q.message.reply_markup = { inline_keyboard: on.args.opts.reply_markup.inline_keyboard };
+      await controller.handleCallbackQuery(viewer, q);
+      on = viewer.callsTo('editMessageText').at(-1);
+      assert.ok(on, `${chip} redrew the card`);
+      const text = shown(on);
+      assert.ok(text.length <= 4096);
+      assert.equal((text.match(/^ • /gm) || []).length, nLines, `${chip}: no line is dropped`);
+      assert.ok(kbOf(on).some((x) => x.callback_data === `trf:adok:${id}:${tok}`), 'Approve stays on the card');
+      assert.ok(kbOf(on).some((x) => x.callback_data === `trf:vw:${id}:${next}:${tok}`));
+      if (chip === '🔁 Show bale numbers') {
+        // The bale-numbers view: every number while it fits; else the most that fit, said, and the 📦 chip lists them all.
+        const printed = numbersIn(text.split('\n').filter((l) => /^ {4}(Bales|Loose from):/.test(l)).join('\n'));
+        if (printed.length < completeNums.length + openedNums.length) {
+          assert.match(text, /Not every bale number is printed here: 📦 view all lists them\./, 'a cut list says so');
+          assert.ok(kbOf(on).some((x) => x.callback_data === `trf:bn:${id}`), 'and offers the whole list');
+        } else {
+          assert.deepEqual([...new Set(printed)].sort(), [...completeNums, ...openedNums].sort(), 'every number is printed');
+        }
+      }
+    }
+    assert.equal(textOf(on), textOf(card), 'three taps bring the card back to where it started');
+  }
+
+  // 4. The whole list for an admin: every complete number and every bale a loose than came from.
+  const peek = nb();
+  await tap(peek, '888', `trf:bn:${id}`);
+  const listed = numbersIn(sentTo(peek, '888').map(shown).join('\n'));
+  assert.deepEqual([...new Set(listed)].sort(), [...completeNums, ...openedNums].sort(), 'every number, once');
+  // …and for the warehouse person: the complete numbers, no loose than's number (D6).
+  await tap(peek, 'abdul', `trf:bn:${id}`);
+  const his = sentTo(peek, 'abdul').map(shown).join('\n');
+  assert.deepEqual([...new Set(numbersIn(his))].sort(), [...completeNums].sort());
+  assert.match(his, new RegExp(`\\n${loose} loose thans \\(counted, no numbers\\)`));
+
+  // 5. The approval.
+  const adm = nb();
+  await tap(adm, '777', `trf:adok:${id}:${tok}`);
+  assert.equal(STORE.filter((r) => r.status === 'in_transit').length, nLines * complete * 5 + loose, 'the load is on the road');
+  const answer = adm.callsTo('editMessageText').at(-1);
+  assert.match(shown(answer), /approved by you, dispatched\n/);
+  assert.equal((shown(answer).match(/^ • /gm) || []).length, nLines, 'no line is dropped from the answer');
+  assert.ok(sentTo(adm, 'musa').some((c) => /incoming/.test(textOf(c))), 'the receiver got the card');
+  return { refused: bots.flatMap((b) => b.refused), bots, id };
+}
+
+for (const [nLines, complete, opened] of [[40, 2, 10], [40, 0, 10], [12, 21, 10], [3, 1, 2]]) {
+  test(`TRF-26 — a loose load of ${nLines} lines, ${complete} complete bale(s) and ${opened * 3} loose thans a line: order, picker, review, package, the admin card in three views and the approval — nothing refused`, async () => {
+    const { refused, bots } = await looseLifecycle(nLines, complete, opened);
+    assert.deepEqual(refused, [], 'nothing was refused by Telegram');
+    for (const b of bots) {
+      for (const c of b.calls) {
+        const flat = ((c.args.opts && c.args.opts.reply_markup) || {}).inline_keyboard || [];
+        assert.ok(flat.flat().length <= 100, 'at most 100 buttons');
+        for (const x of flat.flat()) assert.ok(Buffer.byteLength(String(x.callback_data || '')) <= 64);
+      }
+    }
+  });
+}

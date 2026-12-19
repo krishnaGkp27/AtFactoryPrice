@@ -612,3 +612,112 @@ Where the build differs from section 5, the build is right:
 - **The typed line** reads `⚠️ 832 is two bales here — pick it in the tile` among the skipped
   lines; the number is not loaded.
 - Not in this step: the 📋 Transfers / My Tasks row labels (`transferRow`, step 4).
+
+### Step 3, part A — the warehouse person (19-Dec-2026)
+
+Built as section 5h step 3 for the warehouse person: `startDispatchPicker` decides the mode as 5g
+says (a row that carries loose thans always; a row marked `unitMode: 'bt'` while the valve is on;
+else today's picker, untouched) and opens `startDispatchPickerBt`, which loads per line the
+complete and opened bales from `transferUnits.holdingOf` on EVERY row, the typed pins and the
+holds of a waiting bale switch. The picker screen (spec 3.3, word for word), the opened-bale
+screen (step `dispatch_open`), the search on complete and opened bales, the review before
+dispatch, and `completeDispatch` handing v2 picks to the service; the seals of an admin dispatcher
+(stock moves at once) and of a warehouse person (parked for an admin) print B + t, the total of
+thans, the difference from the order and what was left out and why (`🚫 not loaded: …` for a
+complete bale, `transferUnits.replayNotes` for loose thans). Tests:
+`test/characterization/transferLoosePicker.test.js` (12). No existing test changed. The admin's
+approval card, the view switch, the bale list and reconcile (part B) and the receiver (step 4) are
+not touched: the admin approves a loose package on today's card.
+Where the build differs from section 5, the build is right:
+
+- **The header.** The five lines of 3.3, then, only when they apply: `📌 Ordered: 8801 · 8815 (3t)`,
+  `⚠️ 8815 is not here` (`are` for several), `ℹ️ 8801 also holds other shades: it travels whole.`,
+  `📦 page 1 of 2` / `🧵 page 1 of 2`, the no-number note, and the 🔒 line of a held bale
+  (today's words). `Loaded: 0B + 0t` until something is loaded, then `qtyText`.
+- **Rows.** `↩ Not now` and `❌ Decline` share one row (3.3 draws them so; 5d did not say).
+  `◀ Prev line` sits under `➡ Next`, as today. Each list pages with the house `◀ Back` / `Next ▶`
+  row directly under it (`trf:bl:cp:<n>`, `trf:bl:op:<n>`, `trf:bl:otp:<n>`).
+- **Ticks.** A complete bale chip `⬜ / ✅ / 🔒`; `All N loose thans` and an opened bale `⬜ / ◪ /
+  ✅` (◪ = some of it). A second tap unticks: a complete bale; an opened bale whose thans are all
+  loaded; `All N loose thans` when every free loose than is loaded (else it loads the rest).
+  A complete bale that holds two shades is listed under both lines; ticking it on one line takes
+  it off the other (it travels once; a pick on two lines would be dropped as `twice`).
+- **A held bale.** Drawn 🔒, never ticked by any tap (chip, opened-bale chip, its thans, Take all);
+  `All N loose thans` skips it and the card's 🔒 line says which. The hold is read again at the tap,
+  as today (`stillHeld`).
+- **Auto-advance (D11)** after any tap that ADDED goods (chip, all loose, opened bale, than, Take
+  all, a search result), when the line's complete bales and loose thans both equal its order; an
+  untick never moves. From the opened-bale screen it closes the screen.
+- **Taps on the wrong screen change nothing.** The grid's taps are taken only while the grid is on
+  the card (`dispatch_pick`); the opened-bale screen takes only its own; a legacy picker takes none
+  of the new ones and the new picker none of the legacy `t:` chips.
+- **The opened-bale screen** prints a than as `#4 · 30y` (no `· 30y` when the yards are 0 or blank).
+- **The review** (spec 3.3) uses the short reference; a line with nothing loaded reads
+  `nothing loaded  ⚠️ ordered 1B`; the photo line of today closes it. The date reads `19-Dec-2026`.
+  With nothing loaded at all it says `nothing loaded yet` and offers no Dispatch.
+- **Seals.** The gate's seal reads `2B + 6t picked ✔`. After the photo, a load that carries loose
+  thans, that the service trimmed, or that is more than the order, is sealed in B + t; a load of
+  complete bales as picked keeps today's seal word for word (section 6). A refused B + t dispatch
+  prints the service's reason and what it left out.
+- **Search.** A complete bale is a checkbox; an opened bale is one row `⬜ 🧵 8803 · 4 thans ➡️`
+  that opens its screen. The prompt reads `Loaded: …`, never `n/qty`.
+
+### Step 3, part B — the admin (19-Dec-2026)
+
+Built as section 5h step 3 for the admin. A load is *logged the new way* when its package waiting
+for an admin is marked `mode: 'bt'` (or carries v2 picks), or, once on the road or settled, when
+the row carries `units` (`transferFlow.loggedBt`); a legacy row keeps every card it had.
+
+- **The dispatch approval card** (`buildAdminReviewCard`, spec 3.4) of a load that carries loose
+  thans: today's three head lines, then the route with the LOAD in B + t, `Total thans:`, the
+  customer and date lines (TRF-25), each line through `transferUnits.adminLines` from the STORED
+  `pendingDispatch.dispatched`, `    ⚠️ ordered 2B + 6t` under a line that differs from its order,
+  and what the park left out (`dropNotes(pendingDispatch.dropped)`). Keyboard: `✅ Approve dispatch`
+  · `↩️ Send back`, then the view chip, then `📄 Dispatch doc` and `🧮 Reconcile dispatch doc` on one
+  row (spec 3.4). A load of complete bales logged the new way keeps today's text word for word in
+  the default view and gains only the view row.
+- **The view switch** `trf:vw:<id>:<b|t|n>:<tok|->` (`handleViewSwitch`, `viewCardFor`):
+  session-free, admins only on every tap, changes nothing. `viewCardFor` draws the card of the
+  stage the transfer is at NOW: the dispatch approval card (its package token must match) or the
+  settled card (token `-`); anything else, a wrong token, a re-logged or approved package →
+  `This card is out of date — open the transfer again from 📋 Transfers.` and nothing is drawn.
+  Step 4 adds the receipt cards as one more branch there. The tapped message is edited in place;
+  its navigation row (the one with 📋 Transfers, whose ⬅ Back is `trf:list`, `abx:cat:transfers` or
+  `myr:l:…`) is copied from the tapped keyboard, and only then are the reader's own rows
+  (`purposeRows`) drawn again — a DM copy gains no rows. A view tap draws no reconcile marks.
+- **The settled card** an admin opens (`settledCard`, used by `showActionCard`): a load logged
+  the new way gets the view row; with loose thans (or in another view) the card adds
+  `Total thans:` and the lines in that view. Anyone else, and a legacy row, reads today's card.
+- **The approval answer** (`handleReviewApprove`) of a load that carries loose thans, that the
+  replay trimmed, or that is more than the order: the admin's card reads `— approved by you,
+  dispatched` with the lines in B + t (`btLoadLine`), `Total thans:`, the difference and what was
+  left out; the warehouse person's message gains the same notes (with the instruction of 5c for
+  loose thans left out). A load of complete bales as picked keeps today's words.
+- **The bale list** (`balesChipRow`, `showBaleNumbers`, `buildBaleBreakdown` → `btBreakdown`) of a
+  load that carries loose thans: gated on the rows moved (a load of loose thans alone has a list),
+  chip `📦 4B + 19t — view all`, built from the stored lines: an admin reads the bale-numbers view
+  with `Loose from:`; anyone else reads the complete bales' numbers and one line `19 loose thans
+  (counted, no numbers)` (D6). `splitForMessages` continues a long `    Bales:` / `    Loose from:`
+  line as `    Bales, continued: …`.
+- **Reconcile** (on the approval card and on the bale list) reads the complete bales' numbers only
+  (`pendingDispatch.bales` / `bales` are complete bales), draws its 🟢 marks on the bale-numbers
+  view, and ends `19 loose thans are counted, not read from the document.`
+
+Tests: `test/characterization/transferAdminViews.test.js` (12); `transferLargeLoad.test.js`
+extended with 4 loose loads (40 lines × 2B + 30t, 40 lines × 30t, 12 lines × 21B + 30t, 3 lines),
+each through the order, the picker, the review, the parked package, both admins' cards in all
+three views and the approval, on the bot that keeps every refusal. No existing test changed.
+Where the build differs from section 5, the build is right:
+
+- **`adminLines`** takes `esc` (the Markdown escape), `mark` (a reconcile's 🟢) and `loose: false`
+  (no `Loose from:` for a reader who is not an admin). In view `t` a part that is zero is left out
+  (`3 thans (3 loose)`, `5 thans (5 in 1 bale)`), as `totalLine` does; a list cut to zero reads
+  `N bale(s)`.
+- **A bale-numbers view that cannot hold one number a line** (40 long lines) is drawn as the
+  default view with `Not every bale number is printed here: 📦 view all lists them.` and the 📦
+  chip — never a card clipped by lines.
+- **A reconcile on a load with loose thans** always redraws in the bale-numbers view (the marks are
+  on numbers); on a load of complete bales it keeps today's card.
+- The approval inbox and My Requests open the transfer through `showActionCard` as before; the
+  callback registry line for `trf:vw` belongs in the root `CLAUDE.md`, outside this folder: not
+  written here.
