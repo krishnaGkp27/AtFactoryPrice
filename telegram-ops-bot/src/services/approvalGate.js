@@ -482,11 +482,17 @@ async function showStatus(bot, chatId, userId, requestId) {
  */
 async function rejectAsDuplicate(bot, callbackQuery, requestId) {
   const uid = String(callbackQuery.from.id);
-  const auth = require('../middlewares/auth');
   const answer = async (text, alert) => {
     try { await bot.answerCallbackQuery(callbackQuery.id, { text, show_alert: !!alert }); } catch (_) { /* stale query */ }
   };
-  if (!auth.isAdmin(uid)) { await answer('Admins only.', true); return; }
+  // FIX-DUPNOTE (19-Dec-2026) — the reject this hands over to takes only an
+  // id in Railway ADMIN_IDS (the approval handler's own question), so the
+  // same question is asked here, BEFORE the reason is stamped. A person with
+  // the admin role on the Users sheet alone used to pass the wider "is an
+  // admin" check, leave "Duplicate of …" on the row, and then be refused:
+  // the request stayed open with a reason nobody had decided.
+  const config = require('../config');
+  if (!((config.access && config.access.adminIds) || []).map(String).includes(uid)) { await answer('Admins only.', true); return; }
   const row = await queueRepo().getByRequestId(requestId);
   if (!row || String(row.status || '').toLowerCase() !== 'pending') { await answer('Already resolved — nothing to do.', true); return; }
   let others = [];
