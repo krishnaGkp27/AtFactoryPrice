@@ -5401,7 +5401,7 @@ async function handleMessage(bot, msg) {
           await bot.sendMessage(chatId, 'Only admin can manage users.');
           return;
         }
-        await showUserManagement(bot, chatId);
+        await showUserManagement(bot, chatId, userId);
         return;
       }
 
@@ -7480,16 +7480,16 @@ async function finalizeSupplyRequest(bot, chatId, userId) {
 
 /* ─── ADMIN CONTROLS ─── */
 
-async function showUserManagement(bot, chatId) {
+async function showUserManagement(bot, chatId, viewerId) {
   const users = await usersRepository.getAll();
+  const userRoster = require('../services/userRoster');
   let text = '👥 *User Management*\n\n';
-  for (const u of users) {
-    const depts = (Array.isArray(u.departments) && u.departments.length)
-      ? u.departments.join(', ')
-      : (u.department || '-');
-    const wh = u.warehouses.length ? u.warehouses.join(', ') : '-';
-    text += `• *${u.name || u.user_id}* (${u.user_id})\n  Depts: ${depts} | Warehouses: ${wh}\n`;
-  }
+  // ADM-1 (owner, 19-Dec-2026) — who may approve is the Railway ADMIN_IDS
+  // list: those admins come first, by number and name (in the admin's own
+  // private chat only). FIX-USERSMD — a name, department or store that
+  // holds a Markdown character no longer makes Telegram refuse the screen.
+  text += await userRoster.adminBlock({ bot, chatId, viewerId, users });
+  for (const u of users) text += userRoster.userLines(u);
   text += '\nSelect action:';
   await sendLong(bot, chatId, text, {
     parse_mode: 'Markdown',
@@ -10579,7 +10579,7 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       }
       case 'manage_users': {
         if (!config.access.adminIds.includes(uid)) { await bot.sendMessage(chatId, 'Admin only.'); break; }
-        await showUserManagement(bot, chatId);
+        await showUserManagement(bot, chatId, uid);
         break;
       }
       case 'manage_depts': {
