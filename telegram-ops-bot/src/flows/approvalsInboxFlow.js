@@ -1222,6 +1222,9 @@ async function delegateDecision(bot, query, userId, ref, decision, opts) {
   // was decided, so this card stays as it is (its buttons, no footer). The
   // pick comes back through here (paymentFlow.pickPayFrom) and ends below.
   if (outcome && outcome.asked) return;
+  // APR-OLD review (19-Dec-2026) — a request that could not be READ was not
+  // decided either: the card stays for another try, as the alert says.
+  if (outcome && outcome.refused === 'unreadable') return;
 
   // The decided card is now a record. Re-anchor the inbox onto a FRESH
   // message so the admin can carry straight on — and so this never competes

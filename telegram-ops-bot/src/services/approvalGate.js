@@ -26,6 +26,8 @@
  *                         at most once per REQUEST_NUDGE_HOURS (owner: a day)
  *   📋 Open it            `apg:st:<id>`    — where the request stands
  *   ⧉ Reject as duplicate `apg:dup:<id>`   — admin, one tap, on a flagged twin
+ *   ✅ Approve anyway     `apg:oy:<id>`    — APR-OLD: the confirm card of an old request
+ *   ❌ Reject             `apg:on:<id>`    — (services/oldRequestGate.js)
  *
  * What it deliberately does NOT do: decide or execute. `approvalEvents`
  * and the executors stay as they are, and `risk/evaluate.js` stays the one
@@ -576,6 +578,14 @@ async function handleCallback(bot, callbackQuery) {
   }
   if (op === 'st') { await answer(); await showStatus(bot, chatId, userId, id); return true; }
   if (op === 'dup') { await rejectAsDuplicate(bot, callbackQuery, id); return true; }
+  // APR-OLD — the confirm card of an old request: ✅ Approve anyway
+  // (`apg:oy:<id>[:<c|p|ok|s<user id>>]`: the tail is the routing chip or the
+  // supplier the card was drawn for) and ❌ Reject (`apg:on:<id>`). The tap is not
+  // answered here: the ordinary handler it is handed to answers it.
+  if (op === 'oy' || op === 'on') {
+    await require('./oldRequestGate').decide(bot, callbackQuery, op === 'oy' ? 'approve' : 'reject', id);
+    return true;
+  }
   await answer();
   return true;
 }
