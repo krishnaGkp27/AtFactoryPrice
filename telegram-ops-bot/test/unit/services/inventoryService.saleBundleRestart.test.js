@@ -430,3 +430,47 @@ test('single doors: a refused rate stamp after the flip is collected, not thrown
     stockEngine.sellThan = origSellThan;
   }
 });
+
+// WH-R1 — the restart puts thans back into a store; when that store is a
+// REMOVED warehouse the admins are told only about the rows the restart put
+// back that STAYED on the shelf (the whole request is sold afresh, so
+// normally nothing stays and nothing is sent).
+test('WH-R1: a restart at a removed store sends nothing when everything is sold afresh; one notice when a put-back row stays', async () => {
+  const removal = require('../../../src/services/warehouseRemoval');
+  const warehouseRegistry = require('../../../src/services/warehouseRegistry');
+  const adminNotice = require('../../../src/services/adminNotice');
+  const sent = [];
+  adminNotice.bind({ sendMessage: async (to, text) => { sent.push({ to: String(to), text }); } });
+  warehouseRegistry._force(new Set([WH]));
+  try {
+    // (a) An unrelated bale is live at the store: it was not put back by the
+    // restart, so it alone never makes a notice.
+    removal._internals._told.clear();
+    const rows = [...world9bf6(), { ...invRow('900', 1, '9006', 'available'), rowIndex: 900 }];
+    harness(rows);
+    const res = await inventoryService.executeApprovedAction(ID, 'admin1', ENRICH);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.bundleReport.restartedThans, 27);
+    assert.equal(sent.length, 0, 'restarted and sold afresh: nothing is sent');
+
+    // (b) The fresh sale leaves one put-back than (6189/5) on the shelf.
+    removal._internals._told.clear();
+    const rows2 = world9bf6();
+    harness(rows2);
+    const sellAll = inventoryRepository.markItemsSold;
+    inventoryRepository.markItemsSold = async (items, ...rest) => {
+      const skip = items.filter((it) => it.packageNo === '6189' && Number(it.thanNo) === 5);
+      const r = await sellAll(items.filter((it) => !skip.includes(it)), ...rest);
+      return { ...r, failed: [...r.failed, ...skip.map((it) => ({ item: it, reason: 'held for the test', rows: [] }))] };
+    };
+    const res2 = await inventoryService.executeApprovedAction(ID, 'admin1', ENRICH);
+    assert.equal(res2.ok, true, JSON.stringify(res2));
+    assert.equal(rows2.find((r) => r.packageNo === '6189' && r.thanNo === 5).status, 'available');
+    assert.deepEqual(sent.map((s) => s.to), ['admin1'], 'one notice to the admin');
+    assert.match(sent[0].text, /^⚠️ Goods are back at a removed warehouse: Kano office\nWhy: a half-done sale was restarted \(R-9BF6\)\.\n/);
+  } finally {
+    warehouseRegistry._force(null);
+    adminNotice.bind(null);
+    removal._internals._told.clear();
+  }
+});

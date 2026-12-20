@@ -128,6 +128,13 @@ async function mirror(requestId, event, actor, detail = {}) {
   }
 }
 
+/** WH-R1 — goods landed at a removed store: tell the admins. Never throws. */
+async function tellGoodsBack(p) {
+  try { await require('./warehouseRemoval').tellGoodsBack(p); } catch (e) {
+    logger.warn(`transferService: goods-back notice for ${p && p.requestId} failed: ${e.message}`);
+  }
+}
+
 async function findTransfer(requestId) {
   const row = await approvalQueueRepository.getByRequestId(requestId);
   if (!row || !row.actionJSON || row.actionJSON.action !== ACTION) return null;
@@ -1754,6 +1761,9 @@ async function confirmReceiptInner(requestId, byUserId, opts = {}) {
         ...(state.bt ? { bales: transferUnits.numbersOnly(picked), units: picked } : { bales: picked }),
         remaining: remainingCount, ...splitOf() }, String(byUserId || ''));
   }
+  // WH-R1 — a delivery that landed goods at a removed destination is
+  // accepted; every admin is told once per delivery.
+  if (flipped.length) await tellGoodsBack({ key: `${requestId}#${receipts.length}`, requestId, action: 'transfer_receipt', stores: [aj.to] });
   return { ok: true, aj: ajOut, mismatch, closed: !remaining.length, received: picked, remaining, delivery: receipts.length };
 }
 
@@ -1913,6 +1923,7 @@ async function abortInner(requestId, byUserId) {
   const aj = row.actionJSON;
   const kind = aj.stage === STAGES.IN_TRANSIT ? 'rejected' : 'declined';
   let mismatch = null;
+  let wentHome = 0; // WH-R1 — rows this reject put back on the shelf at the source
   const state = receiptState(aj);
   if (kind === 'rejected') {
     // Bales were logged at dispatch — send them home. TRF-INT1: exactly the
@@ -1956,6 +1967,7 @@ async function abortInner(requestId, byUserId) {
         Object.assign(hasUids ? { uids: homeUids } : { warehouse: aj.to },
           { on: todayInLagos(), fromWarehouse: aj.from, ref: requestId }),  // TIME-1
         { event: 'reject', adminId: byUserId, approvalId: requestId });
+    wentHome = (flipped || []).length;
     const expected = hasUids ? homeUids.length : null;
     const flippedPkgs = new Set(flipped.map((r) => String(r.packageNo)));
     if ((hasUids && flipped.length !== expected) || btEmpty.length
@@ -1985,6 +1997,9 @@ async function abortInner(requestId, byUserId) {
     String(byUserId || ''));
   await mirror(requestId, kind, byUserId,
     state.received.length ? { returned: counted(state.remaining), kept: counted(state.received) } : {});
+  // WH-R1 — bales sent home to a source that is removed are accepted; every
+  // admin is told once. A notice never fails the reject it follows.
+  if (wentHome) await tellGoodsBack({ key: requestId, requestId, action: 'transfer_stock', stores: [aj.from] });
   return { ok: true, aj, kind, mismatch, returned: state.remaining, kept: state.received };
 }
 

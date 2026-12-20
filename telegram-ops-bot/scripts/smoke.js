@@ -8565,6 +8565,19 @@ function runS56() {
   const off56 = [...readers56.tableProblems(), ...readers56.scan(path.join(__dirname, '..', 'src'))];
   if (!off56.length) pass(`S56.8 WH-R1: the ${Object.keys(readers56.TABLE).length} files that read a warehouse list are classified, and every ARRIVE / ASSIGN one reads warehouseRegistry`);
   else fail('S56.8', `${off56.join(', ')}. Classify the reader in scripts/warehouse-readers-scan.js (filter it through services/warehouseRegistry where goods arrive or a store is assigned).`);
+
+  // Data Health reports live stock at a removed store; goods put back there
+  // are told to the admins (a return, a revert, a restart, a transfer).
+  const checks56 = require('../src/services/consistencySentinel')._internals;
+  const sen56 = fs.readFileSync(path.join(__dirname, '../src/services/consistencySentinel.js'), 'utf8');
+  if (typeof checks56.checkRemovedWarehouseStock === 'function' && /\{ id: 'C16', title: 'No stock at a removed warehouse', run: checkRemovedWarehouseStock \}/.test(sen56)) {
+    pass('S56.9 consistencySentinel: C16 No stock at a removed warehouse is in the one list of checks');
+  } else fail('S56.9', 'C16 missing from consistencySentinel CHECKS');
+  const inv56 = fs.readFileSync(path.join(__dirname, '../src/services/inventoryService.js'), 'utf8');
+  const trf56 = fs.readFileSync(path.join(__dirname, '../src/services/transferService.js'), 'utf8');
+  if (/tellGoodsBack\(/.test(inv56) && (trf56.match(/await tellGoodsBack\(/g) || []).length === 2) {
+    pass('S56.10 goods back at a removed store: the executor footer and the transfer reject + receipt tell the admins');
+  } else fail('S56.10', 'tellGoodsBack is not called from inventoryService and from transferService (reject and receipt)');
 }
 
 function runS51() {
