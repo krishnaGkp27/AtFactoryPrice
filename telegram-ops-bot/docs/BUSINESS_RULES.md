@@ -23,6 +23,15 @@ what, why (incident), where enforced.
   **internal only** and must never surface to users.
 - Enforced: `inventoryRepository` (uid plumbing), `transferService`
   (uid-scoped transitions), spec `specs/TRF-INT_BALE_INTEGRITY.md`.
+- **Noted 19-Dec-2026 (TRF-26):** a loose than that travels in a transfer
+  keeps its own row, with its bale number and than number, in the record —
+  history, statements and the movement ledger depend on it. The repacked
+  sack carries no number of its own; on the transfer's cards the loose
+  thans are counted, not listed by number (rule 8). While loose thans of
+  an opened bale are on the road, the thans of that bale left at the
+  source — and those at the destination — are held against a bale switch
+  or a bale-number correction until the transfer closes: the same hold
+  this rule already gives a bale with a than on the road.
 
 **Amended 02-Dec-2026 (PL-3) — no NEW bale number duplicates one in the sheet.**
 
@@ -399,6 +408,16 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
   chips then open ticked so he can drop one. `771 x3` still opens
   unticked — three of six is a choice, and the choice is his. Spec:
   `specs/SELL-T3_TYPED_THAN_LIST.md` (SELL-T3c section).
+- **Clarified 19-Dec-2026 (TRF-26, owner: "make sure the steps you have
+  proposed are minimised for my warehouse boy"; on the layout: "Go with
+  all your recommendation above"):** a tap that takes a WHOLE, NAMED set —
+  `📦 Take whole bale`, `✅ Tick all` on a return, and on a transfer
+  `All N loose thans` of a line or all the thans of one opened bale — is
+  the operator's own tick of every unit in that set. Nothing is ticked
+  before he taps, every such tick can be undone, and the bot still chooses
+  nothing. When the load of a line equals the order, the picker opens the
+  next line by itself: navigation, as the one-option rule above. Spec:
+  `specs/TRF-26_BALES_AND_LOOSE_THANS.md`.
 
 ## 3 · Source-of-truth chain: goods → image → operator → approval
 
@@ -424,6 +443,16 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
 - The dispatcher MAY dispatch different bales (physical truth wins), but
   the confirm screen must say so in words ("order asked for *869* — you
   are dispatching *867* instead") before the button.
+- **Extended 19-Dec-2026 (TRF-26, owner: "give him the option to select the
+  loose than or complete bales or both. Give me more flexibility"):** the
+  same holds for the MIX and the quantity of a transfer. The order is a
+  guide: the warehouse person loads complete bales, loose thans or both of
+  the ordered design and shade, up to everything the store holds of it,
+  and every difference from the order — less, more, another mix — is said
+  in words on his review screen, on the admins' approval card and on the
+  record (`⚠️ ordered 2B + 6t`). He cannot add a design or a shade the
+  order does not name. A warehouse person's load still waits for an admin
+  before stock moves (rule 8, TRF-18).
 
 ## 5 · Bale-number collisions: live is blocked, sold is free
 
@@ -572,6 +601,25 @@ unchanged.
   A row rejected after a partial delivery keeps the fraction (`❌ … 6/10B`:
   six at the destination, four sent home). Transfers move whole bales, so
   the row stays in B.
+- **TRF-26 (owner, 19-Dec-2026):** a transfer that carries loose thans
+  counts complete bales and loose thans — `4B + 19t`, part-way
+  `2/4B + 6/19t`; the sentence above holds only for a transfer with no
+  loose thans. On a transfer a **complete** bale is one every than of which
+  is available in the source store, judged on the whole bale (design,
+  number, container), never on one shade of it. **The one exception to
+  "never print both units for the same goods"** is the `Total thans:` line
+  of a logged transfer, which always says how the total is made up —
+  `Total thans: 39 (20 in 4 bales + 19 loose)` — because the owner made the
+  total of thans the check figure of a repacked load ("the overall count
+  of total thans for this transfer remains the same. Keeping that as a
+  source of truth"). The total is never written with the unit letter
+  (`39t` would read as loose thans, rule 7). The `Total thans:` line is on
+  the FULL cards of a logged load that carries loose thans or went beyond
+  its order (the warehouse person's review and seals, the admins' approval
+  and receipt cards, the receiver's card, the detail card) — not on
+  one-line notices, list rows or My Tasks. A transfer whose order and load
+  carry no loose thans and that is not beyond its order keeps today's
+  words, `· 9 bale(s)` and ` • Shade 3 ×3` (last check, 19-Dec-2026).
 
 ## 6d · Bale movement history lives in its own sheet
 
@@ -774,6 +822,89 @@ inventory sheet. but you can add in different sheet."*
   `expectedOn`): no column, no sheet, no action code. Settings
   `TRANSFER_PURPOSE_STEPS` = 0 puts the tile back as it was. Spec:
   `specs/TRF-25_TRANSFER_FOR_A_CUSTOMER.md`.
+- **TRF-26 (owner, 19-Dec-2026): a transfer carries complete bales and
+  loose thans** ("the available bales, which are closed, and the bales,
+  which are open and have certain thans, need to be repacked together and
+  go for the transfer … I want you to make sure that he selects thans and
+  Bales as per availability. It needs to be selected by the warehouse boy
+  before he supplies"). It supersedes "Transfers move whole bales"
+  (TRF-21) and "Bales only … No loose thans" (TRF-25, decision 3 c).
+  - **A complete bale is never opened by a transfer** ("in all the
+    warehouse transfers, we don't easily allow opening the bale and
+    repackaging, this case of opening the bail and transferring will not
+    exist"): it is loaded whole or not at all. Loose thans come only from
+    bales that are already open.
+  - **Bales, loose thans, or both**, at the order and at the load ("give
+    him the option to select the loose than or complete bales or both").
+    Nothing forces bales first.
+  - **The order is a guide** (rule 4): the warehouse person loads what is
+    physically there of the ordered design and shade; the difference is
+    said in words; an admin still approves a warehouse person's load
+    before stock moves.
+  - **Loose thans are repacked and counted** ("the repacked thans are not
+    in their original bail number when it got transferred … but the overall
+    count of total thans for this transfer remains the same. Keeping that
+    as a source of truth"). No transfer card lists a loose than by bale
+    number, except: the admin's "bale numbers" view; the approval answer
+    and the warehouse person's own message about a than that was NOT
+    recorded (`🚫 not recorded: 8810 · 2t …`, so it can be taken off the
+    truck); and a typed order's pins on the ORDER's cards (`📌 8815 (3t)`,
+    rule 4 — typed numbers are printed), until the load is logged. The
+    receiver confirms each line's loose thans as ONE unit with its count,
+    and a line whose count is short stays on the road. The full cards of a
+    logged load print the total of thans (rule 6c). A colour name
+    (`3 - Gray`) is printed on a transfer that carries loose thans; an
+    ordinary transfer keeps `Shade 3` (the name is stored on the line all
+    the same).
+  - **An ordinary transfer is recorded as before** (last check,
+    19-Dec-2026). When the order and the load carry no loose thans and no
+    line was loaded beyond its order, the dispatch writes exactly the
+    record a transfer wrote before TRF-26, and the receipt, the reject,
+    the cards, the lists and Data Health read it as before; only the order
+    screens and the warehouse person's picker change form, and its
+    package keeps its picks for a replay that moves a complete bale whole
+    or not at all. Its approval card is today's card, with no view switch.
+    The size of the record is checked on what the dispatch itself writes,
+    so such a load is carried up to the same size as before (less a small
+    room kept for the load photo's link).
+  - **The admin's view switch** ("Make these changes in this approval queue
+    screen also, for me to understand, by creating an additional switch"):
+    one button on the admin's cards of a logged load cycles bales + thans →
+    in thans → bale numbers. It changes nothing.
+  - **A transfer always names the store it goes to; naming the customer is
+    optional** ("Customer tagging in reverse supply is not necessary but
+    warehouse tagging is necessary"), as TRF-25 already works. Nothing is
+    held for the customer in the destination store.
+  - **The Supply Request cart, raised as a transfer** (owner, 19-Dec-2026,
+    on the cart still reading an opened bale as one bale: "Go with the
+    recommendation"). The cart counts packages (bale numbers, an opened
+    bale as one), because the same cart raises the customer's supply
+    request. For an admin its Transfer button and the "Transfer Cart"
+    message say what the transfer will carry, in complete bales and loose
+    thans (`🚚 Transfer as 4B + 19t`). A cart quantity that is neither
+    "everything the store holds" nor covered by the complete bales is
+    asked, never guessed (rule 2); so is a line counted under one
+    container when the whole store reads it differently; cart lines that
+    are one shade written two ways are one line. A customer's supply
+    request still counts packages: the owner's word is owed on changing
+    that (its cards are drawn in the approvals file).
+  - The record rides the transfer's own row: no column, no sheet, no action
+    code. Settings `TRANSFER_LOOSE_THANS` = 0 puts the doors and the
+    warehouse person's picker back to whole bale numbers. Not in this
+    build: the destination store's stock and selling screens still list
+    the received thans under the bale number they came from. Spec:
+    `specs/TRF-26_BALES_AND_LOOSE_THANS.md`.
+  - **What the records say of such a load.** A unit of a load is a
+    complete bale (by its number) or one line's loose thans (by count).
+    Each unit is received, reported, confirmed, cancelled or sent home as
+    a whole, and resolves to its own rows by row id — never to "every row
+    with that number". A row whose number was edited on the road is not
+    received with a part delivery: it stays on the road and the admins
+    are warned. The Transactions row of a delivery counts thans when that
+    delivery carries loose thans, and bales otherwise. The movement
+    history (rule 6d) still writes one row per bale for a move of some of
+    its thans, with the count of thans moved; its `Current` flag then
+    says where the moved thans are, not the ones left behind.
 
 ## 9 · Customers are entities; assignment happens at approval
 
@@ -2067,5 +2198,6 @@ Not a build yet. The owner, signing off the bale switch:
 | 19-Dec-2026 | Between 09:26 and 09:32 one admin went through three groups of the 🛂 Approvals list and approved at least 21 requests; fourteen had waited 99 to 222 days (old catalogue photos, two warehouses, two people added, one switched off) and each ran against the records of that day. A waiting request never expired and nothing asked before an old one was approved. The approver had no row on the Users sheet, and every card and record showed a bare number: the executor looked the name up without a bot and the miss was cached, so Telegram was never asked. 86 usage-log events were lost the same morning because the age of an old request, in milliseconds, did not fit an integer column and Postgres refused the whole batch. | §27 (APR-OLD, APR-NAME, ADM-1, FIX-USAGEDUR) |
 | 19-Dec-2026 | Found while building §27, read from the code: an Approve on a request that could not be READ (both reads of the queue failed) went on with no row, so every guard that starts with "is there a row" was skipped (decided already, your own request, super-admin only, the second admin of a two-admin request) and the executor read the queue by itself: when its own read then succeeded, the request was carried out on that one tap. | §27: a request that cannot be read approves nothing |
 | 19-Dec-2026 | Found by the independent review of §27's admins list, read from the code and reproduced in a test: `⧉ Reject as duplicate` accepted anyone the bot calls an admin (the Users-sheet role included), wrote `Duplicate of R-XXXX …` on the request, and then handed the tap to the ordinary reject, which takes only an id of `ADMIN_IDS`. A person with the sheet role alone was refused AFTER the reason was written: the request stayed open carrying a reject reason nobody had decided. Older than §27 (10-Nov-2026). | FIX-DUPNOTE: the chip asks the reject's own question before it writes |
+| 19-Dec-2026 | A transfer for a customer had to carry a design's complete bales AND the thans left in its opened bales, repacked together (owner, 16-Dec, with the Supply Request picker reading `2B + 6t` beside a transfer card reading `Shade 3 ×3`). An opened bale counted as one bale on every transfer door, the warehouse person saw bare numbers and could neither see nor choose the thans, ticking an opened bale sent every than it held, and every card counted in bales. Owner's rulings of 19-Dec: the repacked thans are no longer in their bale number and the total of thans is the truth; a complete bale is never opened for a transfer; bales, loose thans or both, at the order and at the load; the order is a guide and every difference is said in words; one tap may take all the loose thans of a line; a view switch on the admin's card; the destination store's selling screens are a second step. | §8 (TRF-26), §2, §4, §6c, §1 |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

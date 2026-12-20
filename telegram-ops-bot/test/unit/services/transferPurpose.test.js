@@ -414,3 +414,62 @@ test('plain(): what a refused card keeps: a name inside bold whole, a mark that 
   assert.equal(tp.plain('[see](https://x.example/a_b) and `code`'), 'see: https://x.example/a_b and code');
 });
 
+
+/* ── TRF-26 — a load of complete bales (B) and loose thans (t) ──────────── */
+
+// 2B + 6t of Gray and 3t of White ordered; the load in units (spec 5a).
+const BT = (extra = {}) => named({
+  unitMode: 'bt',
+  lines: [{ design: '9031-C', shade: '3', shadeName: 'Gray', qty: 2, thans: 6 }, { design: '9031-C', shade: '1', shadeName: 'White', qty: 0, thans: 3 }],
+  stage: 'in_transit',
+  bales: ['8801', '8802'], openedBales: ['8803', '8810', '8815'],
+  units: ['8801', '8802', 't#0', 't#1'],
+  dispatched: [
+    { design: '9031-C', shade: '3', shadeName: 'Gray', requested: 2, sent: 2, bales: ['8801', '8802'], baleThans: 10, reqThans: 6, thans: 6 },
+    { design: '9031-C', shade: '1', shadeName: 'White', requested: 0, sent: 0, bales: [], baleThans: 0, reqThans: 3, thans: 3 },
+  ],
+  ...extra,
+});
+
+test('TRF-26 progress: counted in receipt units; what is still to come in B + t', () => {
+  const p = tp.progressOf(row(BT()));
+  assert.equal(p.total, 4); assert.equal(p.toCome, 4); assert.equal(p.toComeText, '2B + 9t');
+  const part = BT({ receivedBales: ['8801', 't#1'], receipts: [{ on: '2026-12-13', bales: ['8801', 't#1'] }] });
+  const q = tp.progressOf(row(part));
+  assert.equal(q.toCome, 2); assert.equal(q.toComeText, '1B + 6t'); assert.equal(q.arrived, false);
+  assert.equal(tp.dueWords('2026-12-14', '2026-12-16', q), ' · 1B + 6t still to come · ⚠️ 2d late');
+  assert.deepEqual(tp.linesOf(row(part), { today: '2026-12-16' }), ['👤 For customer *Sample Buyer Ltd*', '📅 Needed by *14-Dec-2026* · 1B + 6t still to come · ⚠️ 2d late']);
+  assert.deepEqual(tp.lateOf(row(part), '2026-12-16'), { late: true, days: 2 });
+  // A load of loose thans alone (no complete bale): still counted, and it arrives.
+  const looseOnly = BT({ bales: [], units: ['t#0'], lines: [{ design: '9031-C', shade: '1', shadeName: 'White', qty: 0, thans: 3 }],
+    dispatched: [{ design: '9031-C', shade: '1', shadeName: 'White', requested: 0, sent: 0, bales: [], baleThans: 0, reqThans: 3, thans: 3 }] });
+  assert.equal(tp.progressOf(row(looseOnly)).total, 1);
+  const here = tp.progressOf(row({ ...looseOnly, receivedBales: ['t#0'], receipts: [{ on: '2026-12-13', bales: ['t#0'] }] }));
+  assert.equal(here.arrived, true); assert.equal(here.toComeText, undefined);
+  assert.equal(tp.dueWords('2026-12-14', '2026-12-16', here), ' · ✅ on time');
+  // A report waiting for an admin counts as arrived, units and all.
+  const reported = BT({ pendingReceipt: 1, receiptReports: [{ n: 1, on: '2026-12-13', status: 'pending', bales: ['8801', '8802', 't#0', 't#1'], all: true }] });
+  assert.equal(tp.progressOf(row(reported)).arrived, true);
+});
+
+test('TRF-26 short-sent and short-logged lines: worded from the difference with the order', () => {
+  const ds = BT().dispatched;
+  const less = BT({ differs: true, dispatched: [{ ...ds[0], sent: 1, bales: ['8801'] }, ds[1]] });
+  assert.equal(tp.shortSentLine(less), '⚠️ sent 1B + 9t of 2B + 9t ordered');
+  const more = BT({ differs: true, dispatched: [{ ...ds[0], thans: 8 }, ds[1]] });
+  assert.equal(tp.shortSentLine(more), '⚠️ sent 2B + 11t of 2B + 9t ordered', 'more than ordered is a difference too');
+  assert.equal(tp.shortSentLine(BT()), '', 'the load equals the order');
+  const review = BT({ stage: 'admin_review', dispatched: undefined, units: undefined, bales: undefined,
+    pendingDispatch: { mode: 'bt', dispatched: [ds[0], { ...ds[1], thans: 2 }] } });
+  assert.equal(tp.shortLoggedLine(review), '⚠️ logged 2B + 8t of 2B + 9t ordered');
+  assert.equal(tp.shortLoggedLine(BT({ stage: 'admin_review', dispatched: undefined, pendingDispatch: { mode: 'bt', dispatched: ds } })), '');
+  // Logged the new way, but no loose thans anywhere: today's words (section 6).
+  const plainBt = named({
+    unitMode: 'bt', lines: [{ design: '9043-B', shade: '9', qty: 3 }], stage: 'in_transit', bales: ['8830', '8831'], units: ['8830', '8831'],
+    dispatched: [{ design: '9043-B', shade: '9', requested: 3, sent: 2, bales: ['8830', '8831'], baleThans: 10, reqThans: 0, thans: 0 }], differs: true, short: true,
+  });
+  assert.equal(tp.shortSentLine(plainBt), '⚠️ 2 of 3 bales sent · 1 not sent');
+  const p = tp.progressOf(row({ ...plainBt, receivedBales: ['8830'] }));
+  assert.equal(p.toComeText, undefined, 'no B + t words for a load without loose thans');
+  assert.equal(tp.dueWords('2026-12-14', '2026-12-16', p), ' · 1 of 2 still to come · ⚠️ 2d late');
+});

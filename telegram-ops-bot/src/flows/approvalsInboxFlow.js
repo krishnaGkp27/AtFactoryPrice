@@ -834,7 +834,8 @@ async function renderItems(bot, chatId, userId, opts = {}) {
     note = '\n✅ approved · ❌ rejected · 🚚 transfer (✅ = received) — newest decision first'
       + `\n_Record only — nothing here can be approved or undone. Tap one to see who decided it._${decidedCapNote(items)}`;
   } else if (isTransfers) {
-    note = `\n${require('../services/transferRow').LEGEND} — newest first\n_Not approvals — tap one to open its transfer card._`;
+    // TRF-26 — a page with a transfer that carries loose thans says what `t` is.
+    note = `\n${require('../services/transferRow').legendFor(slice)} — newest first\n_Not approvals — tap one to open its transfer card._`;
   } else if (isSales) {
     // SLC-1 — the legend names only what an icon MEANS; a bare chip is an
     // ordinary sale. Exceptions are listed only when the page has one.

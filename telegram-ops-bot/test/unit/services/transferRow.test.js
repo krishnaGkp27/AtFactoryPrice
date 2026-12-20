@@ -54,3 +54,72 @@ test('TRF-21 label: part-way through a receipt the quantity reads received/total
   const closed = mk('TR-20260918-003', 'rejected', { stage: 'in_transit', bales: ten, receivedBales: ['1', '2', '3', '4', '5', '6'] });
   assert.equal(row.label(closed), '18Sep·03 · ❌ LAG▸KAN · 6/10B', 'rejected after a partial delivery keeps the split');
 });
+
+/* ── TRF-26 — complete bales (B) and loose thans (t) ─────────────────────── */
+
+// Spec 3.2 in short: 9031-C Gray 2B + 6t, Black 1B + 4t, White 3t; 9043-B 1B (4B + 13t).
+const BT_LINES = [
+  { design: '9031-C', shade: '3', shadeName: 'Gray', qty: 2, thans: 6 },
+  { design: '9031-C', shade: '6', shadeName: 'Black', qty: 1, thans: 4 },
+  { design: '9031-C', shade: '1', shadeName: 'White', qty: 0, thans: 3 },
+  { design: '9043-B', shade: '9', qty: 1 },
+];
+const BT_LOAD = {
+  unitMode: 'bt',
+  bales: ['8801', '8802', '8805', '8830'],
+  openedBales: ['8803', '8806', '8815'],
+  units: ['8801', '8802', '8805', '8830', 't#0', 't#1', 't#2'],
+  dispatched: [
+    { design: '9031-C', shade: '3', shadeName: 'Gray', requested: 2, sent: 2, bales: ['8801', '8802'], baleThans: 10, reqThans: 6, thans: 6 },
+    { design: '9031-C', shade: '6', shadeName: 'Black', requested: 1, sent: 1, bales: ['8805'], baleThans: 5, reqThans: 4, thans: 4 },
+    { design: '9031-C', shade: '1', shadeName: 'White', requested: 0, sent: 0, bales: [], baleThans: 0, reqThans: 3, thans: 3 },
+    { design: '9043-B', shade: '9', requested: 1, sent: 1, bales: ['8830'], baleThans: 5, reqThans: 0, thans: 0 },
+  ],
+};
+
+test('TRF-26 label: an order that carries loose thans reads B + t; once logged, the load', () => {
+  assert.equal(row.label(mk('TR-20261219-001', 'pending', { stage: 'requested', unitMode: 'bt', lines: BT_LINES })), '19Dec·01 · 🔴 LAG▸KAN · 4B + 13t');
+  const loadMore = { ...BT_LOAD, dispatched: BT_LOAD.dispatched.map((d, i) => (i === 0 ? { ...d, thans: 8 } : d)) };
+  assert.equal(row.label(mk('TR-20261219-001', 'pending', { stage: 'in_transit', lines: BT_LINES, ...loadMore })), '19Dec·01 · 🟡 LAG▸KAN · 4B + 15t', 'the load, not the order');
+  assert.equal(row.label(mk('TR-20261219-001', 'approved', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD, receivedBales: BT_LOAD.units })), '19Dec·01 · 🟢 LAG▸KAN · 4B + 13t');
+  const thansOnly = [{ design: '9031-C', shade: '1', shadeName: 'White', qty: 0, thans: 3 }];
+  assert.equal(row.label(mk('TR-20261219-002', 'pending', { stage: 'requested', unitMode: 'bt', lines: thansOnly })), '19Dec·02 · 🔴 LAG▸KAN · 3t');
+});
+
+test('TRF-26 label and duty: part-way through a receipt the fraction is 2/4B + 6/19t; a reject after it keeps it', () => {
+  const part = mk('TR-20261219-001', 'pending', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD, receivedBales: ['8801', 't#0'] });
+  assert.equal(row.label(part), '19Dec·01 · 🟡 LAG▸KAN · 1/4B + 6/13t');
+  assert.deepEqual(row.receivedUnits(part), ['8801', 't#0']);
+  assert.equal(row.receivedCount(part), 1, 'the legacy count is the bales only and is not what the row prints');
+  assert.equal(row.dutyLabel(part), '📦 Receive · 19Dec·01 · LAG▸KAN · 1/4B + 6/13t');
+  assert.equal(row.duty(part).line, '🚚 1/4B + 6/13t received — confirm the rest as it arrives');
+  const looseOnly = mk('TR-20261219-001', 'pending', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD, receivedBales: ['t#2'] });
+  assert.equal(row.label(looseOnly), '19Dec·01 · 🟡 LAG▸KAN · 0/4B + 3/13t', 'loose thans alone received');
+  const closed = mk('TR-20261219-001', 'rejected', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD, receivedBales: ['8801', 't#0'] });
+  assert.equal(row.label(closed), '19Dec·01 · ❌ LAG▸KAN · 1/4B + 6/13t');
+  const fresh = mk('TR-20261219-001', 'pending', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD });
+  assert.equal(row.duty(fresh).line, '🚚 in transit — confirm receipt');
+  assert.equal(row.label(mk('TR-20261219-001', 'pending', { stage: 'in_transit', lines: BT_LINES, ...BT_LOAD, receivedBales: ['t#9', 'ZZ'] })), '19Dec·01 · 🟡 LAG▸KAN · 4B + 13t', 'units the load never carried do not count');
+});
+
+test('TRF-26: a transfer of complete bales logged the new way keeps today\'s label, duty and legend (section 6)', () => {
+  const lines = [{ design: '9043-B', shade: '9', qty: 2 }];
+  const aj = {
+    stage: 'in_transit', unitMode: 'bt', lines, bales: ['8830', '8831'], units: ['8830', '8831'], openedBales: [],
+    dispatched: [{ design: '9043-B', shade: '9', requested: 2, sent: 2, bales: ['8830', '8831'], baleThans: 10, reqThans: 0, thans: 0 }],
+    receivedBales: ['8830'],
+  };
+  const r = mk('TR-20261219-003', 'pending', aj);
+  assert.equal(row.label(r), '19Dec·03 · 🟡 LAG▸KAN · 1/2B');
+  assert.match(row.duty(r).line, /1 of 2 received — confirm the rest/);
+  assert.equal(row.legendFor([r]), row.LEGEND);
+  assert.equal(row.legendFor([]), row.LEGEND);
+});
+
+test('TRF-26 legend: a list that holds a transfer with loose thans says what t is', () => {
+  const plain = mk('TR-20260918-002', 'pending', { stage: 'requested', lines: ten });
+  const bt = mk('TR-20261219-001', 'pending', { stage: 'requested', unitMode: 'bt', lines: BT_LINES });
+  assert.equal(row.legendFor([plain]), row.LEGEND);
+  assert.equal(row.legendFor([plain, bt]), row.LEGEND_BT);
+  assert.match(row.LEGEND_BT, /B complete bales · t loose thans · 2\/4B \+ 6\/19t = received so far/);
+});

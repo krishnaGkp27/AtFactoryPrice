@@ -7210,6 +7210,9 @@ async function buildCartText(session) {
 async function buildTransferCartText(session) {
   const cart = session.cart || [];
   if (!cart.length) return '🚚 Transfer cart is empty.';
+  // TRF-26 — in complete bales + loose thans when the transfer reads the cart that way.
+  const asTransfer = await require('../flows/transferFlow').cartTransferText(session.warehouse, cart, session.arrivalBatch);
+  if (asTransfer) return asTransfer;
   const labels = await productTypesRepo.getLabels(session.productType || 'fabric');
   const total = cart.reduce((s, c) => s + c.quantity, 0);
   const balesPlural = productTypesRepo.pluralize(labels.container_label, total).toLowerCase();
@@ -7263,7 +7266,9 @@ async function showCartSummary(bot, chatId, userId) {
   ];
   // Admin-only handoff into the TRF-2 transfer wizard (prefilled from cart).
   if (auth.isAdmin(String(userId))) {
-    rows.splice(1, 0, [{ text: '🚚 Transfer', callback_data: 'srf_cart:transfer' }]);
+    // TRF-26 — the button says what the transfer would carry (`as 4B + 19t`) when that is not the cart's own count.
+    const asTransfer = await require('../flows/transferFlow').cartTransferButton(session.warehouse, session.cart, session.arrivalBatch);
+    rows.splice(1, 0, [{ text: asTransfer || '🚚 Transfer', callback_data: 'srf_cart:transfer' }]);
   }
   await editOrSendAnchored(bot, chatId, userId, text, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: rows } });
 }
@@ -11547,13 +11552,15 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       await bot.editMessageText(transferCartText, {
         chat_id: chatId, message_id: callbackQuery.message.message_id, parse_mode: 'Markdown',
       }).catch(() => {});
-      const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity }));
+      const transferLines = (session.cart || []).map((c) => ({ design: c.design, shade: c.shade, qty: c.quantity, shadeName: c.shadeName }));
       await clearDesignPreview(bot, chatId, uid);
       await disposeAux(bot, chatId, uid); // SJ-4 — before the transfer flow takes over
       sessionStore.clear(uid);
       await require('../flows/transferFlow').start(bot, chatId, uid, null, {
         from: session.warehouse,
         lines: transferLines,
+        unit: 'package', // TRF-26 — a cart quantity counts bale numbers, opened bales included
+        container: session.arrivalBatch || '', // …of this container only, when the cart was filtered to one
       });
     } else if (action === 'cancel') {
       await clearDesignPreview(bot, chatId, uid);

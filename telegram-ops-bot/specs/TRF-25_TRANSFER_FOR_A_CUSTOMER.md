@@ -1369,7 +1369,7 @@ rule on.
    - (b) **Nothing is kept aside for the customer**, before or after arrival
      (rule 8). The received notice says so. A hold belongs with the hold
      proposal that waits for your go (HLD-1).
-   - (c) **Bales only**, as every transfer today. No loose thans.
+   - (c) **Bales only**, as every transfer today. No loose thans. *(Superseded 19-Dec-2026 by TRF-26: a transfer carries complete bales and loose thans — `specs/TRF-26_BALES_AND_LOOSE_THANS.md`.)*
    - (d) **📋 Transfers and My Tasks**: the waiting line under each row gains
      a customer mark and the date. The chips stay as you ruled on 22-Sep.
    - (e) **The customer's name on the transfer** is shown to the requester,

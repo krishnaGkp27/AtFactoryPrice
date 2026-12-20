@@ -22,18 +22,24 @@
  */
 
 const { isNoShade } = require('../utils/shadeWords');
+const { linesKeyPart } = require('./transferUnits');
 
 const ACTION = 'transfer_stock';
 
 function norm(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
 function qtyOf(l) { return Math.max(0, parseInt(l && l.qty, 10) || 0); }
 
-/** Canonical key of a line multiset: sorted `design|shade|qty`, zero-qty lines dropped. */
+/**
+ * Canonical key of a line multiset: sorted `design|shade|qty`, lines that
+ * order nothing dropped. TRF-26 (D12) — a line with loose thans appends
+ * `|t<n>`: `2B` and `2B + 6t` are two loads, and a line of loose thans only
+ * keeps its place. A line with no thans keeps exactly its old key.
+ */
 function linesKey(lines) {
   return (lines || [])
-    .filter((l) => l && qtyOf(l) > 0)
+    .filter((l) => l && (qtyOf(l) > 0 || (parseInt(l.thans, 10) || 0) > 0))
     // MIX-1 — '', 'DEFAULT' and '(NO-SHADE)' are one shade: one load.
-    .map((l) => `${norm(l.design)}|${isNoShade(l.shade) ? '' : norm(l.shade)}|${qtyOf(l)}`)
+    .map((l) => `${norm(l.design)}|${isNoShade(l.shade) ? '' : norm(l.shade)}|${qtyOf(l)}${linesKeyPart(l)}`)
     .sort()
     .join(';');
 }

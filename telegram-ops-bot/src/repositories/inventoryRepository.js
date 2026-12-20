@@ -70,6 +70,10 @@ const HEADERS = [
 let _allCache = null;
 let _allCacheTs = 0;
 const CACHE_TTL_MS = 5000;
+// recentAll — every invalidateCache() counts as one write of this process;
+// the snapshot remembers the count its read began at.
+let _writeCount = 0;
+let _allCacheBegan = -1;
 
 function upper(v) { return str(v).toUpperCase(); }
 
@@ -170,15 +174,40 @@ async function getAll(fresh = false) {
   // TRF-INT1 — status-mutating paths pass fresh=true: deciding what to flip
   // from a 5s-old snapshot is exactly how two transactions claim one bale.
   if (!fresh && _allCache && (now - _allCacheTs) < CACHE_TTL_MS) return _allCache;
+  const began = _writeCount; // which of this process's writes the read can have seen (recentAll)
   const rows = await sheets.readRange(SHEET, 'A2:W');
   _allCache = rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.packageNo || r.design);
   _allCacheTs = Date.now();
+  _allCacheBegan = began;
   return _allCache;
 }
 
 function invalidateCache() {
   _allCache = null;
   _allCacheTs = 0;
+  _writeCount += 1;
+}
+
+/**
+ * The last getAll() snapshot when it is younger than `maxAgeMs`, else null.
+ * No sheet read. For a HINT that must not cost a read (the supply cart's
+ * preview of a transfer, TRF-26); never for a decision that changes stock.
+ *
+ * Every write through this file drops the snapshot once it has answered, and
+ * a snapshot whose read BEGAN before the last such write is not handed out
+ * either (a read that was on its way while the write ran comes back with the
+ * rows of before it). It can still be stale, for `maxAgeMs` at most, against
+ * a change this process did not see through: a hand edit of the sheet, a
+ * script, or a write of its own that landed while its answer was lost (the
+ * writers drop the snapshot only after a write answered).
+ * @param {number} maxAgeMs
+ * @returns {Array<object>|null}
+ */
+function recentAll(maxAgeMs) {
+  const age = Number(maxAgeMs);
+  if (!_allCache || !(age > 0)) return null;
+  if (_allCacheBegan !== _writeCount) return null;
+  return (Date.now() - _allCacheTs) < age ? _allCache : null;
 }
 
 async function findByDesign(design, shade) {
@@ -628,15 +657,21 @@ function baleNumberOps(cells, now) {
  * different uid into column R. Writing the uid FIRST makes the stored
  * reference permanent. Returns rowIndex → uid for every given row.
  * @param {Array<object>} rows parsed inventory rows (from getAll)
+ * @param {{taken?:Iterable<string>}} [opts] TRF-26 — every uid already on the
+ *   sheet: each new uid is then minted unique against them AND against the
+ *   others minted in this call. Without it, unchanged.
  * @returns {Promise<Map<number,string>>}
  */
-async function ensureRowUids(rows) {
+async function ensureRowUids(rows, opts = {}) {
   const out = new Map();
   const updates = [];
   const nowIso = new Date().toISOString();
+  // TRF-26 — a loose than is flipped by its uid alone: two legacy thans of one
+  // bale given the same uid in one call would then travel together.
+  const taken = opts && opts.taken ? new Set([...opts.taken].map(String)) : null;
   for (const r of rows || []) {
     if (!r._legacy) { out.set(r.rowIndex, r.baleUid); continue; }
-    const uid = idGenerator.baleUid(r.packageNo);
+    const uid = taken ? mintUniqueUid(r.packageNo, taken) : idGenerator.baleUid(r.packageNo);
     updates.push({ range: `R${r.rowIndex}:S${r.rowIndex}`, values: [[uid, r.addedAt || nowIso]] });
     out.set(r.rowIndex, uid);
   }
@@ -1227,6 +1262,11 @@ async function getDistinctDesigns() {
  *                     alone would send the other label on the road. Numbers
  *                     compare by `stockImportService.baleKey` (0746 = 746);
  *                     a uid with no expectation is not checked.
+ *   TRF-26 (opt-in; none of them = the write of before, byte for byte):
+ *   opts.uniqueUids — an id held by more than one row of this read moves nothing (`dropped`).
+ *   opts.wholeGroups — [{key, uids, store}]: a complete bale moves whole or not at all (`groupDrops`).
+ *   opts.looseBales — [{key, uids, store}]: a loose than whose bale is complete
+ *                     in that store on this read is not moved (`completeAgain`).
  * Reads FRESH (cache bypassed): deciding what to flip from a stale snapshot
  * is how two transactions claim one bale. Returns the rows actually updated —
  * callers MUST check it against what they expected to move.
@@ -1234,6 +1274,12 @@ async function getDistinctDesigns() {
 async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = null, opts = {}) {
   const set = new Set((packageNos || []).map((p) => String(p)));
   const uidSet = Array.isArray(opts.uids) && opts.uids.length ? new Set(opts.uids.map(String)) : null;
+  // TRF-26 — the guards below are strictly opt-in; a caller using none of
+  // them gets exactly the behaviour (and the plain array) of before.
+  const guarded = !!(opts.uniqueUids || Array.isArray(opts.wholeGroups) || Array.isArray(opts.looseBales));
+  // TRF-26 — a guarded flip is a flip by row id: with no ids it moves
+  // nothing (never the by-number fallback, which has no store scope).
+  if (guarded && !uidSet) return withDrops([], [], [], []);
   if (!set.size && !uidSet) return [];
   const whScope = opts.warehouse ? upper(opts.warehouse) : null;
   let expect = null;
@@ -1243,19 +1289,86 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
   }
   const keyOf = expect ? require('../services/stockImportService').baleKey : null;
   const all = await getAll(true);
-  const rows = all.filter((r) => {
+  // TRF-26 — an expectation may be `{n, design, warehouse, shade?, container?}`
+  // (a loose than names its bale, design and store at pick time); a string
+  // is a number only. Review of step 1: a shade or container changed inside
+  // the window is a different than — it is not moved under the old one.
+  const expectOk = (r, want) => {
+    if (want && typeof want === 'object') {
+      if (keyOf(r.packageNo) !== keyOf(want.n)) return false;
+      if (want.design != null && upper(r.design) !== upper(want.design)) return false;
+      if (want.warehouse != null && upper(r.warehouse) !== upper(want.warehouse)) return false;
+      if (want.shade !== undefined && !require('../utils/shadeWords').sameShade(r.shade, want.shade)) return false;
+      if (want.container !== undefined && upper(r.arrivalBatch) !== upper(want.container)) return false;
+      return true;
+    }
+    return keyOf(r.packageNo) === keyOf(want);
+  };
+  let rows = all.filter((r) => {
     if (r.status !== fromStatus) return false;
     if (uidSet) {
       if (!uidSet.has(String(r.baleUid))) return false;
       if (expect && expect.has(String(r.baleUid))
-        && keyOf(r.packageNo) !== keyOf(expect.get(String(r.baleUid)))) return false;
+        && !expectOk(r, expect.get(String(r.baleUid)))) return false;
       return true;
     }
     if (!set.has(String(r.packageNo))) return false;
     if (whScope && upper(r.warehouse) !== whScope) return false;
     return true;
   });
-  if (!rows.length) return [];
+  const dropped = [];
+  const groupDrops = [];
+  const completeAgain = [];
+  if (guarded) {
+    // TRF-26 — on THIS read (the one the write is built from): an id held by
+    // more than one row would move a than nobody picked, so it moves nothing.
+    if (opts.uniqueUids) {
+      const count = new Map();
+      for (const r of all) count.set(String(r.baleUid), (count.get(String(r.baleUid)) || 0) + 1);
+      rows = rows.filter((r) => {
+        if (count.get(String(r.baleUid)) === 1) return true;
+        if (!dropped.includes(String(r.baleUid))) dropped.push(String(r.baleUid));
+        return false;
+      });
+    }
+    // TRF-26 (D2) — a complete bale moves whole or not at all, judged on this
+    // read: its rows (any status) must be exactly the group's ids, every one
+    // of them about to flip and in the group's store.
+    if (Array.isArray(opts.wholeGroups) && opts.wholeGroups.length) {
+      const bKey = require('../services/transferUnits').bKey;
+      const leave = new Set();
+      const eligible = new Set(rows.map((r) => String(r.baleUid)));
+      for (const g of opts.wholeGroups) {
+        const ids = new Set((g && g.uids || []).map(String));
+        const ofKey = all.filter((r) => str(r.packageNo) && bKey(r) === String(g && g.key));
+        const whole = ids.size > 0 && ofKey.length === ids.size
+          && ofKey.every((r) => ids.has(String(r.baleUid)) && eligible.has(String(r.baleUid))
+            && upper(r.warehouse) === upper(g.store));
+        if (!whole) {
+          groupDrops.push({ key: String(g && g.key), uids: [...ids] });
+          ids.forEach((u) => leave.add(u));
+        }
+      }
+      if (leave.size) rows = rows.filter((r) => !leave.has(String(r.baleUid)));
+    }
+    // TRF-26 (D2, review of step 1) — a loose than is never moved out of a
+    // bale that is complete again on THIS read (its other thans came home
+    // inside the dispatch window): a complete bale is never opened.
+    if (Array.isArray(opts.looseBales) && opts.looseBales.length) {
+      const { completeOn, rosterOf } = require('../services/transferUnits');
+      // TRF-26 (review, B6) — one roster of this read for every group, never one per group.
+      const roster = rosterOf(all);
+      const leave = new Set();
+      for (const g of opts.looseBales) {
+        const ids = (g && g.uids || []).map(String);
+        if (!ids.length || !completeOn(all, String(g.key), g.store, roster)) continue;
+        completeAgain.push({ key: String(g.key), uids: ids });
+        ids.forEach((u) => leave.add(u));
+      }
+      if (leave.size) rows = rows.filter((r) => !leave.has(String(r.baleUid)));
+    }
+  }
+  if (!rows.length) return guarded ? withDrops([], dropped, groupDrops, completeAgain) : [];
   const now = new Date().toISOString();
   // BMV-1 — the Inventory sheet keeps NO movement columns (owner, 03-Aug:
   // "don't add any unnecessary columns in inventory sheet"). The hop is
@@ -1282,6 +1395,18 @@ async function transitionBales(packageNos, fromStatus, toStatus, toWarehouse = n
     fromWarehouse: opts.fromWarehouse,
     on: opts.on, ref: opts.ref, kind: opts.kind || 'transfer', user: opts.user,
   });
+  return guarded ? withDrops(moved, dropped, groupDrops, completeAgain) : moved;
+}
+
+/**
+ * TRF-26 — what a guarded flip left out rides the result on three properties
+ * that are not enumerable: callers that read only the rows see the same
+ * array as before.
+ */
+function withDrops(moved, dropped, groupDrops, completeAgain = []) {
+  Object.defineProperty(moved, 'dropped', { value: dropped, enumerable: false });
+  Object.defineProperty(moved, 'groupDrops', { value: groupDrops, enumerable: false });
+  Object.defineProperty(moved, 'completeAgain', { value: completeAgain, enumerable: false });
   return moved;
 }
 
@@ -1420,4 +1545,5 @@ module.exports = {
   parseRow,
   toRow,
   invalidateCache,
+  recentAll,
 };

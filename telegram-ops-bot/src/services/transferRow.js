@@ -23,6 +23,36 @@
  * (owner 01-Aug: never the thans packed inside the bales).
  */
 const approvalCards = require('./approvalCards');
+const transferUnits = require('./transferUnits');
+
+/**
+ * TRF-26 — does this transfer carry loose thans (its order or its load)? Only
+ * such a row is counted in complete bales and loose thans (`4B + 19t`); every
+ * other row, a load of complete bales logged the new way included, keeps
+ * today's count word for word (spec section 6).
+ */
+const isBt = (aj) => transferUnits.carriesLoose(aj || {});
+
+/** TRF-26 — `{bales, thans}` the row moves: the logged load, else the order (as the cards' head). */
+function btCounts(aj) {
+  const a = aj || {};
+  return Array.isArray(a.dispatched) && a.dispatched.length ? transferUnits.loadCounts(a) : transferUnits.requestCounts(a);
+}
+
+/**
+ * TRF-26 — the receipt units received so far on a row that carries loose
+ * thans, only while some are here and some still to come (as receivedCount).
+ * @returns {string[]} units ('' list = no fraction)
+ */
+function receivedUnits(row) {
+  const st = stateOf(row);
+  if (st !== 'in_transit' && st !== 'closed') return [];
+  const aj = (row && row.actionJSON) || {};
+  const units = transferUnits.unitsOf(aj);
+  const all = new Set(units);
+  const got = [...new Set((Array.isArray(aj.receivedBales) ? aj.receivedBales : []).map(String).filter((u) => all.has(u)))];
+  return got.length > 0 && got.length < all.size ? got : [];
+}
 
 const DOTS = Object.freeze({
   requested: '🔴', admin_review: '🛂', in_transit: '🟡', received: '🟢', closed: '❌',
@@ -81,6 +111,12 @@ function receivedCount(row) {
 
 /** "10B" · "3B + 5T" · "5T" · "" — and, part-way through a receipt, "6/10B". */
 function qty(aj, row) {
+  // TRF-26 — `4B + 19t`, and part-way through a receipt `2/4B + 6/19t`.
+  if (isBt(aj)) {
+    const got = row ? receivedUnits(row) : [];
+    if (got.length) return transferUnits.fractionText(aj, got);
+    return transferUnits.qtyText(btCounts(aj));
+  }
   const parts = [];
   const b = baleCount(aj || {});
   const t = thanCount(aj || {});
@@ -126,7 +162,12 @@ function duty(row) {
     const aj = (row && row.actionJSON) || {};
     // TRF-22 — a reported receipt is the admins' move.
     if (aj.pendingReceipt) return { icon: '🛂', verb: 'Confirm receipt', line: `🛂 receipt ${aj.pendingReceipt} reported — waiting for an admin to confirm` };
-    const got = receivedCount(row);
+    // TRF-26 — a load with loose thans says what is here as a fraction.
+    const gotUnits = isBt(aj) ? receivedUnits(row) : [];
+    if (gotUnits.length) {
+      return { icon: '📦', verb: 'Receive', line: `🚚 ${transferUnits.fractionText(aj, gotUnits)} received — confirm the rest as it arrives` };
+    }
+    const got = isBt(aj) ? 0 : receivedCount(row);
     // TRF-21 — part of the load is here already; the duty is the rest.
     if (got) {
       const b = baleCount((row && row.actionJSON) || {});
@@ -147,5 +188,16 @@ function dutyLabel(row) {
 }
 
 const LEGEND = '🔴 requested · 🛂 parked for approval · 🟡 in transit · 🟢 received · ⧉ sent as a duplicate · B bales · T loose thans · 6/10B = received so far';
+/** TRF-26 — the legend of a list that holds a transfer with loose thans (complete bales and loose thans). */
+const LEGEND_BT = '🔴 requested · 🛂 parked for approval · 🟡 in transit · 🟢 received · ⧉ sent as a duplicate · B complete bales · t loose thans · 2/4B + 6/19t = received so far';
 
-module.exports = { DOTS, LEGEND, whCode, stateOf, dot, baleCount, thanCount, receivedCount, qty, route, label, duty, dutyLabel };
+/**
+ * TRF-26 — the legend for a list of rows: today's legend unless one of them
+ * carries loose thans (a list of ordinary transfers reads as before).
+ * @param {Array<{actionJSON?:object}>} rows
+ */
+function legendFor(rows) {
+  return (rows || []).some((r) => isBt(r && r.actionJSON)) ? LEGEND_BT : LEGEND;
+}
+
+module.exports = { DOTS, LEGEND, LEGEND_BT, legendFor, whCode, stateOf, dot, baleCount, thanCount, receivedCount, receivedUnits, qty, route, label, duty, dutyLabel };

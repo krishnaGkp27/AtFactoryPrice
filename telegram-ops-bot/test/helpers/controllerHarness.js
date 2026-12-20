@@ -77,7 +77,12 @@ function installFakeIntent(fn) {
   // the AI path on purpose, so pin the old mode here; a test of the switch
   // itself calls typedRouter.forceMode('0' | 'reads') after this.
   src('utils/typedRouter').forceMode('1');
-  return () => { Object.assign(ip, original); src('utils/typedRouter').forceMode(null); };
+  // TRF-26 — the B + t transfer screens are switched off here, so every test
+  // written before them runs the screens it was written for; a test of the
+  // new screens calls transferFlow._internals.looseThans.force(true) itself.
+  const looseThans = src('flows/transferFlow')._internals.looseThans;
+  looseThans.force(false);
+  return () => { Object.assign(ip, original); src('utils/typedRouter').forceMode(null); looseThans.force(null); };
 }
 
 /** Require the controller (after fakes are installed by the caller). */

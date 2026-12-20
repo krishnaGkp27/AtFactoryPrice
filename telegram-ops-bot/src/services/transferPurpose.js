@@ -199,17 +199,27 @@ function progressOf(row) {
   const status = str(row && row.status).toLowerCase() || 'pending';
   const open = status === 'pending';
   const stage = str(aj.stage).toLowerCase();
-  const bales = Array.isArray(aj.bales) ? aj.bales.map(String) : [];
+  // TRF-26 — a load of complete bales and loose thans is counted in receipt
+  // UNITS (its complete numbers and one `t#<i>` per line of loose thans); a
+  // legacy row's units are its `bales`, as before.
+  const transferUnits = require('./transferUnits');
+  const bales = transferUnits.unitsOf(aj);
   const reports = Array.isArray(aj.receiptReports) ? aj.receiptReports.filter((r) => r && typeof r === 'object') : [];
   const receipts = Array.isArray(aj.receipts) ? aj.receipts.filter((r) => r && typeof r === 'object') : [];
   let total = 0;
   let toCome = 0;
+  let toComeText = '';
   if (stage === 'in_transit' && bales.length) {
     total = bales.length;
     const got = new Set((Array.isArray(aj.receivedBales) ? aj.receivedBales : []).map(String));
     const waiting = reports.find((r) => Number(r.n) === Number(aj.pendingReceipt) && str(r.status) === 'pending');
     const reported = new Set(((waiting && Array.isArray(waiting.bales)) ? waiting.bales : []).map(String));
-    toCome = open ? bales.filter((b) => !got.has(b) && !reported.has(b)).length : 0;
+    const rest = open ? bales.filter((b) => !got.has(b) && !reported.has(b)) : [];
+    toCome = rest.length;
+    // TRF-26 — what is still to come of a load with loose thans: `2B + 6t`.
+    if (rest.length && Array.isArray(aj.units) && transferUnits.carriesLoose(aj)) {
+      toComeText = transferUnits.qtyText(transferUnits.unitCounts(aj, rest), { empty: '0B' });
+    }
   }
   let arrivedOn = '';
   const stood = reports.filter((r) => ['confirmed', 'pending'].includes(str(r.status)) && isDay(r.on));
@@ -217,7 +227,11 @@ function progressOf(row) {
   else if (receipts.length && isDay(receipts[receipts.length - 1].on)) arrivedOn = str(receipts[receipts.length - 1].on);
   else if (status === 'approved') arrivedOn = lagosDayOf(row && row.resolvedAt);
   const arrived = status === 'approved' || (open && total > 0 && toCome === 0);
-  return { open, status, stage, total, toCome, arrivedOn, arrived };
+  const out = { open, status, stage, total, toCome, arrivedOn, arrived };
+  // TRF-26 — only a load with loose thans carries the words (a legacy row's
+  // progress is the object it always was).
+  if (toComeText) out.toComeText = toComeText;
+  return out;
 }
 
 function verdict(expectedOn, arrivedOn) {
@@ -248,7 +262,11 @@ function dueWords(expectedOn, today, ctx = {}) {
   // The day has passed. Everything that was sent is here (or reported here):
   // the transfer is judged by the day it arrived, and no longer counts days.
   if (ctx.arrived && isDay(ctx.arrivedOn)) return verdict(expectedOn, ctx.arrivedOn);
-  if (ctx.toCome > 0 && ctx.toCome < ctx.total) return ` · ${ctx.toCome} of ${ctx.total} still to come · ⚠️ ${-d}d late`;
+  if (ctx.toCome > 0 && ctx.toCome < ctx.total) {
+    // TRF-26 — a load with loose thans says what is still to come in B + t.
+    if (ctx.toComeText) return ` · ${ctx.toComeText} still to come · ⚠️ ${-d}d late`;
+    return ` · ${ctx.toCome} of ${ctx.total} still to come · ⚠️ ${-d}d late`;
+  }
   return ` · ⚠️ ${-d}d late`;
 }
 
@@ -368,6 +386,31 @@ function askedCount(aj) {
 }
 
 /**
+ * TRF-26 — the difference between a load logged the new way and its order,
+ * when the transfer carries loose thans: `3B + 19t of 4B + 19t ordered`, ''
+ * when they agree, null when the load is not such a load (today's words).
+ * @param {object} a the actionJSON
+ * @param {object[]} ds the dispatched lines (the load, or the parked package's)
+ * @returns {string|null}
+ */
+function btDiff(a, ds) {
+  const transferUnits = require('./transferUnits');
+  if (!ds.some((d) => d && (d.thans !== undefined || d.reqThans !== undefined))) return null;
+  // TRF-26 (last check, R3) — the one rule: loose thans, or a line beyond its order.
+  if (!transferUnits.loadInBt({ ...a, dispatched: ds })) return null;
+  if (!ds.some((d) => transferUnits.diffWords(d))) return '';
+  const intOf = (v) => Math.max(0, parseInt(v, 10) || 0);
+  const sent = { bales: 0, thans: 0 };
+  const asked = { bales: 0, thans: 0 };
+  for (const d of ds) {
+    sent.bales += intOf(d && d.sent); sent.thans += intOf(d && d.thans);
+    asked.bales += intOf(d && d.requested); asked.thans += intOf(d && d.reqThans);
+  }
+  const q = (c) => transferUnits.qtyText(c, { empty: '0B' });
+  return `${q(sent)} of ${q(asked)} ordered`;
+}
+
+/**
  * A load that left short: `⚠️ 6 of 7 bales sent · 1 not sent`. '' when the
  * load is whole, or nothing was dispatched yet.
  */
@@ -375,6 +418,11 @@ function shortSentLine(aj) {
   const a = aj || {};
   const ds = Array.isArray(a.dispatched) ? a.dispatched : [];
   if (!ds.length) return '';
+  // TRF-26 — a load with loose thans logged the new way is worded from the
+  // difference with its order (less, more or another mix): `⚠️ sent 3B + 19t
+  // of 4B + 19t ordered`. Any other load keeps today's words (section 6).
+  const bt = btDiff(a, ds);
+  if (bt !== null) return bt ? `⚠️ sent ${bt}` : '';
   const asked = ds.reduce((s, d) => s + (Number(d && d.requested) || 0), 0) || askedCount(a);
   const sent = ds.reduce((s, d) => s + (Number(d && d.sent) || 0), 0);
   if (!(asked > sent) || sent <= 0) return '';
@@ -395,6 +443,9 @@ function shortLoggedLine(aj) {
   // flip (`direct`): that is not a package logged for the admins.
   if (!pd || pd.direct) return '';
   const ds = Array.isArray(pd.dispatched) ? pd.dispatched : null;
+  // TRF-26 — as shortSentLine, for the package waiting for an admin.
+  const bt = ds ? btDiff(a, ds) : null;
+  if (bt !== null) return bt ? `⚠️ logged ${bt}` : '';
   const asked = ds ? (ds.reduce((s, d) => s + (Number(d && d.requested) || 0), 0) || askedCount(a)) : askedCount(a);
   let logged;
   if (ds) logged = ds.reduce((s, d) => s + (Number(d && d.sent) || 0), 0);
