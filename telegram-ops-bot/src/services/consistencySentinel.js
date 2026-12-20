@@ -174,18 +174,23 @@ function checkReturnsAreApproved({ movements, resolved, now }) {
     if (String(q.status || '').toLowerCase() !== 'approved') continue;
     const aj = q.actionJSON || {};
     const day = isIsoDay(normDay(q.resolvedAt)) ? normDay(q.resolvedAt) : '';
+    // A return's history row is dated the day the goods came BACK
+    // (`returnedOn`, picked on the return card), which may lie well before the
+    // approval: both days count as the request's.
+    const own = normDay(aj.returnedOn);
+    const noteReturn = (pkg) => { note(pkg, day); if (isIsoDay(own) && own !== day) note(pkg, own); };
     // RET-4 — `return_thans` is an approved return too. Without it every
     // movement the multi-than card writes would be accused on every sweep
     // once it aged past the recency window.
     if (aj.action === 'return_than' || aj.action === 'return_package'
         || aj.action === 'return_thans') {
-      note(aj.packageNo, day);
+      noteReturn(aj.packageNo);
     } else if (aj.action === 'return_bundle') {
       // RET-5 — the typed return (`Return 771, 779, 6189/5`), since 20-Oct-2026
       // the door every typed return goes through: one item per than, each with
       // its bale. It was missing here, so every approved typed return was
       // reported once it aged past the recency window.
-      if (Array.isArray(aj.items)) for (const it of aj.items) note(it && it.packageNo, day);
+      if (Array.isArray(aj.items)) for (const it of aj.items) noteReturn(it && it.packageNo);
     } else if (aj.action === 'revert_sale_bundle') {
       if (Array.isArray(aj.items)) for (const it of aj.items) note(it.packageNo, day);
       // The revert executes against the ORIGINAL sale_bundle's items too.
