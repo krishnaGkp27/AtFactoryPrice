@@ -178,3 +178,132 @@ test('Save with nothing added writes even when the mark cannot be read', async (
   await tap(bot, 'adm_ws:5001');
   assert.equal(cellOf('5001'), 'Shedwell');
 });
+
+// ── fix round: the assign lock (W3) and a list of removed stores only (C5) ──
+
+const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+const tick = () => new Promise((r) => setImmediate(r));
+function holdAssignLock() {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const held = whReg.withAssignLock(() => gate);
+  return { release: async () => { release(); await held; } };
+}
+
+test('Save waits for the assign lock, and a store removed meanwhile is refused with nothing written', async () => {
+  reset('');
+  const bot = await open('5002');
+  await tap(bot, 'adm_wt:5002|Shedwell');
+  const lock = holdAssignLock();
+  const saving = tap(bot, 'adm_ws:5002');
+  for (let i = 0; i < 20; i += 1) await tick();
+  assert.equal(cellOf('5002'), 'Northyard', 'nothing written while the lock is held');
+  assert.ok(!said(bot).some((t) => /Nothing was saved|updated/.test(t)), 'nothing decided yet');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Shedwell', '']]);
+  settingsRepository.invalidateCache();
+  await lock.release();
+  await saving;
+  assert.equal(cellOf('5002'), 'Northyard');
+  assert.ok(said(bot).includes('⚠️ Nothing was saved: Shedwell was removed. Open the list again.'));
+});
+
+test('Save of a list in which every store left is removed is refused; session and Save button stay', async () => {
+  reset('Shedwell');
+  const bot = await open('5001');
+  await tap(bot, 'adm_wt:5001|Testhouse');
+  const mark = bot.calls.length;
+  await tap(bot, 'adm_ws:5001');
+  assert.equal(cellOf('5001'), 'Testhouse,Shedwell', 'nothing written');
+  assert.ok(said(bot).includes('⚠️ Nothing was saved: every store left on this list was removed. Tick a store that is in use, or untick the removed one as well.'));
+  assert.ok(sessionStore.get('777'), 'the session stays');
+  assert.ok(!bot.calls.slice(mark).some((c) => c.method === 'editMessageReplyMarkup' && c.args.replyMarkup && c.args.replyMarkup.inline_keyboard.length === 0),
+    'the keyboard is not taken off');
+  await tap(bot, 'adm_wt:5001|Northyard');
+  await tap(bot, 'adm_ws:5001');
+  assert.equal(cellOf('5001'), 'Shedwell,Northyard', 'corrected: a live store beside the removed one is saved');
+});
+
+test('Save of a removed store beside a live one, and of an empty list, is as before', async () => {
+  reset('Shedwell');
+  let bot = await open('5001');
+  await tap(bot, 'adm_ws:5001');
+  assert.equal(cellOf('5001'), 'Testhouse,Shedwell');
+  assert.ok(said(bot).includes('✅ Warehouses for 5001 updated: Testhouse, Shedwell'));
+
+  reset('Shedwell');
+  bot = await open('5001');
+  await tap(bot, 'adm_wt:5001|Testhouse');
+  await tap(bot, 'adm_wt:5001|Shedwell');
+  await tap(bot, 'adm_ws:5001');
+  assert.equal(cellOf('5001'), '');
+  assert.ok(said(bot).includes('✅ Warehouses for 5001 updated: none'));
+});
+
+test('with an empty mark and nothing added: no strict read, the messages of before', async () => {
+  reset('');
+  const bot = await open('5001');
+  await tap(bot, 'adm_wt:5001|Testhouse');
+  const strict = settingsRepository.getAllStrict;
+  let strictReads = 0;
+  settingsRepository.getAllStrict = async (...a) => { strictReads += 1; return strict(...a); };
+  try {
+    await tap(bot, 'adm_ws:5001');
+  } finally { settingsRepository.getAllStrict = strict; }
+  assert.equal(strictReads, 0);
+  assert.equal(cellOf('5001'), 'Shedwell');
+  assert.deepEqual(said(bot).slice(1), ['✅ Warehouses for 5001 updated: Shedwell'], 'after the list itself, only the saved line');
+});
+
+test('only removed stores left and the strict confirmation unreadable: nothing saved, the could-not-check words', async () => {
+  reset('Shedwell');
+  const bot = await open('5001');
+  await tap(bot, 'adm_wt:5001|Testhouse');
+  const strict = settingsRepository.getAllStrict;
+  settingsRepository.getAllStrict = async () => { throw new Error('quota'); };
+  try {
+    await tap(bot, 'adm_ws:5001');
+  } finally { settingsRepository.getAllStrict = strict; }
+  assert.equal(cellOf('5001'), 'Testhouse,Shedwell');
+  assert.ok(said(bot).includes('⚠️ Nothing was saved: the warehouse list could not be checked just now. Tap 💾 Save again.'));
+});
+
+/** Every bot call first takes the assign lock itself: a call made INSIDE the lock would wait for ever. */
+function lockTakingBot(bot) {
+  for (const m of ['sendMessage', 'editMessageReplyMarkup', 'editMessageText', 'answerCallbackQuery', 'deleteMessage']) {
+    const real = bot[m].bind(bot);
+    bot[m] = async (...a) => { await whReg.withAssignLock(async () => {}); return real(...a); };
+  }
+  return bot;
+}
+async function finishes(promise, ms = 3000) {
+  let timer;
+  const out = await Promise.race([promise.then(() => 'done'), new Promise((r) => { timer = setTimeout(() => r('hung'), ms); })]);
+  clearTimeout(timer);
+  return out;
+}
+
+// Kept last: a Save that did call Telegram inside the lock would hold it for the rest of the file.
+test('Save makes no Telegram call while it holds the assign lock (saved, refused, or unreadable)', async () => {
+  reset('');
+  let bot = lockTakingBot(await open('5002'));
+  await tap(bot, 'adm_wt:5002|Shedwell');
+  assert.equal(await finishes(tap(bot, 'adm_ws:5002')), 'done');
+  assert.equal(cellOf('5002'), 'Northyard,Shedwell');
+  assert.ok(said(bot).includes('✅ Warehouses for 5002 updated: Northyard, Shedwell'));
+
+  reset('');
+  bot = await open('5002');
+  await tap(bot, 'adm_wt:5002|Shedwell');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Shedwell', '']]);
+  settingsRepository.invalidateCache();
+  assert.equal(await finishes(tap(lockTakingBot(bot), 'adm_ws:5002')), 'done');
+  assert.equal(cellOf('5002'), 'Northyard');
+  assert.ok(said(bot).includes('⚠️ Nothing was saved: Shedwell was removed. Open the list again.'));
+
+  reset('Shedwell');
+  bot = await open('5001');
+  await tap(bot, 'adm_wt:5001|Testhouse');
+  assert.equal(await finishes(tap(lockTakingBot(bot), 'adm_ws:5001')), 'done');
+  assert.equal(cellOf('5001'), 'Testhouse,Shedwell');
+  assert.ok(said(bot).some((t) => /every store left on this list was removed/.test(t)));
+});

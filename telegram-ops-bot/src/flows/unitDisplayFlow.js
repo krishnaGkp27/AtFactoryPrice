@@ -23,7 +23,7 @@
  */
 
 const sessionStore = require('../utils/sessionStore');
-const { makeRenderer, mdEscape } = require('../utils/flowKit');
+const { makeRenderer } = require('../utils/flowKit');
 const inventoryRepository = require('../repositories/inventoryRepository');
 const usersRepository = require('../repositories/usersRepository');
 const approvalQueueRepository = require('../repositories/approvalQueueRepository');
@@ -71,7 +71,7 @@ async function refuseRemoved(bot, chatId, userId, session, warehouse) {
   if (!whReg().isIn(await whReg().removedSet('lenient'), warehouse)) return false;
   session.target = null;
   sessionStore.set(userId, session);
-  await renderWarehousePicker(bot, chatId, userId, { note: `🔒 ${mdEscape(warehouse)} was removed. Pick another warehouse.\n\n` });
+  await renderWarehousePicker(bot, chatId, userId, { note: `🔒 ${whReg().mdName(warehouse)} was removed. Pick another warehouse.\n\n` });
   return true;
 }
 

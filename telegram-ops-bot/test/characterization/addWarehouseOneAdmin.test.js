@@ -116,3 +116,32 @@ test('one Railway admin plus a sheet-role admin: the card says two admins, as th
     auth._internals.snapshotAdmins = orig;
   }
 });
+
+test('the only admin: the cards name them as the approver, and their own Approve adds the warehouse', async () => {
+  reset();
+  const bot = strict(createFakeBot());
+  const id = await raise(bot, ADMIN_A, 'Testwh');
+  const a = texts(bot, ADMIN_A).join('\n---\n');
+  assert.match(a, /Will be queued for approval by you \(the only admin\)\./);
+  assert.match(a, /queued for approval by you \(the only admin\)\. Once approved/);
+  assert.match(a, /• Approver: you \(the only admin\)\n/);
+  assert.doesNotMatch(a, /you cannot approve your own/);
+  await controller.handleCallbackQuery(bot, cb(`approve:${id}`, ADMIN_A));
+  assert.equal(rows[id].status, 'approved', 'the gate lets the only admin approve their own');
+  assert.ok(warehouseList().split(',').includes('Testwh'));
+});
+
+test('an admin with a sheet-role admin beside them: still "one other admin (you cannot approve your own)"', async () => {
+  reset();
+  const orig = auth._internals.snapshotAdmins;
+  auth._internals.snapshotAdmins = () => ['779'];
+  try {
+    const bot = strict(createFakeBot());
+    await raise(bot, ADMIN_A, 'Testwh');
+    const a = texts(bot, ADMIN_A).join('\n---\n');
+    assert.match(a, /• Approver: one other admin \(you cannot approve your own\)\n/);
+    assert.doesNotMatch(a, /the only admin/);
+  } finally {
+    auth._internals.snapshotAdmins = orig;
+  }
+});

@@ -359,7 +359,7 @@ async function renderWarehousePicker(bot, chatId, userId, session, fc) {
   let whList = await whReg().pickable((user && user.warehouses) || []);
   if (!whList.length && heldWh.length) { // WH-R1 — every place of theirs was removed: never the whole company
     const kb = { inline_keyboard: [[{ text: '❌ Cancel', callback_data: `${fc.prefix}:cancel` }]] };
-    const msg = await editOrSend(bot, chatId, session.flowMessageId, `${fc.title}\n\nNo place of yours is open.`, { reply_markup: kb });
+    const msg = await editOrSend(bot, chatId, session.flowMessageId, `${fc.title}\n\nNo place of yours is open.\nAsk an admin to give you a store in 👥 Manage Users.`, { reply_markup: kb });
     trackMsg(session, msg); saveSession(userId, session); return;
   }
   if (!whList.length) { try { whList = await whReg().pickable(await inventoryRepo.getWarehouses()); } catch (_) { whList = []; } }
@@ -1429,6 +1429,12 @@ const CMS_UNSAVED = Symbol('catalogue stock not saved');
 const CMS_UNSEEN = Symbol('catalogue stock write not seen yet');
 const CMS_UNCLEAR = Symbol('catalogue stock write unclear');
 const CMS_DOUBLED = Symbol('catalogue stock held in two rows');
+// WH-R1 — the place was removed / the removed list could not be read / a second tap of a Submit already written.
+const CMS_WH_REMOVED = Symbol('catalogue stock place removed');
+const CMS_WH_UNREAD = Symbol('removed list unread');
+const CMS_CLOSED = Symbol('catalogue stock add already closed');
+/** Results after which the session stays open (the quantity can be sent again). */
+const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_DOUBLED]);
 const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
 /**
  * The sheet holds this design + size + place in more than one row (typed in
@@ -1448,16 +1454,6 @@ async function submitCmsAdd(bot, chatId, userId) {
     await bot.sendMessage(chatId, '⚠️ Quantity must be greater than 0.');
     return;
   }
-  // WH-R1 — a direct write: the place is checked against the removed list (strict).
-  let removedWh;
-  try { removedWh = await whReg().removedSet('strict'); } catch (_) {
-    await bot.sendMessage(chatId, '⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.');
-    return;
-  }
-  if (whReg().isIn(removedWh, session.warehouse)) {
-    await bot.sendMessage(chatId, `⚠️ Nothing was added: ${session.warehouse} was removed.`);
-    return;
-  }
 
   // CAT-E1 — read and written inside the ONE catalogue lock, on a fresh
   // read, so an approval that is writing the same row cannot be overwritten
@@ -1465,7 +1461,7 @@ async function submitCmsAdd(bot, chatId, userId) {
   // read is not a sheet without the row: nothing is added on a failed read
   // (it would be a second row for the same design, size and place).
   let twins = [];
-  const existing = await withCatalogueLock(async () => {
+  const writeRow = () => withCatalogueLock(async () => {
     let held;
     try { held = await catalogStockRepo.findAllFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
     if (held.length > 1) { twins = held; return CMS_DOUBLED; }
@@ -1502,6 +1498,24 @@ async function submitCmsAdd(bot, chatId, userId) {
     catalogStockRepo.invalidateCache();
     return row;
   });
+  // WH-R1 — a direct write: the place is checked against the removed list
+  // (strict), and the check and the write run together under the removal's
+  // assign lock, taken OUTSIDE the catalogue lock, so a removal cannot fall
+  // between them. No Telegram call inside it. A second tap of the same Submit
+  // finds the session closed by the first and adds nothing.
+  const existing = await whReg().withAssignLock(async () => {
+    const live = sessionStore.get(userId);
+    if (!live || live.type !== session.type) return CMS_CLOSED;
+    let removedWh;
+    try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
+    if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
+    const res = await writeRow();
+    if (!CMS_KEPT.has(res)) sessionStore.clear(userId);
+    return res;
+  });
+  if (existing === CMS_CLOSED) return;
+  if (existing === CMS_WH_UNREAD) { await bot.sendMessage(chatId, '⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.'); return; }
+  if (existing === CMS_WH_REMOVED) { await bot.sendMessage(chatId, `⚠️ Nothing was added: ${session.warehouse} was removed.`); return; }
   // In each of these the session stays: the quantity can be tapped or typed again.
   if (existing === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return; }
   if (existing === CMS_DOUBLED) { await bot.sendMessage(chatId, cmsDoubledText(session.design, session.catalogSize, session.warehouse, twins)); return; }

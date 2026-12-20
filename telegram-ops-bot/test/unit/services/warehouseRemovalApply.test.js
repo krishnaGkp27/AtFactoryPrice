@@ -104,6 +104,7 @@ test('remove: mark written, approved, audited, stamped, third admin told', async
   assert.equal(statusOf('R-RM000001'), 'approved');
   assert.ok(audits.some((a) => a.action === 'warehouse_removed' && a.details.key === 'chinos' && a.by === '888'));
   assert.equal(ajOf('R-RM000001').applied.by, '888');
+  assert.equal(ajOf('R-RM000001').applied.markFound, undefined, 'this run wrote the mark itself');
   const msgs = told();
   assert.deepEqual(msgs.map((m) => m.to), ['999']);
   assert.match(msgs[0].text, /^➖ Warehouse Chinos removed · R-/);
@@ -128,15 +129,70 @@ test('remove twice after a lost status write: the second run only closes, and te
   assert.deepEqual(told().map((m) => m.to), ['999']);
 });
 
-test('remove when the mark is already there (not by this request): "was already removed", no write, no notice', async () => {
+test('remove when the mark is already there and no stamp: closed in the ordinary words, stamped, told, no mark write', async () => {
   seed({ removed: 'CHINOS' });
   queue('R-RM000003', '777', REMOVE());
   const res = await inventoryService.executeApprovedAction('R-RM000003', '888');
   assert.equal(res.ok, true, res.message);
-  assert.equal(res.note, '🏭 Chinos was already removed. Nothing was written.');
+  assert.match(res.note, /^🏭 Chinos is removed\./);
   assert.equal(settingsWrites, 0);
-  assert.deepEqual(told(), []);
+  assert.deepEqual(told().map((m) => m.to), ['999']);
   assert.equal(statusOf('R-RM000003'), 'approved');
+  assert.equal(ajOf('R-RM000003').applied.by, '888');
+  // The record says this run found the mark in place (it did not write it).
+  assert.equal(ajOf('R-RM000003').applied.markFound, true);
+  const line = audits.find((a) => a.action === 'warehouse_removed' && a.details.requestId === 'R-RM000003');
+  assert.equal(line.details.markFound, true);
+});
+
+test('W1 (S1): mark written, status lost, the asker leaves ADMIN_IDS: a current admin closes it, then a restore goes through', async () => {
+  for (const mode of ['remove', 'restore']) {
+    seed(mode === 'remove' ? {} : { removed: 'Chinos' });
+    queue('R-W1000001', '777', mode === 'remove' ? REMOVE() : RESTORE());
+    approvalQueueRepository.updateStatus = async () => { throw new Error('write refused (test)'); };
+    await assert.rejects(() => inventoryService.executeApprovedAction('R-W1000001', '888'));
+    approvalQueueRepository.updateStatus = realUpdateStatus;
+    assert.equal(statusOf('R-W1000001'), 'pending');
+    config.access.adminIds = ['888', '999'];
+    try {
+      const res = await inventoryService.executeApprovedAction('R-W1000001', '999');
+      assert.equal(res.ok, true, res.message);
+      assert.equal(statusOf('R-W1000001'), 'approved');
+      // The name is free again: the opposite request is raised and approved.
+      queue('R-W1000002', '888', mode === 'remove' ? RESTORE() : REMOVE());
+      const back = await inventoryService.executeApprovedAction('R-W1000002', '999');
+      assert.equal(back.ok, true, back.message);
+      assert.equal(statusOf('R-W1000002'), 'approved');
+      assert.deepEqual(await removedNow(), mode === 'remove' ? [] : ['chinos']);
+    } finally { config.access.adminIds = ['777', '888', '999']; }
+  }
+});
+
+test('W2 (S2): the stamp and the status write both lost: run 2 closes in the ordinary words, stamps, tells once', async () => {
+  const realUpd = approvalQueueRepository.updateActionJSON;
+  for (const mode of ['remove', 'restore']) {
+    seed(mode === 'remove' ? {} : { removed: 'Chinos' });
+    queue('R-W2000001', '777', mode === 'remove' ? REMOVE() : RESTORE());
+    approvalQueueRepository.updateActionJSON = async () => { throw new Error('stamp refused (test)'); };
+    approvalQueueRepository.updateStatus = async () => { throw new Error('write refused (test)'); };
+    try {
+      await assert.rejects(() => inventoryService.executeApprovedAction('R-W2000001', '888'));
+    } finally {
+      approvalQueueRepository.updateActionJSON = realUpd;
+      approvalQueueRepository.updateStatus = realUpdateStatus;
+    }
+    assert.equal(ajOf('R-W2000001').applied, undefined);
+    assert.deepEqual(told(), [], 'nobody is told before the request is closed');
+    const res = await inventoryService.executeApprovedAction('R-W2000001', '888');
+    assert.equal(res.ok, true, res.message);
+    assert.match(res.note, mode === 'remove' ? /^🏭 Chinos is removed\./ : /^🏭 Chinos is restored\./);
+    assert.equal(statusOf('R-W2000001'), 'approved');
+    assert.equal(ajOf('R-W2000001').applied.by, '888');
+    const msgs = told();
+    assert.equal(msgs.length, 1, 'the admins\' notice goes out exactly once');
+    assert.equal(msgs[0].to, '999');
+    assert.match(msgs[0].text, mode === 'remove' ? /^➖ Warehouse Chinos removed · R-/ : /^↩️ Warehouse Chinos restored · R-/);
+  }
 });
 
 test('remove: a live row written after Send → refused "still in use", no mark, still pending', async () => {
@@ -232,9 +288,9 @@ test('restore: the mark taken off (others kept), approved, audited, told; a seco
   queue('R-RS000012', '999', RESTORE());
   const again = await inventoryService.executeApprovedAction('R-RS000012', '888');
   assert.equal(again.ok, true, again.message);
-  assert.equal(again.note, '🏭 Chinos was not removed. Nothing was written.');
-  assert.equal(settingsWrites, writes);
-  assert.deepEqual(told(), []);
+  assert.match(again.note, /^🏭 Chinos is restored\./);
+  assert.equal(settingsWrites, writes, 'the mark is not written twice');
+  assert.deepEqual(told().map((m) => m.to), ['777']);
 });
 
 // ── concurrency ─────────────────────────────────────────────────────────
@@ -263,9 +319,9 @@ test('remove and a receive_goods into Chinos approved together: never both writt
   assert.equal(landed[0][0], '901');
 });
 
-test('remove waits for the transfer-create and the bulk_receive_goods locks, and writes only after', async () => {
+test('remove waits for the transfer-create, bulk_receive_goods and warehouse-removal locks, and writes only after', async () => {
   const mutex = require(path.join(SRC, 'utils/asyncMutex'));
-  for (const lock of ['transfer-create', 'bulk_receive_goods']) {
+  for (const lock of ['transfer-create', 'bulk_receive_goods', reg.ASSIGN_LOCK]) {
     seed();
     queue('R-RM000020', '777', REMOVE());
     let release;
@@ -282,6 +338,25 @@ test('remove waits for the transfer-create and the bulk_receive_goods locks, and
     assert.equal(res.ok, true, res.message);
     assert.deepEqual(await removedNow(), ['chinos']);
   }
+});
+
+test('W3: a direct assign written while the assign lock is held is seen by the guard: refused, nothing marked', async () => {
+  seed();
+  queue('R-RM000030', '777', REMOVE());
+  let release;
+  const held = reg.withAssignLock(() => new Promise((r) => { release = r; }));
+  await new Promise((r) => setImmediate(r));
+  const run = inventoryService.executeApprovedAction('R-RM000030', '888');
+  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+  // A Manage Users Save, under the same lock: Chinos becomes someone's only store.
+  fake._store.get('Users').push(['5', 'Emp Five', 'staff', '', '', 'active', '', '', 'Chinos']);
+  release();
+  await held;
+  const res = await run;
+  assert.equal(res.ok, false);
+  assert.match(res.message, /^Nothing was changed: Chinos is still in use: Emp Five's only store is Chinos\./);
+  assert.deepEqual(await removedNow(), []);
+  assert.equal(statusOf('R-RM000030'), 'pending');
 });
 
 // ── a mark the Settings sheet did not take ──────────────────────────────

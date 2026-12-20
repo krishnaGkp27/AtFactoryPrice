@@ -692,7 +692,7 @@ async function submit(bot, chatId, userId) {
     }
     const gone = whReg().firstIn(removed, d.warehouses);
     if (gone) {
-      await renderError(bot, chatId, userId, `${mdEscape(gone)} was removed as a warehouse. Untick it and submit again.`, 'usr:back:role');
+      await renderError(bot, chatId, userId, `${whReg().mdName(gone)} was removed as a warehouse. Untick it and submit again.`, 'usr:back:role');
       return;
     }
   }

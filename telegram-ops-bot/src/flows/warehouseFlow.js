@@ -171,6 +171,8 @@ function approverWords(userId) {
     action: 'add_warehouse', requesterIsAdmin, adminCount, dual: true,
   });
   if (required >= 2) return 'two admins';
+  // WH-R1: the only admin (nobody else in the pool) approves their own, as the gate lets them.
+  if (requesterIsAdmin && adminCount === 0) return 'you (the only admin)';
   return requesterIsAdmin ? 'one other admin (you cannot approve your own)' : 'one admin';
 }
 

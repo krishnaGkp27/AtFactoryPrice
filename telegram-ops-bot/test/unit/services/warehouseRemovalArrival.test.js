@@ -46,6 +46,8 @@ const CASES = [
   ['add_user', { warehouses: ['Store One', 'Chinos'] }, 'Nothing was changed: Chinos was removed as a warehouse. ❌ Reject this request and add the person again without it.'],
   ['add_contact', { type: 'customer', stores: ['Chinos'] }, 'Nothing was created: the store on this request, Chinos, was removed. ❌ Reject it and add the customer again with another store, or place them later.'],
   ['catalog_return', { returnWarehouse: 'Chinos' }, 'Nothing was changed: the catalogues would return to Chinos, which was removed. ❌ Reject this return and raise it again to another place.'],
+  // A blank return place falls back to each ledger row's own place, carried on the items.
+  ['catalog_return', { returnWarehouse: '', returnItems: [{ ledgerId: 'L1', warehouse: 'Lagos' }, { ledgerId: 'L2', warehouse: 'chinos' }] }, 'Nothing was changed: the catalogues would return to chinos, which was removed. ❌ Reject this return and raise it again to another place.'],
   ['add_warehouse', { name: 'CHINOS' }, 'Nothing was changed: CHINOS was removed as a warehouse. ❌ Reject this request and use ↩️ Restore a removed warehouse (🏭 Warehouses → ➖ Remove Warehouse).'],
   ['rename_warehouse', { oldName: 'Store One', newName: 'Chinos' }, 'Nothing was changed: Chinos was removed as a warehouse, so nothing is renamed. ❌ Reject this request.'],
 ];
@@ -59,6 +61,11 @@ for (const [action, fields, words] of CASES) {
     assert.equal(await removal.arrivalProblem({ action, ...fields }), null);
   });
 }
+
+test('catalog_return: a return place that is filled is the only place named (the items\' places are not)', async () => {
+  seed('Chinos');
+  assert.equal(await removal.arrivalProblem({ action: 'catalog_return', returnWarehouse: 'Lagos', returnItems: [{ ledgerId: 'L1', warehouse: 'Chinos' }] }), null);
+});
 
 test('rename_warehouse is refused only when it names a removed store (R1)', async () => {
   seed('Chinos');

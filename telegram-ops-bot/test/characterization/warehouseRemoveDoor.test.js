@@ -614,7 +614,9 @@ test('a name holding _ * [ and a backtick: pick, check, send, the admins\' card 
   assert.equal(queueRows()[0][4], 'approved');
   assert.equal(cell('WAREHOUSES_REMOVED'), odd);
   await tap(bot, KRISHNA, 'act:manage_wh', 12);
-  assert.match(last(bot, KRISHNA).args.text, /➖ Removed \(1\): Store\\_1 \\\*A\\\* \\\[B\\\] \\`C\\`/);
+  // Legacy Markdown: `_ * \` [` are escaped; `]` is NOT (its backslash would be printed).
+  assert.match(last(bot, KRISHNA).args.text, /➖ Removed \(1\): Store\\_1 \\\*A\\\* \\\[B\] \\`C\\`/);
+  assert.equal(require('../helpers/telegramMarkdown').parse(last(bot, KRISHNA).args.text).text.includes('Store_1 *A* [B] `C`'), true, 'the name reads exactly as it is written');
   assert.deepEqual(bot.refused, []);
 });
 
@@ -732,7 +734,7 @@ test('the request is listed in 📨 My Requests and 📋 Status', async () => {
   assert.deepEqual(bot.refused, []);
 });
 
-test('a Send whose raise wrote the row and then threw: the card says so, keeps the id, and Send again is the receipt', async () => {
+test('a Send whose raise wrote the row and then threw: the card says it is not known, keeps the id, and Send again tells the other admins once', async () => {
   seed({ list: 'Chinos', removed: '' });
   const gate = require(path.join(SRC, 'services/approvalGate'));
   const realRaise = gate.raise;
@@ -744,21 +746,122 @@ test('a Send whose raise wrote the row and then threw: the card says so, keeps t
   };
   try {
     const bot = makeBot();
+    const toAdmin = (who) => screens(bot, who).filter((c) => c.method === 'sendMessage' && /Chinos/.test(String(c.args.text))).length;
     await tap(bot, KRISHNA, 'act:remove_warehouse');
     await tap(bot, KRISHNA, 'whr:p:0');
     await tap(bot, KRISHNA, 'whr:why:m');
     const rid = sessionStore.get(KRISHNA).requestId;
     await tap(bot, KRISHNA, 'whr:send');
     let s = last(bot, KRISHNA);
-    assert.match(s.args.text, /\n⚠️ Could not send: the answer was lost \(test\)\. Nothing was sent\. Tap ✅ Send for approval again\.\nReason: Added by mistake$/);
+    assert.match(s.args.text, /\n⚠️ It is not known whether it was sent \(the answer was lost \(test\)\)\. Tap ✅ Send for approval again: it will not be sent twice\.\nReason: Added by mistake$/);
+    assert.doesNotMatch(s.args.text, /Nothing was sent/);
     assert.deepEqual(rowsOf(kbOf(s)), ['✅ Send for approval <whr:send>', '⬅ Back <whr:back> | ❌ Cancel <whr:cancel>']);
     assert.equal(sessionStore.get(KRISHNA).requestId, rid, 'the same request id is kept');
     assert.equal(queueRows().length, 1);
+    assert.equal(toAdmin(MUSA) + toAdmin(BELLO), 0, 'nobody was told on the lost send');
     await tap(bot, KRISHNA, 'whr:send');
     assert.equal(queueRows().length, 1, 'still one row');
     s = last(bot, KRISHNA);
-    assert.match(s.args.text, /^⏳ (Already sent|Sent) for approval · R-[0-9A-F]{4}\n➖ Remove Chinos · Added by mistake\n/);
+    assert.match(s.args.text, /^⏳ Sent for approval · R-[0-9A-F]{4}\n➖ Remove Chinos · Added by mistake\nOne other admin approves\./);
+    assert.doesNotMatch(s.args.text, /reached no other admin/);
     assert.equal(queueRows()[0][0], rid);
+    assert.equal(toAdmin(MUSA), 1, 'Musa is sent the card once on the retry');
+    assert.equal(toAdmin(BELLO), 1, 'Bello is sent the card once on the retry');
+    assert.equal(toAdmin(KRISHNA), 0, 'the asker is not sent the admin card');
+    // A third tap lands on the closed receipt: nothing more is sent.
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.equal(toAdmin(MUSA), 1);
+    assert.equal(toAdmin(BELLO), 1);
+    assert.equal(queueRows().length, 1);
+    assert.deepEqual(bot.refused, []);
+  } finally { gate.raise = realRaise; }
+});
+
+test('a Send that told the admins and then threw: the retry does not tell them again', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const events = require(path.join(SRC, 'events/approvalEvents'));
+  const realNotify = events.notifyAdminsApprovalRequest;
+  let failOnce = true;
+  events.notifyAdminsApprovalRequest = async (...a) => {
+    const r = await realNotify.apply(events, a);
+    if (failOnce) { failOnce = false; throw new Error('the answer was lost (test)'); }
+    return r;
+  };
+  try {
+    const bot = makeBot();
+    const toAdmin = (who) => screens(bot, who).filter((c) => c.method === 'sendMessage' && /Chinos/.test(String(c.args.text))).length;
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /It is not known whether it was sent/);
+    assert.equal(toAdmin(MUSA), 1);
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /^⏳ Already sent for approval · R-[0-9A-F]{4}\n/);
+    assert.equal(toAdmin(MUSA), 1, 'Musa is not sent the card twice');
+    assert.equal(toAdmin(BELLO), 1, 'Bello is not sent the card twice');
+    assert.equal(queueRows().length, 1);
+  } finally { events.notifyAdminsApprovalRequest = realNotify; }
+});
+
+test('a lost Send whose retry reaches no other admin: the receipt warns, as on a first send', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const realRaise = gate.raise;
+  let failOnce = true;
+  gate.raise = async (...a) => {
+    const r = await realRaise.apply(gate, a);
+    if (failOnce) { failOnce = false; throw new Error('the answer was lost (test)'); }
+    return r;
+  };
+  try {
+    const bot = makeBot();
+    const send = bot.sendMessage;
+    bot.sendMessage = async (chatId, ...rest) => {
+      if (String(chatId) !== KRISHNA) throw new Error('Forbidden: bot was blocked by the user (test)');
+      return send(chatId, ...rest);
+    };
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.equal(queueRows().length, 1);
+    assert.match(last(bot, KRISHNA).args.text, /^⏳ Sent for approval · [\s\S]*\n⚠️ The card reached no other admin\. They can approve it in 🛂 Approvals → 🏭 Warehouse & labels\.$/);
+  } finally { gate.raise = realRaise; }
+});
+
+test('a lost restore Send: not "Nothing was sent", and the retry tells the other admins once', async () => {
+  seed();
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const realRaise = gate.raise;
+  let failOnce = true;
+  gate.raise = async (...a) => {
+    const r = await realRaise.apply(gate, a);
+    if (failOnce) { failOnce = false; throw new Error('the answer was lost (test)'); }
+    return r;
+  };
+  try {
+    const bot = makeBot();
+    const toAdmin = (who) => screens(bot, who).filter((c) => c.method === 'sendMessage' && /Old Depot/.test(String(c.args.text))).length;
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:rs');
+    await tap(bot, KRISHNA, 'whr:rp:0');
+    await tap(bot, KRISHNA, 'whr:rsend');
+    let s = last(bot, KRISHNA);
+    assert.match(s.args.text, /^↩️ Restore Old Depot\?\n[\s\S]*\n⚠️ It is not known whether it was sent \(the answer was lost \(test\)\)\. Tap ✅ Send for approval again: it will not be sent twice\.$/);
+    assert.doesNotMatch(s.args.text, /Nothing was sent/);
+    assert.equal(queueRows().length, 1);
+    assert.equal(toAdmin(MUSA) + toAdmin(BELLO), 0);
+    await tap(bot, KRISHNA, 'whr:rsend');
+    s = last(bot, KRISHNA);
+    assert.match(s.args.text, /^⏳ Sent for approval · R-[0-9A-F]{4}\n↩️ Restore Old Depot\n/);
+    assert.equal(queueRows().length, 1);
+    assert.equal(toAdmin(MUSA), 1);
+    assert.equal(toAdmin(BELLO), 1);
+    await tap(bot, KRISHNA, 'whr:rsend');
+    assert.equal(toAdmin(MUSA), 1);
+    assert.equal(toAdmin(BELLO), 1);
     assert.deepEqual(bot.refused, []);
   } finally { gate.raise = realRaise; }
 });
@@ -836,4 +939,118 @@ test('the name lock alone: with the gate\'s twin refusal switched off, two remov
   assert.equal(queueRows().length, 1, 'one request for one name');
   const other = queueRows()[0][1] === KRISHNA ? MUSA : KRISHNA;
   assert.match(onCard(bot, other, other === KRISHNA ? 5 : 6).args.text, /^⏳ A request for Chinos is already waiting · R-/);
+});
+
+// ── checker round: Cancel and a new reason after a lost Send ──
+
+/** The gate's raise writes the row, then throws once (the answer was lost). */
+function loseOneRaise() {
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const realRaise = gate.raise;
+  let failOnce = true;
+  gate.raise = async (...a) => {
+    const r = await realRaise.apply(gate, a);
+    if (failOnce) { failOnce = false; throw new Error('the answer was lost (test)'); }
+    return r;
+  };
+  return () => { gate.raise = realRaise; };
+}
+
+test('❌ Cancel after a lost Send: the card names the waiting request and who can withdraw it; another admin\'s Reject does', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    const rid = sessionStore.get(KRISHNA).requestId;
+    await tap(bot, KRISHNA, 'whr:send');
+    await tap(bot, KRISHNA, 'whr:cancel');
+    const s = last(bot, KRISHNA);
+    const ref = `R-${rid.slice(0, 4).toUpperCase()}`;
+    assert.equal(s.args.text, `❌ Cancelled here, but the request ${ref} was already sent and is waiting for approval.\nTo withdraw it, ask another admin to reject it in 🛂 Approvals → 🏭 Warehouse & labels.`);
+    assert.doesNotMatch(s.args.text, /Nothing was changed/);
+    assert.deepEqual(rowsOf(kbOf(s)), [`🔔 Remind approvers <apg:nudge:${rid}> | 📋 Status <apg:st:${rid}>`, '🏠 Menu <act:__back__>']);
+    assert.equal(queueRows().length, 1);
+    assert.equal(String(queueRows()[0][4]).toLowerCase(), 'pending');
+    await tap(bot, MUSA, `reject:${rid}`, 40);
+    assert.equal(String(queueRows()[0][4]).toLowerCase(), 'rejected', 'another admin\'s Reject withdraws it');
+    assert.equal(cell('WAREHOUSES_REMOVED'), '', 'nothing removed');
+    assert.deepEqual(bot.refused, []);
+  } finally { undo(); }
+});
+
+test('❌ Cancel with no Send tried still says nothing was changed', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const bot = makeBot();
+  await tap(bot, KRISHNA, 'act:remove_warehouse');
+  await tap(bot, KRISHNA, 'whr:p:0');
+  await tap(bot, KRISHNA, 'whr:why:m');
+  await tap(bot, KRISHNA, 'whr:cancel');
+  assert.equal(last(bot, KRISHNA).args.text, '❌ Cancelled. Nothing was changed.');
+});
+
+test('❌ Cancel after a lost restore Send: the waiting request is named, not "Nothing was changed"', async () => {
+  seed();
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:rs');
+    await tap(bot, KRISHNA, 'whr:rp:0');
+    await tap(bot, KRISHNA, 'whr:rsend');
+    await tap(bot, KRISHNA, 'whr:cancel');
+    assert.match(last(bot, KRISHNA).args.text, /^❌ Cancelled here, but the request R-[0-9A-F]{4} was already sent and is waiting for approval\./);
+  } finally { undo(); }
+});
+
+test('a Send again after the lost Send\'s request was rejected meanwhile: the card says so, nobody is told, nothing new is raised', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    const toAdmin = (who) => screens(bot, who).filter((c) => c.method === 'sendMessage' && /Chinos/.test(String(c.args.text))).length;
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    const rid = sessionStore.get(KRISHNA).requestId;
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /It is not known whether it was sent/);
+    // Another admin finds it in 🛂 Approvals and rejects it before the asker taps again.
+    await tap(bot, MUSA, `reject:${rid}`, 41);
+    assert.equal(String(queueRows()[0][4]).toLowerCase(), 'rejected');
+    const before = [toAdmin(MUSA), toAdmin(BELLO)];
+    await tap(bot, KRISHNA, 'whr:send');
+    const ref = `R-${rid.slice(0, 4).toUpperCase()}`;
+    assert.equal(last(bot, KRISHNA).args.text, `ℹ️ ${ref} was already sent and is rejected.\n➖ Remove Chinos · Added by mistake\nNothing new was sent.`);
+    assert.doesNotMatch(last(bot, KRISHNA).args.text, /for approval/);
+    assert.deepEqual([toAdmin(MUSA), toAdmin(BELLO)], before, 'no admin is sent a card for a decided request');
+    assert.equal(queueRows().length, 1, 'no second request');
+    assert.equal(cell('WAREHOUSES_REMOVED'), '');
+    assert.deepEqual(bot.refused, []);
+  } finally { undo(); }
+});
+
+test('after a lost Send, a new reason via ⬅ Back is not dropped in silence: the stored reason stays and the person is told', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    await tap(bot, KRISHNA, 'whr:back');
+    await tap(bot, KRISHNA, 'whr:why:c');
+    const alert = answers(bot).pop().args.opts;
+    assert.equal(alert.show_alert, true);
+    assert.equal(alert.text, 'The request already sent carries the reason "Added by mistake". To change it, ask another admin to reject it in 🛂 Approvals, then send again.');
+    assert.ok(alert.text.length <= 200, 'a tap answer holds 200 characters');
+    assert.match(last(bot, KRISHNA).args.text, /\nReason: Added by mistake$/);
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /\n➖ Remove Chinos · Added by mistake\n/);
+    assert.equal(queueRows().length, 1);
+    onceEach(bot);
+  } finally { undo(); }
 });

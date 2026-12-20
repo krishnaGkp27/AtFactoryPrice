@@ -10236,7 +10236,12 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       // after the chips were drawn never shifts a tap onto another store.
       const places = await _cdPlacesAll();
       const whReg = require('../services/warehouseRegistry');
-      const removedWh = await whReg.removedSet('lenient');
+      // A pick is a direct write: the mark is read strictly; a failed read changes nothing.
+      let removedWh;
+      try { removedWh = await whReg.removedSet(isPick ? 'strict' : 'lenient'); } catch (_) {
+        await bot.sendMessage(chatId, 'Nothing was changed: the warehouse list could not be checked just now.');
+        return;
+      }
       const pickedGone = isPick && (!places[idx] || whReg.isIn(removedWh, places[idx]));
       if (!isPick || pickedGone) {
         const rows = [];
@@ -10913,9 +10918,11 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         const whReg = require('../services/warehouseRegistry');
         const removedWh = await whReg.entries('lenient');
         const activeWh = whReg.pickableIn(new Set(removedWh.map((r) => r.key)), whs);
-        const { mdEscape: mdWh } = require('../utils/flowKit');
+        const mdWh = whReg.mdName;
         let text = '🏭 *Warehouses*\n\n';
-        if (activeWh.length === 0) {
+        if (activeWh.length === 0 && removedWh.length) {
+          text += '_No active warehouse._'; // WH-R1 — stores exist, every one removed
+        } else if (activeWh.length === 0) {
           text += '_No warehouses registered yet._\nTap below to add one.\n';
         } else {
           for (const w of activeWh) text += `• ${mdWh(w)}\n`;
@@ -12167,28 +12174,30 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     if (!session || session.type !== 'adm_flow') return;
 
     await bot.answerCallbackQuery(callbackQuery.id, { text: 'Saving...' });
-    // WH-R1 — a store ADDED here is checked against the removed list (strict); a held one is kept.
-    const addedWh = (session.pendingWarehouses || []).filter((w) => !(session.heldAtStart || []).includes(w));
-    if (addedWh.length) {
-      const whReg = require('../services/warehouseRegistry');
-      let removedWh;
-      try { removedWh = await whReg.removedSet('strict'); } catch (_) {
-        await bot.sendMessage(chatId, '⚠️ Nothing was saved: the warehouse list could not be checked just now. Tap 💾 Save again.');
-        return;
-      }
-      const gone = whReg.firstIn(removedWh, addedWh);
-      if (gone) {
-        await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
-        await bot.sendMessage(chatId, `⚠️ Nothing was saved: ${gone} was removed. Open the list again.`);
-        sessionStore.clear(uid);
-        return;
-      }
+    // WH-R1 — the check and the write run together under the removal's assign
+    // lock (services/storeAssign; no Telegram call inside it): a store ADDED
+    // here is checked strictly, a held one is kept, a list of removed stores
+    // only is refused.
+    const listWh = [...(session.pendingWarehouses || [])];
+    const savedWh = await require('../services/storeAssign').saveUserStores(targetUserId, listWh, { heldAtStart: session.heldAtStart || [] });
+    if (savedWh.why === 'unreadable') {
+      await bot.sendMessage(chatId, '⚠️ Nothing was saved: the warehouse list could not be checked just now. Tap 💾 Save again.');
+      return;
+    }
+    if (savedWh.why === 'all_removed') {
+      await bot.sendMessage(chatId, '⚠️ Nothing was saved: every store left on this list was removed. Tick a store that is in use, or untick the removed one as well.');
+      return;
     }
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
+    if (savedWh.why === 'removed') {
+      await bot.sendMessage(chatId, `⚠️ Nothing was saved: ${savedWh.name} was removed. Open the list again.`);
+      sessionStore.clear(uid);
+      return;
+    }
 
-    const ok = await usersRepository.updateWarehouses(targetUserId, session.pendingWarehouses || []);
+    const ok = savedWh.found;
     if (ok) {
-      await bot.sendMessage(chatId, `✅ Warehouses for ${targetUserId} updated: ${(session.pendingWarehouses || []).join(', ') || 'none'}`, { parse_mode: 'Markdown' });
+      await bot.sendMessage(chatId, `✅ Warehouses for ${targetUserId} updated: ${listWh.join(', ') || 'none'}`, { parse_mode: 'Markdown' });
     } else {
       await bot.sendMessage(chatId, `⚠️ User ${targetUserId} not found.`);
     }

@@ -75,13 +75,23 @@ test('closing sentence variants', () => {
   assert.equal(cards.closingSentence(['shelf']), 'Move the goods out with 🚚 Transfer Stock first.');
   assert.equal(cards.closingSentence(['books']), 'Move the catalogue books with 🗂 Manage Catalog Stock first.');
   assert.equal(cards.closingSentence(['only_store', 'requests']), 'Give them another store in 👥 Manage Users and finish these first.');
+  // The name blocker's own line says "Rename it on the sheet first.": the closing sentence does not repeat it.
   assert.equal(cards.closingSentence(['blank', 'books', 'name']),
-    'Move the goods out with 🚚 Transfer Stock, move the catalogue books with 🗂 Manage Catalog Stock, rename it on the sheet first.');
+    'Move the goods out with 🚚 Transfer Stock, move the catalogue books with 🗂 Manage Catalog Stock first.');
+  assert.equal(cards.closingSentence(['name']), '');
+  assert.equal(cards.closingSentence(['name', 'requests']), 'Finish these first.');
   // road with no transfer is goods only; a road transfer makes it work as well
   assert.equal(cards.refusedText('Chinos', { blockers: [{ code: 'road', line: '🔒 1B on the road' }], facts: facts() }).split('\n').pop(),
     'Move the goods out with 🚚 Transfer Stock first.');
   assert.equal(cards.refusedText('Chinos', { blockers: [{ code: 'road', line: '🔒 1B on the road (transfer 18Dec·02)' }], facts: facts({ transfers: [{ ref: '18Dec·02', toHere: true, onRoad: true }] }) }).split('\n').pop(),
     'Move the goods out with 🚚 Transfer Stock and finish these first.');
+});
+
+test('DOOR-4: a store named 007 prints "Rename it on the sheet first." exactly once', () => {
+  const v = removal.judgeFrom({ name: '007', key: '007', rows: [{ packageNo: '801', design: '9006', thanNo: 1, yards: 30, status: 'sold', warehouse: '007' }] });
+  const text = cards.refusedText('007', v);
+  assert.equal(text.split('Rename it on the sheet first.').length - 1, 1, text);
+  assert.equal(text, '➖ Remove 007: not possible yet\n🔒 "007" reads as a number on the Settings sheet, so the bot cannot record it as removed. Rename it on the sheet first.');
 });
 
 const CHINOS = '➖ Remove Chinos?\n✅ No goods on the shelf or on the road\n✅ No waiting request names it\n✅ No catalogue books\n'
@@ -133,6 +143,10 @@ test('restore check, receipt, waiting, gone and failed cards', () => {
   assert.ok(cards.restoreCheckText('Chinos', { soleAdmin: true }).endsWith('\n🔒 A second admin must approve this, and you are the only admin. Nothing can be sent.'));
   assert.equal(cards.receiptText({ mode: 'remove', name: 'Chinos', reasonLabel: 'Added by mistake', ref: 'R-4F72', reached: 2 }),
     '⏳ Sent for approval · R-4F72\n➖ Remove Chinos · Added by mistake\nOne other admin approves. Nothing changes until then, and the checks run again at approval.');
+  assert.equal(cards.decidedText({ mode: 'remove', name: 'Chinos', reasonLabel: 'Closed', ref: 'R-4F72', status: 'rejected' }),
+    'ℹ️ R-4F72 was already sent and is rejected.\n➖ Remove Chinos · Closed\nNothing new was sent.');
+  assert.equal(cards.decidedText({ mode: 'restore', name: 'Chinos', ref: 'R-4F72', status: 'approved' }),
+    'ℹ️ R-4F72 was already sent and is approved.\n↩️ Restore Chinos\nNothing new was sent.');
   assert.equal(cards.receiptText({ mode: 'restore', name: 'Chinos', ref: 'R-4F72', duplicate: true, reached: 0 }),
     '⏳ Already sent for approval · R-4F72\n↩️ Restore Chinos\nOne other admin approves. Nothing changes until then, and the checks run again at approval.\n'
     + '⚠️ The card reached no other admin. They can approve it in 🛂 Approvals → 🏭 Warehouse & labels.');
@@ -167,13 +181,11 @@ test('adminCard: remove (waiting and decided) and restore', () => {
     '↩️ Restore warehouse — Chinos\nIt comes back where goods arrive and where a store is assigned.\nNothing else changes: its goods, sales and records were never touched.');
 });
 
-test('closingNote four forms and noticeText two forms', () => {
+test('closingNote two forms and noticeText two forms', () => {
   const rm = { action: 'remove_warehouse', name: 'Chinos', reason: 'Added by mistake' };
   const rs = { action: 'restore_warehouse', name: 'Chinos' };
-  assert.equal(cards.closingNote(rm, { wrote: true }), '🏭 Chinos is removed. It is hidden where goods arrive or a store is assigned; its goods, sales and records stay as they were. ↩️ Restore brings it back.');
-  assert.equal(cards.closingNote(rs, { wrote: true }), '🏭 Chinos is restored. It is offered again where goods arrive and where a store is assigned.');
-  assert.equal(cards.closingNote(rm, { wrote: false }), '🏭 Chinos was already removed. Nothing was written.');
-  assert.equal(cards.closingNote(rs, { wrote: false }), '🏭 Chinos was not removed. Nothing was written.');
+  assert.equal(cards.closingNote(rm), '🏭 Chinos is removed. It is hidden where goods arrive or a store is assigned; its goods, sales and records stay as they were. ↩️ Restore brings it back.');
+  assert.equal(cards.closingNote(rs), '🏭 Chinos is restored. It is offered again where goods arrive and where a store is assigned.');
   assert.equal(cards.noticeText(rm, { ref: 'R-4F72', askerName: 'Krishna', approverName: 'Musa' }),
     '➖ Warehouse Chinos removed · R-4F72\nReason: Added by mistake\nAsked by Krishna · approved by Musa\nNothing was deleted. ↩️ Restore in 🏭 Warehouses brings it back.');
   assert.equal(cards.noticeText(rs, { ref: 'R-4F72', askerName: 'Krishna', approverName: 'Musa' }),
@@ -185,7 +197,7 @@ test('names holding _ * [ and a backtick pass unchanged, and every card fits a m
   const v = verdict({ employees: 2 });
   const texts = [
     cards.checkText(name, v), cards.refusedText(name, { blockers: [{ code: 'shelf', line: '🔒 1B on the shelf' }], facts: facts() }),
-    cards.adminCard({ action: 'remove_warehouse', name, facts: facts() }), cards.closingNote({ action: 'remove_warehouse', name }, { wrote: true }),
+    cards.adminCard({ action: 'remove_warehouse', name, facts: facts() }), cards.closingNote({ action: 'remove_warehouse', name }),
     cards.noticeText({ action: 'restore_warehouse', name }, { ref: 'R-1', askerName: 'a', approverName: 'b' }),
     cards.restoreCheckText(name), cards.goneText({ name, mode: 'remove' }),
   ];

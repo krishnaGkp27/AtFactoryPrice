@@ -60,7 +60,7 @@ const TEXT = [
   'Sell them or move them out with 🚚 Transfer Stock, or restore the warehouse: 🏭 Warehouses → ➖ Remove Warehouse → ↩️ Restore a removed warehouse.',
 ].join('\n');
 
-test('a return into a removed store: one plain message to each ADMIN_IDS admin, the store\'s holding after it', async () => {
+test('a return into a removed store: one plain message to each admin, the store\'s holding after it', async () => {
   reset();
   const out = await removal.tellGoodsBack({ key: '4f72aa', requestId: '4f72aa', action: 'return_bundle', stores: ['Chinos', 'chinos'] });
   assert.deepEqual(out, { told: 1 });

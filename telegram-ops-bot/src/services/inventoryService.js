@@ -1917,7 +1917,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   } else if (aj.action === 'remove_warehouse' || aj.action === 'restore_warehouse') {
     // WH-R1 (owner, 20-Dec-2026) — ONE Settings mark (WAREHOUSES_REMOVED); no
     // sheet row is deleted or rewritten. services/warehouseRemoval checks the
-    // pair, runs the guard again and writes the mark; a re-run writes nothing.
+    // pair, runs the guard again and writes the mark; a run that finds the
+    // mark already written closes the request and writes no mark again.
     const res = await removal.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy, pending });
     if (!res.ok) return { ok: false, message: res.message };
     closingNote = res.note;
@@ -2609,6 +2610,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // RET-3 tail; that tail is the one channel that reaches approver AND
     // requester, so the edit says what it changed through it.
     creditNote = customMessage;
+    // WH-R1 — an added than lands in the bale's own store (the snapshot's
+    // rows); at a removed store it is accepted and every admin is told.
+    if (r.appended > 0) backTo.push(((aj.snapshot || [])[0] || {}).warehouse || aj.warehouse);
   } else if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     // SHP-1 — a batch of per-shade garment photos rides the same action
     // code as catalogue pages; each shade supersedes the earlier active

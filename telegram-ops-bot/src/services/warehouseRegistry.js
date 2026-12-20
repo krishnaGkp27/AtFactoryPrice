@@ -21,6 +21,15 @@ const logger = require('../utils/logger');
 
 const KEY_NAME = 'WAREHOUSES_REMOVED';
 const LOCK = `settings:list:${KEY_NAME}`;
+/**
+ * The lock a removal's guard-and-mark runs under. A DIRECT write that assigns
+ * a store to a person, or counts catalogue books at a place, with no approval
+ * between its check and its write (Manage Users 💾 Save, Manage Catalog Stock
+ * ➕ Add) runs that check and write under it too, so neither can land between
+ * the guard's read and the mark. Taken outside the list's own lock, never
+ * inside it.
+ */
+const ASSIGN_LOCK = 'warehouse-removal';
 const MODES = new Set(['lenient', 'strict', 'fresh']);
 const REMOVED_MARK = ' · removed';
 const settingsRepo = () => require('../repositories/settingsRepository');
@@ -42,13 +51,20 @@ function tidy(name) {
     .replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * WH-R1 — an entry reading one of these (any case; the number 0 too) names
+ * nothing: the house habit for "off" on the Settings sheet. A store so named
+ * is never recorded as removed (nameProblem).
+ */
+const OFF_WORDS = new Set(['0', 'off', 'none']);
+
 /** Cell → [{name, key}], the first spelling of a key kept. A Number cell (readFresh coerces) is read too. */
 function parseCell(cell) {
   const out = [];
   const seen = new Set();
   for (const part of String(cell == null ? '' : cell).split(/[,;\r\n]+/)) {
     const k = key(part);
-    if (!k || seen.has(k)) continue;
+    if (!k || OFF_WORDS.has(k) || seen.has(k)) continue;
     seen.add(k);
     out.push({ name: tidy(part), key: k });
   }
@@ -96,9 +112,18 @@ const firstIn = (set, names) => (names || []).find((n) => isIn(set, n)) || null;
 const markIn = (set, name) => (isIn(set, name) ? REMOVED_MARK : '');
 const splitIn = (set, list) => ({ live: pickableIn(set, list), removed: (list || []).filter((n) => isIn(set, n)) });
 
+/**
+ * A store name inside a LEGACY-Markdown message: `_ * \` [` are escaped, `]`
+ * is not (legacy Markdown prints that backslash).
+ */
+const mdName = (name) => String(name == null ? '' : name).replace(/([_*`[])/g, '\\$1');
+
+/** Run `fn` under the removal's guard-and-mark lock (see ASSIGN_LOCK). */
+const withAssignLock = (fn) => runExclusive(ASSIGN_LOCK, fn);
+
 /** The refusal a door shows when goods would arrive at a removed store. */
 function arrivedText(name, { md = false } = {}) {
-  const n = md ? require('../utils/flowKit').mdEscape(String(name)) : String(name);
+  const n = md ? mdName(name) : String(name);
   return `🔒 ${n} was removed. Goods cannot be received there.\nTo use it again: 🏭 Warehouses → ➖ Remove Warehouse → ↩️ Restore a removed warehouse.`;
 }
 
@@ -108,6 +133,7 @@ function nameProblem(name) {
   if (!key(raw)) return 'The warehouse name is empty.';
   if (/[,;\r\n]/.test(raw)) return `"${raw.replace(/[\r\n]+/g, ' ')}" holds a comma, a semicolon or a line break, so the bot cannot record it as removed. Rename it on the sheet first.`;
   const t = raw.trim();
+  if (OFF_WORDS.has(key(raw))) return `"${t}" reads as "off" on the Settings sheet, so the bot cannot record it as removed. Rename it on the sheet first.`;
   if (!Number.isNaN(Number(t)) && String(Number(t)) !== t) return `"${t}" reads as a number on the Settings sheet, so the bot cannot record it as removed. Rename it on the sheet first.`;
   return null;
 }
@@ -151,5 +177,5 @@ const unmark = (name) => writeMark(name, false);
 module.exports = {
   KEY_NAME, REMOVED_MARK, key, tidy, parseCell, formatCell, fromSettings,
   entries, removedSet, pickable, isIn, pickableIn, firstIn, markIn, splitIn,
-  arrivedText, nameProblem, markRemoved, unmark, _force,
+  arrivedText, nameProblem, markRemoved, unmark, mdName, ASSIGN_LOCK, withAssignLock, _force,
 };

@@ -135,3 +135,38 @@ test('the cards say who approves, as the gate counts it', async () => {
   assert.match(a, /• Approver: one other admin \(you cannot approve your own\)/);
   assert.doesNotMatch(a, /two admins/);
 });
+
+/** All alerts (show_alert) and toasts answered to one person's taps. */
+const answersTo = (bot) => bot.calls.filter((c) => c.method === 'answerCallbackQuery').map((c) => JSON.stringify(c.args));
+
+test("an employee reaches Add Warehouse through 📥 Receive Goods → ➕ New warehouse, and it needs two admins", async () => {
+  reset();
+  fake._store.set('Users', [['telegram_id', 'name', 'role', 'department', 'status'], [EMPLOYEE, 'Emp', 'employee', 'Stores', 'active']]);
+  const bot = strict(createFakeBot());
+  await controller.handleCallbackQuery(bot, cb('act:receive_goods', EMPLOYEE));
+  await controller.handleCallbackQuery(bot, cb('gr:wh_new', EMPLOYEE));
+  await controller.handleMessage(bot, msg('Annex', EMPLOYEE));
+  await controller.handleCallbackQuery(bot, cb('wh:submit', EMPLOYEE));
+  const ids = Object.keys(rows);
+  assert.equal(ids.length, 1, 'ONE request raised');
+  const id = ids[0];
+  assert.equal(rows[id].actionJSON.action, 'add_warehouse');
+  assert.equal(String(rows[id].user || rows[id].userId), EMPLOYEE, 'raised by the employee');
+  assert.match(texts(bot, EMPLOYEE).join('\n'), /• Approver: two admins/);
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${id}`, ADMIN_A));
+  assert.equal(rows[id].status, 'pending', 'one signature leaves it waiting');
+  assert.equal(warehouseList(), 'Depot One', 'nothing written after one signature');
+
+  const before = answersTo(bot).length;
+  await controller.handleCallbackQuery(bot, cb(`approve:${id}`, ADMIN_A));
+  assert.equal(rows[id].status, 'pending', 'the same admin again is refused');
+  assert.equal(warehouseList(), 'Depot One');
+  assert.deepEqual(rows[id].actionJSON.approvals, [ADMIN_A]);
+  assert.match(answersTo(bot).slice(before).join('\n'), /already gave the first approval/i);
+
+  await controller.handleCallbackQuery(bot, cb(`approve:${id}`, ADMIN_B));
+  assert.equal(rows[id].status, 'approved');
+  assert.equal(warehouseList(), 'Depot One,Annex', 'the second admin adds the name');
+  assert.equal(Object.keys(rows).length, 1);
+});

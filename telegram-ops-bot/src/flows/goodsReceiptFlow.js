@@ -649,7 +649,7 @@ async function handleCallback(bot, callbackQuery) {
     // WH-R1 — a chip drawn before the warehouse was removed: asked again.
     const picked = data.slice('gr:wh:'.length);
     if (whReg().isIn(await whReg().removedSet('lenient'), picked)) {
-      await showWarehouseStep(bot, chatId, userId, { note: `🔒 ${require('../utils/flowKit').mdEscape(picked)} was removed. Pick another warehouse.\n\n` });
+      await showWarehouseStep(bot, chatId, userId, { note: `🔒 ${whReg().mdName(picked)} was removed. Pick another warehouse.\n\n` });
       return true;
     }
     session.warehouse = data.slice('gr:wh:'.length);
