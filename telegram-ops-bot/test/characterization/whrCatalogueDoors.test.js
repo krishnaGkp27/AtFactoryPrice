@@ -105,7 +105,7 @@ test('Supply Catalog: a one-store person whose store was removed is not taken th
   assert.equal(sessionStore.get('4242').warehouse, undefined);
   assert.deepEqual(chips(bot, /^csf:wh:/), []);
   const lastCall = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
-  assert.match(String(lastCall.args.text), /No place of yours is open\./);
+  assert.match(String(lastCall.args.text), /No place of yours is open\.\nAsk an admin to give you a store in 👥 Manage Users\.$/);
   assert.ok(lastCall.args.opts.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'csf:cancel'));
 });
 
@@ -205,4 +205,74 @@ test('Manage Catalog Stock ➕ Add: the write checks the place; a removed one or
   await tap(bot, '777', 'cms:awh:Northyard');
   await tap(bot, '777', 'cms:aqt:5');
   assert.equal(sheets._store.get('CatalogStock').length, 3, 'blank mark: added as before');
+});
+
+test('Manage Catalog Stock ➕ Add waits for the assign lock; a place removed meanwhile is refused and nothing is added', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  const tick = () => new Promise((r) => setImmediate(r));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const before = JSON.stringify(sheets._store.get('CatalogStock'));
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const held = whReg.withAssignLock(() => gate);
+  const adding = tap(bot, '777', 'cms:aqt:5');
+  for (let i = 0; i < 20; i += 1) await tick();
+  assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), before, 'nothing written while the lock is held');
+  assert.ok(!said(bot).some((t) => /Nothing was added|Catalog Stock/.test(t)), 'nothing decided yet');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Northyard', '']]);
+  settingsRepository.invalidateCache();
+  release();
+  await held;
+  await adding;
+  assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), before);
+  assert.ok(said(bot).includes('⚠️ Nothing was added: Northyard was removed.'));
+});
+
+test('Manage Catalog Stock ➕ Add: two taps of the same quantity at once add ONE row', async () => {
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
+  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1, 'one row for the place');
+  assert.equal(Number(rows[0][3]), 5, 'five in the office, not ten');
+  assert.equal(said(bot).filter((t) => /Catalog Stock/.test(t)).length, 1, 'one result card');
+});
+
+// Kept last: an Add that did call Telegram inside the lock would hold it for the rest of the file.
+test('Manage Catalog Stock ➕ Add makes no Telegram call while it holds the assign lock (added, or refused)', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  const lockTaking = (bot) => {
+    for (const m of ['sendMessage', 'editMessageReplyMarkup', 'editMessageText', 'answerCallbackQuery', 'deleteMessage']) {
+      const real = bot[m].bind(bot);
+      bot[m] = async (...a) => { await whReg.withAssignLock(async () => {}); return real(...a); };
+    }
+    return bot;
+  };
+  const finishes = async (promise) => {
+    let timer;
+    const out = await Promise.race([promise.then(() => 'done'), new Promise((r) => { timer = setTimeout(() => r('hung'), 3000); })]);
+    clearTimeout(timer);
+    return out;
+  };
+  reset('');
+  let bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  assert.equal(await finishes(tap(lockTaking(bot), '777', 'cms:aqt:5')), 'done');
+  assert.equal(sheets._store.get('CatalogStock').length, 3, 'added');
+
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Chinos');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Chinos', '']]);
+  settingsRepository.invalidateCache();
+  assert.equal(await finishes(tap(lockTaking(bot), '777', 'cms:aqt:5')), 'done');
+  assert.ok(said(bot).includes('⚠️ Nothing was added: Chinos was removed.'));
+  assert.equal(sheets._store.get('CatalogStock').length, 2, 'nothing added');
 });

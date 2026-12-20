@@ -48,6 +48,7 @@ const OLDER = 'That card is an older one. Use the card at the bottom.';
 const EARLIER = 'That chip belongs to an earlier list. Pick again.';
 const SENDING = 'Already sending…';
 const CANCELLED = '❌ Cancelled. Nothing was changed.';
+const WITHDRAW_WHERE = 'Look in 🛂 Approvals → 🏭 Warehouse & labels; if it is waiting, another admin can reject it there.';
 /** A card the door was closed on (receipt, cancelled) keeps its buttons this long. */
 const CLOSED_MS = 10 * 60 * 1000;
 
@@ -99,7 +100,7 @@ function newSession(chatId, messageId, mode) {
     type: SESSION_TYPE, chatId: String(chatId), flowMessageId: messageId || null,
     mode, step: mode === 'restore' ? 'restore_pick' : 'pick', page: 0, rpage: 0,
     groups: [], removed: [], target: null, verdict: null, reasonKey: null, requestId: null,
-    attempted: false, _submitting: false, failedStep: null, startedAt: new Date().toISOString(),
+    attempted: false, sentReasonKey: null, adminsTold: false, _submitting: false, failedStep: null, startedAt: new Date().toISOString(),
   };
 }
 
@@ -166,7 +167,7 @@ async function showPick(bot, chatId, id, s) {
   try { data = await readPlaces(); } catch (e) { return showFailed(bot, chatId, id, s, [sheetOf(e)], 'pick'); }
   s.groups = data.groups.map(({ key, name, spellings }) => ({ key, name, spellings }));
   s.removed = data.removed.map(({ key, name }) => ({ key, name }));
-  Object.assign(s, { step: 'pick', target: null, verdict: null, reasonKey: null, requestId: null, attempted: false, failedStep: null });
+  Object.assign(s, { step: 'pick', target: null, verdict: null, reasonKey: null, requestId: null, attempted: false, sentReasonKey: null, adminsTold: false, failedStep: null });
   const pg = paginate(data.groups, s.page, PAGE);
   s.page = pg.page;
   const rows = chunk(pg.items.map((g, i) => ({ text: cards.chipLabel(g), callback_data: `${NS}:p:${pg.start + i}` })), 2);
@@ -182,7 +183,7 @@ async function showRestoreList(bot, chatId, id, s) {
   let removed;
   try { removed = await readRemoved(); } catch (e) { return showFailed(bot, chatId, id, s, [sheetOf(e)], 'restore_pick'); }
   s.removed = removed.map(({ key, name }) => ({ key, name }));
-  Object.assign(s, { step: 'restore_pick', target: null, verdict: null, reasonKey: null, requestId: null, attempted: false, failedStep: null });
+  Object.assign(s, { step: 'restore_pick', target: null, verdict: null, reasonKey: null, requestId: null, attempted: false, sentReasonKey: null, adminsTold: false, failedStep: null });
   const pg = paginate(s.removed, s.rpage, PAGE);
   s.rpage = pg.page;
   const rows = chunk(pg.items.map((r, i) => ({ text: r.name, callback_data: `${NS}:rp:${pg.start + i}` })), 2);
@@ -216,11 +217,20 @@ function checkKeyboard(id, s) {
   return [Object.entries(cards.REASONS).map(([k, r]) => ({ text: r.label, callback_data: `${NS}:why:${k}` })), [BACK, CANCEL]];
 }
 
-async function showCheck(bot, chatId, id, s, { sendError } = {}) {
+/** WH-R1: a Send that may have written its row before it failed. */
+const unknownLine = (why) => `⚠️ It is not known whether it was sent (${why}). Tap ✅ Send for approval again: it will not be sent twice.`;
+
+async function showCheck(bot, chatId, id, s, { sendError, unsure } = {}) {
   const reason = s.step === 'send' && s.reasonKey ? cards.REASONS[s.reasonKey] : null;
-  const text = cards.checkText(s.target.name, s.verdict, {
+  let text = cards.checkText(s.target.name, s.verdict, {
     reasonLabel: reason ? reason.label : undefined, soleAdmin: !otherAdmins(id).length, sendError,
   });
+  if (unsure && reason) {
+    // The line sits where checkText puts its own send error: above the Reason line.
+    const lines = text.split('\n');
+    const at = lines.lastIndexOf(`Reason: ${reason.label}`);
+    if (at >= 0) { lines.splice(at, 0, unsure); text = lines.join('\n'); }
+  }
   await draw(bot, chatId, id, s, text, checkKeyboard(id, s));
 }
 
@@ -290,6 +300,7 @@ async function raise(bot, chatId, id, s) {
       aj = { action: 'remove_warehouse', name: t.name, key: t.key, reason: reason.label, reasonCode: reason.code, facts: { ...v.facts } };
     }
     s.attempted = true;
+    s.sentReasonKey = restoring ? null : s.reasonKey;
     save(id, s);
     const risk = await require('../risk/evaluate').evaluate({ action: aj.action, userId: id });
     const gate = require('../services/approvalGate');
@@ -305,16 +316,34 @@ async function raise(bot, chatId, id, s) {
     }
     const approvalCards = require('../services/approvalCards');
     let reached = null;
-    if (raised.created) {
-      const res = await require('../events/approvalEvents').notifyAdminsApprovalRequest(bot, raised.requestId,
-        await approvalCards.resolveUserLabel(id, bot),
-        await approvalCards.buildCardFromActionJSON(raised.actionJSON), risk.reason, id);
+    const status = String((raised.existing && raised.existing.status) || 'pending').trim().toLowerCase();
+    if (!raised.created && status !== 'pending') {
+      // WH-R1: an earlier Send of this request landed and was decided since:
+      // the card says so (never "sent for approval"), and nobody is told.
+      const was = raised.actionJSON || aj;
+      const ref = approvalCards.shortRequestRef(raised.requestId);
+      await closeOn(bot, chatId, id, s,
+        cards.decidedText({ mode: restoring ? 'restore' : 'remove', name: was.name || t.name, reasonLabel: was.reason, ref, status }),
+        [menuNav.backToMenuRow()], `${ref} is ${status}.`);
+      return true;
+    }
+    // WH-R1: a retry that finds this session's OWN waiting row (an earlier
+    // Send wrote it, then its answer was lost) tells the other admins once,
+    // exactly as a first send would; s.adminsTold keeps it to once.
+    const ownRetry = !raised.created && !s.adminsTold && String(raised.requestId) === String(s.requestId);
+    const notify = raised.created || ownRetry;
+    if (notify) {
+      const who = await approvalCards.resolveUserLabel(id, bot);
+      const card = await approvalCards.buildCardFromActionJSON(raised.actionJSON);
+      s.adminsTold = true; // before the send: a send that fails half way is never repeated
+      save(id, s);
+      const res = await require('../events/approvalEvents').notifyAdminsApprovalRequest(bot, raised.requestId, who, card, risk.reason, id);
       reached = (res && res.sent) || 0;
     }
     const stored = raised.actionJSON || aj;
     const ref = approvalCards.shortRequestRef(raised.requestId);
     await closeOn(bot, chatId, id, s,
-      cards.receiptText({ mode: restoring ? 'restore' : 'remove', name: stored.name || t.name, reasonLabel: stored.reason, ref, duplicate: !raised.created, reached }),
+      cards.receiptText({ mode: restoring ? 'restore' : 'remove', name: stored.name || t.name, reasonLabel: stored.reason, ref, duplicate: !notify, reached }),
       [gate.receiptRow(raised.requestId), [MENU]], `Already sent for approval (${ref}).`);
     logger.info(`warehouseRemoveFlow: ${aj.action} ${aj.key} request=${raised.requestId} by=${id} created=${raised.created}`);
     return true;
@@ -337,14 +366,44 @@ async function onSend(bot, chatId, id, s, answer) {
   } catch (e) {
     logger.warn(`warehouseRemoveFlow: send failed for ${id}: ${e.message}`);
     s._submitting = false;
+    // WH-R1: once the raise was attempted the row may be written, so the card
+    // never says "Nothing was sent"; the retry reuses the id (never twice).
+    const unsure = s.attempted ? unknownLine(e.message) : null;
     if (restoring) {
       const sole = !otherAdmins(id).length;
-      await draw(bot, chatId, id, s, `${cards.restoreCheckText(s.target.name, { soleAdmin: sole })}\n⚠️ Could not send: ${e.message}. Nothing was sent. Tap ✅ Send for approval again.`,
+      await draw(bot, chatId, id, s, `${cards.restoreCheckText(s.target.name, { soleAdmin: sole })}\n${unsure || `⚠️ Could not send: ${e.message}. Nothing was sent. Tap ✅ Send for approval again.`}`,
         [[{ text: '✅ Send for approval', callback_data: `${NS}:rsend` }], [BACK, CANCEL]]);
+    } else if (unsure) {
+      await showCheck(bot, chatId, id, s, { unsure });
     } else {
       await showCheck(bot, chatId, id, s, { sendError: e.message });
     }
   }
+}
+
+/**
+ * WH-R1: ❌ Cancel after a Send was tried. Its row may be written, so the
+ * card never says "Nothing was changed" while a request of this session
+ * waits: it names the request and says who can withdraw it (the asker
+ * cannot reject their own request).
+ */
+async function cancelAfterSend(bot, chatId, id, s) {
+  const ref = require('../services/approvalCards').shortRequestRef(s.requestId);
+  let row;
+  try { row = await require('../repositories/approvalQueueRepository').getByRequestId(s.requestId); } catch (e) {
+    await closeOn(bot, chatId, id, s, `❌ Cancelled here. It is not known whether the request was sent (${(e && e.message) || 'read failed'}).\n${WITHDRAW_WHERE}`,
+      [menuNav.backToMenuRow()], 'Cancelled here. Look in 🛂 Approvals.');
+    return;
+  }
+  if (!row) { await closeOn(bot, chatId, id, s, CANCELLED, [menuNav.backToMenuRow()], 'Cancelled. Nothing was changed.'); return; }
+  const status = String(row.status || 'pending').toLowerCase();
+  if (status === 'pending') {
+    await closeOn(bot, chatId, id, s, `❌ Cancelled here, but the request ${ref} was already sent and is waiting for approval.\nTo withdraw it, ask another admin to reject it in 🛂 Approvals → 🏭 Warehouse & labels.`,
+      [require('../services/approvalGate').receiptRow(s.requestId), [MENU]], `Cancelled here. ${ref} is waiting.`);
+    return;
+  }
+  await closeOn(bot, chatId, id, s, `❌ Cancelled here. The request ${ref} was already sent and is ${status}.`,
+    [menuNav.backToMenuRow()], `Cancelled here. ${ref} is ${status}.`);
 }
 
 /* ── entry ─────────────────────────────────────────────────────────── */
@@ -414,10 +473,12 @@ async function handleCallback(bot, query) {
 }
 
 async function dispatch(bot, chatId, id, s, op, answer) {
-  const [verb, arg] = op.split(':');
+  const [verb, argIn] = op.split(':');
+  let arg = argIn;
   const n = Number(arg);
   if (verb === 'cancel') {
     await answer();
+    if (s.attempted && s.requestId) { await cancelAfterSend(bot, chatId, id, s); return; }
     await closeOn(bot, chatId, id, s, CANCELLED, [menuNav.backToMenuRow()], 'Cancelled. Nothing was changed.');
     return;
   }
@@ -431,7 +492,7 @@ async function dispatch(bot, chatId, id, s, op, answer) {
     const g = s.step === 'pick' && Number.isInteger(n) ? s.groups[n] : null;
     if (!g) { await answer(EARLIER); await showPick(bot, chatId, id, s); return; }
     await answer();
-    Object.assign(s, { mode: 'remove', target: { ...g }, verdict: null, reasonKey: null, requestId: null, attempted: false });
+    Object.assign(s, { mode: 'remove', target: { ...g }, verdict: null, reasonKey: null, requestId: null, attempted: false, sentReasonKey: null, adminsTold: false });
     await runCheck(bot, chatId, id, s);
     return;
   }
@@ -439,14 +500,20 @@ async function dispatch(bot, chatId, id, s, op, answer) {
     const r = s.step === 'restore_pick' && Number.isInteger(n) ? s.removed[n] : null;
     if (!r) { await answer(EARLIER); await showRestoreList(bot, chatId, id, s); return; }
     await answer();
-    Object.assign(s, { mode: 'restore', target: { ...r }, verdict: null, reasonKey: null, requestId: null, attempted: false });
+    Object.assign(s, { mode: 'restore', target: { ...r }, verdict: null, reasonKey: null, requestId: null, attempted: false, sentReasonKey: null, adminsTold: false });
     await runRestoreCheck(bot, chatId, id, s);
     return;
   }
   if (verb === 'why') {
     if (!['check', 'send'].includes(s.step) || !cards.REASONS[arg] || !s.target || !s.verdict) { await answer(OLDER); return; }
     if (!otherAdmins(id).length) { await answer(cards.SOLE_ADMIN, true); return; }
-    await answer();
+    // WH-R1: once a Send was tried its request may be written with its reason;
+    // a different reason is never dropped in silence: the stored one stays.
+    const sent = s.attempted && s.sentReasonKey && cards.REASONS[s.sentReasonKey];
+    if (sent && arg !== s.sentReasonKey) {
+      await answer(`The request already sent carries the reason "${sent.label}". To change it, ask another admin to reject it in 🛂 Approvals, then send again.`, true);
+      arg = s.sentReasonKey;
+    } else await answer();
     // A new reason is a new request, unless a Send of this one was already tried (it may have landed).
     if (s.reasonKey !== arg && !s.attempted) s.requestId = null;
     s.reasonKey = arg;

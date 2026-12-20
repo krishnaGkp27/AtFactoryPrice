@@ -328,7 +328,10 @@ const ARRIVAL = {
   add_user: (aj) => (Array.isArray(aj.warehouses) ? aj.warehouses : []),
   add_contact: (aj) => ((aj.destination || (aj.type === 'customer' ? 'customer' : 'contact')) === 'customer' && Array.isArray(aj.stores) ? aj.stores : []),
   catalog_entry: (aj) => catalogueLines(aj).map((x) => x.place),
-  catalog_return: (aj) => [aj.returnWarehouse],
+  // WH-R1 — a blank return place falls back to each ledger row's own place
+  // (catalogueReturn.plan); the request carries those places on its items.
+  catalog_return: (aj) => (str(aj.returnWarehouse) ? [aj.returnWarehouse]
+    : (Array.isArray(aj.returnItems) ? aj.returnItems : []).map((x) => x && x.warehouse)),
   add_warehouse: (aj) => [aj.name],
   rename_warehouse: (aj) => [aj.oldName, aj.newName],
 };
@@ -384,12 +387,14 @@ async function arrivalProblem(aj) {
 function listSheets(failed) { return cardsMod().listSheets(failed); }
 
 /**
- * The approved remove_warehouse / restore_warehouse. Remove: the pair, the
- * guard again (under the locks every transfer and stock intake takes), the
- * mark. Restore: the pair, one request per name, the mark taken off. Safe
- * to run twice: the request's own `applied` mark tells a re-run from a name
- * someone else already put in that state.
- * @returns {Promise<{ok:true, note:string, tell:boolean}|{ok:false, message:string}>}
+ * The approved remove_warehouse / restore_warehouse. A name already in the
+ * wanted state closes the request first, whoever approves (an earlier run of
+ * it wrote the mark and its status write failed): the ordinary words, the
+ * admins told, the `applied` stamp written when it is missing. Otherwise:
+ * Remove: the pair, the guard again (under the locks every transfer and
+ * stock intake takes, and the assign lock), the mark. Restore: the pair, one
+ * request per name, the mark taken off. Safe to run twice.
+ * @returns {Promise<{ok:true, note:string, tell:true}|{ok:false, message:string}>}
  */
 async function applyApproved({ requestId, aj, requestedBy, approvedBy, pending }) {
   const R = reg();
@@ -401,17 +406,19 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy, pending }
   const refuse = (message) => ({ ok: false, message });
   if (!k) return refuse('Nothing was changed: the request names no warehouse.');
   if (aj.key && aj.key !== k) return refuse('Nothing was changed: the request was altered (its name and key differ). Reject it.');
-  const pair = pairProblem(requestedBy, approvedBy, verb);
-  if (pair) return refuse(pair);
-  const done = (wrote) => ({ ok: true, note: cards.closingNote(aj, { wrote }), tell: wrote });
+  const done = () => ({ ok: true, note: cards.closingNote(aj), tell: true });
   const logger = require('../utils/logger');
-  const stamp = async () => {
+  // `found`: this run wrote no mark, it found the name already in the wanted
+  // state (an earlier run of this request wrote it, or the cell was edited by
+  // hand). The stamp and the audit line say so.
+  const stamp = async ({ found = false } = {}) => {
+    const how = found ? { markFound: true } : {};
     try {
-      await require('../repositories/approvalQueueRepository').updateActionJSON(requestId, { applied: { at: new Date().toISOString(), by: String(approvedBy) } });
+      await require('../repositories/approvalQueueRepository').updateActionJSON(requestId, { applied: { at: new Date().toISOString(), by: String(approvedBy), ...how } });
     } catch (e) { logger.warn(`WH-R1 ${requestId}: applied mark not written: ${e.message}`); }
     try {
       await require('../repositories/auditLogRepository').append(removing ? 'warehouse_removed' : 'warehouse_restored', {
-        requestId, name, key: k, reason: aj.reason || '', reasonCode: aj.reasonCode || '', requestedBy, approvedBy, facts: aj.facts || null,
+        requestId, name, key: k, reason: aj.reason || '', reasonCode: aj.reasonCode || '', requestedBy, approvedBy, facts: aj.facts || null, ...how,
       }, approvedBy);
     } catch (e) { logger.warn(`WH-R1 ${requestId}: audit not written: ${e.message}`); }
   };
@@ -420,7 +427,18 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy, pending }
   try { now = await R.removedSet('fresh'); } catch (e) {
     return refuse(`Nothing was changed: the list of removed warehouses could not be read just now (${e.message}). Tap ✅ Approve again in a minute.`);
   }
-  if (removing === now.has(k)) return done(!!aj.applied); // already in the wanted state
+  // WH-R1 — already in the wanted state: an earlier run of THIS request wrote
+  // it (one request at a time per name), or the cell was edited by hand. The
+  // request closes, before the pair, so one whose asker has since left
+  // ADMIN_IDS still closes; neither the guard nor the mark is run again
+  // (goods may be back at the store by now, and a request that could then be
+  // neither approved nor rejected would block the name).
+  if (removing === now.has(k)) {
+    if (!aj.applied) await stamp({ found: true });
+    return done();
+  }
+  const pair = pairProblem(requestedBy, approvedBy, verb);
+  if (pair) return refuse(pair);
 
   if (!removing) {
     const other = openFor(k, pending, { exclude: requestId });
@@ -428,20 +446,22 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy, pending }
     const u = await R.unmark(name);
     if (!u.ok) return refuse(u.message);
     await stamp();
-    return done(true);
+    return done();
   }
   // Lock order (never the other way): the request's own (the executor) →
-  // transfer-create → bulk_receive_goods → settings:list → settings:set.
+  // transfer-create → bulk_receive_goods → warehouse-removal (the assign
+  // lock: Manage Users Save, Manage Catalog Stock Add) → settings:list →
+  // settings:set.
   const mutex = require('../utils/asyncMutex');
-  return mutex.runExclusive('transfer-create', () => mutex.runExclusive('bulk_receive_goods', async () => {
+  return mutex.runExclusive('transfer-create', () => mutex.runExclusive('bulk_receive_goods', () => R.withAssignLock(async () => {
     const v = await judge(name, { exceptRequestId: requestId });
     if (v.unreadable) return refuse(`Nothing was changed: the ${listSheets(v.failed)} could not be read just now. Tap ✅ Approve again in a minute.`);
     if (v.blocked) return refuse(`Nothing was changed: ${name} is still in use: ${v.blockers.map((b) => b.line.replace(/^🔒 /, '')).join(' · ')}. Reject this request, or approve it again once that is finished.`);
     const m = await R.markRemoved(name);
     if (!m.ok) return refuse(m.message);
     await stamp();
-    return done(true);
-  }));
+    return done();
+  })));
 }
 
 /**
@@ -480,6 +500,7 @@ const GOODS_BACK_WHY = {
   sale_bundle: (id) => `a half-done sale was restarted (${shortRequestRef(id)})`,
   transfer_stock: (id) => `transfer ${shortTransferRef(id)} was rejected and its bales went back`,
   transfer_receipt: (id) => `transfer ${shortTransferRef(id)} was received there`,
+  edit_bale: (id) => `a than was added with ✏️ Edit Bale (${shortRequestRef(id)})`,
 };
 
 /** One store's block of the notice (plain text). `held` null = Inventory not read again. */

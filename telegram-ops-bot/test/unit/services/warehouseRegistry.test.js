@@ -77,6 +77,12 @@ test('parseCell reads , ; and new lines, a Number cell, and keeps the first spel
   assert.deepEqual(reg.parseCell('Chinos; LAGOS\nchinos ,Store  One').map((e) => e.name), ['Chinos', 'LAGOS', 'Store One']);
   assert.deepEqual(reg.parseCell(2001), [{ name: '2001', key: '2001' }]);
   assert.deepEqual(reg.parseCell(''), []);
+  // WH-R1 — a whole cell of 0 / off / none (any case; the number 0) is empty: the house habit for "off".
+  for (const off of ['0', 0, ' OFF ', 'Off', 'none', 'NONE']) assert.deepEqual(reg.parseCell(off), [], String(off));
+  assert.deepEqual(reg.parseCell(7).map((e) => e.name), ['7']);
+  assert.deepEqual(reg.parseCell('Depot 0').map((e) => e.name), ['Depot 0']);
+  assert.deepEqual(reg.parseCell('Chinos, off').map((e) => e.name), ['Chinos'], 'an off word inside a list names nothing');
+  for (const cell of ['off,', 'none;', '0, Chinos, OFF']) assert.deepEqual(reg.parseCell(cell).map((e) => e.name), cell.includes('Chinos') ? ['Chinos'] : [], cell);
   assert.equal(reg.formatCell(reg.parseCell('A;B')), 'A,B');
 });
 
@@ -124,6 +130,8 @@ test('isIn / pickableIn / firstIn / markIn / splitIn keep the order and compare 
 test('nameProblem: comma, semicolon, line break, 007, 1e3 refused; 2001 and Kano office accepted', () => {
   for (const n of ['A,B', 'A;B', 'A\nB', '007', '1e3', '0x10', '', '   ']) assert.ok(reg.nameProblem(n), n);
   for (const n of ['2001', 'Kano office', 'Store_One *']) assert.equal(reg.nameProblem(n), null, n);
+  for (const n of ['0', 'off', ' OFF ', 'None']) assert.match(reg.nameProblem(n), /reads as "off" on the Settings sheet, so the bot cannot record it as removed\. Rename it on the sheet first\.$/, n);
+  for (const n of ['7', 'Depot 0', 'Office None']) assert.equal(reg.nameProblem(n), null, n);
 });
 
 test('arrivedText names the store, escaped only on request', () => {

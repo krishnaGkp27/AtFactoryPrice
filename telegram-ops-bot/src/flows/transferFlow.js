@@ -1109,7 +1109,7 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
       delete session.to;
       delete session.idemKey;
       sessionStore.set(userId, session);
-      await showDest(bot, chatId, userId, { note: `⚠️ Nothing was sent: ${mdEscape(created.destinationRemoved)} was removed. Pick another warehouse.\n\n` });
+      await showDest(bot, chatId, userId, { note: `⚠️ Nothing was sent: ${whReg().mdName(created.destinationRemoved)} was removed. Pick another warehouse.\n\n` });
       return;
     }
     if (created.expectedInvalid) {
@@ -6796,6 +6796,7 @@ async function startFromText(bot, chatId, userId, rawText) {
   // Trailing "to <word>" → pre-selected destination when it matches exactly
   // one warehouse (case-insensitive substring, e.g. "kano" → "Kano office").
   let dest = null;
+  let destGone = [];
   if (destHint) {
     const set = new Set(bales.filter((b) => b.avail > 0).map((b) => b.warehouse).filter(Boolean));
     try {
@@ -6804,8 +6805,16 @@ async function startFromText(bot, chatId, userId, rawText) {
     } catch (_) { /* stock-derived warehouses only */ }
     const q = destHint.toLowerCase();
     const cands = [...set].filter((w) => w !== source && String(w).toLowerCase().includes(q));
-    // WH-R1 — matched on every name; a removed store is never preselected.
-    if (cands.length === 1 && !whReg().isIn(await whReg().removedSet('lenient'), cands[0])) dest = cands[0];
+    // WH-R1 — removed names are taken out before counting: the one LIVE
+    // match is preselected; a hint that matched only removed stores says so,
+    // and so does a hint that IS a removed store's name (no other store is
+    // then preselected in its place).
+    const goneSet = await whReg().removedSet('lenient');
+    const live = whReg().pickableIn(goneSet, cands);
+    const named = cands.find((w) => whReg().isIn(goneSet, w) && whReg().key(w) === whReg().key(destHint));
+    if (named) destGone = [named];
+    else if (live.length === 1) dest = live[0];
+    else if (!live.length) destGone = cands;
   }
 
   const fresh = {
@@ -6831,7 +6840,8 @@ async function startFromText(bot, chatId, userId, rawText) {
       : `  ℹ️ Whole bales move — the than part of ${wordedCuts} number(s) was ignored`);
   }
   if (btPlan) skipLines.push(...btPlan.notes);
-  const destNote = dest ? `\n📍 Destination: *${dest}* (from your message)` : '';
+  const destNote = dest ? `\n📍 Destination: *${dest}* (from your message)`
+    : (destGone.length ? `\n🔒 ${destGone.map((w) => whReg().mdName(w)).join(', ')} ${destGone.length > 1 ? 'were' : 'was'} removed. Pick another destination.` : '');
   await render(bot, chatId, userId,
     `🚚 *Transfer Stock — preloaded ${loaded.length} of ${typedTotal} typed bale(s)*\nFrom *${source}*\n\n`
     // Review B3 — with B + t only the COMPLETE bales are bales; an opened one is said in its ℹ️ line.
@@ -7265,7 +7275,7 @@ async function handleCallback(bot, query) {
     const w = pick(session._dests, parseInt(data.slice(9), 10));
     // WH-R1 — a chip of a list drawn before the store was removed.
     if (w && whReg().isIn(await whReg().removedSet('lenient'), w)) {
-      await showDest(bot, chatId, userId, { note: `🔒 ${mdEscape(w)} was removed. Pick another warehouse.\n\n` });
+      await showDest(bot, chatId, userId, { note: `🔒 ${whReg().mdName(w)} was removed. Pick another warehouse.\n\n` });
       return true;
     }
     if (w) { session.to = w; sessionStore.set(userId, session); await resolvePeople(bot, chatId, userId); }

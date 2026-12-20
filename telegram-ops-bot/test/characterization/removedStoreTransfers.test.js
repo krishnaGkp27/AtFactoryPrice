@@ -188,6 +188,63 @@ test('the typed line: "to shed_" names no destination when that store is removed
   await type(bot);
   assert.equal(sessionStore.get('777').to, undefined);
   assert.ok(!/Destination:/.test(seen(bot)));
+  // PK-2 (a): the card says why no destination was taken from the message.
+  assert.match(seen(bot), /\n🔒 Shed_well was removed\. Pick another destination\.\n/);
+  assert.ok(buttons(bot).includes('➡ Pick destination|trf:pl:go'));
+});
+
+test('the typed line: a removed and a live store both match the hint — the live one is preselected (PK-2 b)', async () => {
+  const type = (bot) => controller.handleMessage(bot, { from: { id: 777 }, chat: { id: 777, type: 'private' }, text: 'Transfer 832 to shed', message_id: 5001 });
+  arm();
+  await type(createFakeBot());
+  assert.equal(sessionStore.get('777').to, undefined, 'control: two live matches preselect nothing');
+
+  arm();
+  reg._force(new Set(['Shed_well']));
+  const bot = strictBot();
+  await type(bot);
+  assert.equal(sessionStore.get('777').to, 'Shedwell');
+  assert.match(seen(bot), /\n📍 Destination: Shedwell \(from your message\)/);
+  assert.doesNotMatch(seen(bot), /🔒/);
+});
+
+test('the typed line: a hint that IS a removed store\'s name preselects no other store that merely contains it', async () => {
+  const before = usersRepository.getAll;
+  usersRepository.getAll = async () => [...(await before()), { user_id: '4646', name: 'Bala', role: 'employee', status: 'active', warehouses: ['Kano office annex'] }];
+  try {
+    const type = (bot, text) => controller.handleMessage(bot, { from: { id: 777 }, chat: { id: 777, type: 'private' }, text, message_id: 5003 });
+    arm();
+    await type(createFakeBot(), 'Transfer 832 to kano office');
+    assert.equal(sessionStore.get('777').to, undefined, 'control: two live matches preselect nothing');
+
+    arm();
+    reg._force(new Set(['Kano office']));
+    const bot = strictBot();
+    await type(bot, 'Transfer 832 to kano office');
+    assert.equal(sessionStore.get('777').to, undefined, 'the annex is not taken in its place');
+    assert.match(seen(bot), /\n🔒 Kano office was removed\. Pick another destination\.\n/);
+    assert.ok(!/Destination:/.test(seen(bot)));
+
+    // Part of the name still preselects the one live store that matches (PK-2 b).
+    arm();
+    reg._force(new Set(['Kano office']));
+    await type(strictBot(), 'Transfer 832 to kano');
+    assert.equal(sessionStore.get('777').to, 'Kano office annex');
+  } finally { usersRepository.getAll = before; }
+});
+
+test('the typed line: a hint that matches nothing reads as a line with no hint, removed names or not', async () => {
+  const card = async (text, removed) => {
+    arm();
+    if (removed) reg._force(new Set(removed));
+    const bot = strictBot();
+    await controller.handleMessage(bot, { from: { id: 777 }, chat: { id: 777, type: 'private' }, text, message_id: 5002 });
+    return lastCall(bot).args.text;
+  };
+  const plain = await card('Transfer 832');
+  assert.equal(await card('Transfer 832 to nowhere'), plain);
+  assert.equal(await card('Transfer 832 to nowhere', ['Shed_well']), plain);
+  assert.doesNotMatch(plain, /🔒|Destination:/);
 });
 
 /* ── Snap Sale: the PDF batch as a transfer ────────────────────────────── */

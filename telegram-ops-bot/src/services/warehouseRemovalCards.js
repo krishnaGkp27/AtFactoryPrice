@@ -95,9 +95,9 @@ function closingSentence(codes, { work } = {}) {
   if ([...set].some((c) => GOODS.has(c))) acts.push('Move the goods out with 🚚 Transfer Stock');
   if (set.has('books')) acts.push('move the catalogue books with 🗂 Manage Catalog Stock');
   if (set.has('only_store')) acts.push('give them another store in 👥 Manage Users');
-  if (set.has('name')) acts.push('rename it on the sheet');
+  // WH-R1 — the `name` blocker's own line already says "Rename it on the sheet first."
   const busy = work !== undefined ? !!work : (set.has('transfer') || set.has('requests'));
-  if (!acts.length) return 'Finish these first.';
+  if (!acts.length) return (!busy && [...set].every((c) => c === 'name') && set.size) ? '' : 'Finish these first.';
   const s = acts.join(', ') + (busy ? ' and finish these first.' : ' first.');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -109,7 +109,7 @@ function refusedText(name, verdict) {
   const f = v.facts || {};
   const roadWork = codes.includes('road') && (f.transfers || []).some((t) => t && t.toHere && t.onRoad);
   const work = codes.includes('transfer') || codes.includes('requests') || roadWork;
-  return [`➖ Remove ${str(name)}: not possible yet`, ...blockers.map((b) => b.line), closingSentence(codes, { work })].join('\n');
+  return [`➖ Remove ${str(name)}: not possible yet`, ...blockers.map((b) => b.line), closingSentence(codes, { work })].filter(Boolean).join('\n');
 }
 
 /** The lines told but never blocking (after the ✅ lines). */
@@ -182,6 +182,12 @@ function receiptText({ mode, name, reasonLabel, ref, duplicate, reached } = {}) 
   return lines.join('\n');
 }
 
+/** A Send that finds its own request already decided (an earlier Send of it landed, its answer was lost). */
+function decidedText({ mode, name, reasonLabel, ref, status } = {}) {
+  const what = mode === 'restore' ? `↩️ Restore ${str(name)}` : `➖ Remove ${str(name)}${reasonLabel ? ` · ${reasonLabel}` : ''}`;
+  return [`ℹ️ ${str(ref)} was already sent and is ${str(status) || 'decided'}.`, what, 'Nothing new was sent.'].join('\n');
+}
+
 function waitingText({ name, open, askerName, age, ref } = {}) {
   const o = open || {};
   const r = ref || require('./approvalCards').shortRequestRef(o.requestId);
@@ -228,15 +234,11 @@ function adminCard(aj, { decided } = {}) {
 }
 
 /** The executor's result.note: the approving admin's reply and the requester's closing card. */
-function closingNote(aj, { wrote } = {}) {
+function closingNote(aj) {
   const a = aj || {};
   const name = str(a.name).trim();
-  if (a.action === 'restore_warehouse') {
-    return wrote ? `🏭 ${name} is restored. It is offered again where goods arrive and where a store is assigned.` : `🏭 ${name} was not removed. Nothing was written.`;
-  }
-  return wrote
-    ? `🏭 ${name} is removed. It is hidden where goods arrive or a store is assigned; its goods, sales and records stay as they were. ↩️ Restore brings it back.`
-    : `🏭 ${name} was already removed. Nothing was written.`;
+  if (a.action === 'restore_warehouse') return `🏭 ${name} is restored. It is offered again where goods arrive and where a store is assigned.`;
+  return `🏭 ${name} is removed. It is hidden where goods arrive or a store is assigned; its goods, sales and records stay as they were. ↩️ Restore brings it back.`;
 }
 
 /** One message to the other admins once the request is closed. */
@@ -254,6 +256,6 @@ function noticeText(aj, { ref, askerName, approverName } = {}) {
 module.exports = {
   REASONS, SOLE_ADMIN,
   groupPlaces, chipLabel, pickText, restoreText, refusedText, closingSentence,
-  checkText, restoreCheckText, receiptText, waitingText, goneText, failedText,
+  checkText, restoreCheckText, receiptText, decidedText, waitingText, goneText, failedText,
   unreadableLine, listSheets, adminCard, closingNote, noticeText, disclosureLines,
 };

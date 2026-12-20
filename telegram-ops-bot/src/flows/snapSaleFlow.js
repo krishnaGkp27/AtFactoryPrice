@@ -764,7 +764,7 @@ async function handleCallback(bot, callbackQuery) {
     // WH-R1 — a chip of a list drawn before the store was removed: drawn again.
     const whReg = require('../services/warehouseRegistry');
     if (whReg.isIn(await whReg.removedSet('lenient'), w)) {
-      await showTransferDest(bot, chatId, userId, { note: `🔒 ${mdEscape(w)} was removed. Pick another warehouse.\n\n` });
+      await showTransferDest(bot, chatId, userId, { note: `🔒 ${whReg.mdName(w)} was removed. Pick another warehouse.\n\n` });
       return true;
     }
     session.transferTo = w;
