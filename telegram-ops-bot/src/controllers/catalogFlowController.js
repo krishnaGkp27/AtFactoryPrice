@@ -1643,7 +1643,7 @@ async function showCmsMainMenu(bot, chatId, userId, messageId) {
 
 async function showCmsAddDesignPrompt(bot, chatId, userId, messageId) {
   sessionStore.clear(userId);
-  saveSession(userId, { type: 'cms_add_flow', step: 'design' });
+  saveSession(userId, { type: 'cms_add_flow', step: 'design', addId: newCmsAddId() });
 
   let designs = [];
   try {
@@ -1753,6 +1753,13 @@ const CMS_WH_UNREAD = Symbol('removed list unread');
 const CMS_CLOSED = Symbol('catalogue stock add already closed');
 /** Results after which the session stays open (the quantity can be sent again). */
 const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_DOUBLED]);
+/**
+ * One ➕ Add from its first screen to its write. A Submit tap that waited
+ * (for the lock) goes on only while the session in the store is still this
+ * Add: not after another tap of it wrote, and not after a new Add was opened.
+ */
+let cmsAddSeq = 0;
+const newCmsAddId = () => `${Date.now().toString(36)}-${(cmsAddSeq += 1)}`;
 const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
 /**
  * The sheet holds this design + size + place in more than one row (typed in
@@ -1819,16 +1826,25 @@ async function submitCmsAdd(bot, chatId, userId) {
   // WH-R1 — a direct write: the place is checked against the removed list
   // (strict), and the check and the write run together under the removal's
   // assign lock, taken OUTSIDE the catalogue lock, so a removal cannot fall
-  // between them. No Telegram call inside it. A second tap of the same Submit
-  // finds the session closed by the first and adds nothing.
+  // between them. No Telegram call inside it. Of several taps of one Submit
+  // the first to get here writes: the session in the store must still be
+  // this Add (`addId`), so a tap that waited while another wrote, or while
+  // a new Add was opened, adds nothing and touches no other session.
   const existing = await whReg().withAssignLock(async () => {
     const live = sessionStore.get(userId);
-    if (!live || live.type !== session.type) return CMS_CLOSED;
+    if (!live || live.type !== session.type || live.addId !== session.addId) return CMS_CLOSED;
     let removedWh;
     try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
     if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
     const res = await writeRow();
     if (!CMS_KEPT.has(res)) sessionStore.clear(userId);
+    else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
+      // The row may have landed: a tap already waiting behind this one must
+      // not send it again. Under a new id the session is another Add to it;
+      // a tap made after the warning adds as before.
+      const cur = sessionStore.get(userId);
+      if (cur) saveSession(userId, { ...cur, addId: newCmsAddId() });
+    }
     return res;
   });
   if (existing === CMS_CLOSED) return;
@@ -2159,7 +2175,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   }
   if (data.startsWith('cms:adg:')) {
     const design = data.slice('cms:adg:'.length);
-    const s = sessionStore.get(uid) || { type: 'cms_add_flow' };
+    const s = sessionStore.get(uid) || { type: 'cms_add_flow', addId: newCmsAddId() };
     s.design = design;
     saveSession(uid, s);
     await showCmsAddSizePicker(bot, chatId, uid);

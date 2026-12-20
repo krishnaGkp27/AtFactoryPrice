@@ -124,3 +124,28 @@ test('end to end: a row on the shelf blocks; a sold row does not', async () => {
   assert.equal(v.blocked, true);
   assert.deepEqual(v.blockers[0], { code: 'shelf', line: '🔒 1B on the shelf' });
 });
+
+test('an admin of Railway ADMIN_IDS whose only store it is does not block; an employee does (the guard reads the admin list from config)', async () => {
+  const config = require(path.join(SRC, 'config'));
+  const keep = config.access.adminIds;
+  // Users columns A–I: user_id, name, role, branch, access_level, status, created_at, department, warehouses.
+  const userRow = (id, name) => [id, name, 'employee', '', 'basic', 'active', '', 'Sales', 'Chinos'];
+  try {
+    config.access.adminIds = ['777'];
+    reset();
+    add('Users', userRow('777', 'Admin Seven'));
+    const admin = await removal.judge('Chinos');
+    assert.equal(admin.blocked, false, 'the admin is never scoped to a store');
+
+    reset();
+    add('Users', userRow('4242', 'Emp Two'));
+    const emp = await removal.judge('Chinos');
+    assert.deepEqual(emp.blockers.map((b) => b.code), ['only_store']);
+    assert.match(emp.blockers[0].line, /^🔒 Emp Two's only store is Chinos$/);
+
+    // The same person, once on the admin list, no longer blocks.
+    config.access.adminIds = ['777', '4242'];
+    const now = await removal.judge('Chinos');
+    assert.equal(now.blocked, false);
+  } finally { config.access.adminIds = keep; }
+});

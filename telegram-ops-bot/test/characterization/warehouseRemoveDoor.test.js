@@ -553,6 +553,54 @@ for (const sheet of ['Inventory', 'Settings', 'ApprovalQueue']) {
   });
 }
 
+test('restore: a Settings read that fails after the list was drawn is never "not removed any more" (the tap and the Send)', async () => {
+  seed();
+  const bot = makeBot();
+  await tap(bot, KRISHNA, 'act:remove_warehouse');
+  await tap(bot, KRISHNA, 'whr:rs');
+  failing.add('Settings');
+  settingsRepository.invalidateCache();
+  await tap(bot, KRISHNA, 'whr:rp:0');
+  let s = last(bot, KRISHNA);
+  assert.match(s.args.text, /⚠️ Could not read the Settings sheet just now\. Nothing was changed\.\nTap 🔄 Try again in a minute\.$/);
+  assert.doesNotMatch(s.args.text, /not removed any more/);
+  assert.equal(rowsOf(kbOf(s))[0], '🔄 Try again <whr:retry>');
+  failing.clear();
+  settingsRepository.invalidateCache();
+  await tap(bot, KRISHNA, 'whr:retry');
+  assert.match(last(bot, KRISHNA).args.text, /^↩️ Restore Old Depot\?/, 'Try again goes on where the read failed');
+  // The same at Send: the card is open, the read fails, nothing is raised and nothing is called restored.
+  failing.add('Settings');
+  settingsRepository.invalidateCache();
+  await tap(bot, KRISHNA, 'whr:rsend');
+  s = last(bot, KRISHNA);
+  assert.match(s.args.text, /Could not read the Settings sheet just now/);
+  assert.doesNotMatch(s.args.text, /not removed any more|for approval/);
+  assert.equal(queueRows().length, 0);
+  failing.clear();
+  settingsRepository.invalidateCache();
+  assert.deepEqual(bot.refused, []);
+});
+
+test('the gate refuses the Send as a twin of a waiting request: the waiting card, never a receipt for a request this person did not raise', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const realRaise = gate.raise;
+  gate.raise = async () => ({ ok: false, twin: { requestId: 'abcd1234-0000-4000-8000-000000000001', raisedBy: MUSA, createdAt: new Date().toISOString() } });
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    const s = last(bot, KRISHNA);
+    assert.equal(s.args.text, '⏳ A request for Chinos is already waiting · R-ABCD\n➖ Remove · asked by Musa · under an hour ago\nOne request at a time for one warehouse.');
+    assert.doesNotMatch(s.args.text, /for approval/);
+    assert.equal(rowsOf(kbOf(s))[0], '✅ Approve <approve:abcd1234-0000-4000-8000-000000000001> | ❌ Reject <reject:abcd1234-0000-4000-8000-000000000001>');
+    assert.equal(queueRows().length, 0, 'nothing was raised by this Send');
+  } finally { gate.raise = realRaise; }
+});
+
 // ── taps: older card, expired, earlier list, cancel, sole admin ─────────
 
 test('only the newest card answers; an expired session strips; a chip of an earlier list redraws', async () => {
@@ -1029,6 +1077,98 @@ test('a Send again after the lost Send\'s request was rejected meanwhile: the ca
     assert.equal(queueRows().length, 1, 'no second request');
     assert.equal(cell('WAREHOUSES_REMOVED'), '');
     assert.deepEqual(bot.refused, []);
+  } finally { undo(); }
+});
+
+test('a Send that failed BEFORE anything was written: another reason may be picked, and the request carries it', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const gate = require(path.join(SRC, 'services/approvalGate'));
+  const realRaise = gate.raise;
+  let failOnce = true;
+  gate.raise = async (...a) => {
+    if (failOnce) { failOnce = false; throw new Error('refused before the write (test)'); }
+    return realRaise.apply(gate, a);
+  };
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /It is not known whether it was sent/);
+    assert.equal(queueRows().length, 0, 'nothing was written');
+    await tap(bot, KRISHNA, 'whr:back');
+    await tap(bot, KRISHNA, 'whr:why:c');
+    const toast = answers(bot).pop().args.opts || {};
+    assert.ok(!toast.show_alert && !toast.text, 'no alert: there is no request whose reason could stand');
+    assert.match(last(bot, KRISHNA).args.text, /\nReason: Closed$/);
+    await tap(bot, KRISHNA, 'whr:send');
+    assert.match(last(bot, KRISHNA).args.text, /^⏳ Sent for approval · R-[0-9A-F]{4}\n➖ Remove Chinos · Closed\n/);
+    assert.equal(queueRows().length, 1);
+    assert.equal(JSON.parse(queueRows()[0][2]).reason, 'Closed');
+    onceEach(bot);
+  } finally { gate.raise = realRaise; }
+});
+
+test('after a lost Send, a new reason while the queue cannot be read: nothing changes and the alert says it could not be checked', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    await tap(bot, KRISHNA, 'whr:back');
+    failing.add('ApprovalQueue');
+    await tap(bot, KRISHNA, 'whr:why:c');
+    failing.clear();
+    const alert = answers(bot).pop().args.opts;
+    assert.equal(alert.show_alert, true);
+    assert.equal(alert.text, 'It could not be checked just now whether the earlier Send went through with the reason "Added by mistake". Tap the reason again in a minute.');
+    assert.ok(alert.text.length <= 200);
+    assert.match(last(bot, KRISHNA).args.text, /\nReason: Added by mistake$/);
+    assert.equal(queueRows().length, 1);
+  } finally { undo(); failing.clear(); }
+});
+
+test('❌ Cancel after a lost Send while the queue cannot be read: the card says it is not known, never "Nothing was changed"', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    await tap(bot, KRISHNA, 'whr:send');
+    failing.add('ApprovalQueue');
+    await tap(bot, KRISHNA, 'whr:cancel');
+    failing.clear();
+    const text = last(bot, KRISHNA).args.text;
+    assert.match(text, /^❌ Cancelled here\. It is not known whether the request was sent \(/);
+    assert.match(text, /\nLook in 🛂 Approvals → 🏭 Warehouse & labels; if it is waiting, another admin can reject it there\.$/);
+    assert.doesNotMatch(text, /Nothing was changed/);
+    assert.equal(queueRows().length, 1, 'the request is in fact waiting');
+  } finally { undo(); failing.clear(); }
+});
+
+test('❌ Cancel after a lost Send that another admin has approved meanwhile: the card says the request is approved', async () => {
+  seed({ list: 'Chinos', removed: '' });
+  const undo = loseOneRaise();
+  try {
+    const bot = makeBot();
+    await tap(bot, KRISHNA, 'act:remove_warehouse');
+    await tap(bot, KRISHNA, 'whr:p:0');
+    await tap(bot, KRISHNA, 'whr:why:m');
+    const rid = sessionStore.get(KRISHNA).requestId;
+    await tap(bot, KRISHNA, 'whr:send');
+    await tap(bot, MUSA, `approve:${rid}`, 42);
+    assert.equal(String(queueRows()[0][4]).toLowerCase(), 'approved');
+    assert.equal(cell('WAREHOUSES_REMOVED'), 'Chinos');
+    await tap(bot, KRISHNA, 'whr:cancel');
+    const ref = `R-${rid.slice(0, 4).toUpperCase()}`;
+    assert.equal(last(bot, KRISHNA).args.text, `❌ Cancelled here. The request ${ref} was already sent and is approved.`);
+    assert.equal(cell('WAREHOUSES_REMOVED'), 'Chinos', 'the Cancel undid nothing');
   } finally { undo(); }
 });
 

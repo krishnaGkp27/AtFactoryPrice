@@ -233,6 +233,31 @@ test('the typed line: a hint that IS a removed store\'s name preselects no other
   } finally { usersRepository.getAll = before; }
 });
 
+test('the typed line: the same when the removed store holds no goods and is on nobody\'s row (it is not among the candidates)', async () => {
+  // `Oldyard` is removed and named nowhere; `Oldyard annex` is a live store on a person's row.
+  const before = usersRepository.getAll;
+  usersRepository.getAll = async () => [...(await before()), { user_id: '4646', name: 'Bala', role: 'employee', status: 'active', warehouses: ['Oldyard annex'] }];
+  try {
+    const type = (bot, text) => controller.handleMessage(bot, { from: { id: 777 }, chat: { id: 777, type: 'private' }, text, message_id: 5005 });
+    arm();
+    await type(createFakeBot(), 'Transfer 832 to oldyard');
+    assert.equal(sessionStore.get('777').to, 'Oldyard annex', 'control: nothing removed, the one match is preselected');
+
+    arm();
+    reg._force(new Set(['Oldyard']));
+    const bot = strictBot();
+    await type(bot, 'Transfer 832 to OLDYARD');
+    assert.equal(sessionStore.get('777').to, undefined, 'the annex is not taken in its place');
+    assert.match(seen(bot), /\n🔒 oldyard was removed\. Pick another destination\.\n/, 'named as the removed list holds it');
+    assert.ok(!/Destination:/.test(seen(bot)));
+
+    arm();
+    reg._force(new Set(['Oldyard']));
+    await type(strictBot(), 'Transfer 832 to oldyard annex');
+    assert.equal(sessionStore.get('777').to, 'Oldyard annex', 'the live store typed in full is preselected');
+  } finally { usersRepository.getAll = before; }
+});
+
 test('the typed line: a hint that matches nothing reads as a line with no hint, removed names or not', async () => {
   const card = async (text, removed) => {
     arm();

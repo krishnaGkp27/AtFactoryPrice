@@ -6808,10 +6808,15 @@ async function startFromText(bot, chatId, userId, rawText) {
     // WH-R1 — removed names are taken out before counting: the one LIVE
     // match is preselected; a hint that matched only removed stores says so,
     // and so does a hint that IS a removed store's name (no other store is
-    // then preselected in its place).
-    const goneSet = await whReg().removedSet('lenient');
+    // then preselected in its place). A removed store holds no goods, so it
+    // need not be among the candidates: the hint is held against the removed
+    // list itself.
+    const gone = await whReg().entries('lenient');
+    const goneSet = new Set(gone.map((e) => e.key));
     const live = whReg().pickableIn(goneSet, cands);
-    const named = cands.find((w) => whReg().isIn(goneSet, w) && whReg().key(w) === whReg().key(destHint));
+    const hintKey = whReg().key(destHint);
+    const named = cands.find((w) => whReg().isIn(goneSet, w) && whReg().key(w) === hintKey)
+      || (gone.find((e) => e.key === hintKey) || {}).name;
     if (named) destGone = [named];
     else if (live.length === 1) dest = live[0];
     else if (!live.length) destGone = cands;

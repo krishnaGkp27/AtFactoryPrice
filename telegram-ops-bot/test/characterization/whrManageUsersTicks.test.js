@@ -282,6 +282,34 @@ async function finishes(promise, ms = 3000) {
   return out;
 }
 
+const kbTakenOff = (bot, from) => bot.calls.slice(from).some((c) => c.method === 'editMessageReplyMarkup'
+  && c.args.replyMarkup && Array.isArray(c.args.replyMarkup.inline_keyboard) && c.args.replyMarkup.inline_keyboard.length === 0);
+
+test('Save ends the screen after a write and after a "was removed" refusal: the keyboard is taken off and the session closed', async () => {
+  reset('');
+  let bot = await open('5002');
+  await tap(bot, 'adm_wt:5002|Shedwell');
+  let from = bot.calls.length;
+  await tap(bot, 'adm_ws:5002');
+  assert.equal(cellOf('5002'), 'Northyard,Shedwell');
+  assert.ok(kbTakenOff(bot, from), 'after a write the Save keyboard is gone');
+  assert.equal(sessionStore.get('777'), null, 'after a write the session is closed');
+  // The keyboard goes only AFTER the write: the saved line follows it.
+  const order = bot.calls.slice(from).map((c) => c.method).filter((m) => m !== 'answerCallbackQuery');
+  assert.deepEqual(order, ['editMessageReplyMarkup', 'sendMessage']);
+
+  reset('');
+  bot = await open('5002');
+  await tap(bot, 'adm_wt:5002|Shedwell');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Shedwell', '']]);
+  settingsRepository.invalidateCache();
+  from = bot.calls.length;
+  await tap(bot, 'adm_ws:5002');
+  assert.equal(cellOf('5002'), 'Northyard', 'nothing written');
+  assert.ok(kbTakenOff(bot, from), 'after the refusal the stale list is closed');
+  assert.equal(sessionStore.get('777'), null);
+});
+
 // Kept last: a Save that did call Telegram inside the lock would hold it for the rest of the file.
 test('Save makes no Telegram call while it holds the assign lock (saved, refused, or unreadable)', async () => {
   reset('');

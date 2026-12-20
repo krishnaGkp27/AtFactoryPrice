@@ -508,11 +508,25 @@ async function dispatch(bot, chatId, id, s, op, answer) {
     if (!['check', 'send'].includes(s.step) || !cards.REASONS[arg] || !s.target || !s.verdict) { await answer(OLDER); return; }
     if (!otherAdmins(id).length) { await answer(cards.SOLE_ADMIN, true); return; }
     // WH-R1: once a Send was tried its request may be written with its reason;
-    // a different reason is never dropped in silence: the stored one stays.
+    // a different reason is never dropped in silence. The queue says which it
+    // is: a request that IS there keeps its reason; none there = that Send
+    // wrote nothing and the reason changes as before any Send; a queue that
+    // cannot be read changes nothing.
     const sent = s.attempted && s.sentReasonKey && cards.REASONS[s.sentReasonKey];
     if (sent && arg !== s.sentReasonKey) {
-      await answer(`The request already sent carries the reason "${sent.label}". To change it, ask another admin to reject it in 🛂 Approvals, then send again.`, true);
-      arg = s.sentReasonKey;
+      let row = null;
+      let unread = false;
+      try { row = await require('../repositories/approvalQueueRepository').getByRequestId(s.requestId); } catch (_) { unread = true; }
+      if (unread) {
+        await answer(`It could not be checked just now whether the earlier Send went through with the reason "${sent.label}". Tap the reason again in a minute.`, true);
+        arg = s.sentReasonKey;
+      } else if (row) {
+        await answer(`The request already sent carries the reason "${sent.label}". To change it, ask another admin to reject it in 🛂 Approvals, then send again.`, true);
+        arg = s.sentReasonKey;
+      } else {
+        Object.assign(s, { attempted: false, sentReasonKey: null, adminsTold: false });
+        await answer();
+      }
     } else await answer();
     // A new reason is a new request, unless a Send of this one was already tried (it may have landed).
     if (s.reasonKey !== arg && !s.attempted) s.requestId = null;
