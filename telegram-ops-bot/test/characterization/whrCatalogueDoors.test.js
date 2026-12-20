@@ -282,6 +282,7 @@ test('Manage Catalog Stock ➕ Add: a tap that waited while a NEW Add was opened
   assert.equal(Number(rows[0][3]), 5, 'five, not ten');
   assert.equal(sessionStore.get('777').design, '7002', 'the new Add is still open');
   assert.equal(said(bot).filter((t) => /Catalog Stock\*\n/.test(t)).length, 1, 'one result card');
+  assert.ok(!said(bot).some((t) => /^⚠️ Not added/.test(t)), 'tap B is the same Submit tapped twice: it is told nothing, whatever is open now');
 });
 
 test('Manage Catalog Stock ➕ Add: after an unclear write a tap already waiting sends nothing; a tap made after the warning adds', async () => {
@@ -442,11 +443,13 @@ test('Manage Catalog Stock ➕ Add: an unclear write leaves another flow\'s sess
 
 // ── A tap that is not taken says so ──────────────────────────────────────────
 // A Submit that had to wait and then finds its Add gone writes nothing. When it
-// is the SAME Submit tapped twice it says nothing (the tests above). Any other
-// such tap is told: the live code wrote those, and the first form of this
-// guard passed them over in silence (found by the last independent check).
+// is a Submit that was already answered, tapped again, it says nothing (the
+// tests above). Any other such tap is told, once: the live code wrote those,
+// and the first form of this guard passed them over in silence (found by the
+// last independent check). The words say only what is true in every case, and
+// never "add it again" without looking: an earlier entry may be in the sheet.
 const notAdded = (design, size, qty, place) =>
-  `⚠️ Not added: ${design} · ${size} · ${qty} at ${place}. It had to wait, and the screen changed before it could be saved. If it is still needed, add it again.`;
+  `⚠️ Not added: ${design} · ${size} · ${qty} at ${place}. It had to wait and was not saved. Open 📋 View stock before you add it again.`;
 const notAddedSaid = (bot) => said(bot).filter((t) => /^⚠️ Not added/.test(t));
 const ticks = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r)); };
 
@@ -463,6 +466,95 @@ test('Manage Catalog Stock ➕ Add: another quantity tapped while the first is b
   assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 10, 'Northyard')]);
   const call = bot.calls.find((c) => c.method === 'sendMessage' && /^⚠️ Not added/.test(c.args.text));
   assert.ok(!(call.args.opts && call.args.opts.parse_mode), 'plain text: a design or a place may hold a Markdown character');
+
+  // A design with an underscore: sent as Markdown, Telegram would refuse the message (the strict bot does).
+  reset('');
+  const bot2 = fresh();
+  await tap(bot2, '777', 'act:manage_catalog_stock');
+  await tap(bot2, '777', 'cms:add');
+  await tap(bot2, '777', 'cms:adg:AB_1');
+  await tap(bot2, '777', 'cms:asz:Big');
+  await tap(bot2, '777', 'cms:awh:Northyard');
+  await Promise.all([tap(bot2, '777', 'cms:aqt:5'), tap(bot2, '777', 'cms:aqt:10')]);
+  assert.deepEqual(notAddedSaid(bot2), [notAdded('AB_1', 'Big', 10, 'Northyard')]);
+});
+
+test('Manage Catalog Stock ➕ Add: one answer for one entry, however often it is tapped', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  // Three taps of the same Submit: one row, one result card, nothing more.
+  reset('');
+  let bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  let before = said(bot).length;
+  await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
+  assert.equal(Number(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard')[0][3]), 5);
+  assert.equal(said(bot).length - before, 1, 'three taps, one message');
+
+  // 5, 10 and 20, then each of them again: the 5 is saved, the 10 and the 20 are told once each,
+  // and every repeated tap is an entry that was already answered.
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  before = said(bot).length;
+  await Promise.all([5, 10, 20, 5, 10, 20].map((n) => tap(bot, '777', `cms:aqt:${n}`)));
+  assert.equal(Number(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard')[0][3]), 5);
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 10, 'Northyard'), notAdded('7001', 'Big', 20, 'Northyard')], 'told once for the 10 and once for the 20, nothing for the repeated taps');
+  assert.equal(said(bot).length - before, 3, 'the result card and two refusals');
+
+  // Two taps that waited for the removal's lock while the person left: nothing is saved, and it is said ONCE.
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const stock = JSON.stringify(sheets._store.get('CatalogStock'));
+  let release;
+  const held = whReg.withAssignLock(() => new Promise((r) => { release = r; }));
+  const a = tap(bot, '777', 'cms:aqt:5');
+  const b = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  sessionStore.clear('777');
+  release(); await held; await a; await b;
+  assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), stock, 'nothing written');
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 5, 'Northyard')], 'one refusal for the two taps');
+});
+
+test('Manage Catalog Stock ➕ Add: a chip of an older card tapped while two entries wait changes neither what is said nor who is told', async () => {
+  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+  const older = (bot, data) => controller.handleCallbackQuery(bot, cb(data, '777', 900));
+  // 5, then 10, then an older SIZE chip: the 10 is told, and the words name the card it was tapped on (Big).
+  reset('');
+  let bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  let release;
+  let held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+  let first = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  let second = tap(bot, '777', 'cms:aqt:10');
+  await ticks();
+  let stray = older(bot, 'cms:asz:Small');
+  await ticks();
+  release(); await held; await first; await second; await stray;
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 10, 'Northyard')], 'the words are those of the entry that was not saved');
+
+  // 5 and 5 again, then an older DESIGN chip: the second 5 is still the first one tapped again, and is told nothing.
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+  first = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  second = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  stray = older(bot, 'cms:adg:7002');
+  await ticks();
+  release(); await held; await first; await second; await stray;
+  assert.equal(Number(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard')[0][3]), 5, 'saved once');
+  assert.deepEqual(notAddedSaid(bot), [], 'the same Submit tapped twice is told nothing, whatever was tapped after it');
+  assert.equal(said(bot).filter((t) => /Catalog Stock\*\n/.test(t)).length, 1, 'one result card');
 });
 
 test('Manage Catalog Stock ➕ Add: Back to another design, size or place with the SAME quantity while the first is being saved: not added, and told', async () => {

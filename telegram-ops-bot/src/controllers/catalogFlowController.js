@@ -1444,22 +1444,36 @@ const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_
 let cmsAddSeq = 0;
 const newCmsAddId = () => `${Date.now().toString(36)}-${(cmsAddSeq += 1)}`;
 /**
- * The last Submit of each person that closed or renewed its Add (its row was
- * written, or the write's answer was not clear), as the Add's id with the
- * values sent. A tap that waited and finds its Add gone is that same Submit
- * tapped twice when it carries the same id and the same values: it is passed
- * over in silence. Any other tap that finds its Add gone is TOLD that it was
- * not added (a different quantity, another place after Back, a second Add
- * finished meanwhile, an Add the person left while the tap waited): the live
- * code wrote those, and passing them over in silence lost an entry nobody
- * was told about. Nothing is written or withheld on this memory: it only
- * chooses between saying nothing and saying so.
+ * The Submits of each person that were already ANSWERED, as the Add's id
+ * with the values sent: its row was written, its write's answer was not
+ * clear (the person was warned), or it was told that it was not added. A tap
+ * that waited and finds its Add gone is such a Submit tapped again when it
+ * carries the same id and the same values: it is passed over in silence
+ * (one answer for one entry, however often it was tapped). Any other tap
+ * that finds its Add gone is TOLD that it was not added (another quantity,
+ * another place after Back, a second Add finished meanwhile, an Add the
+ * person left while the tap waited): the live code wrote those, and passing
+ * them over in silence lost an entry nobody was told about. Nothing is
+ * written or withheld on this memory: it only chooses between saying
+ * nothing and saying so. The last few per person are kept (an id belongs to
+ * one Add, so an older entry can never be met again).
  */
-const cmsLastSubmit = new Map();
+const cmsAnswered = new Map();
+const CMS_ANSWERED_KEPT = 20;
+const cmsWasAnswered = (userId, sig) => (cmsAnswered.get(String(userId)) || []).includes(sig);
+const cmsNoteAnswered = (userId, sig) => {
+  const k = String(userId);
+  const list = (cmsAnswered.get(k) || []).filter((x) => x !== sig);
+  list.push(sig);
+  cmsAnswered.set(k, list.slice(-CMS_ANSWERED_KEPT));
+};
 const cmsSubmitSig = (s, qty) => [s.addId, s.design, s.catalogSize, s.warehouse, qty]
   .map((v) => String(v === undefined || v === null ? '' : v).trim()).join('\u0001');
+// True wherever it can appear (the Add was closed by an earlier save, by the
+// person, or renewed after an unclear write), and it never tells the person
+// to add again without looking: an earlier entry may be in the sheet.
 const cmsOvertakenText = (s, qty) =>
-  `⚠️ Not added: ${s.design} · ${s.catalogSize} · ${qty} at ${s.warehouse}. It had to wait, and the screen changed before it could be saved. If it is still needed, add it again.`;
+  `⚠️ Not added: ${s.design} · ${s.catalogSize} · ${qty} at ${s.warehouse}. It had to wait and was not saved. Open 📋 View stock before you add it again.`;
 /**
  * FIX-CMSSTALE — is the session in the store an ➕ Add that already holds
  * these fields? A chip of an earlier Add card (or one tapped while another
@@ -1552,9 +1566,10 @@ async function submitCmsAdd(bot, chatId, userId) {
   // between them. No Telegram call inside it. Of several taps of one Submit
   // the first to get here writes: the session in the store must still be
   // this Add (`addId`), so a tap that waited while another wrote, or while
-  // a new Add was opened, adds nothing and touches nothing. The same Submit
-  // tapped twice is passed over in silence; any other tap that is not taken
-  // is told so (`cmsLastSubmit`), after the lock is released.
+  // a new Add was opened, adds nothing and touches nothing. A Submit that
+  // was already answered is passed over in silence when it is tapped again;
+  // any other tap that is not taken is told so, once (`cmsAnswered`), after
+  // the lock is released.
   //
   // Once its row is written the Add ENDS as it always has: the session in
   // the store is closed and the Add's card comes down, also when the person
@@ -1570,16 +1585,20 @@ async function submitCmsAdd(bot, chatId, userId) {
   };
   const sig = cmsSubmitSig(session, qty);
   const existing = await whReg().withAssignLock(async () => {
-    if (!mine()) return cmsLastSubmit.get(String(userId)) === sig ? CMS_CLOSED : CMS_OVERTAKEN;
+    if (!mine()) {
+      if (cmsWasAnswered(userId, sig)) return CMS_CLOSED;
+      cmsNoteAnswered(userId, sig);
+      return CMS_OVERTAKEN;
+    }
     let removedWh;
     try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
     if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
     const res = await writeRow();
     if (!CMS_KEPT.has(res)) {
-      cmsLastSubmit.set(String(userId), sig);
+      cmsNoteAnswered(userId, sig);
       sessionStore.clear(userId);
     } else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
-      cmsLastSubmit.set(String(userId), sig);
+      cmsNoteAnswered(userId, sig);
       // The row may have landed: a tap already waiting behind this one must
       // not send it again. Under a new id the session is another Add to it;
       // a tap made after the warning adds as before. Only this Add's own
