@@ -340,35 +340,35 @@ test('Manage Catalog Stock ➕ Add: after a write that is unclear AND cannot be 
   assert.equal(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard').length, 0, 'nothing reached the sheet');
 });
 
-test('Manage Catalog Stock ➕ Add: a flow opened while the row was being written keeps its session', async () => {
+test('Manage Catalog Stock ➕ Add: when its row is written the Add ends as on the live bot, also over a screen opened meanwhile', async () => {
+  // Known limit (the same on the live code): a screen opened while the row was being
+  // written is closed with the Add. The Add's chips carry no mark of their Add, so a kept
+  // screen would mean either a session with no card or a card with live chips.
   const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
   const tick = () => new Promise((r) => setImmediate(r));
-  reset('');
-  const bot = fresh();
-  await cmsTo(bot, '777');
-  await tap(bot, '777', 'cms:awh:Northyard');
-  let release;
-  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
-  const adding = tap(bot, '777', 'cms:aqt:5');
-  for (let i = 0; i < 10; i += 1) await tick();
-  // The Add is waiting for the catalogue lock. The person opens another flow.
-  await tap(bot, '777', 'act:supply_catalog');
-  const other = sessionStore.get('777');
-  assert.ok(other && other.type !== 'cms_add_flow', 'another flow is open now');
-  release(); await held; await adding;
-  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
-  assert.equal(rows.length, 1, 'the Add itself was written');
-  assert.equal(Number(rows[0][3]), 5);
-  const after = sessionStore.get('777');
-  assert.ok(after, 'the other flow still has its session');
-  assert.equal(after.type, other.type);
-  // That flow is drawn on the message the Add's card was: it is not taken down under it.
-  assert.equal(String(after.flowMessageId), '1001');
-  assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), [], 'the card the kept session is drawn on stays');
-  assert.equal(said(bot).filter((t) => /Added Catalog Stock\*\n/.test(t)).length, 1, 'the Add still says what it added');
+  for (const otherCard of [1001, 2002]) {
+    reset('');
+    const bot = fresh();
+    await cmsTo(bot, '777');
+    await tap(bot, '777', 'cms:awh:Northyard');
+    let release;
+    const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+    const adding = tap(bot, '777', 'cms:aqt:5');
+    for (let i = 0; i < 10; i += 1) await tick();
+    // The Add is waiting for the catalogue lock. The person opens another screen, on the Add's card or on another message.
+    await controller.handleCallbackQuery(bot, cb('act:supply_catalog', '777', otherCard));
+    assert.equal(String(sessionStore.get('777').flowMessageId), String(otherCard));
+    release(); await held; await adding;
+    const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+    assert.equal(rows.length, 1, 'the Add itself was written');
+    assert.equal(Number(rows[0][3]), 5);
+    assert.equal(sessionStore.get('777'), null, 'no session is left: never one whose card is gone');
+    assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), ['1001'], 'the Add\'s card comes down, with no live chips left on it');
+    assert.equal(said(bot).filter((t) => /Added Catalog Stock\*\n/.test(t)).length, 1, 'the Add says what it added');
+  }
 });
 
-test('Manage Catalog Stock ➕ Add: a NEW Add opened on the same card while the first was being written keeps its card and its session', async () => {
+test('Manage Catalog Stock ➕ Add: a new Add opened while the first was being written is closed with it, and a typed line is not taken as its design', async () => {
   const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
   const tick = () => new Promise((r) => setImmediate(r));
   reset('');
@@ -379,37 +379,18 @@ test('Manage Catalog Stock ➕ Add: a NEW Add opened on the same card while the 
   const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
   const adding = tap(bot, '777', 'cms:aqt:5');
   for (let i = 0; i < 10; i += 1) await tick();
-  // ⬅ Back to the design step opens a new Add (a new id) on the same message; the person chooses to type the design.
   await tap(bot, '777', 'cms:aback:design');
   await tap(bot, '777', 'cms:adtype');
-  const open = sessionStore.get('777');
-  assert.equal(open.step, 'design_typing');
+  assert.equal(sessionStore.get('777').step, 'design_typing');
   release(); await held; await adding;
-  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
-  assert.equal(rows.length, 1, 'the first Add was written, once');
-  assert.equal(Number(rows[0][3]), 5);
-  const after = sessionStore.get('777');
-  assert.ok(after && after.step === 'design_typing', 'the new Add is still open');
-  assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), [], 'and its card is still on screen');
-});
-
-test('Manage Catalog Stock ➕ Add: a flow opened on ANOTHER message keeps its session, and the Add\'s own card comes down as before', async () => {
-  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
-  const tick = () => new Promise((r) => setImmediate(r));
-  reset('');
-  const bot = fresh();
-  await cmsTo(bot, '777');
-  await tap(bot, '777', 'cms:awh:Northyard');
-  let release;
-  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
-  const adding = tap(bot, '777', 'cms:aqt:5');
-  for (let i = 0; i < 10; i += 1) await tick();
-  // The other flow is opened from an older menu message, not from the Add's card.
-  await controller.handleCallbackQuery(bot, cb('act:supply_catalog', '777', 2002));
-  assert.equal(String(sessionStore.get('777').flowMessageId), '2002');
-  release(); await held; await adding;
-  assert.equal(String((sessionStore.get('777') || {}).flowMessageId), '2002', 'the other flow keeps its session');
-  assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), ['1001'], 'only the Add\'s own card is taken down');
+  assert.equal(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard').length, 1, 'the first Add was written, once');
+  assert.equal(sessionStore.get('777'), null);
+  assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), ['1001']);
+  const before = bot.calls.length;
+  await controller.handleMessage(bot, { message_id: 60, chat: { id: '777', type: 'private' }, from: { id: '777' }, text: 'Stock 7001' });
+  const after = bot.calls.slice(before).map((c) => String((c.args && c.args.text) || ''));
+  assert.ok(!after.some((t) => /Add Catalog Stock/.test(t)), 'the typed line went to its own door, not to an Add with no card');
+  assert.equal(sessionStore.get('777'), null);
 });
 
 test('Manage Catalog Stock ➕ Add: with no session left when the write finishes, the card comes down and the result is said, as before', async () => {
@@ -428,25 +409,6 @@ test('Manage Catalog Stock ➕ Add: with no session left when the write finishes
   assert.equal(sessionStore.get('777'), null);
   assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), ['1001']);
   assert.equal(said(bot).filter((t) => /Added Catalog Stock\*\n/.test(t)).length, 1);
-});
-
-test('Manage Catalog Stock ➕ Add: a flow that does not record which message it is drawn on keeps the card too (it may be this one)', async () => {
-  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
-  const tick = () => new Promise((r) => setImmediate(r));
-  reset('');
-  const bot = fresh();
-  await cmsTo(bot, '777');
-  await tap(bot, '777', 'cms:awh:Northyard');
-  let release;
-  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
-  const adding = tap(bot, '777', 'cms:aqt:5');
-  for (let i = 0; i < 10; i += 1) await tick();
-  sessionStore.set('777', { type: 'made_up_older_flow', step: 'one' }); // an older flow: no flowMessageId
-  release(); await held; await adding;
-  assert.equal((sessionStore.get('777') || {}).type, 'made_up_older_flow');
-  assert.deepEqual(bot.calls.filter((c) => c.method === 'deleteMessage'), []);
-  assert.equal(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard').length, 1, 'the Add was written');
-  sessionStore.clear('777');
 });
 
 test('Manage Catalog Stock ➕ Add: an unclear write leaves another flow\'s session exactly as it was', async () => {
