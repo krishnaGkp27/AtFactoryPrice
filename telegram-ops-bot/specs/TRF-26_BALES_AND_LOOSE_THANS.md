@@ -1,6 +1,6 @@
 # TRF-26 — a transfer carries complete bales and loose thans
 
-**Status:** signed off by the owner on 19-Dec-2026, being built on the session branch. Not deployed.
+**Status:** signed off by the owner on 19-Dec-2026, built the same day, joined with the live code and checked again on 20-Dec-2026; deployed 20-Dec-2026, alone (the waiting catalogue work is not part of it). The owner's live check is its first run on a phone.
 
 A transfer between two stores counted and moved whole bale numbers only. An opened bale (a bale
 some of whose thans were sold or moved) counted as one "bale"; the warehouse person saw a bare
