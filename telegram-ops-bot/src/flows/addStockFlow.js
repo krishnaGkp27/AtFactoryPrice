@@ -54,6 +54,8 @@ const { downloadTelegramFile } = require('../utils/telegramFiles');
 const { fmtQty } = require('../utils/format');
 const logger = require('../utils/logger');
 const { isNotModified } = require('../utils/telegramUI');
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_WAREHOUSE_NAME_LEN = 40;
@@ -158,6 +160,7 @@ async function handleCallback(bot, callbackQuery) {
         await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired. Type "Add stock" to restart.', show_alert: true });
         return true;
       }
+      if (await _refusePickedRemoved(bot, callbackQuery, chatId, userId, warehouse)) return true;
       await bot.answerCallbackQuery(callbackQuery.id, { text: `→ ${warehouse}` });
       await _editToPlainText(bot, callbackQuery.message, `🏭 Target warehouse: *${warehouse}*`, { parse_mode: 'Markdown' });
       await _openFileStep(bot, chatId, userId, warehouse);
@@ -167,6 +170,7 @@ async function handleCallback(bot, callbackQuery) {
     // Legacy name-based pick (cards sent before the whi: upgrade).
     if (data.startsWith('addstock:wh:')) {
       const warehouse = data.slice('addstock:wh:'.length);
+      if (await _refusePickedRemoved(bot, callbackQuery, chatId, userId, warehouse)) return true;
       await bot.answerCallbackQuery(callbackQuery.id, { text: `→ ${warehouse}` });
       await _editToPlainText(bot, callbackQuery.message, `🏭 Target warehouse: *${warehouse}*`, { parse_mode: 'Markdown' });
       await _openFileStep(bot, chatId, userId, warehouse);
@@ -203,6 +207,7 @@ async function reopenFileStep({ bot, chatId, userId, warehouse }) {
  * was with the second admin).
  */
 async function _openFileStep(bot, chatId, userId, warehouse) {
+  if (await _endIfRemoved(bot, chatId, userId, warehouse)) return;
   _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse });
   const sent = await _promptForFile(bot, chatId, warehouse);
   if (sent && sent.message_id) _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse, promptMessageId: sent.message_id });
@@ -217,6 +222,8 @@ async function handleDocument({ bot, chatId, userId, msg, session }) {
   // PL-3c — a file has come: the door's fifteen minutes start again, so a
   // stop card's "send the file again" holds for a corrected file as well.
   _setSession(userId, { type: SESSION_AWAIT_FILE, warehouse: session.warehouse, promptMessageId: session.promptMessageId });
+  // WH-R1 — a file sent into a door opened before the warehouse was removed.
+  if (await _endIfRemoved(bot, chatId, userId, session.warehouse)) return true;
 
   const doc = msg.document;
   if (!doc) {
@@ -565,6 +572,12 @@ async function handleTextMessage({ bot, chatId, userId, text, session }) {
         { reply_markup: _cancelOnlyKeyboard() });
       return true;
     }
+    // WH-R1 — a removed warehouse cannot receive goods; another name may be typed.
+    const no = await _removedRefusal(name);
+    if (no) {
+      await bot.sendMessage(chatId, no, { parse_mode: 'Markdown', reply_markup: _cancelOnlyKeyboard() });
+      return true;
+    }
     await bot.sendMessage(chatId, `🏭 Target warehouse: *${name}* (new)`, { parse_mode: 'Markdown' });
     await _openFileStep(bot, chatId, userId, name);
     return true;
@@ -584,6 +597,39 @@ async function handleTextMessage({ bot, chatId, userId, text, session }) {
 
 function _setSession(userId, data) {
   sessionStore.set(userId, { ...data, ttlMs: SESSION_TTL_MS, step: data.type });
+}
+
+/** WH-R1 — the refusal (Markdown) when `warehouse` is marked removed, else null. Lenient. */
+async function _removedRefusal(warehouse) {
+  const R = whReg();
+  return R.isIn(await R.removedSet('lenient'), warehouse) ? R.arrivedText(warehouse, { md: true }) : null;
+}
+
+/** WH-R1 — a chip of a picker drawn before the removal: said, and the picker drawn again. */
+async function _refusePickedRemoved(bot, callbackQuery, chatId, userId, warehouse) {
+  if (!(await _removedRefusal(warehouse))) return false;
+  await bot.answerCallbackQuery(callbackQuery.id, { text: `🔒 ${warehouse} was removed. Pick another warehouse.`, show_alert: true });
+  // The old picker's chips index the OLD list: take them off, so a second tap
+  // on it cannot open the store that now sits at that index.
+  const m = callbackQuery.message;
+  if (m && m.chat) {
+    try {
+      await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: m.chat.id, message_id: m.message_id });
+    } catch (e) {
+      if (!isNotModified(e)) logger?.warn?.(`[addStockFlow] old picker keyboard not removed: ${e.message}`);
+    }
+  }
+  await _renderWarehousePicker(bot, chatId, userId);
+  return true;
+}
+
+/** WH-R1 — the door ends here when its warehouse was removed (nothing is staged). */
+async function _endIfRemoved(bot, chatId, userId, warehouse) {
+  const no = await _removedRefusal(warehouse);
+  if (!no) return false;
+  sessionStore.clear(userId);
+  await bot.sendMessage(chatId, no, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] } });
+  return true;
 }
 
 function _eqCi(a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
@@ -637,7 +683,8 @@ async function _renderWarehousePicker(bot, chatId, userId) {
   // _listAllowedWarehouses is the same source the validator trusts.
   let warehouses = [];
   try {
-    warehouses = await _listAllowedWarehouses();
+    // WH-R1 — a removed warehouse is not offered.
+    warehouses = await whReg().pickable(await _listAllowedWarehouses());
   } catch (err) {
     logger?.error?.(`[addStockFlow] warehouse list failed: ${err.message}`);
   }
