@@ -154,21 +154,26 @@ test('an old chip of a LATER step does nothing inside an Add that has not reache
   assert.equal(sessionStore.get(A).warehouse, 'Testhouse');
 });
 
-test('a design chip tapped while another screen\'s session is open starts a new Add of its own', async () => {
+test('a design chip does nothing while another screen\'s session is open; with no session it starts an Add, as before', async () => {
   reset();
   const bot = fresh();
   await tap(bot, 'act:manage_catalog_stock');
   await tap(bot, 'cms:add'); // the design card, with its chips
   await tap(bot, 'act:supply_catalog');
   await tap(bot, 'csf:wh:Northyard');
-  assert.equal(sessionStore.get(A).type, 'catalog_supply_flow');
+  const open = JSON.stringify(sessionStore.get(A));
+  assert.match(open, /"type":"catalog_supply_flow"/);
+  const shown = drawn(bot);
+  await tap(bot, 'cms:adg:7001');
+  assert.equal(JSON.stringify(sessionStore.get(A)), open, 'no design is written onto the other screen\'s session, and it is not replaced');
+  assert.equal(drawn(bot), shown, 'no Add is drawn: no new card is left on screen');
+  // No session at all (it ran out): the chip starts an Add, as it always has.
+  sessionStore.clear(A);
   await tap(bot, 'cms:adg:7001');
   const s = sessionStore.get(A);
-  assert.equal(s.type, 'cms_add_flow', 'an Add, not the other screen\'s session with a design written on it');
+  assert.equal(s.type, 'cms_add_flow');
   assert.equal(s.design, '7001');
-  assert.ok(s.addId, 'with an id of its own');
-  assert.equal(s.flowPrefix, undefined, 'nothing of the other screen is carried along');
-  assert.equal(s.warehouse, undefined);
+  assert.ok(s.addId);
 });
 
 test('an old ◀️ Back of an Add card does nothing while another screen\'s session is open', async () => {

@@ -1844,7 +1844,15 @@ async function submitCmsAdd(bot, chatId, userId) {
   // between them. No Telegram call inside it. Of several taps of one Submit
   // the first to get here writes: the session in the store must still be
   // this Add (`addId`), so a tap that waited while another wrote, or while
-  // a new Add was opened, adds nothing and touches no other session.
+  // a new Add was opened, adds nothing and touches nothing.
+  //
+  // Once its row is written the Add ENDS as it always has: the session in
+  // the store is closed and the Add's card comes down, also when the person
+  // opened another screen while the row was being written (that screen is
+  // closed with it). Keeping that screen was tried twice and each way left
+  // a worse corner (a session with no card; a card with live chips): the
+  // Add's chips carry no mark of the Add they belong to, so nothing here
+  // can tell whose card a message is.
   /** The session in the store, while it is still THIS Add's (else null). */
   const mine = () => {
     const cur = sessionStore.get(userId);
@@ -1856,16 +1864,14 @@ async function submitCmsAdd(bot, chatId, userId) {
     try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
     if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
     const res = await writeRow();
-    // Only this Add's own session is closed or renewed: a flow the person
-    // opened while the row was being written keeps its session as it is.
-    const cur = mine();
-    if (!cur) return res;
     if (!CMS_KEPT.has(res)) sessionStore.clear(userId);
     else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
       // The row may have landed: a tap already waiting behind this one must
       // not send it again. Under a new id the session is another Add to it;
-      // a tap made after the warning adds as before.
-      saveSession(userId, { ...cur, addId: newCmsAddId() });
+      // a tap made after the warning adds as before. Only this Add's own
+      // session is renewed: another screen's is left exactly as it is.
+      const cur = mine();
+      if (cur) saveSession(userId, { ...cur, addId: newCmsAddId() });
     }
     return res;
   });
@@ -1888,15 +1894,8 @@ async function submitCmsAdd(bot, chatId, userId) {
   const action = existing ? 'Updated' : 'Added';
   const newTotal = existing ? existing.in_office_qty + qty : qty;
 
-  // This Add's session was closed inside the lock; whatever is in the store
-  // now belongs to a flow opened since, and is left alone. So is its card:
-  // the Add's own card comes down unless that flow is drawn on the very same
-  // message (a session kept with its card deleted would take the person's
-  // next typed line with nothing on screen to say why).
-  const since = sessionStore.get(userId);
-  const sameCard = !!since && (since.flowMessageId === undefined || since.flowMessageId === null
-    || String(since.flowMessageId) === String(session.flowMessageId));
-  if (!sameCard) await safeDelete(bot, chatId, session.flowMessageId);
+  await safeDelete(bot, chatId, session.flowMessageId);
+  sessionStore.clear(userId);
 
   const rows = [
     [{ text: '➕ Add more', callback_data: 'cms:add' }],
@@ -2204,9 +2203,13 @@ async function handleCmsCallback(bot, callbackQuery) {
   }
   if (data.startsWith('cms:adg:')) {
     const design = data.slice('cms:adg:'.length);
-    // FIX-CMSSTALE: a design chip tapped while another screen's session is open starts a new Add of its own.
+    // FIX-CMSSTALE: a design chip of an earlier Add card does nothing while
+    // another screen's session is open (it wrote the design onto that
+    // session and drew the Add over its card). With no session at all it
+    // starts an Add, as it always has.
     const open = sessionStore.get(uid);
-    const s = isCmsAdd(open) ? open : { type: 'cms_add_flow', addId: newCmsAddId() };
+    if (open && !isCmsAdd(open)) return true;
+    const s = open || { type: 'cms_add_flow', addId: newCmsAddId() };
     s.design = design;
     saveSession(uid, s);
     await showCmsAddSizePicker(bot, chatId, uid);
