@@ -948,6 +948,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // its two bales the same way; the same call reads both kinds of request.
   const frozen = require('./baleSwitch').freezeProblem({ pending, requestId, aj });
   if (frozen) return { ok: false, message: frozen.message };
+  // WH-R1 — a request that would land goods at, or assign, a REMOVED warehouse
+  // is refused when approved. Any other action passes with no read and no wait.
+  const removal = require('./warehouseRemoval');
+  if (removal.arrivalNames(aj).length) {
+    const arriving = await removal.arrivalProblem(aj);
+    if (arriving) return { ok: false, message: arriving.message };
+  }
   // Fix B — captured by the sale_bundle branch so the caller can surface
   // partially-applied sales.
   let bundleReport = null;
@@ -1895,6 +1902,26 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // approval-events handler if/when we want it. For now the
     // requester + approver both get direct messages via the existing
     // approval pipeline, which is sufficient signal.
+  } else if (aj.action === 'remove_warehouse' || aj.action === 'restore_warehouse') {
+    // WH-R1 (owner, 20-Dec-2026) — ONE Settings mark (WAREHOUSES_REMOVED); no
+    // sheet row is deleted or rewritten. services/warehouseRemoval checks the
+    // pair, runs the guard again and writes the mark; a re-run writes nothing.
+    const res = await removal.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy, pending });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = removal.AFTER_APPLY_HINT;
+    if (res.tell) {
+      afterClosed = async () => {
+        const approvalCards = require('./approvalCards');
+        const adminNotice = require('./adminNotice');
+        const bot = adminNotice.boundBot();
+        await adminNotice.tell(require('./warehouseRemovalCards').noticeText(aj, {
+          ref: approvalCards.shortRequestRef(requestId),
+          askerName: await approvalCards.resolveUserLabel(item.user, bot),
+          approverName: await approvalCards.resolveUserLabel(approvedBy, bot, { approver: true }),
+        }), { except: [String(item.user), String(approvedBy)] });
+      };
+    }
   } else if (aj.action === 'release_backup') {
     // BKP-3 (owner, 19-Nov-2026: "make it available only through two
     // admins") — nothing on a sheet changes here. What the second admin
@@ -2984,6 +3011,12 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // WRITTEN it, a rejection undoes nothing; ✅ Approve closes the request.
   if (aj.action === 'move_bale_sales') {
     const can = await require('./baleSaleMove').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // WH-R1 — a remove / restore whose Settings mark an Approve has already
+  // written cannot be rejected: ✅ Approve closes it.
+  if (aj.action === 'remove_warehouse' || aj.action === 'restore_warehouse') {
+    const can = await require('./warehouseRemoval').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
   // TRF-25 (decision 1) — the request of a transfer's new customer cannot be

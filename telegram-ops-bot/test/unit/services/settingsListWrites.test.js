@@ -22,6 +22,12 @@ const assert = require('node:assert/strict');
 const { installFakeSheets, SRC } = require('../../helpers/controllerHarness');
 const { createFakeSheets } = require('../../helpers/fakeSheets');
 
+// WH-R1: the removed-warehouse check of the approval executor reads Settings
+// strictly; this file runs without a Settings sheet, so nothing is removed here.
+const warehouseRegistryWH = require(path.join(SRC, 'services/warehouseRegistry'));
+warehouseRegistryWH._force(new Set());
+test.after(() => warehouseRegistryWH._force(null));
+
 const fake = createFakeSheets({});
 // Fail the next N data reads of a sheet (a transient outage). The header
 // read of settingsRepository.set (A1:C1) is never failed.

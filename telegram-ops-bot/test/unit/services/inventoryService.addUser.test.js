@@ -17,6 +17,12 @@ const pendingUserService = require('../../../src/services/pendingUserService');
 const auditLogRepository = require('../../../src/repositories/auditLogRepository');
 const auth = require('../../../src/middlewares/auth');
 
+// WH-R1: the removed-warehouse check of the approval executor reads Settings
+// strictly; this file runs without a Settings sheet, so nothing is removed here.
+const warehouseRegistryWH = require('../../../src/services/warehouseRegistry');
+warehouseRegistryWH._force(new Set());
+test.after(() => warehouseRegistryWH._force(null));
+
 /** Install stubs and return the captured Users.append row (if any). */
 function stub(actionJSON) {
   const captured = {};
