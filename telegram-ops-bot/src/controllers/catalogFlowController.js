@@ -1556,8 +1556,14 @@ async function submitCmsAdd(bot, chatId, userId) {
   const newTotal = existing ? existing.in_office_qty + qty : qty;
 
   // This Add's session was closed inside the lock; whatever is in the store
-  // now belongs to a flow opened since, and is left alone.
-  await safeDelete(bot, chatId, session.flowMessageId);
+  // now belongs to a flow opened since, and is left alone. So is its card:
+  // the Add's own card comes down unless that flow is drawn on the very same
+  // message (a session kept with its card deleted would take the person's
+  // next typed line with nothing on screen to say why).
+  const since = sessionStore.get(userId);
+  const sameCard = !!since && (since.flowMessageId === undefined || since.flowMessageId === null
+    || String(since.flowMessageId) === String(session.flowMessageId));
+  if (!sameCard) await safeDelete(bot, chatId, session.flowMessageId);
 
   const rows = [
     [{ text: '➕ Add more', callback_data: 'cms:add' }],
