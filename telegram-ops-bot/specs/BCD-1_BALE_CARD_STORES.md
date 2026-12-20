@@ -1,6 +1,7 @@
 # BCD-1 — the bale card says where each than is
 
-**Built 20-Dec-2026. Tested offline only. Goes live on the owner's word.**
+**Built 20-Dec-2026. Deployed 20-Dec-2026 on the owner's word ("Yes, deploy the bale card change"), on top of the
+transfer release TRF-26 that another session had deployed that morning. Before the deploy it was tested offline only.**
 
 ## The owner's words
 
@@ -90,8 +91,9 @@ reviewer.
 
 ## Not done (the owner's word)
 
-- The transfer cards and the dispatcher's picker still print a part-sold bale as a bare number and
-  `×1B` (the marker layout shown the same day: he chose the bale card only).
+- The transfer cards and the dispatcher's picker: no longer open. TRF-26 (another session, live since
+  20-Dec-2026) counts a bale that is not complete in its store as loose thans on every transfer door,
+  which is what the marker layout shown the same day asked for. Nothing of that layout was built here.
 - 📋 List Bales still prints the store of a bale's first row (`6147 · Kano office · 1/5t`), and the
   Edit Bale refusal names the first row's store.
 - The card does not say how a than came to be where it is.
@@ -101,3 +103,11 @@ reviewer.
 1. Type `6147`. The card reads `Stores: Kano office (4 sold) · Lagos (1 on the shelf)` and than 5
    ends `· Lagos`.
 2. Type a bale that sits in one store. Its card reads as it always did.
+
+## The deploy
+
+While the build waited for the owner's word, `main` moved: TRF-26 (a transfer carries complete bales and
+loose thans) went live. The three commits were put on top of that code unchanged (the same change to
+every file; the controller's two places do not meet TRF-26's three). The full gate was run on exactly that
+code before the push: 5,572 tests pass, smoke 614, lint 0 errors. The combination was not read by another
+reviewer: TRF-26 does not touch the bale card, `getPackageSummary` or the helper.
