@@ -1,6 +1,6 @@
 # WH-R1 — Remove a warehouse (and restore it)
 
-**Status: PROPOSAL, 20-Dec-2026. Nothing is built. The layout was shown to the owner the same day; build only on his go.**
+**Status: SIGNED OFF 20-Dec-2026 (the owner, on the layout and its four points: "Go with all your recommendations"). Being built on a line of its own on top of the live code; not deployed.**
 
 Owner, 20-Dec-2026, on the 🏭 Warehouses screen (Add Warehouse · Manage Warehouses · Display Units):
 "I can see only warehouse addition. Can you make an option to remove warehouse, making sure that
@@ -67,9 +67,65 @@ mistake (APR-OLD spec §5); no bot screen removes a warehouse.
 7. **Restore is the same door.** ➕ Add Warehouse for a removed name answers "was removed — use
    ↩️ Restore" (door and executor), so an old waiting add request cannot bring a name back.
 
-## 3. The screens (as shown to the owner)
+## 3. The screens (as shown to the owner and signed off, 20-Dec-2026)
 
-See the chat of 20-Dec-2026; the layout is copied into §3 when the owner signs it off.
+The words below are the contract: the tests assert them.
+
+**The Warehouses screen** gains one tile (registry order: Add Warehouse · Manage Warehouses ·
+Remove Warehouse · Display Units):
+
+```
+🏭 Warehouses
+[🏭 Add Warehouse]    [🏭 Manage Warehouses]
+[➖ Remove Warehouse] [📐 Display Units]
+```
+
+**Pick the warehouse** (each chip shows what it holds on the shelf; two chips a row, eight a page):
+
+```
+➖ Remove a warehouse
+Nothing is deleted. Goods, sales and reports stay as they are.
+
+[Cashmere · empty]  [Chinos · empty]
+[Cashmere Store · 730B]  [IDUMOTA · 201B + 4t]
+[↩️ Restore a removed warehouse (1)]
+```
+
+**Still in use: refused, with the reasons**
+
+```
+➖ Remove Lagos: not possible yet
+🔒 102B on the shelf
+🔒 3B on the road (transfer 18Dec·02)
+🔒 2 waiting requests name it: R-4F72, R-9A01
+Move the goods out with 🚚 Transfer Stock and finish these first.
+```
+
+**Empty: the check card**
+
+```
+➖ Remove Chinos?
+✅ No goods on the shelf or on the road
+✅ No waiting request names it
+✅ No catalogue books
+📒 Past sales from it stay in every report
+👥 Still pointing at it: 2 employees, 5 customers (their records are not changed)
+
+Why?
+[Added by mistake] [Closed] [Duplicate name]
+```
+
+A reason chip turns the same card into the send card (`Reason: Added by mistake` in place of
+`Why?`, then `[✅ Send for approval]`). A second admin approves.
+
+**Restore** is the same door (`↩️ Restore a removed warehouse (n)`), with the same two admins.
+➕ Add Warehouse for a removed name answers that it was removed and points to ↩️ Restore.
+
+The owner's four points, all taken as recommended: (1) two admins for remove and for restore, and
+Add Warehouse moves to two admins as well; (2) refused while an employee's ONLY store is the one
+being removed; (3) refused while catalogue books are counted there; (4) the protected files: two
+new approval types in `risk/evaluate.js`, additions to the main controller for the tile and the
+store pickers it draws, one new Settings row, no sheet column.
 
 ## 4. Where the mark must be read (from the map)
 
@@ -122,3 +178,68 @@ never a sole admin · a request left waiting past 14 days (APR-OLD asks; the gua
 5. Files that need his word: `risk/evaluate.js` (two action codes), the main controller (the tile,
    its route, the Manage Warehouses screen, the store ticks and store steps it draws), one new
    Settings key. No sheet column.
+
+## 7. The build contract (what the code must do)
+
+Decided by the agent inside the signed-off rule; each is reported to the owner.
+
+**Names.** `warehouseRegistry.key(name)`: NFC, characters that cannot be seen removed, a no-break
+space read as a space, trimmed, spaces collapsed, lower-case. Every comparison of a warehouse name
+made for this feature uses it.
+
+**The mark.** Settings `WAREHOUSES_REMOVED`: the names, comma-separated (the convention of
+`WAREHOUSE_LIST`; a hand edit with `;` or a new line is read too), compared by key. Blank = nothing
+is removed. Written only by the two executors, under one lock, after a fresh strict read; a name
+holding `,` `;` or a line break cannot be removed by the bot. `WAREHOUSE_LIST`, the Locations
+register and every other sheet are not written. Clearing the cell by hand undoes every removal (an
+emergency valve; it bypasses the two admins, like every Settings cell).
+
+**Reads.** A screen reads the mark leniently (`settingsRepository.getAll`, 30 s cache; a failed
+read shows the name, which loses nothing). The guard, the two executors and the Add Warehouse
+dedup read strictly; a read that fails changes nothing and says so.
+
+**Hidden** (goods arrive, or a store is assigned): the list in §4. **Shown and marked `· removed`**
+where stock is chosen FROM and the store holds available rows: the Supply Request store chips, the
+Transfer Stock source, Sell Bale and Sell Bundles. **Never filtered:** the shared readers and the
+history screens.
+
+**The guard** (`warehouseRemoval.judge`), on fresh strict reads, at the check card, at Send and in
+the executor (which leaves its own request out):
+
+| Blocks | Line on the card |
+|---|---|
+| a row at the store (any spelling of the key) whose status is not `sold` | `🔒 102B on the shelf` · `🔒 3B on the road` · `🔒 2 rows with an unusual status` |
+| an open transfer from or to it, at any stage | `🔒 Open transfer 18Dec·02` |
+| any other waiting request that names it; a waiting request that cannot be read | `🔒 2 waiting requests name it: R-4F72, R-9A01` |
+| catalogue books counted IN THE OFFICE there | `🔒 6 catalogue books are counted there` |
+| an active employee (not an admin) whose ONLY store it is | `🔒 Musa's only store is Chinos` |
+
+Disclosed, never blocking: past sales (`📒`), employees and customers who have it among several
+stores, linked people pinned to it, catalogue books given from there that are still out (they can
+be returned to another place: only books in the office can be moved, so only those block), other
+spellings of the name.
+
+**The requests.** `remove_warehouse` `{ name, key, reason, reasonCode, facts }` and
+`restore_warehouse` `{ name, key }`, raised through `approvalGate.raise`, tap only, asked only by an
+admin in Railway `ADMIN_IDS`, in `WRITE_ACTIONS` + `ALWAYS_APPROVAL_ACTIONS` + `DUAL_ADMIN_ACTIONS`.
+The asking admin is the first of the two; one OTHER admin approves; the executor refuses a pair
+that is not two different `ADMIN_IDS` admins. One open request per name (a remove and a restore of
+one name cannot both wait). `add_warehouse` joins `DUAL_ADMIN_ACTIONS` (an employee's request needs
+two admins; an admin's own still needs one other admin).
+
+**The executors.** Remove: the pair, then the guard again, then the mark. Restore: the pair, then
+the mark taken off. Each is safe to run twice (a name already removed, or already restored, is a
+success that writes nothing). After the request is closed every admin is told in one message.
+
+**Every request that would land goods at, or assign, a removed store is refused when it is
+approved** (`warehouseRemoval.arrivalProblem`, asked once in `executeApprovedAction` before any
+action): container and goods receipts, a new employee's stores, a new customer's store, a catalogue
+entry's place, a catalogue return's place, an old Add Warehouse or rename for the name. A return,
+a sale revert or a restart is NEVER refused: the goods go back to the store they came from, and
+when that store is removed every admin is told. A new transfer to a removed store is refused when
+it is raised.
+
+**Data Health** gains one check: live stock (any row that is not `sold`) at a removed warehouse.
+
+**Not changed:** `approvalEvents.js`; any sheet column; the Locations register; what a person's
+Users row or a customer's row holds.
