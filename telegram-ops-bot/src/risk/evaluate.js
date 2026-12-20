@@ -263,6 +263,9 @@ const DUAL_ADMIN_ACTIONS = [
   // refuses a pair that is not two different ADMIN_IDS admins, so the
   // sole-admin self-approval the queue otherwise allows switches nothing.
   'switch_bales',
+  // WH-ADD2 (owner, 20-Dec-2026: "Add Warehouse moves to two admins as well") —
+  // an employee's request needs two admins; an admin's own needs one other admin.
+  'add_warehouse',
 ];
 
 /**

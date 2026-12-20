@@ -1,7 +1,7 @@
 /**
  * Standalone Add-Warehouse flow — WH-C1.
  *
- * Reaches the same dual-admin-gated `add_warehouse` action that's already
+ * Reaches the same dual-admin-gated (two admins since WH-ADD2) `add_warehouse` action that's already
  * embedded inside the GRN flow's warehouse picker, but as a first-class
  * admin activity in its own right.
  *
@@ -149,6 +149,32 @@ async function render(bot, chatId, userId, prompt, rows) {
 const { cancelRow } = require('../utils/flowKit').rowsFor('wh');
 
 /**
+ * WH-ADD2 — who approves, in the requester's words. Counted exactly as the
+ * deciding DUAL-1 gate counts it (approvalEvents.handleApprovalCallback):
+ * `riskEvaluate.requiredAdminApprovals` over the same pool — the Railway
+ * admins plus the sheet-role admins, minus an admin requester — and strict
+ * (two) when the pool cannot be read, so the card never says fewer
+ * approvals than the gate will ask.
+ */
+function approverWords(userId) {
+  const requesterIsAdmin = auth.isAdmin(String(userId));
+  let adminCount = 2;
+  try {
+    const envAdmins = require('../config').access.adminIds.map(String);
+    let sheetAdmins = [];
+    try { sheetAdmins = (auth._internals.snapshotAdmins() || []).map(String); } catch (_) { /* cache not ready */ }
+    const pool = new Set([...envAdmins, ...sheetAdmins]);
+    if (requesterIsAdmin) pool.delete(String(userId));
+    adminCount = pool.size;
+  } catch (_) { /* keep 2 — strict, as the gate */ }
+  const required = riskEvaluate.requiredAdminApprovals({
+    action: 'add_warehouse', requesterIsAdmin, adminCount, dual: true,
+  });
+  if (required >= 2) return 'two admins';
+  return requesterIsAdmin ? 'one other admin (you cannot approve your own)' : 'one admin';
+}
+
+/**
  * UX-C1 policy: every error re-renders the anchored card with the
  * error text inline AND a step-appropriate retry/cancel keyboard, so
  * the user is never stranded at the bottom of the chat with no buttons.
@@ -196,7 +222,7 @@ async function start(bot, chatId, userId, messageId) {
     + `• 1–${MAX_NAME_LEN} characters\n`
     + '• Letters, digits, spaces, hyphens only\n'
     + '• Spaces are collapsed, names Title-Cased\n\n'
-    + '_Will be queued for 2nd-admin approval — your submit cannot self-approve._',
+    + `_Will be queued for approval by ${approverWords(userId)}._`,
     [cancelRow(), [{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]],
   );
 }
@@ -245,7 +271,7 @@ async function handleText(bot, msg) {
   sessionStore.set(userId, session);
 
   await render(bot, chatId, userId,
-    `Confirm new warehouse:\n\n• Name: *${name}*\n\n_On submit: queued for 2nd-admin approval. Once approved, the name appears in every picker (Receive Goods, Bulk Receive, Photo Receive)._`,
+    `Confirm new warehouse:\n\n• Name: *${name}*\n\n_On submit: queued for approval by ${approverWords(userId)}. Once approved, the name appears in every picker (Receive Goods, Bulk Receive, Photo Receive)._`,
     [
       [{ text: '✅ Submit for approval', callback_data: 'wh:submit' }],
       [{ text: '⬅ Back (change name)', callback_data: 'wh:back' }],
@@ -329,7 +355,7 @@ async function submit(bot, chatId, userId) {
   // UX-C1: render success card BEFORE clearing — same lesson as
   // procurementPlanView.submitNewPO. Otherwise the user gets silence.
   await render(bot, chatId, userId,
-    `⏳ *Submitted for approval*\n\n• Warehouse: *${name}*\n• Request: \`${requestId}\`\n• Approver: 2nd admin (you cannot self-approve)\n\n_You'll get a notification when approved. The name will appear in every picker once it's in._`,
+    `⏳ *Submitted for approval*\n\n• Warehouse: *${name}*\n• Request: \`${requestId}\`\n• Approver: ${approverWords(userId)}\n\n_You'll get a notification when approved. The name will appear in every picker once it's in._`,
     [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]],
   );
   sessionStore.clear(userId);
