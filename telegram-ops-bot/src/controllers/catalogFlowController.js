@@ -1461,8 +1461,16 @@ const cmsDoubledText = (design, size, place, rows) =>
   `⚠️ Nothing was changed: ${doubledText(design, size, place, rows)}. ${MAKE_ONE} Until then the bot changes neither.`;
 
 async function submitCmsAdd(bot, chatId, userId) {
-  const session = sessionStore.get(userId);
-  if (!session) return;
+  const stored = sessionStore.get(userId);
+  if (!stored) return;
+  // FIX-CMSSNAP: this Submit saves what its card showed when it was tapped.
+  // The store hands out the session object itself, and the next chip
+  // handler writes onto that object before it saves: a design, size or place
+  // chip of an older card, tapped while this row was still being saved,
+  // changed what was saved (and the place that was checked against the
+  // removed list was then not the place that was written). A copy cannot be
+  // changed by a later tap.
+  const session = { ...stored };
   // FIX-CMSSTALE: only an Add that has its design, size and place writes.
   // An old quantity chip tapped while another screen's session was open used
   // to add a row with no design and no size from that session's fields.
