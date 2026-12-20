@@ -380,6 +380,7 @@ async function getAllStrict() {
   return readFresh();
 }
 
+/** No cache; throws when the sheet cannot be read; refreshes the cache. FIX-SETLIST / WH-R1. */
 async function readFresh() {
   const rows = await sheets.readRange(SHEET, 'A2:C');
   const map = { ...DEFAULTS };
@@ -465,4 +466,4 @@ async function ensureRow(key, value) {
   });
 }
 
-module.exports = { getAll, getAllStrict, set, ensureRow, invalidateCache, ensureHeader, DEFAULTS };
+module.exports = { getAll, getAllStrict, getAllFresh: readFresh, set, ensureRow, invalidateCache, ensureHeader, DEFAULTS };

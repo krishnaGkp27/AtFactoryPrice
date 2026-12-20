@@ -102,6 +102,8 @@ const realGetAll = settingsRepository.getAll;
 const realGetAllStrict = settingsRepository.getAllStrict;
 settingsRepository.getAll = async () => ({ ...settingsRepository.DEFAULTS, ...SETTINGS });
 settingsRepository.getAllStrict = async () => ({ ...settingsRepository.DEFAULTS, ...SETTINGS });
+const realGetAllFresh = settingsRepository.getAllFresh;
+settingsRepository.getAllFresh = async () => ({ ...settingsRepository.DEFAULTS, ...SETTINGS });
 settingsRepository.set = async (key, value) => { settingsWrites.push([key, value]); SETTINGS = { ...SETTINGS, [key]: value }; return true; };
 inventoryRepository.getWarehouses = async () => ['IDUMOTA'];
 auditLogRepository.append = async (event, payload, by) => { audit.push({ event, payload, by }); };
@@ -111,7 +113,7 @@ contactsRepository.append = async (c) => { const row = { ...c, contact_id: `CON-
 contactLinksRepository.append = async (l) => { linksAdded.push(l); return { ...l, link_id: 'CL-1' }; };
 crmService.addCustomer = async (c) => { const customer = { ...c, customer_id: 'AFP-C-1' }; customersAdded.push(customer); return { status: 'created', customer }; };
 customerEntity.resolve = async () => null;
-test.after(() => { settingsRepository.getAll = realGetAll; settingsRepository.getAllStrict = realGetAllStrict; gate.forceDays(null); });
+test.after(() => { settingsRepository.getAll = realGetAll; settingsRepository.getAllStrict = realGetAllStrict; settingsRepository.getAllFresh = realGetAllFresh; gate.forceDays(null); });
 
 const QUEUE_HEADERS = ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'];
 const DAY = 24 * 60 * 60 * 1000;

@@ -1474,7 +1474,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // Applies the REQUESTED end-state (idempotent), so a stale approval can
     // never double-flip; cache is invalidated so it takes effect at once.
     const unitDisplayService = require('./unitDisplayService');
-    await unitDisplayService.setWarehouseMode(aj.warehouse, aj.mode);
+    // FIX-SETLIST — a failed read or write changes nothing and the request waits.
+    try { await unitDisplayService.setWarehouseMode(aj.warehouse, aj.mode); } catch (e) {
+      return { ok: false, message: `Nothing was changed: the display unit could not be saved (${(e && e.message) || 'unknown error'}). Tap ✅ Approve again in a minute.` };
+    }
   } else if (aj.action === 'merge_customers') {
     // CUS-1 Phase E — fold the typo into the canonical customer. All the
     // heavy lifting (aliases, Merged status, audit note) lives in the
@@ -1605,28 +1608,32 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       ? `🚪 *${target.name}* removed.\nThey no longer appear in customer pickers, search or the network. Every sale on record is untouched.${nodeMoved ? '' : '\n\n⚠️ Their network node was not found — the customer list is correct, the network may still show them.'}`
       : `↩️ *${target.name}* restored and active again.${nodeMoved ? '' : '\n\n⚠️ Their network node was not found — restore it from Contact Network if needed.'}`;
   } else if (aj.action === 'add_bank') {
-    const settingsRepo2 = require('../repositories/settingsRepository');
     const bankEntry = require('../utils/bankEntry');
-    const all = await settingsRepo2.getAll();
-    const banks = (all.BANK_LIST || '').split(',').map((b) => b.trim()).filter(Boolean);
     // BANK-3 — normalise at the WRITE, so "OPAY — OPAY" can never enter the
     // list even from a request queued before the flow fix (or by any future
     // caller). Dedupe compares normalised too: "X — X" IS "X".
     const entry = bankEntry.normalize(aj.bank_name);
     if (!entry) return { ok: false, message: 'Bank name missing.' };
-    if (banks.some((b) => bankEntry.same(b, entry))) {
-      return { ok: false, message: `Bank "${entry}" already exists.` };
-    }
-    banks.push(entry);
-    await settingsRepo2.set('BANK_LIST', banks.join(','));
+    // FIX-SETLIST — fresh strict read under the list's lock.
+    const r = await withSettingsList('BANK_LIST', (all) => {
+      const banks = (all.BANK_LIST || '').split(',').map((b) => b.trim()).filter(Boolean);
+      if (banks.some((b) => bankEntry.same(b, entry))) {
+        return { refuse: { ok: false, message: `Bank "${entry}" already exists.` } };
+      }
+      banks.push(entry);
+      return { value: banks.join(',') };
+    });
+    if (r.refuse) return r.refuse;
   } else if (aj.action === 'remove_bank') {
-    const settingsRepo2 = require('../repositories/settingsRepository');
-    const all = await settingsRepo2.getAll();
-    let banks = (all.BANK_LIST || '').split(',').map((b) => b.trim()).filter(Boolean);
-    const before = banks.length;
-    banks = banks.filter((b) => b.toLowerCase() !== String(aj.bank_name || '').toLowerCase());
-    if (banks.length === before) return { ok: false, message: `Bank "${aj.bank_name}" not found.` };
-    await settingsRepo2.set('BANK_LIST', banks.join(','));
+    // FIX-SETLIST — fresh strict read under the list's lock.
+    const r = await withSettingsList('BANK_LIST', (all) => {
+      let banks = (all.BANK_LIST || '').split(',').map((b) => b.trim()).filter(Boolean);
+      const before = banks.length;
+      banks = banks.filter((b) => b.toLowerCase() !== String(aj.bank_name || '').toLowerCase());
+      if (banks.length === before) return { refuse: { ok: false, message: `Bank "${aj.bank_name}" not found.` } };
+      return { value: banks.join(',') };
+    });
+    if (r.refuse) return r.refuse;
   } else if (aj.action === 'add_contact') {
     // CNET-2 (owner, 13-Aug-2026) — the approving admin ROUTES the contact.
     // aj.destination is persisted by the triage chips before approval:
@@ -1862,22 +1869,26 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // physical warehouse. The bot UI submits canonicalised names, but
     // approval-queue items submitted before WH-C1 may not be
     // canonicalised — case-insensitive dedup catches both shapes.
-    const settingsRepo3 = require('../repositories/settingsRepository');
-    const allS = await settingsRepo3.getAll();
-    const existing = (allS.WAREHOUSE_LIST || '').split(',').map((s) => s.trim()).filter(Boolean);
     const name = String(aj.name || '').trim();
     if (!name) return { ok: false, message: 'Warehouse name is empty.' };
-
-    let fromInv = [];
-    try { fromInv = await inventoryRepository.getWarehouses(); } catch (_) { /* repo unavailable */ }
-    const mergedLower = new Set(
-      [...(fromInv || []), ...existing].map((w) => (w || '').toLowerCase())
-    );
-    if (mergedLower.has(name.toLowerCase())) {
-      return { ok: false, message: `Warehouse "${name}" already exists.` };
-    }
-    existing.push(name);
-    await settingsRepo3.set('WAREHOUSE_LIST', existing.join(','));
+    // FIX-SETLIST — fresh strict read under the list's lock; an unreadable
+    // Settings or stock sheet changes nothing.
+    const r = await withSettingsList('WAREHOUSE_LIST', async (allS) => {
+      const existing = (allS.WAREHOUSE_LIST || '').split(',').map((s) => s.trim()).filter(Boolean);
+      let fromInv;
+      try { fromInv = await inventoryRepository.getWarehouses(); } catch (e) {
+        return { refuse: { ok: false, message: `Nothing was changed: the stock sheet could not be read to check the name (${(e && e.message) || 'unknown error'}). Tap ✅ Approve again in a minute.` } };
+      }
+      const mergedLower = new Set(
+        [...(fromInv || []), ...existing].map((w) => (w || '').toLowerCase())
+      );
+      if (mergedLower.has(name.toLowerCase())) {
+        return { refuse: { ok: false, message: `Warehouse "${name}" already exists.` } };
+      }
+      existing.push(name);
+      return { value: existing.join(',') };
+    });
+    if (r.refuse) return r.refuse;
     // Note: adminFeed.notify needs a `bot` instance which isn't in
     // scope inside executeApprovedAction (called from approvalEvents).
     // The feed broadcast for `warehouse.added` should hang off the
@@ -2096,21 +2107,25 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const oldName = String(aj.oldName || '').trim();
     const newName = String(aj.newName || '').trim();
     if (!oldName || !newName) return { ok: false, message: 'Old/new warehouse names required.' };
+    // FIX-SETLIST — Settings must be readable BEFORE any stock row is renamed.
+    try { await require('../repositories/settingsRepository').getAllFresh(); } catch (e) {
+      return { ok: false, message: `Nothing was changed: the Settings sheet could not be read (${(e && e.message) || 'unknown error'}). Tap ✅ Approve again in a minute.` };
+    }
     // STK-E1 — through the repository like every other Inventory write;
     // this executor was the ONE raw column-I writer outside it.
     const renamed = await stockEngine.renameWarehouse(oldName, newName,
       { event: 'rename', approvalId: requestId, adminId: approvedBy });
     if (!renamed) return { ok: false, message: `No inventory rows reference "${oldName}".` };
     // Mirror the rename into the WAREHOUSE_LIST setting if present.
+    // FIX-SETLIST — fresh strict read under the list's lock.
     try {
-      const settingsRepo4 = require('../repositories/settingsRepository');
-      const allS = await settingsRepo4.getAll();
-      const existing = (allS.WAREHOUSE_LIST || '').split(',').map((s) => s.trim()).filter(Boolean);
-      const idx = existing.findIndex((w) => w.toLowerCase() === oldName.toLowerCase());
-      if (idx >= 0) {
+      await withSettingsList('WAREHOUSE_LIST', (allS) => {
+        const existing = (allS.WAREHOUSE_LIST || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const idx = existing.findIndex((w) => w.toLowerCase() === oldName.toLowerCase());
+        if (idx < 0) return null;
         existing[idx] = newName;
-        await settingsRepo4.set('WAREHOUSE_LIST', existing.join(','));
-      }
+        return { value: existing.join(',') };
+      });
     } catch (_) {}
     bundleReport = { renamed, from: oldName, to: newName };
   } else if (aj.action === 'transfer_than' || aj.action === 'transfer_package' || aj.action === 'transfer_batch') {
@@ -2886,6 +2901,26 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   await auditLogRepository.append('approval_approved', auditPayload, approvedBy);
   // H6 — erpFailures non-empty means stock moved but books did not.
   return { ok: true, bundleReport, message: customMessage, erpFailures, invoice, approver: approverLabel, creditNote, rateNote, note: paymentNote || closingNote };
+}
+
+/**
+ * FIX-SETLIST — read → change → write ONE Settings list on a fresh strict
+ * read, under one lock per key: a failed read never rewrites the list, and
+ * two approvals never lose each other's change. change(settings) returns
+ * { value } to write, { refuse } to stop, or nothing to write nothing.
+ */
+async function withSettingsList(key, change) {
+  const settingsRepo = require('../repositories/settingsRepository');
+  return mutex.runExclusive(`settings:list:${key}`, async () => {
+    let settings;
+    try { settings = await settingsRepo.getAllFresh(); } catch (e) {
+      const why = e && e.code === 'SHEETS_QUOTA' ? 'Google Sheets is rate-limiting' : ((e && e.message) || 'unknown error');
+      return { refuse: { ok: false, message: `Nothing was changed: the Settings sheet could not be read (${why}). Tap ✅ Approve again in a minute.` } };
+    }
+    const out = (await change(settings)) || {};
+    if (typeof out.value === 'string') await settingsRepo.set(key, out.value);
+    return out;
+  });
 }
 
 /**

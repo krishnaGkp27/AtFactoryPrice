@@ -2821,6 +2821,8 @@ async function runS16() {
   });
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
+    getAllStrict: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
+    getAllFresh: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
     set: async () => {},
   });
   delete require.cache[require.resolve('../src/flows/warehouseFlow')];
@@ -2859,6 +2861,8 @@ async function runS16() {
   });
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({ WAREHOUSE_LIST: '' }),
+    getAllStrict: async () => ({ WAREHOUSE_LIST: '' }),
+    getAllFresh: async () => ({ WAREHOUSE_LIST: '' }),
     set: async () => {},
   });
   stubModule(require.resolve('../src/repositories/approvalQueueRepository'), {
