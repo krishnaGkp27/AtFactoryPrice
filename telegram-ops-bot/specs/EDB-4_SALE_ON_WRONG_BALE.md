@@ -471,6 +471,24 @@ happened). Five requests, seven pictures. Each step must wait for the one before
 must be closed first (with than 5 on the road, step 2 is refused and 6148 is left renamed).
 A hand edit leaves old sales that Revert cannot find.
 
+**What the second readers added (each re-ran the probes; nothing refuted):**
+- Either route needs transfer `16Dec·01` fully CLOSED: all nine bales confirmed received, no receipt
+  waiting for an admin. Run with it still open: on today's route the first correction is approved and
+  the second is refused (`Transfer R-… is open and names bale 6147` / `Bale 6147 is on the road`),
+  which leaves 6148 renamed 96148.
+- On today's route the label photos of the first two corrections cannot show the typed numbers; the
+  approving admin must know. Each step waits for the one before; nothing else may take 96148.
+- Lagos is wrong the other way: a sale of 6147 there would bill 30 yd for a bale of 150 yd.
+- Which physical bale was loaded on 16-Dec is recorded nowhere: it is the owner's statement. Both
+  bales are to be seen and counted before any correction (6148 on record: five thans of 30 yd).
+- The catch-up transfer is records only: no cloth travels, yet it asks a load photo and a receipt
+  document. The staff are to be told.
+- After the catch-up transfer the move cannot be undone by the door.
+- A hand edit in this state would also need the store cell of four rows changed, and (run) after it a
+  Revert of an old sale can un-sell ANOTHER customer's than once the sealed bale is sold on: not offered.
+- The typed line `Transfer 6147 to Lagos` picks its source by count, then alphabetically: the
+  requester checks `From` on the card.
+
 **The owner's second request (20-Dec):** "For such cases where the part of the bale is sold and the
 rest is transferred to some other warehouse, exclusively mark it for the available than, so that it
 doesn't make confusion. Show me the layout before implementation." Layout proposed to him (nothing
