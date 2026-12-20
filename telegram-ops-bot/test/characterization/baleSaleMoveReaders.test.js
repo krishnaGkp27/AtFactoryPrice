@@ -185,15 +185,16 @@ async function sentinelFindings(now = Date.now() + 60 * 60 * 1000) {
   ]);
   const pending = rows.filter((q) => String(q.status).toLowerCase() === 'pending');
   const resolved = rows.filter((q) => String(q.status).toLowerCase() !== 'pending');
-  const ctx = { inventory, movements, queueRows: rows, pending, resolved, now };
+  const ctx = { inventory, movements, queueRows: rows, pending, resolved, now, removed: new Set() };
   const i = sentinel._internals;
   const checks = {
     C1: i.checkSoldHaveSaleMovements, C2: i.checkReturnsAreApproved, C3: i.checkInTransit, C4: i.checkCurrentFlags,
     C5: i.checkSoldToResolves, C6: i.checkDuplicateLiveNumbers, C7: i.checkRequestIdUniqueness, C8: i.checkPendingSalesAlreadySold,
     C9: i.checkSoldDatesReadable, C10: i.checkUidsUnique, C11: i.checkShadeSpellings, C12: i.checkSwitchesSettled,
     C13: i.checkSwitchRowsOnce, C14: i.checkTransferNumbers, C15: i.checkUnfinishedDispatch,
+    C16: i.checkRemovedWarehouseStock, // WH-R1 — no warehouse is removed in this story
   };
-  assert.equal(Object.keys(checks).length, sentinel.CHECK_TOTAL, 'Data Health runs 15 checks');
+  assert.equal(Object.keys(checks).length, sentinel.CHECK_TOTAL, 'Data Health runs 16 checks');
   const out = {};
   for (const [id, run] of Object.entries(checks)) {
     const r = await run(ctx);
@@ -333,7 +334,7 @@ test('a · Stock by shade, Store Sales and Customer Supplies: every sale once, u
   assert.match(shown(bot), /📦 Bale 6148 — 9043-B · 9\n {3}1 than \(#2\) · 30 yd @ 1,450\/yd = 43,500\n/);
 });
 
-test('a · the supply ledger of Buyer Two, /movement and all 15 Data Health checks', async () => {
+test('a · the supply ledger of Buyer Two, /movement and all 16 Data Health checks', async () => {
   world();
   await correct();
   const ledger = await supplyLedgerService.buildLedger('Buyer Two');

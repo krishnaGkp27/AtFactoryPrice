@@ -10,6 +10,7 @@
  *   - the arrival check (`arrivalProblem`): an approval that would land
  *     goods at, or assign, a removed store is refused.
  *   - the executor (`applyApproved`) of remove_warehouse / restore_warehouse.
+ *   - the notice (`tellGoodsBack`) when goods come back to a removed store.
  * Repositories are required at call time (smoke stubModule).
  */
 
@@ -465,9 +466,97 @@ async function rejectable({ aj }) {
   return (aj.action === 'remove_warehouse') === now.has(k) ? written : { ok: true };
 }
 
+// ── goods back ──────────────────────────────────────────────────────────
+
+const _told = new Set(); // the callers' keys already announced in this process
+
+const RETURN_WHY = (id) => `a return was approved (${shortRequestRef(id)})`;
+const GOODS_BACK_WHY = {
+  return_than: RETURN_WHY,
+  return_package: RETURN_WHY,
+  return_thans: RETURN_WHY,
+  return_bundle: RETURN_WHY,
+  revert_sale_bundle: (id) => `a sale was reverted (${shortRequestRef(id)})`,
+  sale_bundle: (id) => `a half-done sale was restarted (${shortRequestRef(id)})`,
+  transfer_stock: (id) => `transfer ${shortTransferRef(id)} was rejected and its bales went back`,
+  transfer_receipt: (id) => `transfer ${shortTransferRef(id)} was received there`,
+};
+
+/** One store's block of the notice (plain text). `held` null = Inventory not read again. */
+function goodsBackText({ name, why, held }) {
+  return [
+    `⚠️ Goods are back at a removed warehouse: ${name}`,
+    `Why: ${why}.`,
+    ...(held ? [`${name} now holds ${held} on the shelf.`] : []),
+    `Sell them or move them out with 🚚 Transfer Stock, or restore the warehouse: ${RESTORE_PATH}.`,
+  ].join('\n');
+}
+
+/**
+ * WH-R1 — goods were put back into a store that is marked removed (a return,
+ * a sale revert, a restart, a rejected transfer, a receipt). They are
+ * accepted, never refused: every admin the bot knows (Railway ADMIN_IDS and
+ * the Users-sheet admins: adminNotice.tell, as for a bale switch) is told
+ * ONCE per `key` (a request, or one delivery of it). Says nothing when no named store
+ * is removed, when the mark cannot be read (logged; Data Health C16 reports
+ * it at night), or when the store holds none of it live any more (`rows`:
+ * only these rows count, e.g. a restart that sold them afresh). Never throws.
+ * @param {{key?:string, requestId:string, action:string, stores:string[], rows?:Array<{rowIndex:number}>}} p
+ * @returns {Promise<{told:number, unread?:boolean}>}
+ */
+async function tellGoodsBack({ key: told, requestId, action, stores, rows: only } = {}) {
+  const logger = require('../utils/logger');
+  const id = str(requestId);
+  const once = str(told) || id;
+  try {
+    const R = reg();
+    const wanted = [];
+    for (const s of stores || []) {
+      const k = R.key(s);
+      if (k && !wanted.some((w) => w.key === k)) wanted.push({ name: R.tidy(s), key: k });
+    }
+    if (!wanted.length || _told.has(once)) return { told: 0 };
+    let removed;
+    try { removed = await R.removedSet('strict'); } catch (e) {
+      logger.warn(`WH-R1 goods-back notice ${id}: removed list unreadable — not told: ${e.message}`);
+      return { told: 0, unread: true };
+    }
+    const hits = wanted.filter((w) => removed.has(w.key));
+    if (!hits.length) return { told: 0 };
+    let all = null;
+    try { all = await require('../repositories/inventoryRepository').getAll(true); } catch (_) { all = null; }
+    const pinned = Array.isArray(only) ? new Set(only.map((r) => r && r.rowIndex).filter(Boolean)) : null;
+    if (pinned && !all) {
+      logger.warn(`WH-R1 goods-back notice ${id}: Inventory unreadable — not known whether goods stayed, not told`);
+      return { told: 0 };
+    }
+    const unit = require('./unitDisplayService');
+    const roster = all ? unit.buildBaleRoster(all) : null;
+    const why = (GOODS_BACK_WHY[action] || ((x) => `${shortRequestRef(x)} was approved`))(id);
+    const live = (r) => ['', 'available'].includes(String((r && r.status) || '').trim().toLowerCase());
+    const blocks = [];
+    for (const h of hits) {
+      let held = null;
+      if (all) {
+        const here = all.filter((r) => R.key(r && r.warehouse) === h.key && live(r));
+        if (!here.length || (pinned && !here.some((r) => pinned.has(r.rowIndex)))) continue; // nothing stayed
+        held = unit.formatQty(here.map((r) => ({ ...r, warehouse: h.key })), { holding: true, roster });
+      }
+      blocks.push(goodsBackText({ name: h.name, why, held }));
+    }
+    if (!blocks.length) return { told: 0 };
+    _told.add(once);
+    await require('./adminNotice').tell(blocks.join('\n\n'));
+    return { told: blocks.length };
+  } catch (e) {
+    logger.warn(`WH-R1 goods-back notice ${id} failed: ${e.message}`);
+    return { told: 0 };
+  }
+}
+
 module.exports = {
   judge, judgeFrom, readAll, requestNamesStore, holdingsByStore, openFor, pairProblem,
-  arrivalNames, arrivalProblem, applyApproved, rejectable,
+  arrivalNames, arrivalProblem, applyApproved, rejectable, tellGoodsBack,
   AFTER_APPLY_HINT, TRANSFER_ACTIONS, WH_NAME_ACTIONS, SHEETS,
-  _internals: { ARRIVAL, WORDS, refList, rowList },
+  _internals: { ARRIVAL, WORDS, refList, rowList, GOODS_BACK_WHY, goodsBackText, _told },
 };

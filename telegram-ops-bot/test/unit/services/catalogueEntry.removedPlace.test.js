@@ -30,18 +30,20 @@ function ctx(removed) {
 }
 const readText = (message, c) => ce.read(ce.rowsFromText(message), c);
 const why = (entry) => entry.notRead.map((x) => `${x.line}: ${x.why}`);
+// The lines with no customer: `counts`, and `inbound` once a catalogue entry is an inbound load.
+const stockLines = (entry) => entry.counts || entry.inbound || [];
 
 test('blank mark: every line reads as before', () => {
   const e = readText('77019, Big, Chinos, 2\n77019, Big, lag, 1', ctx([]));
   assert.deepEqual(e.notRead, []);
-  assert.deepEqual(e.counts.map((c) => c.place), ['Chinos', 'Lagos']);
+  assert.deepEqual(stockLines(e).map((c) => c.place), ['Chinos', 'Lagos']);
   assert.deepEqual(why(readText('77019, Big, chin, 1', ctx([]))), ['1: place "chin" is not known'], 'two places begin so');
 });
 
 test('a line at a removed place is not read and says why, in any letter case, count or customer line', () => {
   const e = readText('77019, Big, CHINOS, 2\n77019, Big, Lagos, 1\n77019, Small, chinos, 1, Bello Fabrics, 01/12/2026', ctx(['Chinos']));
   assert.deepEqual(why(e), ['1: place "CHINOS" was removed', '3: place "chinos" was removed']);
-  assert.deepEqual(e.counts.map((c) => c.place), ['Lagos']);
+  assert.deepEqual(stockLines(e).map((c) => c.place), ['Lagos']);
   assert.deepEqual(e.holdings, []);
 });
 
