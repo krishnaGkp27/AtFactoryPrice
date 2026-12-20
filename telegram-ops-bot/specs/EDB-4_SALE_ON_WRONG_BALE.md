@@ -415,3 +415,68 @@ W moves; unequal lengths refuse.
 The size is that of the switch (EDB-3: 47 files). The scratch prototype
 (`baleSaleMove.js`, 312 lines, and the probes) lives outside the repository and
 may be gone; sections 5, 6 and 8 are enough to rebuild it.
+
+## 12. Addendum, 20-Dec-2026: the owner's pair after transfer 16Dec·01 (nothing built)
+
+**New fact (owner's screenshots, 20-Dec).** Bale 6147 has FIVE thans on the sheet: thans 1 to 4 sold
+(Kano office), than 5 on the shelf. Transfer `16Dec·01` (Kano office to Lagos, 9 bales) carried the
+line `9043-B Shade 9 ×1B (6147)`, was dispatched, received and confirmed. Owner: "I can see the bail
+6147 is still showing in the Kano office, even after I approved it for transfer."
+
+**Why (run offline on the deployed code, four probes, made-up rows; the live sheet NOT read).**
+- A transfer moves only the rows of the picked number that read `available` in the source store
+  (`transferService.availableBales`, `rowsOfPkg`). For 6147 that was than 5 alone. The four sold rows
+  keep the store they were sold from.
+- The bale card prints ONE store: the store of the bale's first row (`inventoryService.getPackageSummary`,
+  `thans[0].warehouse`), here a sold than at Kano office. It prints no store per than, and draws a than
+  on the road like a sold one.
+- No transfer card says that only one than moved: the picker chip is a bare `6147`, the cards say
+  `×1B (6147)`, the Transactions quantity counts bales. BaleMovements (`Thans = 1`) and the stored
+  uids are right.
+- Where than 5 is seen: Stock by shade, Lagos, 9043-B, shade 9 (`6147 (1t)`); Sell Bale at Lagos.
+- Physical state against the sheet: Lagos holds the sealed 6147 (5 thans), the sheet says 1 than;
+  Kano office holds the opened 6148 (about 1 than), the sheet says 5. **Sell or move nothing of
+  9043-B shade 9 in either store until the correction is done.**
+
+**The rule of section 4 refuses this pair as written** (rule 3, every row of both bales in one store).
+**Amended rule (prototyped, run):** every SOLD than of W, its partner than of R, and every than of R
+sit in one store (the store the sales were made from); the thans of W that are NOT sold must be on the
+shelf (not on the road) and may be in another store. R's history row stays store-scoped
+(`was 6147 @ Kano office`); W's row reads `sales to 6148 | 4t [Kano office; Lagos]`. Same-store cases
+give the same result as before.
+
+**After the move on this pair:** 6148 = thans 1 to 4 sold (same buyers, days, row ids) + than 5 on the
+shelf at Kano office (right). 6147 = four thans on the shelf at Kano office (on record) + than 5 in
+Lagos. **One ordinary transfer** of 6147 from Kano office to Lagos (the paper half of the 16-Dec
+shipment; the typed line `Transfer 6147 to Lagos` preloads it; no duplicate refusal because 16Dec·01
+is closed) then gives exactly the target: 6147 = 5 thans in Lagos. Run offline: every reader right,
+15 of 15 nightly checks clean, Revert of an old sale takes back the right than (first run of the
+store-scoped step on a revert), typed `Return 6148` right. The undo is refused once 6147 has moved on
+(needs its own wording).
+
+**Why the door does not move the four thans itself (prototyped, rejected):** writing the store cell
+inside the door leaves the movement page wrong in both stores unless the door also writes a transfer
+movement row and a Transactions row; it would be a second stock mover with no receipt by a second
+person. The ordinary transfer writes every record through the code that already writes them.
+
+**The window between the move and the transfer:** Kano office shows four thans of 6147 that are not
+there, and they can be sold (run). No worse than today (Kano shows 6148 whole). Guard: a line on the
+move card and both steps in one sitting; a hard hold = the EDB-3 freeze widened (his word).
+
+**What works today, without the door (run, two independent runs agree):** the three number corrections
+through a spare number are each accepted in this state, renumber 6147's rows in BOTH stores, and leave
+the stores reversed (6147 = 5 thans at Kano office, 6148 = 4 sold + than 5 in Lagos). Two transfers
+then reach the target (6147 Kano office to Lagos; 6148 than 5 Lagos to Kano office, a move that never
+happened). Five requests, seven pictures. Each step must wait for the one before; the 16-Dec transfer
+must be closed first (with than 5 on the road, step 2 is refused and 6148 is left renamed).
+A hand edit leaves old sales that Revert cannot find.
+
+**The owner's second request (20-Dec):** "For such cases where the part of the bale is sold and the
+rest is transferred to some other warehouse, exclusively mark it for the available than, so that it
+doesn't make confusion. Show me the layout before implementation." Layout proposed to him (nothing
+built): a bale that is not whole on the shelf is printed with its thans wherever a transfer names it
+(picker chip `6147 · 1t of 5`; cards `• Shade 9 ×1t (6147 · 1t of 5)`; tally `8B + 1t`; receipt
+`6147 · 1 than of 5`), in `src/flows/transferFlow.js` + a pure helper in `transferService.js` (no
+ask-first file); and the bale card prints each than's store and a than on the road as its own line
+(`inventoryService.getPackageSummary` + about six lines of the main controller, ask-first).
+Not proposed: changing what the Transactions quantity means.
