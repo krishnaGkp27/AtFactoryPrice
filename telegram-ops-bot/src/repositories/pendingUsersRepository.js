@@ -113,6 +113,12 @@ async function getAll() {
   }
 }
 
+/** WH-R1 — the same rows as getAll; a failed read throws (the warehouse guard must not take "unreadable" for "nobody is linked"). */
+async function getAllStrict() {
+  const rows = await sheets.readRange(SHEET, 'A2:O');
+  return rows.map((r, i) => parse(r, i + 2)).filter((u) => u.telegram_id);
+}
+
 async function findByTelegramId(telegramId) {
   const all = await getAll();
   return all.find((u) => u.telegram_id === String(telegramId)) || null;
@@ -205,6 +211,7 @@ async function setPinnedWarehouse(telegramId, warehouse) {
 
 module.exports = {
   getAll,
+  getAllStrict,
   findByTelegramId,
   append,
   updateStatus,

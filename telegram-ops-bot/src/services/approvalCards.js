@@ -114,6 +114,9 @@ const ACTION_LABELS = {
   return_thans: 'return goods',
   return_bundle: 'return goods',
   transfer_package: 'transfer bale',
+  // WH-R1 — a warehouse taken out of new work, and brought back.
+  remove_warehouse: '➖ remove warehouse',
+  restore_warehouse: '↩️ restore warehouse',
 };
 
 /** Human words for an internal action code. */
@@ -1765,6 +1768,8 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     }
     if (aj.action === 'remove_customer' || aj.action === 'restore_customer') return buildRemoveCustomerCard(aj);
     if (aj.action === 'add_warehouse') return await buildAddWarehouseCard(aj);
+    // WH-R1 — a warehouse removal / restore: what was checked, and that nothing is deleted.
+    if (aj.action === 'remove_warehouse' || aj.action === 'restore_warehouse') return require('./warehouseRemovalCards').adminCard(aj, { decided: !!opts.decided });
     if (aj.action === 'design_asset_upload' && aj.kind === 'shade') return buildShadePhotoCard(aj);
     if (aj.action === 'edit_bale') return buildEditBaleCard(aj);
     // EDB-3 — a bale switch: both bales now and after, the same card the

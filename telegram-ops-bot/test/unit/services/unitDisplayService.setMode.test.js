@@ -15,6 +15,12 @@ const inventoryService = require('../../../src/services/inventoryService');
 const approvalQueueRepository = require('../../../src/repositories/approvalQueueRepository');
 const auditLogRepository = require('../../../src/repositories/auditLogRepository');
 
+// WH-R1: the removed-warehouse check of the approval executor reads Settings
+// strictly; this file runs without a Settings sheet, so nothing is removed here.
+const warehouseRegistryWH = require('../../../src/services/warehouseRegistry');
+warehouseRegistryWH._force(new Set());
+test.after(() => warehouseRegistryWH._force(null));
+
 auditLogRepository.append = async () => {};   // success-tail audit write
 
 // ---- computeWarehouseCsv (pure) ----

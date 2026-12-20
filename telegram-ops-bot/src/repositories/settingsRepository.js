@@ -202,6 +202,10 @@ const DEFAULTS = {
   // different admins; an admin's own entry: one other admin; the admin's
   // ⚡ Quick Add is closed). Read by services/customerApprovals.js.
   ADD_CUSTOMER_APPROVALS: 1,
+  // WH-R1 (owner, 20-Dec-2026) — the warehouses taken out of new work, by name, comma-separated (; or a
+  // new line read too), compared by services/warehouseRegistry.key. Blank = nothing removed. Written only
+  // by the remove_warehouse / restore_warehouse executors; clearing it by hand undoes every removal.
+  WAREHOUSES_REMOVED: '',
   // TXT-1 (owner, 01-Nov-2026) — may the AI read a typed sentence for the
   // sheet? 0 = never: the three local script lines (sell / return /
   // transfer) or the chips card, OpenAI is not called; `reads` = the AI

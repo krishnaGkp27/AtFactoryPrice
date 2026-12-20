@@ -27,6 +27,12 @@ const sheets = require(path.join(SRC, 'repositories/sheetsClient'));
 const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
 const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
 
+// WH-R1: the removed-warehouse check of the approval executor reads Settings
+// strictly; this file runs without a Settings sheet, so nothing is removed here.
+const warehouseRegistryWH = require(path.join(SRC, 'services/warehouseRegistry'));
+warehouseRegistryWH._force(new Set());
+test.after(() => warehouseRegistryWH._force(null));
+
 const ADMIN = '777';
 
 /* ── stubs restored after every test ── */

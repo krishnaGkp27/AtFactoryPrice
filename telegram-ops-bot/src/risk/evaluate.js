@@ -65,6 +65,7 @@ const WRITE_ACTIONS = [
   'release_backup',
   // EDB-3 — switching two bales on the stock sheet (see ALWAYS list below).
   'switch_bales',
+  'remove_warehouse', 'restore_warehouse', // WH-R1 — remove / restore a warehouse (two admins)
 ];
 
 // Actions that ALWAYS go through the approval queue, regardless of whether
@@ -196,6 +197,7 @@ const ALWAYS_APPROVAL_ACTIONS = [
   // own, so the number-correction path (edit_bale) never sees a switch.
   // Tap-flow only — never in the intentParser enum.
   'switch_bales',
+  'remove_warehouse', 'restore_warehouse', // WH-R1 — remove / restore a warehouse (two admins)
 ];
 
 /**
@@ -266,6 +268,7 @@ const DUAL_ADMIN_ACTIONS = [
   // WH-ADD2 (owner, 20-Dec-2026: "Add Warehouse moves to two admins as well") —
   // an employee's request needs two admins; an admin's own needs one other admin.
   'add_warehouse',
+  'remove_warehouse', 'restore_warehouse', // WH-R1 — remove / restore a warehouse (two admins)
 ];
 
 /**
@@ -378,6 +381,7 @@ function formatAction(action) {
     set_reminder_config: 'reminder on/off/cadence change',
     release_backup: 'backup release', // BKP-3
     switch_bales: 'bale switch', // EDB-3
+    remove_warehouse: 'warehouse removal', restore_warehouse: 'warehouse restore', // WH-R1
   };
   return map[action] || action.replace(/_/g, ' ');
 }
