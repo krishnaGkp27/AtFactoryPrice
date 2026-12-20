@@ -251,6 +251,7 @@ test('Manage Catalog Stock ➕ Add: the two taps send ONE message in all (the ta
   const before = said(bot).length;
   await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
   assert.equal(said(bot).length - before, 1);
+  assert.ok(!said(bot).some((t) => /^⚠️ Not added/.test(t)), 'the same Submit tapped twice is not told anything');
 });
 
 test('Manage Catalog Stock ➕ Add: a tap that waited while a NEW Add was opened adds nothing and leaves the new one alone', async () => {
@@ -309,6 +310,7 @@ test('Manage Catalog Stock ➕ Add: after an unclear write a tap already waiting
   assert.equal(rows.length, 1, 'one row, not two');
   assert.equal(said(bot).filter((t) => /The row was sent and the answer was not clear/.test(t)).length, 1, 'the warning, once');
   assert.ok(!said(bot).some((t) => /Catalog Stock\*\n/.test(t)), 'no result card for a tap nobody made after the warning');
+  assert.ok(!said(bot).some((t) => /^⚠️ Not added/.test(t)), 'the same Submit tapped twice is not told anything more');
   assert.ok(sessionStore.get('777'), 'the session stays: the quantity can be sent again');
   // The person reads the warning and taps again: that tap adds (the documented behaviour).
   await tap(bot, '777', 'cms:aqt:5');
@@ -336,6 +338,7 @@ test('Manage Catalog Stock ➕ Add: after a write that is unclear AND cannot be 
   assert.equal(sent, 1, 'the row was sent once');
   assert.equal(said(bot).filter((t) => /the answer was not clear, and the sheet could not be read to see/.test(t)).length, 1, 'the warning, once');
   assert.ok(!said(bot).some((t) => /Catalog Stock\*\n/.test(t)), 'no result card for a tap nobody made after the warning');
+  assert.ok(!said(bot).some((t) => /^⚠️ Not added/.test(t)), 'the same Submit tapped twice is not told anything more');
   assert.ok(sessionStore.get('777'), 'the session stays: the quantity can be sent again');
   assert.equal(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard').length, 0, 'nothing reached the sheet');
 });
@@ -435,6 +438,160 @@ test('Manage Catalog Stock ➕ Add: an unclear write leaves another flow\'s sess
     assert.equal(JSON.stringify(sessionStore.get('777')), other, 'not re-saved, no id of the Add put on it');
     assert.equal(said(bot).filter((t) => /The row was sent and the answer was not clear/.test(t)).length, 1, 'the person is still warned');
   } finally { sheetsClient.atomicWrite = realAtomic; catalogStockRepo.findFresh = realFindFresh; }
+});
+
+// ── A tap that is not taken says so ──────────────────────────────────────────
+// A Submit that had to wait and then finds its Add gone writes nothing. When it
+// is the SAME Submit tapped twice it says nothing (the tests above). Any other
+// such tap is told: the live code wrote those, and the first form of this
+// guard passed them over in silence (found by the last independent check).
+const notAdded = (design, size, qty, place) =>
+  `⚠️ Not added: ${design} · ${size} · ${qty} at ${place}. It had to wait, and the screen changed before it could be saved. If it is still needed, add it again.`;
+const notAddedSaid = (bot) => said(bot).filter((t) => /^⚠️ Not added/.test(t));
+const ticks = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r)); };
+
+test('Manage Catalog Stock ➕ Add: another quantity tapped while the first is being saved is not added, and says so in plain text', async () => {
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:10')]);
+  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1, 'one row for the place');
+  assert.equal(Number(rows[0][3]), 5, 'the first tap alone was saved: five, not fifteen');
+  assert.equal(said(bot).filter((t) => /Catalog Stock\*\n/.test(t)).length, 1, 'one result card');
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 10, 'Northyard')]);
+  const call = bot.calls.find((c) => c.method === 'sendMessage' && /^⚠️ Not added/.test(c.args.text));
+  assert.ok(!(call.args.opts && call.args.opts.parse_mode), 'plain text: a design or a place may hold a Markdown character');
+});
+
+test('Manage Catalog Stock ➕ Add: Back to another design, size or place with the SAME quantity while the first is being saved: not added, and told', async () => {
+  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+  const cases = [
+    // Back to the design step opens the Add anew (a new id). A design chip of an older card keeps the Add
+    // that is open, with its size and place: then the design is the ONLY thing that differs.
+    { name: 'another design after Back', steps: ['cms:aback:design', 'cms:adg:7002', 'cms:asz:Big', 'cms:awh:Northyard'], told: ['7002', 'Big', 5, 'Northyard'] },
+    { name: 'another design from an older card', steps: ['cms:adg:7002', 'cms:asz:Big', 'cms:awh:Northyard'], told: ['7002', 'Big', 5, 'Northyard'] },
+    { name: 'another size', steps: ['cms:aback:size', 'cms:asz:Small', 'cms:awh:Northyard'], told: ['7001', 'Small', 5, 'Northyard'] },
+    { name: 'another place', steps: ['cms:aback:warehouse', 'cms:awh:Testhouse'], told: ['7001', 'Big', 5, 'Testhouse'] },
+    { name: 'another place, typed', steps: ['cms:aback:warehouse', 'cms:awh:Testhouse', 'cms:aqt:__custom__'], typed: '5', told: ['7001', 'Big', 5, 'Testhouse'] },
+  ];
+  for (const c of cases) {
+    reset('');
+    const bot = fresh();
+    await cmsTo(bot, '777');
+    await tap(bot, '777', 'cms:awh:Northyard');
+    let release;
+    const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+    const adding = tap(bot, '777', 'cms:aqt:5');
+    await ticks();
+    for (const step of c.steps) await tap(bot, '777', step);
+    const second = c.typed
+      ? controller.handleMessage(bot, { message_id: 61, chat: { id: '777', type: 'private' }, from: { id: '777' }, text: c.typed })
+      : tap(bot, '777', 'cms:aqt:5');
+    await ticks();
+    assert.deepEqual(notAddedSaid(bot), [], `${c.name}: nothing is said before the first save is over`);
+    release(); await held; await adding; await second;
+    const stock = sheets._store.get('CatalogStock').slice(1).map((r) => `${r[0]}/${r[1]}/${r[2]}:${Number(r[3])}`).sort();
+    assert.deepEqual(stock, ['7001/Big/Northyard:5', '7001/Big/Testhouse:4'], `${c.name}: the first was saved, nothing else changed`);
+    assert.deepEqual(notAddedSaid(bot), [notAdded(...c.told)], c.name);
+    assert.equal(said(bot).filter((t) => /Catalog Stock\*\n/.test(t)).length, 1, `${c.name}: one result card`);
+  }
+});
+
+test('Manage Catalog Stock ➕ Add: a second Add finished on another message while the first is being saved is not added and is told; its card is not touched', async () => {
+  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const on2 = (data) => controller.handleCallbackQuery(bot, cb(data, '777', 2002));
+  let release;
+  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+  const adding = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  await on2('cms:add'); await on2('cms:adg:7002'); await on2('cms:asz:Small'); await on2('cms:awh:Testhouse');
+  const second = on2('cms:aqt:10');
+  await ticks();
+  const drawn = bot.calls.length;
+  release(); await held; await adding; await second;
+  const stock = sheets._store.get('CatalogStock').slice(1).map((r) => `${r[0]}/${r[1]}/${r[2]}:${Number(r[3])}`).sort();
+  assert.deepEqual(stock, ['7001/Big/Northyard:5', '7001/Big/Testhouse:4'], 'no row for the second Add');
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7002', 'Small', 10, 'Testhouse')]);
+  const later = bot.calls.slice(drawn);
+  assert.deepEqual(later.filter((c) => c.method === 'deleteMessage').map((c) => String(c.args.messageId)), ['1001'], 'only the first Add\'s card comes down');
+  assert.equal(later.filter((c) => c.method === 'editMessageText' || c.method === 'editMessageReplyMarkup').length, 0, 'no card is redrawn by the tap that was not taken');
+});
+
+test('Manage Catalog Stock ➕ Add: a tap that waited for the assign lock and found its Add closed is not added and says so; whatever is open now is left exactly as it is', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  for (const leave of ['another screen', 'nothing open']) {
+    reset('');
+    const bot = fresh();
+    await cmsTo(bot, '777');
+    await tap(bot, '777', 'cms:awh:Northyard');
+    const before = JSON.stringify(sheets._store.get('CatalogStock'));
+    let release;
+    const held = whReg.withAssignLock(() => new Promise((r) => { release = r; }));
+    const adding = tap(bot, '777', 'cms:aqt:5');
+    await ticks();
+    // The tap waits (a removal is being approved, or another admin is adding). The person leaves the Add.
+    if (leave === 'another screen') await tap(bot, '777', 'act:supply_catalog');
+    else sessionStore.clear('777');
+    const open = JSON.stringify(sessionStore.get('777'));
+    const drawn = bot.calls.length;
+    release(); await held; await adding;
+    assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), before, `${leave}: nothing written`);
+    assert.equal(JSON.stringify(sessionStore.get('777')), open, `${leave}: the session in the store is as it was`);
+    assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 5, 'Northyard')], leave);
+    const later = bot.calls.slice(drawn);
+    assert.equal(later.filter((c) => ['deleteMessage', 'editMessageText', 'editMessageReplyMarkup'].includes(c.method)).length, 0, `${leave}: no card is taken down or redrawn`);
+    assert.equal(later.filter((c) => c.method === 'sendMessage').length, 1, `${leave}: one message, the refusal`);
+  }
+});
+
+test('Manage Catalog Stock ➕ Add: the same values in a NEW Add are not taken for the earlier Submit tapped twice', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  await tap(bot, '777', 'cms:aqt:5'); // the first Add: saved
+  assert.equal(sessionStore.get('777'), null);
+  await cmsTo(bot, '777'); // a second Add, the same design, size, place and quantity
+  await tap(bot, '777', 'cms:awh:Northyard');
+  let release;
+  const held = whReg.withAssignLock(() => new Promise((r) => { release = r; }));
+  const adding = tap(bot, '777', 'cms:aqt:5');
+  await ticks();
+  sessionStore.clear('777'); // the person leaves while it waits
+  release(); await held; await adding;
+  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(Number(rows[0][3]), 5, 'the second Add was not written');
+  assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 5, 'Northyard')], 'and it is told: this is another Add, not a double tap of the first');
+});
+
+test('Manage Catalog Stock ➕ Add: after an unclear write a waiting tap of ANOTHER quantity is told once and sends nothing', async () => {
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  for (const kind of ['not seen', 'cannot be looked for']) {
+    reset('');
+    const bot = fresh();
+    await cmsTo(bot, '777');
+    await tap(bot, '777', 'cms:awh:Northyard');
+    const realAtomic = sheetsClient.atomicWrite;
+    const realFindFresh = catalogStockRepo.findFresh;
+    let sent = 0;
+    sheetsClient.atomicWrite = async () => { sent += 1; throw new Error('socket hang up'); };
+    catalogStockRepo.findFresh = async () => { if (kind === 'cannot be looked for') throw new Error('quota'); return null; };
+    try {
+      await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:10')]);
+      await ticks(5);
+    } finally { sheetsClient.atomicWrite = realAtomic; catalogStockRepo.findFresh = realFindFresh; }
+    assert.equal(sent, 1, `${kind}: the row was sent once`);
+    assert.equal(said(bot).filter((t) => /^⚠️ The row was sent/.test(t)).length, 1, `${kind}: the warning, once`);
+    assert.deepEqual(notAddedSaid(bot), [notAdded('7001', 'Big', 10, 'Northyard')], kind);
+    assert.ok(sessionStore.get('777'), 'the session stays');
+  }
 });
 
 // Kept last: an Add that did call Telegram inside the lock would hold it for the rest of the file.
