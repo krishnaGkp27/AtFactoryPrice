@@ -2834,12 +2834,15 @@ async function runS16() {
     pass('S16.6 listMergedWarehouses: Inventory ∪ WAREHOUSE_LIST deduped');
   } else fail('S16.6', JSON.stringify(merged));
 
-  // S16.7 — add_warehouse is in ALWAYS_APPROVAL_ACTIONS (dual-admin inherited)
+  // S16.7 — WH-ADD2: add_warehouse is two-admin (employee → 2, admin → 1 other)
   delete require.cache[require.resolve('../src/risk/evaluate')];
   const risk = require('../src/risk/evaluate');
   if (Array.isArray(risk.ALWAYS_APPROVAL_ACTIONS)
-      && risk.ALWAYS_APPROVAL_ACTIONS.includes('add_warehouse')) {
-    pass('S16.7 risk: add_warehouse in ALWAYS_APPROVAL_ACTIONS — dual-admin inherited');
+      && risk.ALWAYS_APPROVAL_ACTIONS.includes('add_warehouse')
+      && risk.DUAL_ADMIN_ACTIONS.includes('add_warehouse')
+      && risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: false, adminCount: 3 }) === 2
+      && risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: true, adminCount: 3 }) === 1) {
+    pass('S16.7 risk: add_warehouse is two-admin (employee → 2, admin → 1 other)');
   } else fail('S16.7', '');
 
   // S16.8 — activity registry: 🏭 Add Warehouse in admin hub, just before Manage Warehouses

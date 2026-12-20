@@ -280,6 +280,9 @@ const DUAL_ADMIN_ACTIONS = [
   // terms as the switch: the executor (services/baleSaleMove.applyApproved)
   // refuses a pair that is not two different ADMIN_IDS admins.
   'move_bale_sales',
+  // WH-ADD2 (owner, 20-Dec-2026: "Add Warehouse moves to two admins as well") —
+  // an employee's request needs two admins; an admin's own needs one other admin.
+  'add_warehouse',
 ];
 
 /**
