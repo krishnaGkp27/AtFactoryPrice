@@ -180,6 +180,8 @@ const ACTIVITIES = [
   // side by side.
   { code: 'add_warehouse',         label: 'Add Warehouse',             icon: '🏭', callback: 'act:add_warehouse',     hub: 'warehouses' },
   { code: 'manage_warehouses',     label: 'Manage Warehouses',         icon: '🏭', callback: 'act:manage_wh',          hub: 'warehouses' },
+  // WH-R1 — ➖ Remove Warehouse / ↩️ Restore (two admins). ADMINS ONLY: an id in Railway ADMIN_IDS (the flow re-checks).
+  { code: 'remove_warehouse',      label: 'Remove Warehouse',          icon: '➖', callback: 'act:remove_warehouse',  hub: 'warehouses', adminOnly: true },
   // WAU-3 (owner 20-Jul) — blind-count stock audit, open to staff whose
   // department grants the code. hub:null = standalone greeting tile so the
   // warehouse boy reaches it in one tap (same pattern as snap_sale).

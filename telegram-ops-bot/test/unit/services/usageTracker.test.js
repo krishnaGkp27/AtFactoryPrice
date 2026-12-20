@@ -51,6 +51,9 @@ test('classifyCallback maps taps, hubs and flow prefixes', () => {
     { surface: 'tap', feature: 'inventory', event: 'hub_opened' });
   assert.equal(classifyCallback('gr:accept:3').feature, 'receive_goods');
   assert.equal(classifyCallback('atd_rpt:7').feature, 'attendance_report');
+  // WH-R1 — whr: is its own feature, never read as wh:
+  assert.equal(classifyCallback('whr:p:0').feature, 'remove_warehouse');
+  assert.equal(classifyCallback('wh:submit').feature, 'manage_warehouses');
   const unknown = classifyCallback('zzq:whatever');
   assert.equal(unknown.feature, 'other');
   assert.equal(unknown.meta.prefix, 'zzq');

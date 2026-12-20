@@ -7860,6 +7860,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['pr:'], handle: (bot, cq) => photoReceiveFlow.handleCallback(bot, cq) },
   // Warehouse / inventory flows.
   { prefixes: ['wh:'], handle: (bot, cq) => warehouseFlow.handleCallback(bot, cq) },
+  // WH-R1 — ➖ Remove Warehouse / ↩️ Restore (every tap re-checks ADMIN_IDS and the private chat).
+  { prefixes: ['whr:'], handle: (bot, cq) => require('../flows/warehouseRemoveFlow').handleCallback(bot, cq) },
   { prefixes: ['lcost:'], handle: (bot, cq) => require('../flows/landedCostFlow').handleCallback(bot, cq) },
   { prefixes: ['bops:'], handle: (bot, cq) => require('../flows/dailyBranchOpsFlow').handleCallback(bot, cq) },
   { prefixes: ['ofex:'], handle: (bot, cq) => require('../flows/officeExpenseFlow').handleCallback(bot, cq) },
@@ -10653,6 +10655,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         await warehouseFlow.start(bot, chatId, uid, messageId);
         break;
       }
+      case 'remove_warehouse':
+        // WH-R1 — ➖ Remove Warehouse / ↩️ Restore (two admins; the flow re-checks ADMIN_IDS and the private chat).
+        await require('../flows/warehouseRemoveFlow').start(bot, chatId, uid, messageId);
+        break;
       case 'set_design_category': {
         // DCAT-1: design → product-category mapping. Admin-only entry;
         // the action itself sits in ALWAYS_APPROVAL_ACTIONS so a 2nd
@@ -10865,15 +10871,24 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         // inventoryRepository.getWarehouses() and silently dropped names
         // that existed only in the settings CSV.
         const { raw: whs } = await warehouseFlow.listMergedWarehouses();
+        // WH-R1 — removed names listed apart (lenient: a failed read shows them with the others); every name escaped.
+        const whReg = require('../services/warehouseRegistry');
+        const removedWh = await whReg.entries('lenient');
+        const activeWh = whReg.pickableIn(new Set(removedWh.map((r) => r.key)), whs);
+        const { mdEscape: mdWh } = require('../utils/flowKit');
         let text = '🏭 *Warehouses*\n\n';
-        if (whs.length === 0) {
+        if (activeWh.length === 0) {
           text += '_No warehouses registered yet._\nTap below to add one.\n';
         } else {
-          for (const w of whs) text += `• ${w}\n`;
+          for (const w of activeWh) text += `• ${mdWh(w)}\n`;
           text += '\nTo assign a warehouse to a user, use 👥 Manage Users.';
         }
+        if (removedWh.length) text += `\n\n➖ Removed (${removedWh.length}): ${removedWh.map((r) => mdWh(r.name)).join(' · ')}\n_Hidden where goods arrive or a store is assigned. Their sales stay in every report._`;
+        const addRow = [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }];
+        // WH-R1 — the door's button for an admin of the Railway list only (the door re-checks).
+        if ((config.access.adminIds || []).map(String).includes(String(uid))) addRow.push({ text: '➖ Remove Warehouse', callback_data: 'act:remove_warehouse' });
         const rows = [
-          [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }],
+          addRow,
           menuNav.backToMenuRow(),
         ];
         await editOrSend(bot, chatId, messageId, text, {
