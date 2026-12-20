@@ -49,6 +49,16 @@ Available: 1 thans, 30 yds | Sold: 4 thans, 120 yds
   A whole bale on the road is drawn this way too.
 - The price line is unchanged (shown to whoever could see it before).
 - A store name is escaped, so a name with `_` or `*` cannot make Telegram refuse the card.
+- A than with no store recorded does not make a second store by itself: only two NAMED stores, or
+  a than on the road, change the card. In a card that is changed, such a than reads
+  `· store not recorded`, and a than on the road with no destination
+  `· on the road, destination not recorded`.
+- Each than line spells its store the way the `Stores:` line does (the first spelling met).
+- A status the card does not know is named by its own word (`Lagos (1 reserved)`).
+- When one than number sits in two stores, the bale is not one bale: the card adds
+  `⚠️ A than number repeats in two stores: two bales carry this number.` under the `Stores:` line
+  (old stock where two bales share a number; before, such a card read as one bale in the first
+  row's store).
 
 ## Code
 
@@ -61,8 +71,22 @@ Available: 1 thans, 30 yds | Sold: 4 thans, 120 yds
 
 ## Tests
 
-`test/unit/utils/baleCardPlaces.test.js` (10) and `test/characterization/baleCardStores.test.js`
-(5, the real controller on a bot that refuses what Telegram refuses).
+`test/unit/utils/baleCardPlaces.test.js` (17) and `test/characterization/baleCardStores.test.js`
+(7, the real controller on a bot that refuses what Telegram refuses).
+
+## Review
+
+Two independent reviewers (the card through the real controller against the code before it; the
+callers, the helper and the tests), each finding attacked by a second reader: 7 findings, all
+confirmed, none major (2 minor, 5 small). All closed in the helper with tests: the four bullets
+above, and a test for the escape of a destination on the road. Confirmed by run: a one-store card
+is byte for byte the card of the commit before (admin and employee; all on the shelf, all sold,
+mixed, one store spelled three ways, an unknown status); every typed door reaches the same card in
+every `AI_TEXT_PARSER` mode; no new way for Telegram to refuse the card (a bale whose first row's
+store held `[` or `_` used to be refused and is now delivered); a 60-than split bale is cut at line
+breaks; no other caller of `getPackageSummary` stores or compares the new field; only staff reach
+the card. The corrections after the review were checked by their tests and the gate, not by another
+reviewer.
 
 ## Not done (the owner's word)
 
