@@ -49,6 +49,7 @@ test('computeWarehouseCsv: non-string csv treated as empty', () => {
 function stubSettings(current) {
   const writes = [];
   settingsRepository.getAll = async () => ({ THAN_VISIBILITY_WAREHOUSES: current });
+  settingsRepository.getAllFresh = async () => ({ THAN_VISIBILITY_WAREHOUSES: current });
   settingsRepository.set = async (key, value) => { writes.push({ key, value }); return { key, value }; };
   unitDisplayService.invalidateCache();
   return writes;
@@ -89,5 +90,8 @@ test('executeApprovedAction(set_unit_display): invalid mode surfaces as failure'
     actionJSON: { action: 'set_unit_display', warehouse: 'Kano office', mode: 'yards' },
   }];
   approvalQueueRepository.updateStatus = async () => {};
-  await assert.rejects(() => inventoryService.executeApprovedAction('R-BAD', 'admin-2'), /mode must be/);
+  // FIX-SETLIST — the executor turns the throw into a refusal: nothing written, the request waits.
+  const res = await inventoryService.executeApprovedAction('R-BAD', 'admin-2');
+  assert.equal(res.ok, false);
+  assert.match(res.message, /mode must be/);
 });

@@ -726,7 +726,8 @@ async function initialize() {
   if (existing.includes('Settings')) {
     try {
       const settingsRepo = require('../repositories/settingsRepository');
-      const all = await settingsRepo.getAll();
+      // FIX-SETLIST — strict: a failed read seeds nothing (it would replace the list).
+      const all = await settingsRepo.getAllStrict();
       if (!all.BANK_LIST) {
         await settingsRepo.set('BANK_LIST', 'GTBank,Zenith,FirstBank,Access,UBA');
         logger.info('SchemaMapper: seeded default BANK_LIST in Settings');
