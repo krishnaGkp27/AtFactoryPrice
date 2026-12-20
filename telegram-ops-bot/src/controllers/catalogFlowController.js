@@ -2252,6 +2252,12 @@ async function handleCmsCallback(bot, callbackQuery) {
     const target = data.slice('cms:aback:'.length);
     const s = sessionStore.get(uid);
     if (!s) { await showCmsMainMenu(bot, chatId, uid, messageId); return true; }
+    // FIX-CMSSTALE: a ◀️ Back of an earlier Add card does nothing while another
+    // screen's session is open, or for a step this Add has not reached (it set
+    // that session's step and drew the Add's picker over its card; Back to the
+    // design step closed it).
+    const reached = { design: [], size: ['design'], warehouse: ['design', 'catalogSize'] }[target];
+    if (!reached || !isCmsAdd(s, reached)) return true;
     if (target === 'design') { await showCmsAddDesignPrompt(bot, chatId, uid, s.flowMessageId); }
     else if (target === 'size') { await showCmsAddSizePicker(bot, chatId, uid); }
     else if (target === 'warehouse') { await showCmsAddWarehousePicker(bot, chatId, uid); }

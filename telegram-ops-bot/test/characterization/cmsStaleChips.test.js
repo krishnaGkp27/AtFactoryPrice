@@ -171,6 +171,56 @@ test('a design chip tapped while another screen\'s session is open starts a new 
   assert.equal(s.warehouse, undefined);
 });
 
+test('an old ◀️ Back of an Add card does nothing while another screen\'s session is open', async () => {
+  reset();
+  const bot = fresh();
+  await addToQuantity(bot); // the Add's cards, each with its ◀️ Back, were on screen
+  await tap(bot, 'act:supply_catalog');
+  await tap(bot, 'csf:wh:Testhouse');
+  const open = JSON.stringify(sessionStore.get(A));
+  assert.match(open, /"type":"catalog_supply_flow"/);
+  const shown = drawn(bot);
+  for (const back of ['cms:aback:warehouse', 'cms:aback:size', 'cms:aback:design']) {
+    await tap(bot, back);
+    assert.equal(JSON.stringify(sessionStore.get(A)), open, `${back}: the other screen's session is as it was (before: its step was changed, or it was closed)`);
+    assert.equal(drawn(bot), shown, `${back}: nothing is drawn over its card`);
+  }
+});
+
+test('◀️ Back inside an Add goes where it went: place, size, and a new Add at the design step; never to a step not reached', async () => {
+  reset();
+  const bot = fresh();
+  await addToQuantity(bot);
+  const first = sessionStore.get(A).addId;
+  await tap(bot, 'cms:aback:warehouse');
+  assert.equal(sessionStore.get(A).step, 'warehouse');
+  await tap(bot, 'cms:aback:size');
+  assert.equal(sessionStore.get(A).step, 'size');
+  assert.equal(sessionStore.get(A).addId, first, 'the same Add');
+  await tap(bot, 'cms:aback:design');
+  const fresh2 = sessionStore.get(A);
+  assert.equal(fresh2.step, 'design');
+  assert.notEqual(fresh2.addId, first, 'Back to the design step is a new Add');
+  // The new Add has no design yet: a Back chip of the earlier cards to a later step does nothing.
+  const open = JSON.stringify(fresh2);
+  const shown = drawn(bot);
+  await tap(bot, 'cms:aback:warehouse');
+  await tap(bot, 'cms:aback:size');
+  assert.equal(JSON.stringify(sessionStore.get(A)), open);
+  assert.equal(drawn(bot), shown);
+  // A design chosen, no size yet: Back to the place step is still a step not reached.
+  await tap(bot, 'cms:adg:7002');
+  const atSize = JSON.stringify(sessionStore.get(A));
+  const shownAtSize = drawn(bot);
+  await tap(bot, 'cms:aback:warehouse');
+  assert.equal(JSON.stringify(sessionStore.get(A)), atSize);
+  assert.equal(drawn(bot), shownAtSize);
+  // With no session at all, ◀️ Back opens the tool's menu, as before.
+  sessionStore.clear(A);
+  await tap(bot, 'cms:aback:size');
+  assert.equal(drawn(bot), shownAtSize + 1);
+});
+
 test('the write itself refuses a session that is not a complete Add, and says so', async () => {
   reset();
   const bot = fresh();
