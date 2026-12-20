@@ -2780,6 +2780,20 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     afterApplyHint = baleSaleMove.AFTER_APPLY_HINT;
     afterClosed = res.afterClosed || null;
     if (res.writtenBy) stampSigners = [res.writtenBy];
+  } else if (aj.action === 'set_audit_unit') {
+    // AUD-D2 (owner, 05-Dec-2026: "a thumb rule which will only get toggled
+    // for any store by two admin approvals") — the unit one store's audit
+    // report arrives in. services/auditUnit refuses unless two DIFFERENT
+    // admins stand behind it (the queue's own guard lets a sole admin
+    // approve their own request), writes the store's own Settings row and
+    // nothing else, and tells every admin. A sheet that cannot be written
+    // changes nothing and the request waits.
+    const auditUnit = require('./auditUnit');
+    const res = await auditUnit.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = auditUnit.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2949,6 +2963,13 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // WRITTEN it, a rejection undoes nothing; ✅ Approve closes the request.
   if (aj.action === 'move_bale_sales') {
     const can = await require('./baleSaleMove').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // AUD-D2 — a store's audit report unit that an Approve of this request has
+  // already WRITTEN (the Approve could not finish, so the request stayed
+  // open) is not undone by a rejection: ✅ Approve closes and announces it.
+  if (aj.action === 'set_audit_unit') {
+    const can = await require('./auditUnit').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
   // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
