@@ -474,6 +474,10 @@ test('a request altered by hand (its name and key differ) can always be rejected
   // The same request with its own key is NOT rejectable while its change is in force.
   seed({ removed: 'Chinos' });
   assert.equal((await removal.rejectable({ aj: REMOVE() })).ok, false);
+  // Nor is one that stores no key at all (an old or hand-made row): no key is not an altered key.
+  const { key: _k, ...keyless } = REMOVE();
+  assert.equal((await removal.rejectable({ aj: keyless })).ok, false);
+  assert.equal((await removal.rejectable({ aj: { ...REMOVE(), key: '' } })).ok, false);
 });
 
 test('a stamped request whose mark was reversed by hand, its asker gone from ADMIN_IDS: Approve is refused and Reject closes it', async () => {

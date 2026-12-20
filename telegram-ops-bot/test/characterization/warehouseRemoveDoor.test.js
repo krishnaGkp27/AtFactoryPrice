@@ -1224,3 +1224,24 @@ test('after a lost Send whose request was DECIDED meanwhile, a new reason is ans
     } finally { undo(); }
   }
 });
+
+test('the reason alert reads the status cell as the queue wrote it or as a hand left it: capitals and spaces folded, an empty cell is waiting', async () => {
+  for (const [cellText, expect] of [[' Rejected ', /and is rejected\. To ask again, tap ❌ Cancel/], ['APPROVED', /and is approved\. Nothing more to send: tap ❌ Cancel\.$/], ['', /^The request already sent carries the reason "Added by mistake"\. To change it, ask another admin to reject it/]]) {
+    seed({ list: 'Chinos', removed: '' });
+    const undo = loseOneRaise();
+    try {
+      const bot = makeBot();
+      await tap(bot, KRISHNA, 'act:remove_warehouse');
+      await tap(bot, KRISHNA, 'whr:p:0');
+      await tap(bot, KRISHNA, 'whr:why:m');
+      await tap(bot, KRISHNA, 'whr:send');
+      fake._store.get('ApprovalQueue')[1][4] = cellText;
+      await tap(bot, KRISHNA, 'whr:back');
+      await tap(bot, KRISHNA, 'whr:why:c');
+      const alert = answers(bot).pop().args.opts;
+      assert.equal(alert.show_alert, true);
+      assert.match(alert.text, expect, `status cell ${JSON.stringify(cellText)}`);
+      assert.match(last(bot, KRISHNA).args.text, /\nReason: Added by mistake$/);
+    } finally { undo(); }
+  }
+});

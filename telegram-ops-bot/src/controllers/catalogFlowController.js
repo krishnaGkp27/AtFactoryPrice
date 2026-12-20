@@ -1760,6 +1760,14 @@ const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_
  */
 let cmsAddSeq = 0;
 const newCmsAddId = () => `${Date.now().toString(36)}-${(cmsAddSeq += 1)}`;
+/**
+ * FIX-CMSSTALE — is the session in the store an ➕ Add that already holds
+ * these fields? A chip of an earlier Add card (or one tapped while another
+ * screen's session is open) is not acted on: the Add's chips wrote onto
+ * whatever session was there.
+ */
+const isCmsAdd = (s, needs = []) => !!s && s.type === 'cms_add_flow' && needs.every((k) => s[k] !== undefined && s[k] !== null && String(s[k]).trim() !== '');
+const CMS_STALE_TEXT = '⚠️ Nothing was added: that button is from an earlier screen. Open ➕ Add Catalog Stock again.';
 const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
 /**
  * The sheet holds this design + size + place in more than one row (typed in
@@ -1773,6 +1781,13 @@ const cmsDoubledText = (design, size, place, rows) =>
 async function submitCmsAdd(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session) return;
+  // FIX-CMSSTALE: only an Add that has its design, size and place writes.
+  // An old quantity chip tapped while another screen's session was open used
+  // to add a row with no design and no size from that session's fields.
+  if (!isCmsAdd(session, ['design', 'catalogSize', 'warehouse'])) {
+    await bot.sendMessage(chatId, CMS_STALE_TEXT);
+    return;
+  }
 
   const qty = parseInt(session.quantity, 10) || 0;
   if (qty <= 0) {
@@ -1874,8 +1889,14 @@ async function submitCmsAdd(bot, chatId, userId) {
   const newTotal = existing ? existing.in_office_qty + qty : qty;
 
   // This Add's session was closed inside the lock; whatever is in the store
-  // now belongs to a flow opened since, and is left alone.
-  await safeDelete(bot, chatId, session.flowMessageId);
+  // now belongs to a flow opened since, and is left alone. So is its card:
+  // the Add's own card comes down unless that flow is drawn on the very same
+  // message (a session kept with its card deleted would take the person's
+  // next typed line with nothing on screen to say why).
+  const since = sessionStore.get(userId);
+  const sameCard = !!since && (since.flowMessageId === undefined || since.flowMessageId === null
+    || String(since.flowMessageId) === String(session.flowMessageId));
+  if (!sameCard) await safeDelete(bot, chatId, session.flowMessageId);
 
   const rows = [
     [{ text: '➕ Add more', callback_data: 'cms:add' }],
@@ -2183,7 +2204,9 @@ async function handleCmsCallback(bot, callbackQuery) {
   }
   if (data.startsWith('cms:adg:')) {
     const design = data.slice('cms:adg:'.length);
-    const s = sessionStore.get(uid) || { type: 'cms_add_flow', addId: newCmsAddId() };
+    // FIX-CMSSTALE: a design chip tapped while another screen's session is open starts a new Add of its own.
+    const open = sessionStore.get(uid);
+    const s = isCmsAdd(open) ? open : { type: 'cms_add_flow', addId: newCmsAddId() };
     s.design = design;
     saveSession(uid, s);
     await showCmsAddSizePicker(bot, chatId, uid);
@@ -2192,7 +2215,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:asz:')) {
     const size = data.slice('cms:asz:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design'])) return true;
     s.catalogSize = size;
     saveSession(uid, s);
     await showCmsAddWarehousePicker(bot, chatId, uid);
@@ -2201,7 +2224,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:awh:')) {
     const wh = data.slice('cms:awh:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design', 'catalogSize'])) return true;
     if (whReg().isIn(await whReg().removedSet('lenient'), wh)) { await showCmsAddWarehousePicker(bot, chatId, uid); return true; }
     s.warehouse = wh;
     saveSession(uid, s);
@@ -2211,7 +2234,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:aqt:')) {
     const val = data.slice('cms:aqt:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design', 'catalogSize', 'warehouse'])) return true;
     if (val === '__custom__') {
       s.step = 'custom_qty';
       saveSession(uid, s);
