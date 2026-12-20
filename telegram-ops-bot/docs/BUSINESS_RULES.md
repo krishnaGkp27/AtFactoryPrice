@@ -245,9 +245,18 @@ what, why (incident), where enforced.
      shelf, nothing on the road. W's own earlier returns do not stop the
      door: its whole sale history follows the sales;
   3. the two are recorded alike: every row of both in ONE store (the sold
-     rows' store included), one design, one container (never an empty
-     one), one receipt (with none named, one received date), one indent
-     and one CS number;
+     rows' store included; a row with no store on record refuses), one
+     design, one container (never an empty one), one receipt (with none
+     named, one received date), one indent and one CS number. Every sale
+     of W on record in the bale history names that same store: a sale row
+     with no store, or another store, would not follow to R (the history
+     link is written for the store), so such a pair is refused, and the
+     refusal says it is a fault of the history (`A sale of 6147 is written
+     in the bale history at Lagos, not at Kano office.` / `… with no
+     store.` / `Its history cannot follow the sales: tell the developer.`).
+     A history row with NO container that names another store cannot be
+     told to be this bale's and is never reached by the link: it is passed
+     over;
   4. each sold than k of W has R's than k, with the same shade and the
      same length; no than number is on two rows of either bale;
   5. no request that is still waiting names either bale, and no open
@@ -270,8 +279,21 @@ what, why (incident), where enforced.
     typed for a switch);
   - nothing of the open bale was sold and the typed bale holds the sale:
     `Nothing of 6148 was sold. The sold thans are on 6147: type 6147 to 6148.`,
-    said only when the pair could be corrected that way round (the sold
-    thans pair, with the same shade and length); else the switch's answer;
+    said only when the pair typed that way round passes the whole rule
+    once what can change is put aside (a than on the road is read as on
+    the shelf, every than that can move as in the store where the sales
+    are, nothing as waiting): a reason that passes with time must never
+    hide one that never will (two receipts, another indent, sold thans
+    in two stores: a sold than never moves). Else the switch's answer.
+    The pair that line names, typed on the screen that said so, opens
+    THAT bale and its card: by the numbers as the sheet stores them
+    (`06148 to 6147` is the same pair) and by the rows the line was
+    judged on (it never asks "which physical bale?" for a number that
+    also lives elsewhere); only until the next tap or typed line; and
+    never over changes of the open bale that were not sent, a new number
+    included (it says to drop them first, and the bale stays open). A
+    bale that is no longer on the sheet under that number, or a stock
+    that cannot be read, is said in one line and bale W stays as it was;
   - two designs, or two whole bales with an old sale on record: the switch's
     answer, as before this door existed.
 - **One photo** (W, still packed, with its label), whatever Settings
@@ -284,13 +306,54 @@ what, why (incident), where enforced.
   audit line and the request's mark. A written correction cannot be
   rejected; ✅ Approve closes it. It is undone by the same line typed the
   other way (`6148 to 6147`), while neither bale has changed since.
+  **Numbers exchanged by hand in the sheet while the request waits** (every
+  pair reads exchanged; no mark and no history row of this request): the
+  approval runs the SAME checks as any other, on a copy of the stock in
+  which only the numbers of the pair rows are put back (both bales exactly
+  as sent, no empty row in the stock, the whole rule, two admins), and the
+  numbers typed by hand must be in the form the rest of each bale holds
+  (`06148` beside `6148` is one bale in two forms: refused). When
+  everything else is as it was sent it writes NO stock cell, records the
+  two history rows, the audit line and its mark, and tells every admin that
+  the numbers were changed by hand before the approval. When anything else
+  differs it records nothing and says so with the way out (`… The sheet
+  already shows the numbers of these sales exchanged, by hand, not by an
+  approval: nothing was recorded. Put the two numbers back in the sheet as
+  they were, then reject this request. …`). Such a request cannot be
+  rejected while the numbers stay exchanged: a rejection would leave them
+  exchanged with no history behind them (the customer's supply would read
+  under the wrong bale). ✅ Approve records the change, or the two numbers
+  are put back first. 🩺 Data Health C12 says the same about a correction
+  that waits in that state.
 - **While it waits, both bales are frozen**, exactly as for a switch (the
   same helpers read both kinds of request), so nothing waits across it: a
   request raised before it would carry the row id of a row that holds the
   other number afterwards. The admin's typed `/revert_packages` is held too
   (a sale correction's bale HAS sold rows, a switch's has none): an un-sell
   with no approved request behind it asks the freeze in the stock engine
-  (`stockEngine.assertNotHeld`) before it changes a row.
+  (`stockEngine.assertNotHeld`) before it changes a row. Two more holds,
+  for a waiting switch as well: **a store rename waits** while a switch or
+  a correction names that store (the hold is read by store), and **a
+  dispatcher's picker is read again from the stock once a request that
+  held ANY bale of its own lists was decided** (asked at a tap on a held
+  bale, whichever one; a request decided elsewhere in the store changes
+  nothing on this screen): an approved request changed what the bales are,
+  so every chip he still sees is out of date. The ticks that still stand are
+  kept (never on a bale that is held now), that tap ticks nothing (rule
+  2), and one line says so (`🔓 R-4F72 was decided: the bales here were
+  read again. Check what is ticked.`). The chips of a picker that was
+  read again carry its revision, so a late tap of a chip drawn from the
+  earlier lists is answered (`The bales were read again — use the card on
+  screen.`) and never resolved, by its position, against the new lists; a
+  picker never read again has none and is exactly as before. It keeps the
+  form it was opened in, and when the new card cannot be drawn, his next
+  tap of an old chip is answered and draws it, with its one-time line. A
+  chip of the older picker ticks only on the screen it was drawn for (the
+  grid, or the search results), in exactly its own shape: from the review,
+  the date or the photo step it is answered `That card is out of date —
+  use the card on screen.` and ticks nothing. Before, the tap ticked the
+  chip as drawn, and the dispatch then refused the load with the advice to
+  decline the transfer.
 - **After it, both numbers are handled by the goods.** ↩️ Revert this sale
   on a sale of either bale, entered before or after the correction, takes
   back only the thans sold to that sale's own customer on its day, never
@@ -845,7 +908,11 @@ inventory sheet. but you can add in different sheet."*
   and no ledger counts it. For a decided sale BOTH numbers of the pair count
   as touched by a correction: the revert goes by the goods (customer and
   day), never by the number alone. A new reader of BaleMovements skips the
-  kind as a move and maps its rows through `baleRenumber.resolver`.
+  kind as a move and maps its rows through `baleRenumber.resolver`. A reader
+  that asks about a ROW of a bale's own log, not about the sale the row
+  records, reads it under the number it was written for (`forSale: false`):
+  the `Current` flag belongs to the label, so 🩺 Data Health C4 counts a
+  bale's old sale rows with that bale even after its sales were moved.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the
@@ -2346,5 +2413,11 @@ Not a build yet. The owner, signing off the bale switch:
 | 19-Dec-2026 | A transfer for a customer had to carry a design's complete bales AND the thans left in its opened bales, repacked together (owner, 16-Dec, with the Supply Request picker reading `2B + 6t` beside a transfer card reading `Shade 3 ×3`). An opened bale counted as one bale on every transfer door, the warehouse person saw bare numbers and could neither see nor choose the thans, ticking an opened bale sent every than it held, and every card counted in bales. Owner's rulings of 19-Dec: the repacked thans are no longer in their bale number and the total of thans is the truth; a complete bale is never opened for a transfer; bales, loose thans or both, at the order and at the load; the order is a guide and every difference is said in words; one tap may take all the loose thans of a line; a view switch on the admin's card; the destination store's selling screens are a second step. | §8 (TRF-26), §2, §4, §6c, §1 |
 | 20-Dec-2026 | Bales 6147 and 6148 at Kano office (9043-B, shade 9): staff opened the bale labelled 6148 and sold four thans from it between February and August, and each sale was entered on 6147. On 16-Dec the sealed bale labelled 6147 was loaded for Lagos; the transfer moved the one than the sheet still had on the shelf under 6147, so the bale card read Kano office with four sold thans and one in Lagos. ✏️ Edit Bale refused `6147 to 6148` twice over: the number is in the sheet, and a switch takes only two bales nothing was sold from. Owner: *"I want to change the bail number 6147 to the bail number 6148 since the bail which was selected to sell was incorrect"*; *"make a one-step door for 'sale entered on the wrong bail,' through which I can replace the bail number exactly. Everything else takes place by itself (internally) with proper logging … the bill, which will be changed to the final bill number, must be available"*; on the rule in short and the layout, *"Go ahead with the build and deploy"*. | §1 (20-Dec amendment), §1d, §2, §6c, §6d `salemove` (EDB-4) |
 | 20-Dec-2026 | Found while building EDB-4, reproduced in a test: the admin's typed `/revert_packages` un-sells a bale's sold rows with no request behind it and never asked the freeze. For a bale switch that could not matter (a bale in a switch has no sold row); a bale in a waiting sale correction has, so the command could un-sell the very sales the correction was sent for (the correction's approval then refused: nothing wrong was written, but the request had to be raised again). | §1 (20-Dec amendment): an un-sell with no approved request behind it asks the freeze in the stock engine first (`stockEngine.assertNotHeld`) |
+| 20-Dec-2026 | Found by the scenario tests of EDB-4, reproduced on the real stock code: a dispatcher's picker left open while a bale switch or a sale correction was approved kept its lists as first read. A tap on the formerly held chip ticked it "like any other" (EDB-3), although the approval had changed what that number is (a complete bale now opened, or another shade); the dispatch then refused the load (`No stock left for any line — decline the transfer instead`). Nothing moved, but the advice was wrong: the transfer was good. | §1 (20-Dec amendment): a picker whose held bale is free again is read again from the stock; the tap ticks nothing |
+| 20-Dec-2026 | Found by the review of EDB-4, read from the code (older than it, the same for a bale switch): an approved store rename moved every row of the store to the new name while a switch or a correction waited there. The hold is read by store, so both bales were free under the new name, and the waiting request could afterwards only be refused as "not as it was sent". | §1 (20-Dec amendment): a store rename waits for a switch or a correction that names the store |
+| 20-Dec-2026 | Found by the scenario tests of EDB-4, older than it (RET-5, live since 20-Oct-2026): 🩺 Data Health C2 reports a `return` in the bale history that no approved return stands behind, and it did not know `return_bundle`, the request every typed return raises. Each approved typed return was therefore reported, by bale, every night once it was older than the recency window, although two admins had approved it. No stock, money or request is touched by Data Health. | FIX-C2RETURN: C2 notes every bale an approved typed return names, on the day it was approved and on the day the goods came back (the return card's own day, which may lie well before the approval) |
+| 20-Dec-2026 | Found by the scenario tests of EDB-4: 🩺 Data Health C4 (one Current row per bale) read old sale rows through the sale side of the history reader. After a sale correction of bales whose old history rows carry no container (their Current flags are left up on purpose) it reported `NO Current row` for one bale and `2 Current rows` for the other, every night. | §6d (`salemove`): the Current flag belongs to the label; C4 reads each row under the number it was written for |
+| 20-Dec-2026 | Found by the independent review of EDB-4's own corrections, reproduced by a second reader, before anything was live: the approval of a sale correction whose numbers were ALREADY exchanged by hand in the sheet skipped the re-check of both bales and the rule, and recorded the history rows, the audit line and the two-admin mark. Seven other hand edits made at the same time (a paired than sold or moved since, another store, a design changed, the two bales swapped whole) and an open transfer were each approved. No stock cell is written on that path; the record would have been wrong. | §1 (20-Dec amendment): by hand, the same checks run on a copy of the stock with only the pair numbers put back; such a request cannot be rejected while the numbers stay exchanged |
+| 20-Dec-2026 | Found by the same review, older than EDB-4 (the legacy dispatcher's picker): a chip tap that arrives late, with the review screen already on display, ticked a bale by its POSITION in the list and, at the line's quantity, swapped the oldest tick out; the picker was redrawn while the step stayed "review". Reachable only as a race (a tap in flight, or a second device). After a bale switch or a sale correction the same position can be another bale. | §1 (20-Dec amendment): a chip ticks only on the screen it was drawn for, and carries the picker's revision once the picker was read again |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

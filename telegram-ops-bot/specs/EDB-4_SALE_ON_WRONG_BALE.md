@@ -1,10 +1,12 @@
 # EDB-4 — A sale entered on the wrong bale: one step inside ✏️ Edit Bale
 
-**Status: SIGNED OFF 20-Dec-2026 and being built (section 13).** The owner
-asked for the door, was sent the understanding of section 3, the rule of
-section 4 in short and the layout of section 13, and answered "Go ahead with
-the build and deploy". Sections 1 to 12 are the proposal as it was written
-before the sign-off; where section 13 differs, section 13 stands.
+**Status: BUILT and DEPLOYED 20-Dec-2026 (section 13 the sign-off, section 14
+the build).** The owner asked for the door, was sent the understanding of
+section 3, the rule of section 4 in short and the layout of section 13, and
+answered "Go ahead with the build and deploy". Sections 1 to 12 are the
+proposal as it was written before the sign-off; where section 13 or 14
+differs, the later section stands. Nothing has run on a phone, on live
+Telegram or on the live sheet: the owner's own pair is its first real run.
 
 Everything in section 9 was run OFFLINE on a prototype in a scratch copy of the
 deployed code (`origin/main` `fec4d2cf`), on fake sheets with made-up rows. The
@@ -644,3 +646,330 @@ Bale 6148 is the opened one: 1 than left.
   whatever the log holds.
 - Callbacks `edb:mvs:<W>:<R>` (✅ Send for approval) and `edb:mvp` (📷 Replace
   photo); 🛂 Approvals files the request with the bale edits.
+
+## 14. The build, 20-Dec-2026
+
+Built on the live code (`main` at `f1aba1c0`, with TRF-26 and BCD-1 live) as a
+series of commits, each saved to GitHub at once:
+
+| Commit | What |
+|---|---|
+| `EDB-4 (0/5)` | this proposal, as signed off |
+| `EDB-4 (1/5)` | the history reader: the kind `salemove`, the sale side |
+| `EDB-4 (2/5)` | the service `baleSaleMove.js`, the action code, the executor branch |
+| `EDB-4 (3/5)` | the door in ✏️ Edit Bale, the inbox, reminders, the freeze on every screen |
+| `EDB-4 (4/5)` | what the review found, the owner's route end to end, the staff guide |
+| `FIX-C2RETURN` | an older fault of 🩺 Data Health, found on the way (its own commit, and a second one for a return dated before its approval) |
+| `EDB-4 (4b/5)` | what the review of those corrections found (14.3) |
+| `EDB-4 (5/5)` | the records: this section, BUSINESS_RULES, the project note |
+
+No change to the main controller, `approvalEvents.js`, a sheet column or a
+Settings key. `src/risk/evaluate.js` gained the action code `move_bale_sales`
+in `WRITE_ACTIONS`, `ALWAYS_APPROVAL_ACTIONS` and `DUAL_ADMIN_ACTIONS` (signed
+off), with its risk reason. Tap only: the typed-text reader does not know it.
+
+### 14.1 What is built
+
+**The door** (`flows/editBaleFlow.js`). In the bale-number step, a typed number
+that belongs to another bale is first put to the switch (EDB-3). When the
+switch answers "a than was sold" (code `sold`) or "the typed bale has nothing
+on the shelf" (`no_shelf`), the pair is put to this door
+(`judgeSaleMove` → `baleSaleMove.judge`). It opens the card of section 13
+(nothing above it), or says why not in two short sentences in place of the
+card. One photo (bale W still packed; an image sent as a File is taken; an
+album is refused, and so is a second picture while one is held) →
+`✅ Send for approval` (`edb:mvs:<W>:<R>`; acts only for the pair the session
+holds now) or `📷 Replace photo` (`edb:mvp`). Any other Edit Bale tap drops the
+correction first. A correction is sent on its own: with another change
+pending on the bale's card the door answers `Send or drop the other changes
+first. A sale correction is sent on its own.`, and a number edit accepted
+earlier in the same step is dropped when the card opens. At Send the rule is
+checked again on a fresh read; if anything on the card has changed, nothing is
+sent and the card is drawn again (`The sheet changed since this card was
+drawn. Check it and send again.`).
+
+**Which door answers a typed pair** (decided by the agent):
+
+| The pair | Answer |
+|---|---|
+| the open bale holds a sale, the typed bale is of the same design | this door: its card, or its two sentences. When the reason is that the two bales are recorded differently (`than_numbers`, `unpaired`, `shade`, `yards`), the switch's own reason follows on a third line: `A switch is not possible either: a than of 6147 was sold. …` |
+| nothing of the open bale was sold, the typed bale holds the sale | `Nothing of 6148 was sold.` / `The sold thans are on 6147: type 6147 to 6148.` Said only when the pair typed that way round passes the WHOLE rule once what can change is put aside (`settled`: a than on the road read as on the shelf; every than that can MOVE read in the store where the sales are; nothing read as waiting). A sold than never moves, so sold thans in two stores get no line. The rule names only its first reason, so those are taken out of what it reads: a reason that passes with time must not hide one that never will (two receipts, another indent). Else the switch's answer. That pair, typed on the screen that said so, opens THAT bale and its card: by the numbers as the sheet stores them (`06148 to 6147` is the same pair) and by the rows the line was judged on (never "which physical bale?" when the number also lives in another store or container); only until the next tap or typed line; and never over changes of the open bale that were not sent, a new number included (`Bale 6147 has changes that are not sent. Drop them first (⬅ Back to card, then ❌ Cancel), then open ✏️ Edit Bale again and type 6148 to 6147. If they are sent instead, the correction waits until an admin has decided them.`). When that bale is no longer on the sheet under that number, the screen says so and bale 6147 stays as it was; when the stock cannot be read, it says so and the same line is good once more |
+| two designs; or two whole bales with an old sale on record | the switch's answer, as before this door existed |
+
+One refusal of the switch reads differently on purpose (a than of the open bale
+sold, same design, two shades): the correction's two sentences come first, the
+switch's reason third. Every other switch test is unchanged.
+
+**The rule** (`baleSaleMove.ruleProblem`; section 4 stands). Checked when the
+line is typed, at Send, and at approval on fresh reads. Each refusal is a code
+and two short sentences:
+
+| Code | First sentence (W = 6147, R = 6148) |
+|---|---|
+| `transit` | Not possible yet: bale 6147 is on the road (the transfer's reference). |
+| `status` · `nothing_sold` · `half` | A than of 6147 is …. / Nothing of 6147 was sold. / Than 3 of 6147 is on the shelf but still names a buyer. |
+| `r_sold` · `r_sold_on_record` | 6148 must be whole on the shelf with nothing ever sold from it. (second sentence: a than of 6148 is sold / a sale of 6148 is on record) |
+| `no_store` | 6147 has a than with no store on record. *(added by the review)* |
+| `stores` | 6147 has thans in two stores (Kano office, Lagos). |
+| `designs` · `no_container` · `containers` · `receipts` · `indents` · `cs` | recorded alike: one design, one container (never an empty one), one receipt, one indent, one CS number |
+| `than_numbers` · `unpaired` · `shade` · `yards` | each sold than of W has R's than of the same number, shade and length; no than number twice |
+| `history_store` | A sale of 6147 is written in the bale history at Lagos, not at Kano office. / … with no store. Second sentence: Its history cannot follow the sales: tell the developer. *(added by the review)* |
+| `transfer` · `open_request` | Not possible yet: … is waiting and names bale 6148. |
+
+`no_store` and `history_store` exist because the history link is store-scoped
+(section 8, point 1): a sale row of W that names no store, or another store,
+would not follow to R, and the customer's supply would then be counted twice.
+Such a pair is refused instead, and the refusal is worded as a fault of the
+history (both bales ARE in one store; nothing in the bot can clear it). A
+history row written with an EMPTY container that names this store passes
+(section 8, point 6); one that names ANOTHER store cannot be told to be this
+bale's (the same number lives in other containers) and is never reached by
+the link, so it is passed over and reads as before; one that names no store
+is refused. The store is matched by its exact name, as the link matches it: a
+store spelled differently in an old history row refuses the pair.
+
+**The request** `move_bale_sales` keeps the switch's shape so every hold reads
+it: `{ action, warehouse, arrivalBatch, a: {packageNo: W, rows}, b: {packageNo:
+R, rows}, pairs: [{than, a: rowIndex, b: rowIndex}], packageNos: [W, R],
+photos: [{bale: W, file_id, kind}], requestedBy }`.
+
+**One approval** (`baleSaleMove.applyApproved`), under the locks in the
+switch's order (the request's own → `bulk_receive_goods` →
+`dispatch-wh:<store>` → `withDetails(request)` → `bale-movements`):
+
+1. proof that it already ran: the request's mark `actionJSON.apply`, a
+   `salemove` history row written for this request, or every stored pair
+   already exchanged on the sheet;
+2. two different admins of Railway `ADMIN_IDS`;
+3. both bales exactly as the request stored them (rows, buyers, sale days,
+   pairs, row ids), the numbers in the form each is stored;
+4. the rule again;
+5. ONE `sheetsClient.atomicWrite`: column A of the PAIR rows only
+   (`inventoryRepository.baleNumberOps`), two BaleMovements rows of kind
+   `salemove` (each the bale's Current row, `User approval:<request>`), the
+   older Current flags cleared by exact identity, the AuditLog line
+   `move_bale_sales`, and the request's mark with a token. All of it or none.
+
+An unclear answer is read back from the mark. A written correction cannot be
+rejected (✅ Approve closes it). **Numbers exchanged by hand in the sheet while
+the request waits** (every pair reads exchanged, no mark, no history row of
+this request): the approval runs steps 2 to 4 all the same, on a COPY of the
+stock in which only the numbers of the stored pair rows are put back
+(`unexchanged`). So a than sold or moved since, another store, a row outside
+the pairs, an open transfer, a waiting request or an empty row refuses exactly
+as it would have, and the refusal adds that the numbers were changed by hand
+and what to do (put the two numbers back, then reject; or, for what passes
+with time, tap ✅ Approve again; the sentence for an asker who is no longer an
+admin names the same way out). The numbers typed by hand must also be in the
+form the rest of each bale holds: `06148` beside `6148` is one bale stored in
+two forms, and is refused until they are made the same. Only when everything
+else is as it was sent does it record: no stock cell, the two history rows,
+the audit line
+(`numbersChangedByHand`), its mark (`byHand`), and the line to every admin
+that the numbers were changed by hand before the approval; a retry after a
+lost answer still says so. Such a request CANNOT be rejected while the
+numbers stay exchanged (`rejectable`): a rejection would leave them exchanged
+with no history behind them. ✅ Approve records the change, or the numbers are
+put back first; 🩺 Data Health C12 says the same about a correction that
+waits in that state. (The first build of this path skipped steps 3 and 4 and
+allowed the rejection: found by the review of the corrections, 14.3.)
+
+**The log.** For the bale that TAKES the sales: `Kind salemove · Ref "was 6147
+@ Kano office"`; for the bale they were entered on: `Ref "sales to 6148 | 4t"`.
+
+**The history reader** (`baleRenumber.resolver`) keeps two indexes. A row on
+the sale side (kinds `sale`, `return`, `correction`, `restart`, or a lookup
+that says `forSale: true`) written before the correction under W in that store
+reads as R's. Every other row is read from the index built WITHOUT the new
+kind, so it reads exactly as before whatever the log holds. A sale of W
+entered AFTER the correction stays with W. A reader that asks about the ROW
+itself, not the sale it records, passes `forSale: false` (🩺 Data Health C4).
+For a decided sale BOTH numbers of the pair count as touched: ↩️ Revert this
+sale goes by the goods (the item's own row id, else that sale's customer and
+day), never "every sold than of the bale".
+
+**The freeze.** `baleSwitch.HOLDING_ACTIONS` = `switch_bales`,
+`move_bale_sales`: `freezeProblem` (the executor, before any action),
+`frozenProblem` (a transfer's dispatch, receipt, reject), `frozenNumbers` (the
+dispatcher's picker: `🔒 6147`, worded `in a sale correction that waits for an
+admin`). Added on the way:
+
+- the admin's typed `/revert_packages` un-sells sold rows with no request
+  behind it; it now asks the freeze in the stock engine first
+  (`stockEngine.assertNotHeld`). A bale in a switch has no sold row, a bale in
+  a correction has;
+- a store rename (`rename_warehouse`) waits while a switch or a correction
+  names that store: the hold is read by store, and the rename used to lift it
+  in silence (also for a switch);
+- **a dispatcher's picker is read again once a hold of it ended.** The tap
+  used to tick the chip as it was drawn ("ticked like any other", EDB-3). An
+  approved switch or correction has changed what the bales are, so that load
+  was refused at dispatch with the advice to decline the transfer. Now a tap
+  on a held bale reads the holds again, and when a request that held ANY
+  bale of this picker's own lists was decided (not only the one tapped; a
+  request decided elsewhere in the store changes nothing here) the picker is
+  read again from the stock: the ticks that still stand are kept (never on a
+  bale that is held now), the tap ticks nothing (rule 2), and one line says
+  what happened: `🔓 R-4F72 was decided: the bales here were read again.
+  Check what is ticked.` Both pickers (complete bales and loose thans, and
+  the older one), each in the form it was opened in. **The revision:** a
+  picker that was read again numbers itself (`session._rev`) and its chips
+  carry the number (`trf:bl:t:0:r1`, `trf:bl:m:0:r1`; in the bales-and-thans
+  picker the tail `r1` on the screen's name: `0r1`, `0.2r1`, `0s3r1`), so a
+  late tap of a chip drawn from the earlier lists is answered `The bales were
+  read again — use the card on screen.` and never resolved, by its position,
+  against the new lists. A picker never read again has no revision: its
+  callbacks are byte for byte what they were. The new picker is stored before
+  its card is drawn; when that draw fails, the next tap of an old chip is
+  answered AND draws the card, with its one-time line (kept until its card
+  was drawn). **A chip of the older picker ticks only on the screen it was
+  drawn for** (`legacyRevToast`): `t:<i>` on the grid, `m:<j>` on the search
+  results, in exactly that shape; from the review, the date or the photo step,
+  or in the other picker's shape, it is answered `That card is out of date —
+  use the card on screen.` (Before, a late chip tap with the review on screen
+  ticked a bale by its position; older than this build, closed with it.)
+
+**Notices.** Every admin: `🧾 Sales of 6147 are now on 6148 · R-4F72` /
+`Asked by … · approved by …` / `4 thans · <buyers>`. The store's dispatch and
+warehouse people: three lines that do not speak of the sheet and name no
+customer. The request sits in 🛂 Approvals → 📦 Stock intake with a
+`📷 Bale 6147` chip; the hourly reminder and 🔔 Remind approvers send the photo
+before the card; 📨 My Requests reads `🧾 Sale on wrong bale · 6147 → 6148 ·
+4 thans · Kano office`.
+
+**🩺 Data Health** still runs 15 checks. C12 and C13 watch a correction as they
+watch a switch (a correction that waits while the sheet already shows its
+numbers exchanged, with no approval of it behind that, is worded as what it
+is: Approve records the change, and the numbers are put back first to drop
+it); C2 takes the old number of a `salemove` Ref as an alias; C4
+reads each history row under the number it was written for (the Current flag
+belongs to the label), so a correction of bales whose old history rows carry
+no container is not reported every night.
+
+**The staff guide:** `docs/EDB-4_SALE_CORRECTION_GUIDE.pdf`, one page, every
+card captured from the code (`python3 scripts/build-sale-correction-guide.py`,
+which stops unless each card is what the bot draws).
+
+### 14.2 Found on the way, older than this build
+
+| Fault | Fix |
+|---|---|
+| The admin's typed `/revert_packages` was not held by a waiting bale switch or correction | `stockEngine.assertNotHeld` (in `EDB-4 (3/5)`) |
+| A store rename lifted the hold of a waiting switch in silence | held in `baleSwitch.freezeProblem` (in `EDB-4 (4/5)`) |
+| A held bale that was free again was ticked from an out-of-date picker | the picker is read again (in `EDB-4 (4/5)`) |
+| 🩺 Data Health C2 did not know `return_bundle`, the request every typed return raises since RET-5 (20-Oct-2026): each approved typed return was reported every night once it was older than the recency window. And a return dated more than two days before its approval (the return card asks the day the goods came back) was reported for every return door | `FIX-C2RETURN` (two commits): every bale of an approved typed return is noted, on the approval day and on the request's own return day |
+
+### 14.3 How it was checked
+
+- **Gate** on exactly the code that went live (`EDB-4 (5/5)`): 5,818 tests
+  pass, 0 fail, smoke 614, lint 0 errors (5,572 tests on the live code before
+  it). At `EDB-4 (4/5)`: 5,789 tests.
+- **Before any code:** the proposal was run as a prototype by six helpers
+  (section 9) and attacked by a reviewer (four serious gaps, all closed in the
+  rule or made requirements of the build, section 8).
+- **The whole door, on the built code:** four reviewers (the write; the rule
+  and the door; the freeze; the readers), each finding attacked by a second
+  reader. 12 findings, none major after the second reading (one was filed as
+  major and stands as minor: a sale history row with no store). Nine are
+  closed with tests in `EDB-4 (4/5)`; three are accepted as they are (below).
+- **Three scenario runs on the real stock code:** the owner's own route end to
+  end (two stores refused; than 5 back as ONE loose than; the card word for
+  word; only column A and updated-at of the eight paired rows change; 6147
+  then travels as ONE complete bale; all 15 Data Health checks clean at every
+  step), every reader after a correction (26 tests), and the guide's capture.
+  They found three faults: the out-of-date picker, C2, and C4 with legacy
+  rows. All three are fixed.
+- **Planted faults:** 142 single faults planted in the code, one at a time, on
+  `EDB-4 (3/5)`: 123 caught by a test at once. Of the 19 that survived, 9 could
+  change an outcome; each now has a test that fails under it. The other 10
+  cannot change an outcome (a second guard catches the case). 15 more planted
+  in the picker change: 14 caught, 1 is a guard that a second guard repeats.
+- **The corrections of `EDB-4 (4/5)`, checked twice more.** First by three
+  reviewers with a second reader each: one MAJOR, in a path added that day:
+  the approval of numbers exchanged by hand skipped the re-check of both
+  bales and the rule (a two-admin approval could record a correction over a
+  sheet that had changed in other ways; no stock cell is written on that
+  path), and eleven smaller points (the picker's stale positions, the door's
+  hint, the history-store wording, a return dated before its approval). All
+  closed in `EDB-4 (4b/5)` and the second `FIX-C2RETURN` commit. Then those
+  fixes by three more reviewers with a second reader each: the by-hand path
+  now refuses every state an ordinary approval refuses (eight hand edits and
+  an open transfer, each re-run by the second reader); no way was found to
+  leave a request that can neither be approved nor rejected; one finding was
+  filed as major, a race in the OLDER picker (a late chip tap with the review
+  on screen ticked a bale by position), and eleven minor points and notes.
+  All are closed with tests, or listed in 14.4 to 14.6. The last fixes were
+  checked by their tests, by deliberate faults planted in each guard, and by
+  the gate, not by another reviewer.
+- **Nothing has run on a phone, on live Telegram or on the live sheet.** The
+  owner's own pair is its first real run.
+
+### 14.4 Accepted as they are (from the review)
+
+- An approval whose write lands after its answer was lost AND is then sent
+  again can leave two `salemove` rows of one request per bale. The numbers
+  are exchanged once (the second run finds the mark); 🩺 Data Health C13
+  reports the doubled row.
+- A `salemove` row marks its own identity as seen in the index WITHOUT the new
+  kind. That index then follows fewer steps for that bale, never more.
+- A sold row of the same design and number in ANOTHER store (another bale that
+  shares the number) existed before this door and is not touched by it; the
+  rule refuses a pair whose own rows sit in two stores.
+- The executor-level freeze fails OPEN when a waiting row cannot be read (a
+  cell edited by hand): it runs in front of every approval and must not stop
+  them all. Such a correction cannot be approved either.
+- `/revert_packages` typed with no store is held for a waiting correction in
+  any store (the safe side).
+- A greeting (`hi`, `/menu`) or a picture sent on the number screen does not
+  spend the other-way-round line: the controller hands neither to this flow.
+  The pair typed afterwards still opens the bale the line named; nothing else
+  is involved.
+- A tap on a held bale whose hold cannot be read just then (or whose transfer
+  cannot be read) is answered with nothing, as before this build.
+- Search-result messages of an EARLIER picker stay tappable (they are sent
+  apart from the card, TRF-7) and a counter does not tell two pickers of the
+  same revision apart: older than this build, not changed.
+- 🩺 Data Health C2 now takes a return row within two days of an approved
+  return's own return day (as well as of its approval day) as that return's:
+  the same leniency it always had, around one more day.
+
+### 14.5 Limits, said to the owner
+
+- Unequal lengths inside a pair are refused: the customer was charged W's
+  length and received R's than. That case is his to rule on.
+- Indent and CS number of both bales must be equal (`… have different CS
+  numbers (…). Make them the same in the sheet first.`).
+- Decided requests, their cards and paper bills keep `6147` as text. A later
+  Revert finds the right goods through the link; its card still prints
+  `6147/3`.
+- Two admins together can change which of two alike bales reads as sold.
+  Totals never change; every admin and the store are told each time; the audit
+  line lists every row.
+- The undo (`6148 to 6147`) is refused once either bale has changed (a than
+  sold, moved or edited since).
+- A sale of W whose history row names no store is refused with "tell the
+  developer". The bot has written the store on every history row since
+  03-Aug-2026, so this is not expected for his pair.
+- A store spelled differently in an old history row (a renamed store, a
+  doubled space) refuses the pair the same way. A legacy history row with NO
+  container at a really different store name is passed over: if it was this
+  bale's own sale under an older store name, it stays under W in the bale
+  history while the sheet's sold row reads R.
+- A pair whose sold bale is stored in two forms on its rows (`6148` and
+  `06148`) gets the switch's refusal, never the other-way-round line.
+
+### 14.6 Not done, the owner's word
+
+- **A request raised while a correction waits** (a sale of 6148, say) is not
+  refused at its own door. Each then blocks the other at approval, and the
+  correction's refusal names the way out (reject that request, approve the
+  correction again). Refusing it at the door is the hold of HLD-1.
+- **The amended rule of section 12** (W's unsold thans in another store) and a
+  pair with unequal lengths.
+- The Edit Bale prompt still says only "the bot offers to switch the two"; it
+  does not name this door.
+- The generic lines of `approvalEvents.js` when an approval is refused
+  (`Approved but execution failed:` although the request still waits), the
+  asker's closing card `✅ Approved · 1 of 1`, and the approver's reply that
+  prints the long request id (all older, all in an ask-first file).
+- The Postgres `stock_events` parity script was not run against a correction.
