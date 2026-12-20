@@ -1764,9 +1764,13 @@ async function handleCmsCallback(bot, callbackQuery) {
   }
   if (data.startsWith('cms:adg:')) {
     const design = data.slice('cms:adg:'.length);
-    // FIX-CMSSTALE: a design chip tapped while another screen's session is open starts a new Add of its own.
+    // FIX-CMSSTALE: a design chip of an earlier Add card does nothing while
+    // another screen's session is open (it wrote the design onto that
+    // session and drew the Add over its card). With no session at all it
+    // starts an Add, as it always has.
     const open = sessionStore.get(uid);
-    const s = isCmsAdd(open) ? open : { type: 'cms_add_flow', addId: newCmsAddId() };
+    if (open && !isCmsAdd(open)) return true;
+    const s = open || { type: 'cms_add_flow', addId: newCmsAddId() };
     s.design = design;
     saveSession(uid, s);
     await showCmsAddSizePicker(bot, chatId, uid);
