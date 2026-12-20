@@ -1,6 +1,6 @@
 # WH-R1 — Remove a warehouse (and restore it)
 
-**Status: BUILT 20-Dec-2026, NOT DEPLOYED. Signed off by the owner on 20-Dec-2026 (on the layout and its four points: "Go with all your recommendations"). Built on a line of its own on top of the live code and joined into the session branch; it goes live on the owner's word. Section 8 is the build, section 9 the owner's live check.**
+**Status: SHIPPED 20-Dec-2026 (deployed the same day on the owner's word: "Deploy remove warehouse immediately"). Signed off by the owner on 20-Dec-2026 (on the layout and its four points: "Go with all your recommendations"). Built on a line of its own on top of the live code and joined into the session branch; `main` was fast-forwarded to that line, without the catalogue work that is still waiting. Section 8 is the build, section 9 the owner's live check.**
 
 Owner, 20-Dec-2026, on the 🏭 Warehouses screen (Add Warehouse · Manage Warehouses · Display Units):
 "I can see only warehouse addition. Can you make an option to remove warehouse, making sure that
@@ -250,6 +250,11 @@ Built on a line of its own on top of the live code, one commit a step, so that i
 without the catalogue work that is still waiting. While it was being built another session put
 EDB-4 (a sale entered on the wrong bale) live; the build was moved onto that code and every gate
 run again there.
+
+**Deployed on 20-Dec-2026** on the owner's word ("Deploy remove warehouse immediately"): `main` was
+fast-forwarded from `fd61e935` to this line. The full gates ran on that code (6,227 tests, smoke
+624, lint 0 errors); the commit that went live differs from the gated one only by this note in two
+documents. Before the deploy nothing had run on a phone, on live Telegram or on the live sheet.
 
 | Commit | What it does |
 |---|---|
