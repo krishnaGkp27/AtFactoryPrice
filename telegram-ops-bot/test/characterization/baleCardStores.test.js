@@ -53,6 +53,14 @@ const fakeSheets = createFakeSheets({
     // 7004 — stores whose names carry Markdown characters.
     row(7004, 1, 'sold', 'Shop_2', 'Customer A', '2026-02-27'),
     row(7004, 2, 'available', 'Main*store'),
+    // 7005 — two different bales that share one number, one in each store.
+    row(7005, 1, 'available', 'Lagos'),
+    row(7005, 2, 'available', 'Lagos'),
+    row(7005, 1, 'available', 'Kano office'),
+    row(7005, 2, 'sold', 'Kano office', 'Customer A', '2026-02-27'),
+    // 7006 — one store; one row has no store recorded.
+    row(7006, 1, 'sold', 'Kano office', 'Customer A', '2026-02-27'),
+    row(7006, 2, 'available', ''),
   ],
   ApprovalQueue: [['requestId', 'user', 'actionJSON', 'riskReason', 'status', 'createdAt', 'resolvedAt']],
 });
@@ -149,4 +157,21 @@ test('store names with Markdown characters do not make Telegram refuse the card'
   const seen = telegramMarkdown.parse(text.slice(text.indexOf('📦'))).text;
   assert.match(seen, /Stores: Shop_2 \(1 sold\) · Main\*store \(1 on the shelf\)/, `got: ${seen}`);
   assert.match(seen, /🟢 Than 2: 30 yds · Main\*store/);
+});
+
+test('one than number in two stores: the card says two bales carry the number', async () => {
+  const text = await card(7005);
+  assert.ok(text.includes([
+    'Indent: ST/1321',
+    'Stores: Lagos (2 on the shelf) · Kano office (1 sold, 1 on the shelf)',
+    '⚠️ A than number repeats in two stores: two bales carry this number.',
+    'Price: 3,500/yd',
+  ].join('\n')), `got: ${text}`);
+});
+
+test('a row with no store recorded does not turn a one-store bale into a split one', async () => {
+  const text = await card(7006);
+  assert.match(text, /^Indent: ST\/1321 \| Warehouse: Kano office$/m, `got: ${text}`);
+  assert.doesNotMatch(text, /Stores:/);
+  assert.match(text, /^🟢 Than 2: 30 yds$/m);
 });

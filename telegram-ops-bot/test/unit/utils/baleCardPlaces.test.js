@@ -64,17 +64,60 @@ test('a whole bale on the road is split too (the card must not call it sold)', (
   assert.equal(p.line, 'on the road to Lagos (2)');
 });
 
-test('a status the card does not know is drawn red and counted as other', () => {
-  const rows = [than(1, 'damaged', 'Kano office'), than(2, 'available', 'Lagos')];
+test('a status the card does not know is drawn red and named by its own word', () => {
+  const rows = [than(1, 'damaged', 'Kano office'), than(2, 'available', 'Lagos'), than(3, '', 'Lagos')];
   const p = places.of(rows);
   assert.equal(p.iconOf(rows[0]), '🔴');
-  assert.equal(p.line, 'Kano office (1 other) · Lagos (1 on the shelf)');
+  assert.equal(p.line, 'Kano office (1 damaged) · Lagos (1 on the shelf, 1 no status)');
 });
 
-test('a than with no store is named as such, never left blank', () => {
-  const p = places.of([than(1, 'sold', 'Kano office'), than(2, 'available', '')]);
-  assert.equal(p.line, 'Kano office (1 sold) · store not recorded (1 on the shelf)');
-  assert.equal(p.tailOf(than(2, 'available', '')), ' · store not recorded');
+test('a than with no store does not split a one-store bale', () => {
+  const p = places.of([than(1, 'sold', 'Kano office'), than(2, 'available', ''), than(3, 'available', '   ')]);
+  assert.equal(p.split, false);
+  assert.equal(p.tailOf(than(2, 'available', '')), '');
+});
+
+test('in a split bale a than with no store is named as such, never left blank', () => {
+  const rows = [than(1, 'sold', 'Kano office'), than(2, 'available', 'Lagos'), than(3, 'available', '')];
+  const p = places.of(rows);
+  assert.equal(p.split, true);
+  assert.equal(p.line, 'Kano office (1 sold) · Lagos (1 on the shelf) · store not recorded (1 on the shelf)');
+  assert.equal(p.tailOf(rows[2]), ' · store not recorded');
+});
+
+test('a than on the road with no destination says so', () => {
+  const rows = [than(1, 'sold', 'Kano office'), than(2, 'in_transit', '')];
+  const p = places.of(rows);
+  assert.equal(p.line, 'Kano office (1 sold) · on the road, destination not recorded (1)');
+  assert.equal(p.tailOf(rows[1]), ' · on the road, destination not recorded');
+});
+
+test('each than line spells its store the way the Stores line does', () => {
+  const rows = [than(1, 'sold', 'Kano office'), than(2, 'available', 'kano  OFFICE'), than(3, 'available', 'Lagos')];
+  const p = places.of(rows);
+  assert.equal(p.line, 'Kano office (1 sold, 1 on the shelf) · Lagos (1 on the shelf)');
+  assert.equal(p.tailOf(rows[1]), ' · Kano office');
+});
+
+test('one than number in two stores: two bales carry the number, and the card says so', () => {
+  const rows = [than(1, 'available', 'Lagos'), than(2, 'available', 'Lagos'), than(1, 'available', 'Kano office'), than(2, 'sold', 'Kano office')];
+  const p = places.of(rows);
+  assert.equal(p.twoBales, true);
+  assert.equal(p.line, 'Lagos (2 on the shelf) · Kano office (1 sold, 1 on the shelf)\n⚠️ A than number repeats in two stores: two bales carry this number.');
+});
+
+test('a than number twice in ONE store, or different numbers in two stores, is not two bales', () => {
+  assert.equal(places.of([than(1, 'available', 'Lagos'), than(1, 'sold', 'Lagos')]).twoBales, false);
+  const p = places.of([than(1, 'sold', 'Kano office'), than(5, 'available', 'Lagos')]);
+  assert.equal(p.twoBales, false);
+  assert.doesNotMatch(p.line, /two bales/);
+});
+
+test('a destination with Markdown characters is escaped on the road too', () => {
+  const rows = [than(1, 'in_transit', 'Shop_2')];
+  const p = places.of(rows);
+  assert.equal(p.line, 'on the road to Shop\\_2 (1)');
+  assert.equal(p.tailOf(rows[0]), ' · on the road to Shop\\_2');
 });
 
 test('a store name with Markdown characters is escaped where it is printed', () => {
