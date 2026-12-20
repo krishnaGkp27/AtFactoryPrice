@@ -480,6 +480,10 @@ async function rejectable({ aj }) {
   const written = { ok: false, message: 'This change is already written. Tap ✅ Approve to close it.' };
   const k = reg().key(str(aj && aj.name));
   if (!k) return { ok: true };
+  // A request whose name and key differ was altered by hand: ✅ Approve
+  // refuses it and says "Reject it", so the reject is never refused (the
+  // request would otherwise be one that can be neither approved nor rejected).
+  if (aj.key && aj.key !== k) return { ok: true };
   let now;
   try { now = await reg().removedSet('fresh'); } catch (e) {
     return { ok: false, message: `The list of removed warehouses could not be read just now (${e.message}), so it is not known whether this change is already written. Try again in a minute.` };

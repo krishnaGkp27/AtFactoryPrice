@@ -1830,20 +1830,27 @@ async function submitCmsAdd(bot, chatId, userId) {
   // the first to get here writes: the session in the store must still be
   // this Add (`addId`), so a tap that waited while another wrote, or while
   // a new Add was opened, adds nothing and touches no other session.
+  /** The session in the store, while it is still THIS Add's (else null). */
+  const mine = () => {
+    const cur = sessionStore.get(userId);
+    return cur && cur.type === session.type && cur.addId === session.addId ? cur : null;
+  };
   const existing = await whReg().withAssignLock(async () => {
-    const live = sessionStore.get(userId);
-    if (!live || live.type !== session.type || live.addId !== session.addId) return CMS_CLOSED;
+    if (!mine()) return CMS_CLOSED;
     let removedWh;
     try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
     if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
     const res = await writeRow();
+    // Only this Add's own session is closed or renewed: a flow the person
+    // opened while the row was being written keeps its session as it is.
+    const cur = mine();
+    if (!cur) return res;
     if (!CMS_KEPT.has(res)) sessionStore.clear(userId);
     else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
       // The row may have landed: a tap already waiting behind this one must
       // not send it again. Under a new id the session is another Add to it;
       // a tap made after the warning adds as before.
-      const cur = sessionStore.get(userId);
-      if (cur) saveSession(userId, { ...cur, addId: newCmsAddId() });
+      saveSession(userId, { ...cur, addId: newCmsAddId() });
     }
     return res;
   });
@@ -1866,8 +1873,9 @@ async function submitCmsAdd(bot, chatId, userId) {
   const action = existing ? 'Updated' : 'Added';
   const newTotal = existing ? existing.in_office_qty + qty : qty;
 
+  // This Add's session was closed inside the lock; whatever is in the store
+  // now belongs to a flow opened since, and is left alone.
   await safeDelete(bot, chatId, session.flowMessageId);
-  sessionStore.clear(userId);
 
   const rows = [
     [{ text: '➕ Add more', callback_data: 'cms:add' }],

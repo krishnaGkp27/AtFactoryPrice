@@ -317,6 +317,79 @@ test('Manage Catalog Stock ➕ Add: after an unclear write a tap already waiting
   assert.equal(Number(rows[0][3]), 10);
 });
 
+test('Manage Catalog Stock ➕ Add: after a write that is unclear AND cannot be looked for, a tap already waiting sends nothing either', async () => {
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const realAtomic = sheetsClient.atomicWrite;
+  const realFindFresh = catalogStockRepo.findFresh;
+  let sent = 0; let looked = 0;
+  // The first write answers with an error, and the read that looks for it fails too.
+  sheetsClient.atomicWrite = async (ops) => { sent += 1; if (sent === 1) throw new Error('socket hang up'); return realAtomic(ops); };
+  catalogStockRepo.findFresh = async (...a) => { looked += 1; if (looked === 1) throw new Error('quota'); return realFindFresh.apply(catalogStockRepo, a); };
+  try {
+    await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+  } finally { sheetsClient.atomicWrite = realAtomic; catalogStockRepo.findFresh = realFindFresh; }
+  assert.equal(sent, 1, 'the row was sent once');
+  assert.equal(said(bot).filter((t) => /the answer was not clear, and the sheet could not be read to see/.test(t)).length, 1, 'the warning, once');
+  assert.ok(!said(bot).some((t) => /Catalog Stock\*\n/.test(t)), 'no result card for a tap nobody made after the warning');
+  assert.ok(sessionStore.get('777'), 'the session stays: the quantity can be sent again');
+  assert.equal(sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard').length, 0, 'nothing reached the sheet');
+});
+
+test('Manage Catalog Stock ➕ Add: a flow opened while the row was being written keeps its session', async () => {
+  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+  const tick = () => new Promise((r) => setImmediate(r));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  let release;
+  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+  const adding = tap(bot, '777', 'cms:aqt:5');
+  for (let i = 0; i < 10; i += 1) await tick();
+  // The Add is waiting for the catalogue lock. The person opens another flow.
+  await tap(bot, '777', 'act:supply_catalog');
+  const other = sessionStore.get('777');
+  assert.ok(other && other.type !== 'cms_add_flow', 'another flow is open now');
+  release(); await held; await adding;
+  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1, 'the Add itself was written');
+  assert.equal(Number(rows[0][3]), 5);
+  const after = sessionStore.get('777');
+  assert.ok(after, 'the other flow still has its session');
+  assert.equal(after.type, other.type);
+});
+
+test('Manage Catalog Stock ➕ Add: an unclear write leaves another flow\'s session exactly as it was', async () => {
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  const { withCatalogueLock } = require(path.join(SRC, 'services/catalogueLock'));
+  const tick = () => new Promise((r) => setImmediate(r));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const realAtomic = sheetsClient.atomicWrite;
+  const realFindFresh = catalogStockRepo.findFresh;
+  sheetsClient.atomicWrite = async () => { throw new Error('socket hang up'); };
+  catalogStockRepo.findFresh = async () => null;
+  let release;
+  const held = withCatalogueLock(() => new Promise((r) => { release = r; }));
+  try {
+    const adding = tap(bot, '777', 'cms:aqt:5');
+    for (let i = 0; i < 10; i += 1) await tick();
+    await tap(bot, '777', 'act:supply_catalog');
+    const other = JSON.stringify(sessionStore.get('777'));
+    assert.doesNotMatch(other, /cms_add_flow/);
+    release(); await held; await adding;
+    assert.equal(JSON.stringify(sessionStore.get('777')), other, 'not re-saved, no id of the Add put on it');
+    assert.equal(said(bot).filter((t) => /The row was sent and the answer was not clear/.test(t)).length, 1, 'the person is still warned');
+  } finally { sheetsClient.atomicWrite = realAtomic; catalogStockRepo.findFresh = realFindFresh; }
+});
+
 // Kept last: an Add that did call Telegram inside the lock would hold it for the rest of the file.
 test('Manage Catalog Stock ➕ Add makes no Telegram call while it holds the assign lock (added, or refused)', async () => {
   const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
