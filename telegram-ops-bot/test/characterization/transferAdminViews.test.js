@@ -546,6 +546,38 @@ test('the settled card an admin opens carries the view switch; the receiver\'s d
   F.checkKeyboards(bot);
 });
 
+test('a closed load names who closed it in every view, also when the closer is stored as a bare number', async () => {
+  // APR-NAME (19-Dec-2026) looks a closer stored as a bare number up again when
+  // a transfer card is drawn. The view switch redraws the card: it must do the
+  // same, or the name the admin just read turns into a number at the tap.
+  F.reset();
+  const id = await raise(SPEC_LINES);
+  const bot = F.newBot();
+  const row = await logSpecLoad(bot, id);
+  await F.tapper(bot, '777')(`trf:adok:${id}:${tokOf(row)}`);
+  await F.approvalQueueRepository.updateStatus(id, 'rejected', null, '87940000001');
+  const approvalCards = require(path.join(SRC, 'services/approvalCards'));
+  const realLabel = approvalCards.resolveUserLabel;
+  approvalCards.resolveUserLabel = async (uid, b, o) => (String(uid) === '87940000001' ? 'Closer C (87940000001)' : realLabel(uid, b, o));
+  try {
+    await F.tapper(bot, '777')(`trf:lcard:${id}`);
+    const card = F.screen(bot, '777');
+    const closedLine = (call) => F.shownLines(call).find((l) => /Closed by/.test(l));
+    const opened = closedLine(card);
+    assert.match(opened, /^❌ Closed by Closer C \(87940000001\) · /, 'the opened card names the closer');
+    let shown = card;
+    for (const label of [/^🔁 Show in thans$/, /^🔁 Show bale numbers$/, /^🔁 Show bales \+ thans$/]) {
+      await tapOn(bot, shown, '777', label);
+      shown = lastEdit(bot);
+      assert.equal(closedLine(shown), opened, `the same closed line after ${label}`);
+    }
+    assert.deepEqual(F.shownLines(shown).slice(-VIEW_B.length), VIEW_B, 'and the card is back on its first view');
+  } finally {
+    approvalCards.resolveUserLabel = realLabel;
+  }
+  F.checkKeyboards(bot);
+});
+
 test('names with _ * [ and a backtick on the admin card, in every view, and on the bale list', async () => {
   F.reset();
   const odd = 'Gr_ay *[x`';

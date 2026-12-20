@@ -1492,3 +1492,47 @@ next step, section 7):
   and two bales to a transfer (a bale is its number AND its container): "All" of such a shade is
   then a smaller quantity than the store holds, and is read as that many complete bales.
 - The cart above the button still reads `Σ 10B`: packages, not complete bales.
+
+### Joined with the live code of 19/20-Dec, and the final check (20-Dec-2026)
+
+Before this build could go live, another session put six commits on `main` (`f6f9f246..fec4d2cf`:
+APR-OLD an old request asks before it is approved, APR-NAME every approver by name, ADM-1 the
+admins on Manage Users, FIX-DUPNOTE, FIX-USAGEDUR). Eight of their files are files of this build
+too (`src/flows/transferFlow.js`, `src/flows/approvalsInboxFlow.js`, the controller,
+`settingsRepository.js`, the controller harness, the blank-cells test, `CLAUDE.md`,
+`docs/BUSINESS_RULES.md`). The session branch was joined with `main`: the two documents
+conflicted (each side had added rows at the same place; both are kept) and every code file merged
+by itself.
+
+A clean merge of text proves nothing about meaning, so the join was checked three ways, each by an
+independent checker on the code that would go live (`main` + this build, without the waiting
+catalogue work), each finding attacked by a second one:
+
+- **The join, hot spot by hot spot.** `withCloser` (APR-NAME) against this build's cards;
+  `approverStamp` (this build adds no call to it); `auth.js` (ADM-1 moved code, `isAdmin` answers
+  as before); the old-request question (APR-OLD leaves a transfer's own admin steps out by its own
+  spec, and no transfer tap passes through `handleApprovalCallback`); the harness that switches
+  that question off for older tests (no test of this build taps `approve:`, so nothing passes for
+  that reason); the decided record in the inbox; the changed services this build does not call.
+  **One point, minor, confirmed and closed with a test:** the admins' view switch (`trf:vw:`)
+  redraws the card from the stored row, and on a CLOSED transfer whose closer is stored as a bare
+  number it printed the number where the opened card printed the name. `handleViewSwitch` now
+  looks the closer up as `showActionCard` does (one line; `transferAdminViews.test.js`, which
+  fails without it).
+- **The last corrections of the cart fix**, which had been checked by tests and planted faults
+  only: read in full, probed on the unlabelled container, on failing colour-name lookups and on a
+  name with Markdown marks. Nothing found.
+- **The owner's case played once more**, on the real stock code and a bot that refuses what
+  Telegram refuses, with the old-request question at its real default: the cart
+  (`🚚 Transfer as 4B + 19t`) → the wizard → the warehouse person's load (nothing moves) → the
+  admin's card and its three views → approve (exactly the 39 rows on the road) → a part delivery
+  reported (nothing moves) → confirmed (16 thans in Lagos, 23 on the road) → the rest → received
+  (39 in Lagos, no other row touched, no row added or removed); and the same with a reject after
+  the part delivery (16 stay in Lagos, 23 back in Kano office). No message refused, no error. A
+  second point (`Closed by <admin> + <receiver>` after such a reject) was refuted: it is the
+  record of who released and who closed, older than this build. Not played: the Supply Request's
+  own screens before the cart, and the customer and date steps (both are in the tests).
+
+**Gates on the joined code:** 5,617 tests pass on the session branch (this build, the waiting
+catalogue work and `main`) and 5,549 on `main` + this build alone; smoke 614, lint 0 errors on
+both. Nothing has run on a phone, on live Telegram or on the live sheet.

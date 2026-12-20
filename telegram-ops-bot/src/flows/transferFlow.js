@@ -5796,11 +5796,15 @@ async function handleViewSwitch(bot, query, requestId, view, tok) {
     await bot.answerCallbackQuery(query.id, { text: 'Admin only.', show_alert: true }).catch(() => {});
     return true;
   }
-  const row = await transferService.findTransfer(requestId);
+  let row = await transferService.findTransfer(requestId);
   if (!row) {
     await bot.answerCallbackQuery(query.id, { text: '🚚 Transfer not found or already closed.', show_alert: true }).catch(() => {});
     return true;
   }
+  // APR-NAME — a closed transfer names who closed it in every view, as the
+  // card it was opened on does (showActionCard): a closer stored as a bare
+  // number is looked up again before the card is redrawn.
+  row = await withCloser(row, bot);
   // TRF-26 — the admins' receipt card is DM'd under a heading of its own
   // (`📥 Receipt 2 to confirm`): a redraw keeps it.
   const shownText = String((query.message && query.message.text) || '');
