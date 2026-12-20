@@ -117,3 +117,18 @@ test('Sell Bundles: the removed store is listed and marked, bs:wh:<name> unchang
   assert.deepEqual(await sellBundles('Shedwell,Oldhouse'), ['🏬 Lagos|bs:wh:Lagos', '🏬 Shedwell · removed|bs:wh:Shedwell']);
   assert.deepEqual(await sellBundles('Shedwell', { fail: true }), ['🏬 Lagos|bs:wh:Lagos', '🏬 Shedwell|bs:wh:Shedwell']);
 });
+
+async function supplyRequest(removed, { fail = false } = {}) {
+  reset(removed);
+  settingsFail = fail;
+  const bot = telegramMarkdown.strict(createFakeBot());
+  await tap(bot, 'act:supply_request');
+  return storeChips(bot, /\|srf_wh:/);
+}
+
+test('Supply Request: the removed store chip is marked, srf_wh:<name> unchanged; blank = as before', async () => {
+  const blank = await supplyRequest('');
+  assert.deepEqual(blank, ['🏭 Lagos · 1B|srf_wh:Lagos', '🏭 Shedwell · 1B|srf_wh:Shedwell']);
+  assert.deepEqual(await supplyRequest('shedwell,Oldhouse'), ['🏭 Lagos · 1B|srf_wh:Lagos', '🏭 Shedwell · 1B · removed|srf_wh:Shedwell']);
+  assert.deepEqual(await supplyRequest('Shedwell', { fail: true }), blank, 'a failed read marks nothing and hides nothing');
+});

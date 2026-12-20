@@ -8558,6 +8558,13 @@ function runS56() {
   if (tile56 && tile56.code === 'remove_warehouse' && tile56.hub === 'warehouses' && tile56.adminOnly === true
       && tile56.callback === 'act:remove_warehouse') pass('S56.7 activityRegistry: Remove Warehouse right after Manage Warehouses, admins only');
   else fail('S56.7', JSON.stringify(tile56 || null));
+
+  // Every reader of a warehouse list is classified; where goods arrive or a
+  // store is assigned the file reads the registry (scripts/warehouse-readers-scan.js).
+  const readers56 = require('./warehouse-readers-scan');
+  const off56 = [...readers56.tableProblems(), ...readers56.scan(path.join(__dirname, '..', 'src'))];
+  if (!off56.length) pass(`S56.8 WH-R1: the ${Object.keys(readers56.TABLE).length} files that read a warehouse list are classified, and every ARRIVE / ASSIGN one reads warehouseRegistry`);
+  else fail('S56.8', `${off56.join(', ')}. Classify the reader in scripts/warehouse-readers-scan.js (filter it through services/warehouseRegistry where goods arrive or a store is assigned).`);
 }
 
 function runS51() {

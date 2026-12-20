@@ -1,0 +1,208 @@
+'use strict';
+
+/**
+ * WH-R1 — the catalogue doors and a removed place:
+ *   - 📦 Supply Catalog / 📋 Loan to Marketer (books leave a place): a
+ *     removed place is not offered and a one-store person whose store was
+ *     removed is not taken there by itself, nor offered every other place
+ *     (the card says no place of theirs is open; the guard refuses a removal
+ *     while books are counted in the office there, so nothing could be
+ *     handed out from it); a chip drawn before the removal draws the
+ *     picker again;
+ *   - ↩️ Return Catalog (books arrive): a removed place is not offered,
+ *     not even as the place the books were given from; with none left the
+ *     card says so; a stale chip draws the picker again;
+ *   - 🗂 Manage Catalog Stock ➕ Add (a direct write): not offered, a
+ *     stale chip draws the picker again, and the write itself checks the
+ *     place (strict) and adds nothing for a removed one.
+ * Nothing removed = the screens of before.
+ *
+ * Driven through the real controller on the strict bot. Every name is made up.
+ */
+
+process.env.ADMIN_IDS = '777';
+process.env.EMPLOYEE_IDS = '4242,4343';
+
+const path = require('path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createFakeBot } = require('../helpers/fakeBot');
+const { createFakeSheets } = require('../helpers/fakeSheets');
+const { installFakeSheets, installFakeIntent, loadController, SRC } = require('../helpers/controllerHarness');
+const { cb } = require('../helpers/charFixture');
+const telegramMarkdown = require('../helpers/telegramMarkdown');
+
+const INV_H = ['PackageNo', 'Indent', 'CSNo', 'Design', 'Shade', 'ThanNo', 'Yards', 'Status', 'Warehouse', 'PricePerYard', 'DateReceived', 'SoldTo', 'SoldDate', 'NetMtrs', 'NetWeight', 'UpdatedAt', 'ProductType', 'bale_uid', 'addedAt', 'grn_id', 'bin_location', 'arrival_batch', 'design_category'];
+const inv = (pkg, wh) => [pkg, 'SA/1', '', '7001', '3', 1, 30, 'available', wh, 0, '2026-12-03', '', '', 0, 0, '', 'fabric', `U-${pkg}`, '2026-12-03', '', '', 'Dec26', ''];
+const STOCK_H = ['Design', 'CatalogSize', 'Warehouse', 'TotalQty', 'InOfficeQty', 'WithCustomersQty', 'WithMarketersQty', 'UpdatedAt'];
+const USERS_H = ['user_id', 'name', 'role', 'branch', 'access_level', 'status', 'created_at', 'department', 'warehouses', 'manages', 'notification_prefs'];
+
+const sheets = createFakeSheets({
+  Inventory: [INV_H, inv('101', 'Chinos'), inv('102', 'Northyard'), inv('103', 'Testhouse')],
+  CatalogStock: [STOCK_H, ['7001', 'Big', 'Testhouse', 4, 4, 0, 0, '']],
+  Users: [USERS_H,
+    ['777', 'Admin One', 'admin', '', 'full', 'active', '', 'Admin', '', '', ''],
+    ['4242', 'Only Chinos', 'employee', '', 'basic', 'active', '', 'Sales', 'Chinos', '', ''],
+    ['4343', 'Two Stores', 'employee', '', 'basic', 'active', '', 'Sales', 'Chinos,Testhouse', '', ''],
+  ],
+});
+let settingsFail = false;
+const realRead = sheets.readRange.bind(sheets);
+sheets.readRange = async (name, ...rest) => {
+  if (settingsFail && name === 'Settings') throw new Error('quota');
+  return realRead(name, ...rest);
+};
+installFakeSheets(sheets);
+installFakeIntent(() => ({ action: 'check', confidence: 0.1 }));
+const controller = loadController();
+const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
+const settingsRepository = require(path.join(SRC, 'repositories/settingsRepository'));
+const catalogStockRepo = require(path.join(SRC, 'repositories/catalogStockRepository'));
+const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
+
+function reset(removed) {
+  settingsFail = false;
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', removed, '']]);
+  sheets._store.set('CatalogStock', [STOCK_H, ['7001', 'Big', 'Testhouse', 4, 4, 0, 0, '']]);
+  settingsRepository.invalidateCache();
+  catalogStockRepo.invalidateCache();
+  inventoryRepository.invalidateCache();
+  for (const u of ['777', '4242', '4343']) sessionStore.clear(u);
+}
+const tap = (bot, uid, data) => {
+  const s = sessionStore.get(uid);
+  return controller.handleCallbackQuery(bot, cb(data, uid, (s && s.flowMessageId) || 1001));
+};
+const lastShown = (bot) => bot.calls.filter((c) => ['sendMessage', 'editMessageText'].includes(c.method)).pop();
+const chips = (bot, re) => {
+  const c = lastShown(bot);
+  const kb = c && c.args.opts && c.args.opts.reply_markup ? c.args.opts.reply_markup.inline_keyboard : [];
+  return kb.flat().filter((b) => re.test(b.callback_data)).map((b) => b.text);
+};
+const said = (bot) => bot.calls.filter((c) => c.method === 'sendMessage').map((c) => c.args.text);
+const fresh = () => telegramMarkdown.strict(createFakeBot());
+
+test('Supply Catalog: blank mark offers what it offered; a removed place is not offered', async () => {
+  reset('');
+  let bot = fresh();
+  await tap(bot, '4343', 'act:supply_catalog');
+  assert.deepEqual(chips(bot, /^csf:wh:/), ['🏭 Chinos', '🏭 Testhouse']);
+  reset('CHINOS');
+  bot = fresh();
+  await tap(bot, '4343', 'act:supply_catalog');
+  assert.equal(sessionStore.get('4343').warehouse, 'Testhouse', 'the one live store is taken, as for a one-store person');
+});
+
+test('Supply Catalog: a one-store person whose store was removed is not taken there, and is never offered the whole company', async () => {
+  reset('');
+  let bot = fresh();
+  await tap(bot, '4242', 'act:supply_catalog');
+  assert.equal(sessionStore.get('4242').warehouse, 'Chinos', 'blank mark: taken there, as before');
+  reset('Chinos');
+  bot = fresh();
+  await tap(bot, '4242', 'act:supply_catalog');
+  assert.equal(sessionStore.get('4242').warehouse, undefined);
+  assert.deepEqual(chips(bot, /^csf:wh:/), []);
+  const lastCall = bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  assert.match(String(lastCall.args.text), /No place of yours is open\./);
+  assert.ok(lastCall.args.opts.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'csf:cancel'));
+});
+
+test('Loan to Marketer: a chip of a place removed since it was drawn draws the picker again', async () => {
+  reset('');
+  const bot = fresh();
+  await tap(bot, '4343', 'act:loan_catalog');
+  assert.deepEqual(chips(bot, /^clf:wh:/), ['🏭 Chinos', '🏭 Testhouse']);
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Chinos', '']]);
+  settingsRepository.invalidateCache();
+  await tap(bot, '4343', 'clf:wh:Chinos');
+  const s = sessionStore.get('4343');
+  assert.equal(s.warehouse, undefined);
+  assert.equal(s.step, 'warehouse');
+});
+
+function seedReturn(uid, givenFrom) {
+  sessionStore.set(uid, {
+    type: 'catalog_return_flow', step: 'items', flowMessageId: 1001,
+    returnRecipientType: 'customer', returnPersonName: 'Sample Buyer',
+    availableReturnItems: [{ ledgerId: 'CLG-1', design: '7001', catalogSize: 'Big', quantity: 1, warehouse: givenFrom }],
+    selectedItemIds: ['CLG-1'],
+  });
+}
+
+test('Return Catalog: a removed place is not offered, not even as the place it was given from', async () => {
+  reset('');
+  let bot = fresh();
+  seedReturn('777', 'Chinos');
+  await tap(bot, '777', 'crf:confirm_items');
+  assert.deepEqual(chips(bot, /^crf:rtwh:/), ['🏭 Chinos (original)', '🏭 Northyard', '🏭 Testhouse']);
+  reset('chinos');
+  bot = fresh();
+  seedReturn('777', 'Chinos');
+  await tap(bot, '777', 'crf:confirm_items');
+  assert.deepEqual(chips(bot, /^crf:rtwh:/), ['🏭 Northyard', '🏭 Testhouse']);
+  await tap(bot, '777', 'crf:rtwh:Chinos');
+  assert.equal(sessionStore.get('777').returnWarehouse, undefined, 'a stale chip chooses nothing');
+  assert.deepEqual(chips(bot, /^crf:rtwh:/), ['🏭 Northyard', '🏭 Testhouse']);
+});
+
+test('Return Catalog: with every place removed the card says so', async () => {
+  reset('Chinos,Northyard,Testhouse');
+  const bot = fresh();
+  seedReturn('777', 'Chinos');
+  await tap(bot, '777', 'crf:confirm_items');
+  assert.equal(lastShown(bot).args.text, 'No place to return to is open. Restore one first.');
+  assert.deepEqual(chips(bot, /^crf:/), ['◀️ Back', '❌ Cancel']);
+});
+
+async function cmsTo(bot, uid) {
+  await tap(bot, uid, 'act:manage_catalog_stock');
+  await tap(bot, uid, 'cms:add');
+  await tap(bot, uid, 'cms:adg:7001');
+  await tap(bot, uid, 'cms:asz:Big');
+}
+
+test('Manage Catalog Stock ➕ Add: not offered; a stale chip draws the picker again', async () => {
+  reset('');
+  let bot = fresh();
+  await cmsTo(bot, '777');
+  assert.deepEqual(chips(bot, /^cms:awh:/), ['🏭 Chinos', '🏭 Northyard', '🏭 Testhouse']);
+  reset('Chinos');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  assert.deepEqual(chips(bot, /^cms:awh:/), ['🏭 Northyard', '🏭 Testhouse']);
+  await tap(bot, '777', 'cms:awh:Chinos');
+  assert.equal(sessionStore.get('777').warehouse, undefined);
+  assert.deepEqual(chips(bot, /^cms:awh:/), ['🏭 Northyard', '🏭 Testhouse']);
+});
+
+test('Manage Catalog Stock ➕ Add: the write checks the place; a removed one or an unreadable mark adds nothing', async () => {
+  reset('');
+  let bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Chinos');
+  sheets._store.set('Settings', [['Key', 'Value', 'UpdatedAt'], ['WAREHOUSES_REMOVED', 'Chinos', '']]);
+  settingsRepository.invalidateCache();
+  const before = JSON.stringify(sheets._store.get('CatalogStock'));
+  await tap(bot, '777', 'cms:aqt:5');
+  assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), before, 'nothing written');
+  assert.ok(said(bot).includes('⚠️ Nothing was added: Chinos was removed.'));
+
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  settingsRepository.invalidateCache();
+  settingsFail = true;
+  await tap(bot, '777', 'cms:aqt:5');
+  assert.equal(JSON.stringify(sheets._store.get('CatalogStock')), before);
+  assert.ok(said(bot).includes('⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.'));
+
+  reset('');
+  bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  await tap(bot, '777', 'cms:aqt:5');
+  assert.equal(sheets._store.get('CatalogStock').length, 3, 'blank mark: added as before');
+});

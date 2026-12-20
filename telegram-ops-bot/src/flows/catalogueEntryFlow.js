@@ -217,9 +217,10 @@ async function shutOut(bot, chatId, userId, sid) {
 
 /* ── what the bot knows, read afresh for every card ───────────────────── */
 
-async function placeNames() {
+async function placeNames({ all = false } = {}) {
   const places = await require('../services/locationService').allPlaces();
-  return (places || []).map((p) => String((p && p.name) || '').trim()).filter(Boolean);
+  const names = (places || []).map((p) => String((p && p.name) || '').trim()).filter(Boolean);
+  return all ? names : require('../services/warehouseRegistry').pickable(names); // WH-R1 — a removed place is not offered
 }
 
 /**
@@ -246,8 +247,12 @@ async function loadContext() {
   // A design that already has a catalogue comes first (its spelling wins).
   for (const r of stock) if (!holdings.isLeftover(r)) take(r.design);
   for (const r of inStock) take(r && r.design);
+  // WH-R1 — lines are matched on every place; a removed one is refused by name.
+  const reg = require('../services/warehouseRegistry');
+  const allPlaces = await placeNames({ all: true });
+  const removed = [...await reg.removedSet('lenient')];
   return {
-    designs, places: await placeNames(), customers, stock,
+    designs, places: reg.pickableIn(new Set(removed), allPlaces), allPlaces, removed, customers, stock,
     held: holdings.outstanding(ledger, decided), today: dates.todayInLagos(),
     decided, repeatDays: await repeatDays(),
   };

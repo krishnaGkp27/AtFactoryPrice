@@ -115,3 +115,38 @@ test('the register column parses and the headers carry it (schema at END)', () =
   assert.equal(pendingUsersRepo.HEADERS[pendingUsersRepo.HEADERS.length - 1], 'pinned_warehouse',
     'new column is the LAST column — order preserved');
 });
+
+test('WH-R1 — POST /api/ops/pin: a removed warehouse is refused (422), an unreadable mark refuses (503), an unpin never', async () => {
+  const reg = require(path.join(SRC, 'services/warehouseRegistry'));
+  const settingsRepository = require(path.join(SRC, 'repositories/settingsRepository'));
+  const writes = [];
+  pendingUsersRepo.setPinnedWarehouse = async (id, wh) => { writes.push([id, wh]); return true; };
+  linkedAccessService.invalidate = () => {};
+  linkedAccessService.infoFor = async () => ({ type: 'marketer', linkName: 'Goku' });
+  webSessionService.identityFromRequest = async () => ({ role: 'admin', userId: '777' });
+  const realStrict = settingsRepository.getAllStrict;
+  try {
+    reg._force(new Set(['KANO OFFICE']));
+    let r = res();
+    await apiController.postOpsPin({ body: { personId: '900', warehouse: 'Kano office' } }, r);
+    assert.equal(r.code, 422);
+    assert.equal(r.body.error, '"Kano office" was removed as a warehouse. Pick another one, or Auto.');
+    r = res();
+    await apiController.postOpsPin({ body: { personId: '900', warehouse: 'Idumota' } }, r);
+    assert.equal(r.body.ok, true, 'a live warehouse is pinned as before');
+
+    reg._force(null);
+    settingsRepository.getAllStrict = async () => { throw new Error('quota'); };
+    r = res();
+    await apiController.postOpsPin({ body: { personId: '900', warehouse: 'Idumota' } }, r);
+    assert.equal(r.code, 503);
+    assert.equal(r.body.error, 'The warehouse list could not be checked just now. Nothing was changed. Try again.');
+    r = res();
+    await apiController.postOpsPin({ body: { personId: '900', warehouse: '' } }, r);
+    assert.equal(r.body.ok, true, 'an unpin reads nothing and is never refused');
+    assert.deepEqual(writes, [['900', 'Idumota'], ['900', '']]);
+  } finally {
+    settingsRepository.getAllStrict = realStrict;
+    reg._force(null);
+  }
+});

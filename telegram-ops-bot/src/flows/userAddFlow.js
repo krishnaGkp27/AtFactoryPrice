@@ -55,6 +55,8 @@ const idGenerator = require('../utils/idGenerator');
 const fieldRoles = require('../services/fieldRoles');
 const logger = require('../utils/logger');
 const { isNotModified } = require('../utils/telegramUI');
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 
 const MIN_TG_DIGITS = 6;
 const MAX_TG_DIGITS = 12;
@@ -486,20 +488,23 @@ async function applyDepartment(bot, chatId, userId, deptName) {
  * @returns {Promise<{ list: string[], scoped: boolean }>}
  */
 async function resolveWarehouseChoices(branch) {
+  // WH-R1 — a removed warehouse is never offered to a new person.
+  const removed = await whReg().removedSet('lenient');
   if (branch) {
     let branchWh = [];
     try { branchWh = await branchService.getBranchWarehouses(branch); } catch (_) {}
-    if (branchWh.length) return { list: branchWh, scoped: true };
+    branchWh = whReg().pickableIn(removed, branchWh);
+    if (branchWh.length) return { list: branchWh, scoped: true, removed };
   }
   let merged = { raw: [] };
   try { merged = await warehouseFlow.listMergedWarehouses(); } catch (_) {}
-  return { list: merged.raw || [], scoped: false };
+  return { list: whReg().pickableIn(removed, merged.raw || []), scoped: false, removed };
 }
 
 async function renderWarehousesStep(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   const branch = session.data.branch || '';
-  const { list: all, scoped } = await resolveWarehouseChoices(branch);
+  const { list: all, scoped, removed } = await resolveWarehouseChoices(branch);
 
   // Pre-tick the branch's warehouses the first time we land here for this
   // branch. The admin can still untick any. `whInit` guards re-entry so we
@@ -507,6 +512,13 @@ async function renderWarehousesStep(bot, chatId, userId) {
   if (!session.data.whInit) {
     session.data.warehouses = scoped ? [...all] : [];
     session.data.whInit = true;
+    sessionStore.set(userId, session);
+  }
+
+  // WH-R1 — a store removed since it was ticked leaves the draft.
+  const kept = whReg().pickableIn(removed, session.data.warehouses || []);
+  if (kept.length !== (session.data.warehouses || []).length) {
+    session.data.warehouses = kept;
     sessionStore.set(userId, session);
   }
 
@@ -632,7 +644,7 @@ function toggleManages(session, name) {
 // Step 6 — Confirm + Submit
 // ---------------------------------------------------------------------------
 
-async function renderConfirmStep(bot, chatId, userId) {
+async function renderConfirmStep(bot, chatId, userId, note = '') {
   const session = sessionStore.get(userId);
   const d = session.data;
   const whLine = d.warehouses && d.warehouses.length
@@ -651,7 +663,7 @@ async function renderConfirmStep(bot, chatId, userId) {
     ? `\n*Manages:* ${d.manages.map((m) => mdEscape(m)).join(', ')}`
     : '';
   await render(bot, chatId, userId,
-    '➕ *Add Employee — Confirm*\n\n_Step 7 of 7_\n\n'
+    `${note ? `⚠️ ${note}\n\n` : ''}➕ *Add Employee — Confirm*\n\n_Step 7 of 7_\n\n`
     + `*Telegram ID:* \`${mdEscape(d.telegram_id)}\`\n`
     + `*Name:* ${mdEscape(d.name)}\n`
     + `*Branch:* ${branchLine}\n`
@@ -671,6 +683,19 @@ async function submit(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session || session.type !== 'user_add_flow') return;
   const d = session.data;
+  // WH-R1 — a removed warehouse is never sent for a new person (strict).
+  if ((d.warehouses || []).length) {
+    let removed;
+    try { removed = await whReg().removedSet('strict'); } catch (_) {
+      await renderConfirmStep(bot, chatId, userId, 'The warehouse list could not be checked just now. Nothing was sent. Tap ✅ Submit again.');
+      return;
+    }
+    const gone = whReg().firstIn(removed, d.warehouses);
+    if (gone) {
+      await renderError(bot, chatId, userId, `${mdEscape(gone)} was removed as a warehouse. Untick it and submit again.`, 'usr:back:role');
+      return;
+    }
+  }
   const aj = {
     action: 'add_user',
     telegram_id: d.telegram_id,
@@ -946,6 +971,11 @@ async function _dispatchCallback(bot, query, session, chatId, userId, data) {
 
   if (data.startsWith('usr:wh:')) {
     const name = decodeURIComponent(data.slice('usr:wh:'.length));
+    // WH-R1 — a stale chip of a removed store ticks nothing; the redraw drops it.
+    if (!(session.data.warehouses || []).includes(name) && whReg().isIn(await whReg().removedSet('lenient'), name)) {
+      await renderWarehousesStep(bot, chatId, userId);
+      return true;
+    }
     toggleWarehouse(session, name);
     sessionStore.set(userId, session);
     await renderWarehousesStep(bot, chatId, userId);
