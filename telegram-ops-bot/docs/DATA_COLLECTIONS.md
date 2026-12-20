@@ -354,7 +354,7 @@ controller inline flows, approvalEvents capture points, intent-parser typed surf
 **Who:** Admin hub tile, but flow itself un-gated (Receive Goods' 'New warehouse' delegates here for any operator; non-admins can request, never self-approve)
 **Entry:** Tile 'Add Warehouse' (Warehouses hub, act:add_warehouse); namespace wh:*
 **Lands in:** ApprovalQueue (add_warehouse); on approval Settings WAREHOUSE_LIST updated; AuditLog
-**Approval:** Dual-admin (requester excluded)
+**Approval:** Two admins since WH-R1 of 20-Dec-2026 (an employee's request: two admins; an admin's own: one other admin). A removed name is refused and pointed to ↩️ Restore.
 
 | Field | Input | Notes |
 |---|---|---|
@@ -362,6 +362,20 @@ controller inline flows, approvalEvents capture points, intent-parser typed surf
 | Confirm / submit | 🟢 tap |  |
 
 **Refine:** The flow itself is fine — the problem is addStockFlow's 'New warehouse' text path creating warehouse names WITHOUT this validation or gate; route that branch here as goodsReceiptFlow already does
+
+### Remove Warehouse / Restore (WH-R1)
+
+**What:** Marks a warehouse as removed (or takes the mark off). Nothing is deleted or rewritten: the store is hidden where goods arrive or a store is assigned, and stays in every history screen. Refused while it holds goods, has an open transfer, is named by a waiting request, has catalogue books in the office, or is an employee's only store.
+**Who:** An admin of Railway ADMIN_IDS, in their own private chat
+**Entry:** Tile 'Remove Warehouse' (Warehouses hub, act:remove_warehouse); namespace whr:*
+**Lands in:** ApprovalQueue (remove_warehouse / restore_warehouse); on approval Settings WAREHOUSES_REMOVED updated; AuditLog (warehouse_removed / warehouse_restored)
+**Approval:** Two admins (the asking admin and one other)
+
+| Field | Input | Notes |
+|---|---|---|
+| Warehouse | 🟢 tap | chips with what each store holds on the shelf; the guard is asked at the tap, at Send and again at approval |
+| Reason | 🟢 tap | Added by mistake · Closed · Duplicate name (removal only) |
+| Send for approval | 🟢 tap |  |
 
 ### Warehouse Display Units (TV-2, bales ⇄ thans)
 

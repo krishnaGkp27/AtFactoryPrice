@@ -29,7 +29,7 @@ supplier. If you have goods for two warehouses, save two files.
 | ThanNo     | ✅       | Positive integer 1–999. Identifies which than within the bale. Must be unique within a PackageNo (you can't have two ThanNo=1 for the same bale). |
 | Design     | ✅       | E.g. `Beige Crepe`, `Mint`, `Red Silk`. Max 80 chars. **Must be identical for every than of the same bale.** |
 | Yards      | ✅       | Numeric, > 0. One value per than.                                              |
-| Warehouse  | ✅       | Must already exist (`Kano`, `Lagos`, …). Use ⚙️ Admin → Manage Warehouses to add one (dual-admin sign-off). |
+| Warehouse  | ✅       | Must already exist and not be removed (`Kano`, `Lagos`, …). Use 🏭 Warehouses → 🏭 Add Warehouse to add one (two admins). |
 | Shade      | optional | E.g. `B-12`, `R-04`. Max 80 chars. **Must be identical across thans of one bale.** |
 | Supplier   | optional | Name as it appears in Contacts (auto-created if new). Max 80 chars.            |
 | NetMtrs    | optional | Net metres (metric length of the than). Numeric, ≥ 0. From the packaging slip. |
