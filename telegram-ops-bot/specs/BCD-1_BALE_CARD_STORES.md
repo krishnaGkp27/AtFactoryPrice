@@ -71,7 +71,7 @@ Available: 1 thans, 30 yds | Sold: 4 thans, 120 yds
 
 ## Tests
 
-`test/unit/utils/baleCardPlaces.test.js` (17) and `test/characterization/baleCardStores.test.js`
+`test/unit/utils/baleCardPlaces.test.js` (16) and `test/characterization/baleCardStores.test.js`
 (7, the real controller on a bot that refuses what Telegram refuses).
 
 ## Review
