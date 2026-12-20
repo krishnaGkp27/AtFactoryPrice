@@ -194,7 +194,9 @@ async function uniqueTransferId() {
  *   error: the card's own transfer is then looked for among closed rows too
  * @returns {Promise<{requestId:string, aj:object, existing?:boolean, closedStatus?:string}
  *   | {duplicate:object, secondAllowed:boolean, why:string}
- *   | {expectedInvalid:'missing'|'passed'|'too_far'}>} `expectedInvalid` =
+ *   | {expectedInvalid:'missing'|'passed'|'too_far'}
+ *   | {destinationRemoved:string}>} `destinationRemoved` = WH-R1, the
+ *   destination is marked removed (nothing was written). `expectedInvalid` =
  *   the needed-by day cannot be stored (nothing was written). `duplicate` =
  *   the open transfer that refuses (the one for the same customer, else the
  *   oldest that refuses, else the oldest); nothing was written.
@@ -237,6 +239,10 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
         && String(r.actionJSON.receiver) === String(receiver || ''));
       if (gone) return { requestId: gone.requestId, aj: gone.actionJSON, existing: true, closedStatus: String(gone.status || '').toLowerCase() };
     }
+    // WH-R1 — no transfer is raised to a removed warehouse. Read here, inside
+    // the lock the removal takes before it writes the mark (lenient: a failed
+    // read refuses nothing; dispatch checks again).
+    if (await isRemovedStore(to)) return { destinationRemoved: String(to) };
     // TRF-25 (decision 1) — a NEW customer this transfer waits on may have
     // been decided before Send. The decision is noted on the customer's own
     // request first; it is read HERE, inside the lock the decision's writer
@@ -306,7 +312,7 @@ async function createTransferRequest({ from, to, lines, requestedBy, dispatcher,
     if (!created) throw new Error(`transfer reference ${requestId} is already taken — please tap Send again`);
     return { requestId, aj, twin };
   });
-  if (made.duplicate || made.existing || made.expectedInvalid) return made;
+  if (made.duplicate || made.existing || made.expectedInvalid || made.destinationRemoved) return made;
   // The row exists from here. The audit line sits OUTSIDE the exclusive
   // section (it holds no reference) and is guarded: a failed log write must
   // never report a created transfer as failed — that re-armed Send and made
@@ -341,6 +347,37 @@ async function findByIdemKey(idemKey) {
   const mine = rows.filter((r) => r && r.actionJSON && r.actionJSON.action === ACTION && String(r.actionJSON.idemKey || '') === key);
   // An open one first: it is the one that can still be acted on.
   return mine.find((r) => String(r.status || '').toLowerCase() === 'pending') || mine[0] || null;
+}
+
+/**
+ * WH-R1 — is this store marked removed (Settings WAREHOUSES_REMOVED)? Lenient:
+ * a failed read answers no, so daily transfer work never stops on a Settings
+ * outage; the removal itself holds the transfer-create lock.
+ */
+async function isRemovedStore(name) {
+  if (!String(name == null ? '' : name).trim()) return false;
+  try {
+    const reg = require('./warehouseRegistry');
+    return reg.isIn(await reg.removedSet('lenient'), name);
+  } catch (e) {
+    logger.warn(`transferService: removed-warehouse list unreadable (${e.message}) — not checked`);
+    return false;
+  }
+}
+
+/**
+ * WH-R1 — nothing moves toward a removed destination. Wraps the stock-moving
+ * step of EVERY dispatch path (dispatchInner: a direct dispatch and a package
+ * sent for review, bales or loose thans; approveDispatch: both replays), run
+ * inside the path's own locks. Receipts and rejects are never wrapped: goods
+ * already on the road, or going home, are never refused.
+ */
+function unlessRemoved(aj, fn) {
+  return async () => {
+    if (!(await isRemovedStore(aj && aj.to))) return fn();
+    const to = String(aj.to);
+    return { ok: false, destinationRemoved: to, message: `🔒 ${to} was removed. This transfer cannot be dispatched: ❌ Decline it, or restore ${to} first.` };
+  };
 }
 
 /* ── TRF-25: the customer and the date, after the request exists ───────── */
@@ -913,16 +950,16 @@ async function approveDispatch(requestId, adminId) {
     // TRF-26 — a package of complete bales and loose thans replays through
     // its own path, every rule checked again on a fresh read.
     if (transferUnits.isV2Picks(pending.picks)) {
-      return lockedUnits(aj, () => dispatchUnits(requestId, pending.submittedBy || adminId, pending.picks, aj,
-        { leftOn: pending.leftOn, approvedBy: adminId, parked: true }));
+      return lockedUnits(aj, unlessRemoved(aj, () => dispatchUnits(requestId, pending.submittedBy || adminId, pending.picks, aj,
+        { leftOn: pending.leftOn, approvedBy: adminId, parked: true })));
     }
     // The flip path asserts nothing about stage itself (dispatchInner did);
     // run it directly under the warehouse lock with the stored picks.
     // `parked`: the row already names these bales (the dispatcher's
     // package), so the flip needs no park of its own (EDB-3).
     return mutex.runExclusive(`dispatch-wh:${norm(aj.from)}`,
-      () => dispatchPickAndFlip(requestId, pending.submittedBy || adminId, pending.picks || [], aj,
-        { leftOn: pending.leftOn, approvedBy: adminId, parked: true }));
+      unlessRemoved(aj, () => dispatchPickAndFlip(requestId, pending.submittedBy || adminId, pending.picks || [], aj,
+        { leftOn: pending.leftOn, approvedBy: adminId, parked: true })));
   });
 }
 
@@ -958,14 +995,14 @@ async function dispatchInner(requestId, byUserId, manualPicks, opts = {}) {
   const aj = row.actionJSON;
   // TRF-26 — complete bales and loose thans (v2 picks) take their own path.
   if (transferUnits.isV2Picks(manualPicks)) {
-    return lockedUnits(aj, () => dispatchUnits(requestId, byUserId, manualPicks, aj, opts));
+    return lockedUnits(aj, unlessRemoved(aj, () => dispatchUnits(requestId, byUserId, manualPicks, aj, opts)));
   }
   // TRF-INT1 — ONE dispatch at a time per SOURCE warehouse. The per-request
   // mutex cannot see a different transfer picking from the same shelf; two
   // overlapping dispatches reading one snapshot would both claim the same
   // bales. Nested key differs from the requestId key, so no deadlock.
   return mutex.runExclusive(`dispatch-wh:${norm(aj.from)}`,
-    () => dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts));
+    unlessRemoved(aj, () => dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts)));
 }
 
 async function dispatchPickAndFlip(requestId, byUserId, manualPicks, aj, opts = {}) {

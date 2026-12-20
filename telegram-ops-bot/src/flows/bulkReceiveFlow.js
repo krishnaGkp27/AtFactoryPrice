@@ -241,6 +241,14 @@ async function handleDocument(bot, msg) {
     return true;
   }
 
+  // WH-R1 — a file for a removed warehouse is told why, not "not registered".
+  const R = whReg();
+  const gone = R.firstIn(await R.removedSet('lenient'), (parseResult.rows || []).map((r) => r && r.warehouse));
+  if (gone) {
+    await renderError(bot, chatId, userId, R.arrivedText(gone, { md: true }));
+    return true;
+  }
+
   const allowedWarehouses = await listAllowedWarehouses();
   const verdict = bulkValidator.validate(parseResult, {
     maxRows: bulkValidator.MAX_ROWS_DEFAULT,
@@ -484,6 +492,13 @@ async function submit(bot, chatId, userId) {
     return;
   }
 
+  // WH-R1 — a preview left open while its warehouse was removed: nothing is staged or raised.
+  const dest = (session.summary.warehouses || [])[0] || '';
+  if (dest && whReg().isIn(await whReg().removedSet('lenient'), dest)) {
+    await render(bot, chatId, userId, whReg().arrivedText(dest, { md: true }), [cancelRow()]);
+    return;
+  }
+
   const mappedBales = session.bales.map((b) => ({
     packageNo: b.packageNo,
     thanNo: b.thanNo,
@@ -629,11 +644,14 @@ async function listAllowedWarehouses() {
     const fromSet = await settingsRepository.getAll();
     const extra = ((fromSet || {}).WAREHOUSE_LIST || '')
       .split(',').map((s) => s.trim()).filter(Boolean);
-    return Array.from(new Set([...(fromInv || []), ...extra])).sort();
+    // WH-R1 — a removed warehouse is not a place goods may be received into.
+    return await whReg().pickable(Array.from(new Set([...(fromInv || []), ...extra])).sort());
   } catch (_) {
     return [];
   }
 }
+
+const whReg = () => require('../services/warehouseRegistry');
 
 function formatErrorsForChat(errors) {
   const head = `⚠️ *File rejected — ${errors.length} error${errors.length === 1 ? '' : 's'}:*\n`;
