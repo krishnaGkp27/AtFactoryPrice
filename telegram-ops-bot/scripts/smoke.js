@@ -8546,6 +8546,18 @@ function runS56() {
   const ip56 = fs.readFileSync(path.join(__dirname, '../src/ai/intentParser.js'), 'utf8');
   if (!/remove_warehouse|restore_warehouse/.test(ip56)) pass('S56.5 intentParser: the warehouse removal is tap only');
   else fail('S56.5', 'intentParser names remove_warehouse / restore_warehouse');
+
+  const ctl56 = fs.readFileSync(path.join(__dirname, '../src/controllers/telegramController.js'), 'utf8');
+  if (/case 'remove_warehouse':/.test(ctl56) && /prefixes: \['whr:'\]/.test(ctl56)) pass('S56.6 controller: the ➖ Remove Warehouse tile and the whr: route');
+  else fail('S56.6', 'the controller lacks case \'remove_warehouse\' or the whr: route');
+
+  delete require.cache[require.resolve('../src/services/activityRegistry')];
+  const reg56 = require('../src/services/activityRegistry').getAll();
+  const iManage = reg56.findIndex((a) => a.code === 'manage_warehouses');
+  const tile56 = reg56[iManage + 1];
+  if (tile56 && tile56.code === 'remove_warehouse' && tile56.hub === 'warehouses' && tile56.adminOnly === true
+      && tile56.callback === 'act:remove_warehouse') pass('S56.7 activityRegistry: Remove Warehouse right after Manage Warehouses, admins only');
+  else fail('S56.7', JSON.stringify(tile56 || null));
 }
 
 function runS51() {
