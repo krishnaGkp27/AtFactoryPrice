@@ -104,6 +104,25 @@ test('C2: RET-4 — an approved return_thans is an approved return, not a wolf',
   assert.equal(pending.length, 1);
 });
 
+test('C2: RET-5 — an approved typed return (return_bundle) is an approved return for every bale it names', () => {
+  const ret = (baleNo) => move({ kind: 'return', baleNo });
+  const bundle = (status, items) => ({ requestId: 'RB1', status, actionJSON: { action: 'return_bundle', items } });
+  // One item per than, several bales on one request: each bale's return row is covered.
+  const items = [{ packageNo: '869', thanNo: 1 }, { packageNo: '869', thanNo: 2 }, { packageNo: '870', thanNo: 5 }];
+  assert.deepEqual(checkReturnsAreApproved({ movements: [ret('869'), ret('870')], resolved: [bundle('approved', items)] }), []);
+  // A bale the request does not name is still reported.
+  const other = checkReturnsAreApproved({ movements: [ret('869'), ret('871')], resolved: [bundle('approved', items)] });
+  assert.equal(other.length, 1);
+  assert.match(other[0], /Return of Bale 871 /);
+  // A waiting or rejected typed return covers nothing.
+  for (const status of ['pending', 'rejected']) {
+    assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle(status, items)] }).length, 1, status);
+  }
+  // A request with no items, or an item with no bale, never throws and covers nothing.
+  assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle('approved', undefined)] }).length, 1);
+  assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle('approved', [null, {}])] }).length, 1);
+});
+
 /* ── C3 ── */
 test('C3 flags stranded in-transit rows and transfers claiming landed bales', () => {
   const transit = invRow({ status: 'in_transit', warehouse: 'Kano office', soldTo: '', soldDate: '' });

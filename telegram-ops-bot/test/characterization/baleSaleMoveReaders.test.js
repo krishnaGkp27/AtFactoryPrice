@@ -177,7 +177,6 @@ async function correct(typed = '6147 to 6148', { asker = '777', approver = '888'
   return { id, ok };
 }
 
-const withoutC2 = (f) => { const { C2, ...rest } = f; return rest; }; // eslint-disable-line no-unused-vars
 
 /** Every nightly check against the workbook as it is, past the grace window. */
 async function sentinelFindings(now = Date.now() + 60 * 60 * 1000) {
@@ -531,7 +530,7 @@ test('e · "Return 6148/2" after the correction: the request names Buyer Two, an
   assert.deepEqual(bale('6148').map((r) => r.slice(1, 3)), [['1', 'sold'], ['2', 'available'], ['3', 'sold'], ['4', 'sold'], ['5', 'available']]);
   assert.ok(bale('6147').every((r) => r[2] === 'available'));
   assert.deepEqual(booked.map((b) => [b.customer, b.yards]), [['Buyer Two', 30]]);
-  assert.deepEqual(withoutC2(await sentinelFindings()), {}, 'C2 is the older fault of the next test');
+  assert.deepEqual(await sentinelFindings(), {});
 });
 
 test('e · "Return 6148" after the correction: the four sold thans with their own buyers and days; nothing of 6147', async () => {
@@ -566,12 +565,10 @@ test('e · "Return 6147" after 6147 was sold whole to Buyer Three: the request n
     ['1', 'sold', 'Buyer One'], ['2', 'sold', 'Buyer Two'], ['3', 'sold', 'Buyer Two'], ['4', 'sold', 'Buyer Two'], ['5', 'available', ''],
   ]);
   assert.deepEqual(booked.map((b) => [b.customer, b.yards]), [['Buyer Three', 150]]);
-  assert.deepEqual(withoutC2(await sentinelFindings()), {}, 'C2 is the older fault of the next test');
+  assert.deepEqual(await sentinelFindings(), {});
 });
 
-test('e · Data Health C2 knows an approved typed return (return_bundle): with or without a correction', {
-  skip: 'FAULT (older than EDB-4): consistencySentinel C2 notes return_than / return_package / return_thans / revert_sale_bundle but not return_bundle, the only typed return door since RET-5',
-}, async () => {
+test('e · Data Health C2 knows an approved typed return (return_bundle): with or without a correction', async () => {
   world();
   await typedReturn('Return 6147/2');
   assert.deepEqual(await sentinelFindings(), {}, 'no correction at all');

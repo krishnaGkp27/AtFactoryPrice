@@ -180,6 +180,12 @@ function checkReturnsAreApproved({ movements, resolved, now }) {
     if (aj.action === 'return_than' || aj.action === 'return_package'
         || aj.action === 'return_thans') {
       note(aj.packageNo, day);
+    } else if (aj.action === 'return_bundle') {
+      // RET-5 — the typed return (`Return 771, 779, 6189/5`), since 20-Oct-2026
+      // the door every typed return goes through: one item per than, each with
+      // its bale. It was missing here, so every approved typed return was
+      // reported once it aged past the recency window.
+      if (Array.isArray(aj.items)) for (const it of aj.items) note(it && it.packageNo, day);
     } else if (aj.action === 'revert_sale_bundle') {
       if (Array.isArray(aj.items)) for (const it of aj.items) note(it.packageNo, day);
       // The revert executes against the ORIGINAL sale_bundle's items too.
