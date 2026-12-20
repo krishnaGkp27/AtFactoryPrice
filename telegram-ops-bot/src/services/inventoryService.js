@@ -944,6 +944,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // that names either of them changes nothing until the switch is decided.
   // Checked once, here, on the waiting list just read, before any action
   // runs (a switch does not hold itself; a receipt names no bale on the shelf).
+  // EDB-4 — a waiting sale move (a sale entered on the wrong bale) freezes
+  // its two bales the same way; the same call reads both kinds of request.
   const frozen = require('./baleSwitch').freezeProblem({ pending, requestId, aj });
   if (frozen) return { ok: false, message: frozen.message };
   // Fix B — captured by the sale_bundle branch so the caller can surface
@@ -2760,6 +2762,24 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // An earlier Approve wrote the switch and this one only closes the
     // request: the Approver cell names both, the one who wrote it first.
     if (res.writtenBy) stampSigners = [res.writtenBy];
+  } else if (aj.action === 'move_bale_sales') {
+    // EDB-4 (owner, 20-Dec-2026: "a one-step door for 'sale entered on the
+    // wrong bail' … Everything else takes place by itself (internally) with
+    // proper logging") — the sold thans of one bale are moved to the bale
+    // they really left from: for each sold than, two rows exchange their
+    // bale number. services/baleSaleMove does it on the switch's terms:
+    // proof that this request already ran first, two DIFFERENT admins, both
+    // bales exactly as they were sent, the whole rule again on fresh reads,
+    // then the numbers, the two history rows, the audit line and the
+    // request's own mark as ONE write. A failure leaves the request waiting
+    // with nothing changed.
+    const baleSaleMove = require('./baleSaleMove');
+    const res = await baleSaleMove.applyApproved({ requestId, aj, requestedBy: item.user, approvedBy });
+    if (!res.ok) return { ok: false, message: res.message };
+    closingNote = res.note;
+    afterApplyHint = baleSaleMove.AFTER_APPLY_HINT;
+    afterClosed = res.afterClosed || null;
+    if (res.writtenBy) stampSigners = [res.writtenBy];
   } else {
     return { ok: false, message: 'Unknown action type.' };
   }
@@ -2923,6 +2943,12 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   // back: ✅ Approve closes it.
   if (aj.action === 'switch_bales') {
     const can = await require('./baleSwitch').rejectable({ requestId, aj });
+    if (!can.ok) return { ok: false, message: can.message };
+  }
+  // EDB-4 — the same for a sale moved to another bale: once an Approve has
+  // WRITTEN it, a rejection undoes nothing; ✅ Approve closes the request.
+  if (aj.action === 'move_bale_sales') {
+    const can = await require('./baleSaleMove').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
   // TRF-25 (decision 1) — the request of a transfer's new customer cannot be

@@ -62,6 +62,7 @@ const REPO_ALLOWED = {
   'services/inventoryService.js': 'a price change: a cell that belongs to the cloth',
   'services/baleEditService.js': 'an approved bale edit: its request names the bale',
   'services/baleSwitch.js': 'the switch itself',
+  'services/baleSaleMove.js': 'a sale moved to another bale: its request names both bales, and both are frozen while it waits',
   'services/transferService.js': 'ids for picked rows, AFTER the freeze was asked',
   'services/transferRepair.js': 'a one-off repair of one August transfer, guarded by its fingerprint',
   'repositories/designCategoriesRepository.js': "a design's category: a cell that belongs to the cloth",
