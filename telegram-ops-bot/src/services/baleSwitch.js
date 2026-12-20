@@ -760,6 +760,11 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
  */
 async function frozenNumbers(store, { strict = false } = {}) {
   const out = {};
+  // EDB-4 — which kind of request holds each number, for the screen's words
+  // (`heldWords`). Not enumerable: the map itself stays `{<number>: <ref>}`,
+  // which callers compare and copy as it is.
+  const kinds = {};
+  Object.defineProperty(out, 'kinds', { value: kinds, enumerable: false });
   let pending;
   try {
     pending = await require('../repositories/approvalQueueRepository').getAllPending();
@@ -774,7 +779,9 @@ async function frozenNumbers(store, { strict = false } = {}) {
       if (st && str(store) && st !== upper(store)) continue;
       for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
         const k = numKey(stored && stored.packageNo);
-        if (k) out[k] = require('./approvalCards').shortRequestRef(sw.requestId);
+        if (!k) continue;
+        out[k] = require('./approvalCards').shortRequestRef(sw.requestId);
+        kinds[k] = sw.actionJSON.action;
       }
     }
   } catch (e) { logger.warn(`baleSwitch.frozenNumbers: ${e.message}`); }
@@ -783,6 +790,19 @@ async function frozenNumbers(store, { strict = false } = {}) {
 
 /** The reference of the waiting switch that holds this number, or ''. */
 const heldRef = (held, number) => (held && held[numKey(number)]) || '';
+
+/**
+ * EDB-4 — the words for the request that holds this number in a map from
+ * `frozenNumbers` ({what, short}, as `holdWords`). A map without its kinds
+ * (an older object, a copy) answers the switch's words, as before EDB-4.
+ * @param {Object<string,string>} held
+ * @param {string|number} number
+ * @returns {{what:string, short:string}}
+ */
+function heldWords(held, number) {
+  const kinds = held && held.kinds;
+  return holdWords(kinds ? kinds[numKey(number)] : ACTION);
+}
 
 /* ── the approval ────────────────────────────────────────────────────── */
 
@@ -1209,7 +1229,7 @@ module.exports = {
   // cards
   describe, line, approvalSummary, oneLine, photosOf, nowLines, storeNotice,
   // the rule and the freeze
-  baleFor, ruleProblem, freezeProblem, frozenProblem, frozenNumbers, heldRef, waitingSwitches,
+  baleFor, ruleProblem, freezeProblem, frozenProblem, frozenNumbers, heldRef, heldWords, waitingSwitches,
   // the approval
   pairProblem, witnesses, applyApproved, rejectable,
   _internals: {

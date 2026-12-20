@@ -168,8 +168,11 @@ async function sweepPending(bot, { now = Date.now() } = {}) {
         const justCarded = carded && now - carded.at < windowMs ? [...carded.ids] : [];
         // EDB-3 (spec section 4, step 6) — a bale switch's two pictures go
         // BEFORE its card, as at Send: the card says "Two photos above".
-        const switchPics = q.actionJSON && q.actionJSON.action === 'switch_bales'
-          ? require('./baleSwitch').photosOf(q.actionJSON).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }))
+        // EDB-4 — a sale correction's one picture goes first the same way:
+        // its card says "Photo above".
+        const picsOf = { switch_bales: './baleSwitch', move_bale_sales: './baleSaleMove' }[q.actionJSON && q.actionJSON.action];
+        const switchPics = picsOf
+          ? require(picsOf).photosOf(q.actionJSON).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }))
           : [];
         let switchPicsSent = false;
         if (switchPics.length && !justCarded.length) {

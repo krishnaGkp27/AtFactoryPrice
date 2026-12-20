@@ -3603,7 +3603,7 @@ async function showBalePicker(bot, chatId, userId) {
     rows);
 }
 
-/** EDB-3 — the waiting bale switch that holds this bale in the picker's store ('' = none). */
+/** EDB-3 — the waiting bale switch (or, EDB-4, sale correction) that holds this bale in the picker's store ('' = none). */
 function heldBy(session, pkg) {
   return require('../services/baleSwitch').heldRef(session && session.held, pkg);
 }
@@ -3637,7 +3637,13 @@ function heldNote(session, pkgs) {
   const list = (pkgs || []).filter((p) => heldBy(session, p));
   if (!list.length) return '';
   const refs = [...new Set(list.map((p) => heldBy(session, p)))];
-  return `\n🔒 ${mdEscape(`${list.join(', ')}: in a bale switch that waits for an admin (${refs.join(', ')}). It cannot be loaded until the switch is decided.`)}`;
+  // EDB-4 — a bale switch or a sale correction holds a bale: say which.
+  const kinds = [...new Set(list.map((p) => require('../services/baleSwitch').heldWords(session.held, p).what))];
+  if (kinds.length > 1) {
+    return `\n🔒 ${mdEscape(`${list.join(', ')}: held by requests that wait for an admin (${refs.join(', ')}). They cannot be loaded until those are decided.`)}`;
+  }
+  const w = require('../services/baleSwitch').heldWords(session.held, list[0]);
+  return `\n🔒 ${mdEscape(`${list.join(', ')}: in ${w.what} that waits for an admin (${refs.join(', ')}). It cannot be loaded until ${w.short} is decided.`)}`;
 }
 
 /* ── TRF-26: the warehouse person's picker in complete bales + loose thans ── */

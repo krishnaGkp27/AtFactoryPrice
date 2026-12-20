@@ -124,10 +124,28 @@ function returnKind(op, auth) {
   throw new Error(`stockEngine.${op}: event must be 'return' or 'correction', got '${auth.event}'`);
 }
 
+/**
+ * EDB-4 (20-Dec-2026) — an admin's DIRECT un-sell (no approved request
+ * behind it: today the typed /revert_packages) asks the freeze first, as
+ * every stock change that is not an approval does. A bale named by a
+ * waiting bale switch or sale correction keeps its rows until that request
+ * is decided: a sale correction's bale HAS sold rows, so "sold rows only"
+ * no longer keeps this door away from a held bale. An approved request was
+ * asked by the executor before it ran (baleSwitch.freezeProblem). A queue
+ * that cannot be read is a refusal: nothing is un-sold on a guess.
+ */
+async function assertNotHeld(packageNo, opts, auth) {
+  if (!auth || auth.approvalId) return;
+  const held = await require('./baleSwitch').frozenProblem([packageNo], (opts && opts.warehouse) || '', { verb: 'reverted' });
+  if (held) throw new Error(held.message);
+}
+
 async function returnThan(packageNo, thanNo, opts, auth) {
   assertAuthority('returnThan', auth);
+  const kind = returnKind('returnThan', auth);
+  await assertNotHeld(packageNo, opts, auth);
   const result = await inventoryRepository.markThanAvailable(packageNo, thanNo,
-    { ...opts, kind: returnKind('returnThan', auth), user: userOf(auth) });
+    { ...opts, kind, user: userOf(auth) });
   if (result) {
     await shadow([result], auth, {
       customer: result.soldToPrior || '',
@@ -139,8 +157,10 @@ async function returnThan(packageNo, thanNo, opts, auth) {
 
 async function returnPackage(packageNo, opts, auth) {
   assertAuthority('returnPackage', auth);
+  const kind = returnKind('returnPackage', auth);
+  await assertNotHeld(packageNo, opts, auth);
   const results = await inventoryRepository.markPackageAvailable(packageNo,
-    { ...opts, kind: returnKind('returnPackage', auth), user: userOf(auth) });
+    { ...opts, kind, user: userOf(auth) });
   if (results && results.length) {
     // A batch can span buyers (recycled numbers, RET-2) — one shadow event
     // per buyer keeps the customer column truthful.

@@ -203,6 +203,106 @@ what, why (incident), where enforced.
   DUAL), `services/inventoryService.js`, `services/transferService.js`.
   Spec: `specs/EDB-3_BALE_SWITCH.md`.
 
+**Amended 20-Dec-2026 (EDB-4) — a sale entered on the wrong bale is moved to the bale the goods left from.**
+
+> "I want to change the bail number 6147 to the bail number 6148 since the
+> bail which was selected to sell was incorrect, so I need to swap it."
+>
+> "Yes, please make a one-step door for 'sale entered on the wrong bail,'
+> through which I can replace the bail number exactly. Everything else takes
+> place by itself (internally) with proper logging. … Please make sure that
+> the bill, which will be changed to the final bill number, must be
+> available."
+>
+> On the rule in short and the layout: "Go ahead with the build and deploy".
+
+- **The case.** Two bales W and R of one design, shade and container in one
+  store. Staff opened the bale LABELLED R and sold from it, and each sale
+  was entered on W. The labels and the packing recorded under each number
+  are right; the SALE facts sit on the wrong number. A correction refuses
+  (R is in the sheet) and a switch refuses (a than of W was sold).
+- **The principle, restated.** What happened to a bale stays with its
+  printed number (the switch's rule). This door corrects WHICH printed
+  number the goods left from: it is the one place where a sale is taken off
+  one label and put on another, and it does so only when a photo shows W
+  still packed and a second admin agrees.
+- **What is written.** For every sold than k of W, the rows W/k and R/k
+  exchange the bale number (column A), in one write. No other cell changes
+  (the updated-at cell is stamped), and no row is moved, added or removed.
+  The sold rows keep their buyer, sale day, rate and row id, so they read
+  as R's; R's paired shelf rows read as W's. No customer record, ledger
+  row, invoice or stock total changes. EVERY sold than of W moves: single
+  sales are not picked (a history row carries no than number, so a bale's
+  sale history can only follow as a whole).
+- **The rule** (`baleSaleMove.ruleProblem`), checked when the line is
+  typed, at Send, and again at approval on fresh reads:
+  1. R, the final number, is ONE bale, whole on the shelf in one store,
+     with nothing on the road and **nothing ever sold from it**: no sold
+     row, no buyer, and no `sale`, `return`, `correction` or `restart` row
+     in its history as it reads today (the owner's condition: "must be
+     available");
+  2. W is ONE bale with at least one than sold, every other than on the
+     shelf, nothing on the road. W's own earlier returns do not stop the
+     door: its whole sale history follows the sales;
+  3. the two are recorded alike: every row of both in ONE store (the sold
+     rows' store included), one design, one container (never an empty
+     one), one receipt (with none named, one received date), one indent
+     and one CS number;
+  4. each sold than k of W has R's than k, with the same shade and the
+     same length; no than number is on two rows of either bale;
+  5. no request that is still waiting names either bale, and no open
+     transfer does;
+  6. two different admins of Railway `ADMIN_IDS`: one asks, another
+     approves.
+  A than of R with no sold partner stays on the shelf under R, and the card
+  counts it. Unequal lengths inside a pair are refused: the customer was
+  charged for W's length and received R's than, and that case is the
+  owner's to rule on.
+- **No button, no tile.** The door is the bale-number step of ✏️ Edit Bale:
+  `6147 to 6148`. When the typed number is another bale's **of the same
+  design** and the switch answers "a than was sold" (or the typed bale has
+  nothing on the shelf), this door is asked: it opens its card, or says in
+  two short sentences why not. Which door answers a typed pair:
+  - the open bale holds a sale, the typed bale is of its design: this door
+    (its card, or its two sentences; when the reason is that the two bales
+    are recorded differently, in than numbers, shade or length, the switch's
+    own reason follows on a third line, because such a pair may have been
+    typed for a switch);
+  - nothing of the open bale was sold and the typed bale holds the sale:
+    `Nothing of 6148 was sold. The sold thans are on 6147: type 6147 to 6148.`,
+    said only when the pair could be corrected that way round (the sold
+    thans pair, with the same shade and length); else the switch's answer;
+  - two designs, or two whole bales with an old sale on record: the switch's
+    answer, as before this door existed.
+- **One photo** (W, still packed, with its label), whatever Settings
+  `EDIT_BALE_PHOTO_REQUIRED` says.
+- **Done once, never twice**, on the switch's terms: proof that it already
+  ran (the request's mark, a `salemove` history row written for it, or
+  every pair already exchanged), then two admins, then both bales exactly as
+  they were sent (rows, buyers, sale days, pairs), then the rule again,
+  then ONE all-or-nothing write of the numbers, the two history rows, the
+  audit line and the request's mark. A written correction cannot be
+  rejected; ✅ Approve closes it. It is undone by the same line typed the
+  other way (`6148 to 6147`), while neither bale has changed since.
+- **While it waits, both bales are frozen**, exactly as for a switch (the
+  same helpers read both kinds of request), so nothing waits across it: a
+  request raised before it would carry the row id of a row that holds the
+  other number afterwards. The admin's typed `/revert_packages` is held too
+  (a sale correction's bale HAS sold rows, a switch's has none): an un-sell
+  with no approved request behind it asks the freeze in the stock engine
+  (`stockEngine.assertNotHeld`) before it changes a row.
+- **After it, both numbers are handled by the goods.** ↩️ Revert this sale
+  on a sale of either bale, entered before or after the correction, takes
+  back only the thans sold to that sale's own customer on its day, never
+  "every sold than of the bale" (rule 6d, `salemove`). Decided requests,
+  their cards and paper bills keep the old number as text.
+- Enforced: `services/baleSaleMove.js` (`ruleProblem`, `judge`,
+  `applyApproved`, `witnesses`, `rejectable`), `services/baleSwitch.js` (the
+  freeze, for both kinds), `services/baleRenumber.js` (the sale side),
+  `flows/editBaleFlow.js`, `risk/evaluate.js` (`move_bale_sales`: ALWAYS +
+  DUAL), `services/inventoryService.js`.
+  Spec: `specs/EDB-4_SALE_ON_WRONG_BALE.md`.
+
 ## 1b · One live number, one design — guaranteed at sheet entry
 
 **Locked 23-Aug-2026 (owner, during CARD-4).**
@@ -300,6 +400,17 @@ what, why (incident), where enforced.
   may read 5 afterwards, because it now reads the other bale's rows. No row
   is deleted, no status, customer, sale date or store is written.
   Spec: `specs/EDB-3_BALE_SWITCH.md`.
+
+- **Amended 20-Dec-2026 (EDB-4):** in the same number step, a number that
+  ANOTHER bale carries, when a than of the open bale is sold and the other
+  bale is whole on the shelf, moves the open bale's sales to it (rule 1,
+  20-Dec amendment). One line above reads differently for it, and only for
+  it: "no status, customer, sale date or store is written" still holds cell
+  for cell, but a number listed with four sold thans reads whole
+  afterwards, and the other number reads four thans sold, because each
+  number now reads the rows of the pairs. One photo, of the bale that was
+  believed sold, still packed.
+  Spec: `specs/EDB-4_SALE_ON_WRONG_BALE.md`.
 
 ## 1e · Hand edits to the Inventory sheet keep the bot's grammar
 
@@ -418,6 +529,12 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
   nothing. When the load of a line equals the order, the picker opens the
   next line by itself: navigation, as the one-option rule above. Spec:
   `specs/TRF-26_BALES_AND_LOOSE_THANS.md`.
+- **Clarified 20-Dec-2026 (EDB-4):** when the sales entered on one bale are
+  moved to another (rule 1), the bot pairs each sold than with the SAME
+  than number of the other bale. That is identity, not selection: the admin
+  named both bales, every sold than moves, and a pair that does not match
+  in than number, shade and length refuses the whole request. The bot
+  chooses no goods.
 
 ## 3 · Source-of-truth chain: goods → image → operator → approval
 
@@ -620,6 +737,12 @@ unchanged.
   one-line notices, list rows or My Tasks. A transfer whose order and load
   carry no loose thans and that is not beyond its order keeps today's
   words, `· 9 bale(s)` and ` • Shade 3 ×3` (last check, 19-Dec-2026).
+- **Noted 20-Dec-2026 (EDB-4):** the card of a sale entered on the wrong
+  bale counts thans in WORDS (`6147 · 4 thans sold · 1 on the shelf`,
+  `6148 · 5 thans on the shelf · 150 yd`), as the switch card does. It
+  describes two named bales than by than, not a quantity of stock, so the
+  `B` / `t` letters are not used on it; the layout is the owner's, signed
+  off word for word.
 
 ## 6d · Bale movement history lives in its own sheet
 
@@ -701,6 +824,28 @@ inventory sheet. but you can add in different sheet."*
   move logged before a switch carries the than count the sheet held then:
   `/movement` reads an earlier whole-bale move by the `was Nt` of the first
   switch row written after it.
+- **`salemove` is the sales of one bale moved to another (EDB-4,
+  20-Dec-2026; rule 1).** Two rows in the same all-or-nothing write as the
+  numbers, each the bale's `Current` row, `User` = `approval:<request>`,
+  FromState = ToState, `Thans` = the sold thans moved:
+  - for the bale that TAKES the sales: `BaleNo` = R, `Ref` =
+    `was 6147 @ Kano office` (store-scoped, the form a scoped `renumber`
+    uses). **Only the sale side follows it:** history rows of kind `sale`,
+    `return`, `correction` and `restart` written before it under W in that
+    store read as R's, and so do lookups about a decided sale (the revert).
+    Every other row of W (intake, transfers, edits, switch rows) stays with
+    W. A sale of W entered AFTER the correction stays with W.
+  - for the bale the sales were entered on: `BaleNo` = W, `Ref` =
+    `sales to 6148 | 4t`. Nobody follows it.
+  The reader keeps two indexes: a row that is not on the sale side is read
+  from the one built without these steps, so it reads exactly as before
+  whatever the log holds. Older `Current` flags come down by EXACT identity
+  (design, number, the pair's container); a history row written with an
+  empty container keeps its flag. It is not a sale, a return or a transfer,
+  and no ledger counts it. For a decided sale BOTH numbers of the pair count
+  as touched by a correction: the revert goes by the goods (customer and
+  day), never by the number alone. A new reader of BaleMovements skips the
+  kind as a move and maps its rows through `baleRenumber.resolver`.
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026).** The rate is the request's own `pricePerYard` if the return
   card set one, else the sold row's price (the sale executor stamped the
@@ -2199,5 +2344,7 @@ Not a build yet. The owner, signing off the bale switch:
 | 19-Dec-2026 | Found while building §27, read from the code: an Approve on a request that could not be READ (both reads of the queue failed) went on with no row, so every guard that starts with "is there a row" was skipped (decided already, your own request, super-admin only, the second admin of a two-admin request) and the executor read the queue by itself: when its own read then succeeded, the request was carried out on that one tap. | §27: a request that cannot be read approves nothing |
 | 19-Dec-2026 | Found by the independent review of §27's admins list, read from the code and reproduced in a test: `⧉ Reject as duplicate` accepted anyone the bot calls an admin (the Users-sheet role included), wrote `Duplicate of R-XXXX …` on the request, and then handed the tap to the ordinary reject, which takes only an id of `ADMIN_IDS`. A person with the sheet role alone was refused AFTER the reason was written: the request stayed open carrying a reject reason nobody had decided. Older than §27 (10-Nov-2026). | FIX-DUPNOTE: the chip asks the reject's own question before it writes |
 | 19-Dec-2026 | A transfer for a customer had to carry a design's complete bales AND the thans left in its opened bales, repacked together (owner, 16-Dec, with the Supply Request picker reading `2B + 6t` beside a transfer card reading `Shade 3 ×3`). An opened bale counted as one bale on every transfer door, the warehouse person saw bare numbers and could neither see nor choose the thans, ticking an opened bale sent every than it held, and every card counted in bales. Owner's rulings of 19-Dec: the repacked thans are no longer in their bale number and the total of thans is the truth; a complete bale is never opened for a transfer; bales, loose thans or both, at the order and at the load; the order is a guide and every difference is said in words; one tap may take all the loose thans of a line; a view switch on the admin's card; the destination store's selling screens are a second step. | §8 (TRF-26), §2, §4, §6c, §1 |
+| 20-Dec-2026 | Bales 6147 and 6148 at Kano office (9043-B, shade 9): staff opened the bale labelled 6148 and sold four thans from it between February and August, and each sale was entered on 6147. On 16-Dec the sealed bale labelled 6147 was loaded for Lagos; the transfer moved the one than the sheet still had on the shelf under 6147, so the bale card read Kano office with four sold thans and one in Lagos. ✏️ Edit Bale refused `6147 to 6148` twice over: the number is in the sheet, and a switch takes only two bales nothing was sold from. Owner: *"I want to change the bail number 6147 to the bail number 6148 since the bail which was selected to sell was incorrect"*; *"make a one-step door for 'sale entered on the wrong bail,' through which I can replace the bail number exactly. Everything else takes place by itself (internally) with proper logging … the bill, which will be changed to the final bill number, must be available"*; on the rule in short and the layout, *"Go ahead with the build and deploy"*. | §1 (20-Dec amendment), §1d, §2, §6c, §6d `salemove` (EDB-4) |
+| 20-Dec-2026 | Found while building EDB-4, reproduced in a test: the admin's typed `/revert_packages` un-sells a bale's sold rows with no request behind it and never asked the freeze. For a bale switch that could not matter (a bale in a switch has no sold row); a bale in a waiting sale correction has, so the command could un-sell the very sales the correction was sent for (the correction's approval then refused: nothing wrong was written, but the request had to be raised again). | §1 (20-Dec amendment): an un-sell with no approved request behind it asks the freeze in the stock engine first (`stockEngine.assertNotHeld`) |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

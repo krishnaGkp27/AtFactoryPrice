@@ -14,6 +14,13 @@ const SRC = path.join(__dirname, '..', '..', '..', 'src');
 const engine = require(path.join(SRC, 'services/stockEngine'));
 const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 
+// EDB-4 — an admin's direct un-sell asks the open requests first (a bale in a
+// waiting bale switch or sale correction is held): these tests run on an empty queue.
+const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+const realGetAllPending = approvalQueueRepository.getAllPending;
+test.before(() => { approvalQueueRepository.getAllPending = async () => []; });
+test.after(() => { approvalQueueRepository.getAllPending = realGetAllPending; });
+
 test('a mutation without event or authority is refused before any write', async () => {
   const calls = [];
   const orig = inventoryRepository.markPackageAvailable;
@@ -102,5 +109,48 @@ test('QTA-2 restartSaleRows: authority event correction only, movement kind rest
     assert.deepEqual(events.map((e) => [e.n, e.meta.event, e.meta.authority, e.meta.approvalId, e.meta.customer]), [[1, 'correction', 'approval', 'R-1', 'AYUBAL'], [1, 'correction', 'approval', 'R-1', 'AYUBAL']]);
   } finally {
     inventoryRepository.markRowsAvailable = orig.mark; stockEventsRepository.record = orig.rec;
+  }
+});
+
+test('EDB-4: a direct un-sell asks the freeze first; an approved one was asked by the executor', async () => {
+  const waiting = (action) => [{ requestId: '4f72aaaa-0000-4000-8000-000000000001', status: 'pending',
+    actionJSON: { action, warehouse: 'Kano office', a: { packageNo: '6147', rows: [] }, b: { packageNo: '6148', rows: [] } } }];
+  const calls = [];
+  const origPkg = inventoryRepository.markPackageAvailable;
+  const origThan = inventoryRepository.markThanAvailable;
+  const origQueue = approvalQueueRepository.getAllPending;
+  inventoryRepository.markPackageAvailable = async (...a) => { calls.push(['pkg', ...a]); return []; };
+  inventoryRepository.markThanAvailable = async (...a) => { calls.push(['than', ...a]); return null; };
+  try {
+    for (const action of ['move_bale_sales', 'switch_bales']) {
+      approvalQueueRepository.getAllPending = async () => waiting(action);
+      const what = action === 'switch_bales' ? 'a bale switch' : 'a sale correction';
+      const short = action === 'switch_bales' ? 'the switch' : 'the correction';
+      const held = (n) => new RegExp(`^Nothing was reverted: bale ${n} is in ${what} that is still waiting \\(R-4F72\\)\\. It is free once an admin has approved or rejected ${short}\\.$`);
+      await assert.rejects(() => engine.returnPackage('6147', { warehouse: 'Kano office' }, { event: 'correction', adminId: '777' }), (e) => held('6147').test(e.message));
+      await assert.rejects(() => engine.returnPackage('06148', {}, { event: 'correction', adminId: '777' }), (e) => held('6148').test(e.message), 'no store named: any store; leading zeros are the same number');
+      await assert.rejects(() => engine.returnThan('6148', 2, { warehouse: 'Kano office' }, { event: 'return', adminId: '777' }), (e) => held('6148').test(e.message));
+      assert.equal(calls.length, 0, 'nothing reached the repository');
+      // another store's bale of the same number, and another number, are free
+      await engine.returnPackage('6147', { warehouse: 'Lagos' }, { event: 'correction', adminId: '777' });
+      await engine.returnPackage('6149', { warehouse: 'Kano office' }, { event: 'correction', adminId: '777' });
+      assert.equal(calls.length, 2);
+      // an approved request is not asked here: its executor asked before it ran
+      await engine.returnPackage('6147', { warehouse: 'Kano office' }, { event: 'return', approvalId: 'REQ-1' });
+      await engine.returnThan('6147', 1, { warehouse: 'Kano office' }, { event: 'return', approvalId: 'REQ-1', adminId: '888' });
+      assert.equal(calls.length, 4);
+      calls.length = 0;
+    }
+    // the open requests cannot be read: nothing is un-sold on a guess
+    approvalQueueRepository.getAllPending = async () => { throw new Error('quota'); };
+    await assert.rejects(() => engine.returnPackage('6147', {}, { event: 'correction', adminId: '777' }),
+      /^Error: Nothing was reverted: the open requests could not be checked just now\. Try again in a minute\.$/);
+    assert.equal(calls.length, 0);
+    await engine.returnPackage('6147', {}, { event: 'return', approvalId: 'REQ-1' });
+    assert.equal(calls.length, 1, 'an approved request does not read the queue here');
+  } finally {
+    inventoryRepository.markPackageAvailable = origPkg;
+    inventoryRepository.markThanAvailable = origThan;
+    approvalQueueRepository.getAllPending = origQueue;
   }
 });

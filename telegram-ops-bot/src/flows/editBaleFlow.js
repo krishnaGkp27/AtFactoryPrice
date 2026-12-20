@@ -43,6 +43,18 @@
  *   edb:swp:<n>        📷 Replace <n> photo
  * Any other Edit Bale button, or a typed "<this bale> to <another number>",
  * drops the switch first and then acts as it always did.
+ *
+ * EDB-4 (owner, 20-Dec-2026): a sale entered on the wrong bale. When the
+ * switch refuses the typed pair because a than was sold (or the typed bale
+ * has nothing on the shelf), the sale correction is asked
+ * (services/baleSaleMove): every sold than of the bale on the card (W) moves
+ * to the typed bale (R), which must be whole on the shelf. Its card is to
+ * the correction what the switch card is to the switch: nothing above it,
+ * ONE photo (bale W still packed, with its label), then
+ *   edb:mvs:<W>:<R>    ✅ Send for approval — only for the pair on the card
+ *   edb:mvp            📷 Replace photo
+ * Any other Edit Bale button, or a newly typed pair, drops it first, as for
+ * the switch.
  */
 
 const sessionStore = require('../utils/sessionStore');
@@ -50,6 +62,7 @@ const { makeRenderer, rowsFor, guardSession, chunk, mdEscape } = require('../uti
 const inventoryRepository = require('../repositories/inventoryRepository');
 const baleEdit = require('../services/baleEditService');
 const baleSwitch = require('../services/baleSwitch');
+const baleSaleMove = require('../services/baleSaleMove');
 const auth = require('../middlewares/auth');
 const logger = require('../utils/logger');
 const { fmtQty } = require('../utils/format');
@@ -63,6 +76,12 @@ const TTL_MS = 30 * 60 * 1000;
 const SWITCH_TTL_MS = 60 * 60 * 1000;
 const MAX_CHIPS = 8;
 
+/**
+ * Legacy Markdown escape for the correction's texts, which print buyer
+ * names. Unlike flowKit.mdEscape it leaves `]` alone: Telegram's legacy
+ * Markdown prints a backslash before `]` (CART-PEEK, 16-Sep-2026).
+ */
+const mdText = (v) => String(v == null ? '' : v).replace(/([_*`[])/g, '\\$1');
 const render = makeRenderer({});
 const { cancelRow, menuRow } = rowsFor('edb');
 
@@ -204,6 +223,7 @@ async function loadBale(bot, chatId, userId, rows) {
   session.numberRows = [];
   session.numberLeft = [];
   delete session.sw;
+  delete session.mv;
   session.ttlMs = TTL_MS;
   const want = session._wantNumber;
   delete session._wantNumber;
@@ -458,6 +478,7 @@ async function acceptNumber(bot, chatId, userId, raw) {
   // EDB-3 — the number is on another row of the sheet: is that another bale
   // this one may be switched with? (The bale history is read only then.)
   let sw = null;
+  let mv = null;
   if (problem && problem.code === 'taken') {
     sw = await baleSwitch.judge({
       all, pending, typed: n.value, askerId: userId,
@@ -473,6 +494,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
         logger.warn(`editBaleFlow.acceptNumber: stored numbers not read — ${e.message}`);
         sw = { ok: false, code: 'unreadable', line: baleSwitch.UNREADABLE_LINE };
       }
+    } else if (sw.code === 'sold' || sw.code === 'no_shelf') {
+      // EDB-4 — a than was sold: is it a sale entered on the wrong bale?
+      mv = await judgeSaleMove({ all, pending, typed: n.value, userId, session });
     }
   }
   // The reads above are awaited: a ❌ Cancel, ⬅ Back or another bale tapped
@@ -490,9 +514,29 @@ async function acceptNumber(bot, chatId, userId, raw) {
     await openSwitch(bot, chatId, userId, sw);
     return;
   }
+  if (mv && mv.ok) {
+    // A sale correction is sent on its own too.
+    const rest = baleEdit.buildPlan(fresh.rows, { ...fresh.edits, number: undefined }, []);
+    if (rest.changeCount) {
+      await openNumber(bot, chatId, userId, '⚠️ Send or drop the other changes first. A sale correction is sent on its own.', { refused: true });
+      return;
+    }
+    await openSaleMove(bot, chatId, userId, mv);
+    return;
+  }
   if (problem) {
     fresh._refused = [...(fresh._refused || []), n.value].slice(-3);
     sessionStore.set(userId, fresh);
+    // EDB-4 — the correction's own two sentences say why, and nothing else:
+    // the number rule and the switch are not what the admin was after.
+    if (mv && mv.line) {
+      // Two bales recorded differently may have been typed for a switch: its
+      // own reason (a than was sold) follows the correction's two sentences.
+      const either = MV_NOT_ALIKE.has(mv.code) && sw && sw.line
+        ? `\n${mdText(String(sw.line).replace(/^A switch is not possible:/, 'A switch is not possible either:'))}` : '';
+      await openNumber(bot, chatId, userId, `⚠️ ${mdText(mv.line)}${either}`, { refused: true });
+      return;
+    }
     // Today's refusal as it is, and one line under it saying why a switch
     // is not possible; a history that could not be read says only that.
     const lines = !sw ? [problem.message] : (sw.code === 'unreadable' ? [sw.line] : [problem.message, sw.line]);
@@ -520,10 +564,14 @@ const OUT_OF_DATE = 'This switch card is out of date. Open ✏️ Edit Bale agai
 let _swRev = 0;
 const nextRev = () => { _swRev += 1; return _swRev; };
 
-/** Forget a switch that was being prepared (its photos included); the bale's own card is as it was. */
+/**
+ * Forget a switch, or a sale correction (EDB-4), that was being prepared
+ * (its photos included); the bale's own card is as it was.
+ */
 function dropSwitch(session) {
-  if (!session || !session.sw) return false;
+  if (!session || (!session.sw && !session.mv)) return false;
   delete session.sw;
+  delete session.mv;
   if (session.step === 'photo' || session.step === 'switch') session.step = 'card';
   session.ttlMs = TTL_MS;
   return true;
@@ -545,6 +593,7 @@ async function openSwitch(bot, chatId, userId, sw) {
   delete session.edits.number;
   session.numberRows = [];
   session.numberLeft = [];
+  delete session.mv;
   session.sw = {
     aj: baleSwitch.payloadFor({ a: sw.a, b: sw.b, photos: [], userId }),
     ask: sw.a.label,
@@ -725,6 +774,247 @@ async function submitSwitch(bot, chatId, userId, a, b) {
   }
 }
 
+/* ── EDB-4: a sale entered on the wrong bale ─────────────────────────── */
+
+const MV_OUT_OF_DATE = 'This card is out of date. Open ✏️ Edit Bale again.';
+/** The correction's refusals that say the two bales are recorded differently. */
+const MV_NOT_ALIKE = new Set(['than_numbers', 'unpaired', 'shade', 'yards']);
+const MV_NOT_THIS_DOOR = '⚠️ The sheet changed: this is no longer a sale on the wrong bale. Open ✏️ Edit Bale again.';
+
+/**
+ * A storedForms reason as the door's two short sentences on two lines:
+ * "The number of bale … (rows 7, 8).\nMake them the same in the sheet first."
+ */
+function formsLine(reason) {
+  const t = String(reason || '').trim();
+  const s = t ? t[0].toUpperCase() + t.slice(1) : t;
+  const i = s.indexOf('. ');
+  return i >= 0 ? `${s.slice(0, i + 1)}\n${s.slice(i + 2)}` : `${s}\nOpen ✏️ Edit Bale again.`;
+}
+
+/**
+ * The correction's question for the typed pair (W = the bale on the card,
+ * R = the typed number), with the stored-forms check the switch also makes
+ * at once. Never throws: a failed read is the could-not-check line.
+ * @returns {Promise<{ok:true, a:object, b:object, pairs:Array<object>}|{ok:false, code:string, line?:string}>}
+ */
+async function judgeSaleMove({ all, pending, typed, userId, session }) {
+  let mv;
+  try {
+    mv = await baleSaleMove.judge({
+      all, pending, typed, askerId: userId,
+      self: { packageNo: session.packageNo, warehouse: session.warehouse, baleKey: session.baleKey },
+    });
+  } catch (e) {
+    logger.warn(`editBaleFlow.judgeSaleMove: ${e.message}`);
+    return { ok: false, code: 'unreadable', line: baleSaleMove.UNREADABLE_LINE };
+  }
+  if (!mv.ok) return mv;
+  try {
+    const forms = await baleSwitch.storedForms(mv.a, mv.b);
+    if (!forms.ok) return { ok: false, code: 'forms', line: formsLine(forms.reason) };
+  } catch (e) {
+    logger.warn(`editBaleFlow.judgeSaleMove: stored numbers not read — ${e.message}`);
+    return { ok: false, code: 'unreadable', line: baleSaleMove.UNREADABLE_LINE };
+  }
+  return mv;
+}
+
+/** Do the pairs worked out now match the pairs the card holds? */
+function samePairs(held, pairs) {
+  const want = (held && Array.isArray(held.pairs)) ? held.pairs : [];
+  const got = (pairs || []).map((p) => ({ than: p.than, a: p.a.rowIndex, b: p.b.rowIndex }));
+  return want.length === got.length && got.every((p, i) => Number(want[i].than) === p.than
+    && String(want[i].a) === String(p.a) && String(want[i].b) === String(p.b));
+}
+
+/**
+ * The pair may be corrected: the card opens at once. A number correction
+ * accepted earlier is dropped, a label photo already held is not used (the
+ * correction asks for its own), a switch being prepared is forgotten.
+ */
+async function openSaleMove(bot, chatId, userId, mv) {
+  const session = sessionStore.get(userId);
+  if (!session || !session.rows) return;
+  delete session.edits.number;
+  session.numberRows = [];
+  session.numberLeft = [];
+  delete session.sw;
+  session.mv = {
+    aj: baleSaleMove.payloadFor({ a: mv.a, b: mv.b, photos: [], userId }),
+    ask: mv.a.label,
+    uniq: '',
+    rev: nextRev(),
+  };
+  session.ttlMs = SWITCH_TTL_MS;
+  sessionStore.set(userId, session);
+  await showSaleMove(bot, chatId, userId);
+}
+
+/** The correction card: the layout the owner signed off (20-Dec-2026), nothing above it. */
+async function showSaleMove(bot, chatId, userId, note = '') {
+  const session = sessionStore.get(userId);
+  if (!session || !session.mv) return;
+  const { aj, ask } = session.mv;
+  const W = aj.a.packageNo;
+  const R = aj.b.packageNo;
+  // The main controller hands this flow a picture only at step `photo`.
+  session.step = 'photo';
+  sessionStore.set(userId, session);
+  let text = mdText(baleSaleMove.doorCard(aj, ask));
+  if (note) text += `\n\n${note}`;
+  const rows = [];
+  if (hasPhoto(aj, W)) {
+    rows.push([{ text: '✅ Send for approval', callback_data: `edb:mvs:${W}:${R}` }]);
+    // While a new picture is asked for, Replace is the step already taken.
+    rows.push([
+      ...(ask ? [] : [{ text: '📷 Replace photo', callback_data: 'edb:mvp' }]),
+      { text: '❌ Cancel', callback_data: 'edb:cancel' },
+    ]);
+  } else {
+    rows.push([{ text: '⬅ Back to card', callback_data: 'edb:card' }, { text: '❌ Cancel', callback_data: 'edb:cancel' }]);
+  }
+  await render(bot, chatId, userId, text, rows);
+}
+
+/** The one picture: bale W still packed, with its label. */
+async function saleMovePhoto(bot, chatId, userId, msg) {
+  const session = sessionStore.get(userId);
+  if (!session || !session.mv) return false;
+  const mv = session.mv;
+  const W = mv.aj.a.packageNo;
+  if (!mv.ask) {
+    await showSaleMove(bot, chatId, userId, '📷 The photo is held. To change it, tap *Replace photo* first.');
+    return true;
+  }
+  if (msg.media_group_id) {
+    if (mv.album !== String(msg.media_group_id)) {
+      mv.album = String(msg.media_group_id);
+      sessionStore.set(userId, session);
+      await showSaleMove(bot, chatId, userId, `⚠️ Send one photo: bale ${mdText(W)}, still packed, with its label.`);
+    }
+    return true;
+  }
+  let fileId; let kind; let uniq;
+  if (msg.document) {
+    if (!/^image\//i.test(String(msg.document.mime_type || ''))) {
+      await showSaleMove(bot, chatId, userId, '⚠️ Send a picture of the bale (a photo or an image file).');
+      return true;
+    }
+    fileId = msg.document.file_id; kind = 'document'; uniq = msg.document.file_unique_id || fileId;
+  } else if (Array.isArray(msg.photo) && msg.photo.length) {
+    const p = msg.photo[msg.photo.length - 1];
+    fileId = p.file_id; kind = 'photo'; uniq = p.file_unique_id || fileId;
+  } else return false;
+  mv.aj.photos = [{ bale: W, file_id: fileId, kind }];
+  mv.uniq = uniq;
+  mv.ask = '';
+  mv.rev = nextRev();
+  sessionStore.set(userId, session);
+  await showSaleMove(bot, chatId, userId);
+  return true;
+}
+
+/**
+ * ✅ Send for approval on the correction card. Acts only for the pair the
+ * session holds now. The rule is checked again on a fresh read, and the
+ * request carries both bales' rows exactly as the card showed them: if the
+ * sheet changed since, nothing is sent and the card is drawn again.
+ */
+async function submitSaleMove(bot, chatId, userId, w, r) {
+  const session = sessionStore.get(userId);
+  if (!session || !session.mv || !samePair(session.mv.aj, w, r)) { await bot.sendMessage(chatId, MV_OUT_OF_DATE); return; }
+  if (session._submitting) return;
+  const held = session.mv.aj;
+  const rev = session.mv.rev;
+  const W = held.a.packageNo;
+  const R = held.b.packageNo;
+  if (!hasPhoto(held, W)) {
+    session.mv.ask = W;
+    sessionStore.set(userId, session);
+    await showSaleMove(bot, chatId, userId, `❗ The photo is needed: bale ${mdText(W)}, still packed, with its label.`);
+    return;
+  }
+  const approvalQueueRepository = require('../repositories/approvalQueueRepository');
+  let pending; let all; let judged; let forms;
+  try {
+    // The queue first: a request that finishes between the two reads is seen by one of them.
+    pending = await approvalQueueRepository.getAllPending();
+    all = await inventoryRepository.getAll(true);
+    judged = await baleSaleMove.judge({
+      all, pending, typed: R, askerId: userId,
+      self: { packageNo: session.packageNo, warehouse: session.warehouse, baleKey: session.baleKey },
+    });
+    if (judged.ok) forms = await baleSwitch.storedForms(judged.a, judged.b);
+  } catch (e) {
+    logger.warn(`editBaleFlow.submitSaleMove: ${e.message}`);
+    if (!sessionStore.get(userId) || !sessionStore.get(userId).mv) return;
+    await showSaleMove(bot, chatId, userId, `⚠️ ${mdText(baleSaleMove.UNREADABLE_LINE)}`);
+    return;
+  }
+  const now = sessionStore.get(userId);
+  if (!now || now.type !== SESSION_TYPE || !now.mv || !samePair(now.mv.aj, w, r)) return;
+  // A photo replaced, or the pair typed again, while this was reading: the
+  // card on screen is a newer one. Nothing is sent from the older tap.
+  if (now.mv.rev !== rev) return;
+  if (!judged.ok) {
+    await showSaleMove(bot, chatId, userId, judged.line ? `⚠️ ${mdText(judged.line)}` : MV_NOT_THIS_DOOR);
+    return;
+  }
+  if (!forms.ok) { await showSaleMove(bot, chatId, userId, `⚠️ ${mdText(formsLine(forms.reason))}`); return; }
+  // The request carries the rows exactly as the card showed them.
+  const sent = baleSaleMove._internals.notAsSent({ aj: held, fresh: all });
+  if (!sent.ok || !samePairs(held, judged.pairs)) {
+    now.mv.aj = { ...baleSaleMove.payloadFor({ a: judged.a, b: judged.b, photos: [], userId }), photos: held.photos };
+    sessionStore.set(userId, now);
+    await showSaleMove(bot, chatId, userId, '⚠️ The sheet changed since this card was drawn. Check it and send again.');
+    return;
+  }
+  const aj = baleSaleMove.payloadFor({ a: judged.a, b: judged.b, photos: held.photos, userId });
+  if (baleSaleMove.tooLarge(aj)) {
+    await showSaleMove(bot, chatId, userId, '⚠️ These two bales hold too many thans for one request. Tell the developer.');
+    return;
+  }
+  now._submitting = true;
+  sessionStore.set(userId, now);
+  await render(bot, chatId, userId, '⏳ Sending for approval…', []);
+  const risk = await require('../risk/evaluate').evaluate({ action: baleSaleMove.ACTION, userId: String(userId) });
+  const requestId = require('../utils/idGenerator').requestId();
+  try {
+    // APG-1 — raised through the gate: a double tap is one request.
+    const raised = await require('../services/approvalGate').raise({
+      requestId, fresh: true, userId: String(userId), actionJSON: aj,
+      riskReason: risk.reason || 'dual_admin_required',
+      auditMeta: { from: W, to: R, warehouse: aj.warehouse },
+    });
+    if (raised && raised.ok === false) {
+      const s = sessionStore.get(userId);
+      if (s) { s._submitting = false; sessionStore.set(userId, s); }
+      const ref = raised.twin && raised.twin.requestId ? ` (${mdText(require('../services/approvalCards').shortRequestRef(raised.twin.requestId))})` : '';
+      await showSaleMove(bot, chatId, userId, `⚠️ A correction of these two bales is already waiting for approval${ref}. Decide it first.`);
+      return;
+    }
+    if (!raised.created) return;
+    const approvalCards = require('../services/approvalCards');
+    // The photo to every other admin, whichever way it was sent, then the card.
+    await approvalCards.forwardAttachmentsToAdmins(bot, requestId,
+      baleSaleMove.photosOf(aj).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption })), String(userId));
+    await require('../events/approvalEvents').notifyAdminsApprovalRequest(bot, requestId,
+      await approvalCards.resolveUserLabel(userId, bot), baleSaleMove.approvalSummary(aj),
+      risk.reason || 'dual_admin_required', String(userId), {});
+    const [l1, l2] = baleSaleMove.doneLines(aj);
+    await render(bot, chatId, userId,
+      `⏳ *Submitted for approval*\n\n🧾 Sales of *${mdText(W)}* move to *${mdText(R)}* · ${mdText(aj.warehouse || '')}\n${mdText(l1)}\n${mdText(l2)}\nRequest: ${mdText(approvalCards.shortRequestRef(requestId))}\n\nA second admin must approve. You cannot approve your own. Nothing changes until they do.`,
+      [menuRow()]);
+    sessionStore.clear(userId);
+  } catch (e) {
+    logger.error(`editBaleFlow.submitSaleMove failed: ${e.message}`);
+    const s = sessionStore.get(userId);
+    if (s) { s._submitting = false; sessionStore.set(userId, s); }
+    await showSaleMove(bot, chatId, userId, `⚠️ Could not send: ${mdText(e.message)}. Tap ✅ Send again.`);
+  }
+}
+
 /* ── text intake ─────────────────────────────────────────────────────── */
 
 /** The 📎 Label photo step's prompt. */
@@ -781,6 +1071,11 @@ async function handleText(bot, msg) {
       await showSwitch(bot, chatId, userId, `To change the number again, type ${mdEscape(session.packageNo)} to ${exampleNumber(session, text)}, or tap ⬅ Back to card.`);
       return true;
     }
+    // EDB-4 — the same on the sale correction card, in the same words.
+    if (session.mv && baleEdit.normaliseNumber(text).ok) {
+      await showSaleMove(bot, chatId, userId, `To change the number again, type ${mdEscape(session.packageNo)} to ${exampleNumber(session, text)}, or tap ⬅ Back to card.`);
+      return true;
+    }
     // A bare bale number here is not taken as the new number, and not sent
     // on to the bale-card reader either: the screen is drawn again with the way.
     if (baleEdit.normaliseNumber(text).ok) {
@@ -811,6 +1106,8 @@ async function handleFile(bot, chatId, userId, msg) {
   if (!session || session.type !== SESSION_TYPE || session.step !== 'photo') return false;
   // EDB-3 — while the switch card asks for a bale's picture, the picture is that bale's.
   if (session.sw) return switchPhoto(bot, chatId, userId, msg);
+  // EDB-4 — while the correction card is open, the picture is bale W's.
+  if (session.mv) return saleMovePhoto(bot, chatId, userId, msg);
   let fileId = ''; let kind = '';
   if (msg.document) {
     if (!/^image\//i.test(String(msg.document.mime_type || ''))) { await bot.sendMessage(chatId, '⚠️ Send a picture of the label (photo or image file).'); return true; }
@@ -851,11 +1148,13 @@ async function submit(bot, chatId, userId) {
     await showCard(bot, chatId, userId, `⚠️ An edit of bale ${mdEscape(session.packageNo)} is already awaiting approval (${mdEscape(require('../services/approvalCards').shortRequestRef(dup.requestId))}). Approve or reject it in 🛂 Approvals first.`);
     return;
   }
-  // EDB-3 — a bale named by a waiting switch is frozen: no edit of it is sent.
+  // EDB-3 — a bale named by a waiting switch (or, EDB-4, a waiting sale
+  // correction) is frozen: no edit of it is sent.
   const held = baleSwitch.waitingSwitches(pending).find((p) => upper(p.actionJSON.warehouse) === upper(session.warehouse)
     && [p.actionJSON.a, p.actionJSON.b].some((b) => b && baleEdit.numberKey(b.packageNo) === baleEdit.numberKey(session.packageNo)));
   if (held) {
-    await showCard(bot, chatId, userId, `⚠️ Request ${mdEscape(require('../services/approvalCards').shortRequestRef(held.requestId))} (bale switch) is waiting and names bale ${mdEscape(session.packageNo)}. Decide it first.`);
+    const kind = baleSwitch._internals.holdWords(held.actionJSON.action).what.replace(/^a /, '');
+    await showCard(bot, chatId, userId, `⚠️ Request ${mdEscape(require('../services/approvalCards').shortRequestRef(held.requestId))} (${kind}) is waiting and names bale ${mdEscape(session.packageNo)}. Decide it first.`);
     return;
   }
   // EDB-2 — the number is checked again on a fresh read before it is raised.
@@ -983,6 +1282,22 @@ async function handleCallback(bot, query) {
     await showSwitch(bot, chatId, userId);
     return true;
   }
+  // EDB-4 — the correction card's two buttons, in the same way.
+  if (rest.startsWith('mvs:')) {
+    const parts = rest.slice(4).split(':');
+    if (parts.length !== 2) { await bot.sendMessage(chatId, MV_OUT_OF_DATE); return true; }
+    await submitSaleMove(bot, chatId, userId, parts[0], parts[1]);
+    return true;
+  }
+  if (rest === 'mvp') {
+    if (!session.mv) { await bot.sendMessage(chatId, MV_OUT_OF_DATE); return true; }
+    // The held photo stays until a new one arrives.
+    session.mv.ask = session.mv.aj.a.packageNo;
+    session.mv.rev = nextRev();
+    sessionStore.set(userId, session);
+    await showSaleMove(bot, chatId, userId);
+    return true;
+  }
   if (dropSwitch(session)) sessionStore.set(userId, session);
 
   if (rest === 'cancel') {
@@ -1068,4 +1383,4 @@ async function handleCallback(bot, query) {
   return true;
 }
 
-module.exports = { SESSION_TYPE, ACTION, start, handleCallback, handleText, handleFile, _internals: { yardChips, splitRenumber, sameBale, dropSwitch } };
+module.exports = { SESSION_TYPE, ACTION, start, handleCallback, handleText, handleFile, _internals: { yardChips, splitRenumber, sameBale, dropSwitch, formsLine } };

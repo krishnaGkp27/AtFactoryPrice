@@ -321,6 +321,53 @@ test('judge: not this door when neither bale holds a sale, or the typed number i
   assert.deepEqual(await judged(w, '7000'), { ok: false, code: 'not_this_door' });
 });
 
+test('judge: a bale of another design is not this door, whichever of the two holds the sale (the switch answers)', async () => {
+  // W holds the sales, the typed bale is whole on the shelf and of another design
+  let w = world({ inventory: [...W_ROWS(), ...R_ROWS().map((r) => { r[3] = '9043-C'; return r; })] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+  // nothing of W was sold, the typed bale of another design holds a sale and a than on the shelf
+  w = world({ inventory: [...[1, 2].map((k) => inv('6147', k, 30)), sold('6148', 1, 'X', '2026-03-01', { design: '9999' }), inv('6148', 2, 30, { design: '9999' })] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+  // the same two bales in one design: the door answers again
+  w = world({ inventory: [...[1, 2].map((k) => inv('6147', k, 30)), sold('6148', 1, 'X', '2026-03-01'), inv('6148', 2, 30)] });
+  assert.equal((await judged(w)).code, 'reverse');
+});
+
+test('judge: the other-way-round line is said only when the pair could be corrected that way', async () => {
+  // the typed 6148 holds a sale, nothing of 6147 was sold, and the sold than pairs with 6147's: the hint
+  const base = () => [...[1, 2, 3].map((k) => inv('6147', k, 30)), sold('6148', 1, 'X', '2026-03-01'), inv('6148', 2, 30)];
+  let w = world({ inventory: base() });
+  assert.equal((await judged(w)).code, 'reverse');
+  // another shade on the pair: two bales recorded differently are the switch's to answer
+  w = world({ inventory: [...[1, 2, 3].map((k) => inv('6147', k, 30, { shade: '7' })), sold('6148', 1, 'X', '2026-03-01'), inv('6148', 2, 30)] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+  // another length on the pair
+  w = world({ inventory: [inv('6147', 1, 28), inv('6147', 2, 30), sold('6148', 1, 'X', '2026-03-01'), inv('6148', 2, 30)] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+  // the sold than has no partner on the card's bale
+  w = world({ inventory: [inv('6147', 1, 30), inv('6147', 2, 30), sold('6148', 3, 'X', '2026-03-01'), inv('6148', 1, 30)] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+  // the typed bale is sold out: the same test on its rows
+  w = world({ inventory: [...[1, 2].map((k) => inv('6147', k, 30)), ...[1, 2].map((k) => sold('6148', k, 'X', '2026-03-01'))] });
+  assert.equal((await judged(w)).code, 'reverse');
+  w = world({ inventory: [...[1, 2].map((k) => inv('6147', k, 30)), ...[1, 2].map((k) => sold('6148', k, 'X', '2026-03-01', { shade: '7' }))] });
+  assert.deepEqual(await judged(w), { ok: false, code: 'not_this_door' });
+});
+
+test('pairsAlike: each sold than once, with the same than number, shade and length on the other bale', () => {
+  const { sm, inventoryRepository } = world();
+  const parse = (rows) => rows.map((r, i) => inventoryRepository.parseRow(r, 2 + i));
+  const A = (rows) => ({ rows: parse(rows) });
+  const whole = [1, 2, 3].map((k) => inv('6148', k, 30));
+  assert.equal(sm.pairsAlike(A([sold('6147', 1, 'X', '2026-03-01'), inv('6147', 2, 30)]), A(whole)), true);
+  assert.equal(sm.pairsAlike(A([inv('6147', 1, 30)]), A(whole)), false, 'nothing sold: no pair');
+  assert.equal(sm.pairsAlike(A([sold('6147', 4, 'X', '2026-03-01')]), A(whole)), false, 'no than 4 on the other bale');
+  assert.equal(sm.pairsAlike(A([sold('6147', 1, 'X', '2026-03-01', { yards: 28 })]), A(whole)), false, 'another length');
+  assert.equal(sm.pairsAlike(A([sold('6147', 1, 'X', '2026-03-01', { shade: '7' })]), A(whole)), false, 'another shade');
+  assert.equal(sm.pairsAlike(A([sold('6147', 1, 'X', '2026-03-01')]), A([...whole, inv('6148', 2, 30)])), false, 'a than listed twice');
+  assert.equal(sm.pairsAlike(A([sold('6147', 1, 'X', '2026-03-01'), inv('6147', 0, 30)]), A(whole)), false, 'a than with no number');
+});
+
 test('judge: the history cannot be read; an asker not on the list', async () => {
   const w = world();
   const all = await w.inventoryRepository.getAll(true);
@@ -398,8 +445,8 @@ test('rule · one store', async () => {
     ['stores', '6147 is at Kano office and 6148 at Lagos.\nBoth bales must be wholly in one store.']);
 });
 
-test('rule · one design', async () => {
-  assert.deepEqual(await reason([...W_ROWS(), ...R_ROWS().map((r) => { r[3] = '9043-C'; return r; })]),
+test('rule · one design (the rule itself: at the door another design is the switch\'s to answer)', async () => {
+  assert.deepEqual(ruleOn(W_ROWS(), R_ROWS().map((r) => { r[3] = '9043-C'; return r; })),
     ['designs', '6147 is design 9043-B and 6148 design 9043-C.\nBoth bales must be one design.']);
 });
 
@@ -491,11 +538,11 @@ test('rule · any other waiting request names either bale; a waiting receipt doe
 });
 
 test('rule · the first reason wins', async () => {
-  // on the road, two stores and another design at once: the road is named
-  const inventory = [...W_ROWS(), ...R_ROWS().map((r, i) => { r[8] = 'Lagos'; r[3] = '9043-C'; if (i === 4) r[7] = 'in_transit'; return r; })];
+  // on the road, two stores and another container at once: the road is named
+  const inventory = [...W_ROWS(), ...R_ROWS().map((r, i) => { r[8] = 'Lagos'; r[21] = 'Mar26'; if (i === 4) r[7] = 'in_transit'; return r; })];
   assert.equal((await reason(inventory))[0], 'transit');
-  // another design and another container: the design is named
-  assert.equal((await reason([...W_ROWS(), ...R_ROWS().map((r) => { r[3] = '9043-C'; r[21] = 'Mar26'; return r; })]))[0], 'designs');
+  // another design and another container: the design is named (the rule itself)
+  assert.equal(ruleOn(W_ROWS(), R_ROWS().map((r) => { r[3] = '9043-C'; r[21] = 'Mar26'; return r; }))[0], 'designs');
   // a different length and a waiting request: the length is named
   const longer = R_ROWS().map((r) => { if (r[5] === '2') r[6] = '28'; return r; });
   const sale = { requestId: '4F72-XYZ', actionJSON: { action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '6148', thanNo: 5 }] } };

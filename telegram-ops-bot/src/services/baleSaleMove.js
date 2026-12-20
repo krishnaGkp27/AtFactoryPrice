@@ -120,6 +120,23 @@ function pairing(a, b) {
   return { pairs, missing, dupA: dups(ra), dupB: dups(rb) };
 }
 
+/**
+ * Do the sold thans of `a` pair with thans of `b` that are recorded alike:
+ * each than numbered and listed once, each sold than with the same than
+ * number, shade and length in `b`? Pure. (The rule's own check 5, without
+ * its sentences: the door asks it before it points the other way round.)
+ * @param {{rows:Array<object>}} a  the bale that holds the sales
+ * @param {{rows:Array<object>}} b  the bale that would take them
+ * @returns {boolean}
+ */
+function pairsAlike(a, b) {
+  if ([a, b].some((x) => rowsOf(x).some((r) => !(Number(r.thanNo) > 0)))) return false;
+  const pg = pairing(a, b);
+  if (pg.dupA.length || pg.dupB.length || pg.missing.length || !pg.pairs.length) return false;
+  return pg.pairs.every((p) => shadeWords.sameShade(p.a.shade, p.b.shade)
+    && (Number(p.a.yards) || 0) === (Number(p.b.yards) || 0));
+}
+
 /* ── the rule ────────────────────────────────────────────────────────── */
 
 /** Two sentences about an open transfer that names a bale (the switch's three cases). */
@@ -313,13 +330,22 @@ async function judge({ all, pending, typed, self, loadMoves, askerId } = {}) {
       const hit = (all || []).filter((r) => str(r.packageNo) && numKey(r.packageNo) === k
         && upper(r.design) === upper(first.design) && upper(r.arrivalBatch) === upper(first.arrivalBatch)
         && upper(r.warehouse) === upper(first.warehouse));
-      if (hit.some(isSold)) return reverse(str(hit[0].packageNo));
+      // … and only when its sold thans pair with W's: a hint that could
+      // never open the card would send the admin the wrong way.
+      if (hit.some(isSold) && pairsAlike({ rows: hit }, { rows: mine.rows })) return reverse(str(hit[0].packageNo));
     }
     return notThisDoor;
   }
   const rSold = partner.rows.some(isSold);
   if (!wSold && !rSold) return notThisDoor;
-  if (!wSold) return reverse(partner.label);
+  // A bale of another design is never the bale a sale of this design came
+  // from: such a pair was typed for a switch, and the switch's own sentence
+  // (a than was sold) answers, as it did before this door existed.
+  const designsOf = (rows) => sw.distinct(rows.map((r) => r.design)).map(upper).sort().join('|');
+  if (designsOf(mine.rows) !== designsOf(partner.rows)) return notThisDoor;
+  // Typed the other way round: said only when the pair could be corrected
+  // that way. Two bales recorded differently are the switch's to answer.
+  if (!wSold) return pairsAlike({ rows: partner.rows }, { rows: mine.rows }) ? reverse(partner.label) : notThisDoor;
 
   const a = { label: W, rows: mine.rows };
   const b = { label: partner.label, rows: partner.rows };
@@ -941,7 +967,7 @@ module.exports = {
   /** The same text builder under the name the brief gave it (not the adminNotice module). */
   adminNotice: adminText,
   // the rule
-  ruleProblem, pairing,
+  ruleProblem, pairing, pairsAlike,
   // the approval
   pairProblem, witnesses, applyApproved, rejectable,
   _internals: {

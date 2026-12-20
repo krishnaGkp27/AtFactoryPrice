@@ -20,6 +20,13 @@ const stockEventsRepository = require(path.join(SRC, 'repositories/stockEventsRe
 const engine = require(path.join(SRC, 'services/stockEngine'));
 const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 
+// EDB-4 — an admin's direct un-sell asks the open requests first (a bale in a
+// waiting bale switch or sale correction is held): these tests run on an empty queue.
+const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQueueRepository'));
+const realGetAllPending = approvalQueueRepository.getAllPending;
+test.before(() => { approvalQueueRepository.getAllPending = async () => []; });
+test.after(() => { approvalQueueRepository.getAllPending = realGetAllPending; });
+
 /** Fake ONE pooled client capturing queries; wired through the pool stubs. */
 function fakePg() {
   const q = [];

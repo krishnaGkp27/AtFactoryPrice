@@ -46,7 +46,7 @@ const ENGINE_ALLOWED = {
   'services/inventoryService.js': 'approved requests: the freeze is checked once, before any action runs',
   'services/transferService.js': 'dispatch asks the freeze and notes its picks first; receipt and reject act on bales on the road',
   'services/transferRepair.js': 'a one-off repair of one August transfer, guarded by its fingerprint',
-  'controllers/telegramController.js': '/revert_packages: sold rows only (a bale in a switch has none)',
+  'controllers/telegramController.js': '/revert_packages: sold rows only; with no approved request behind it the engine asks the freeze first (stockEngine.assertNotHeld)',
 };
 
 /** inventoryRepository's functions that write the stock sheet. */
