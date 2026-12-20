@@ -465,18 +465,19 @@ async function applyApproved({ requestId, aj, requestedBy, approvedBy, pending }
 }
 
 /**
- * May this remove / restore still be rejected? Not once an Approve of it has
- * WRITTEN the mark (only the request stayed open): the record would read
- * "rejected" while the Settings mark says otherwise. ✅ Approve closes it.
- * The request's own `applied` stamp answers first; without it, a fresh read
- * of the mark already in the request's end state refuses too (the stamp is
- * written after the mark and may itself have failed). An unreadable mark
- * refuses: "could not be read" is never "not written".
+ * May this remove / restore still be rejected? Not while the mark READS as
+ * the request's end state: an Approve of it wrote the mark and only the
+ * request stayed open, so the record would say "rejected" while the Settings
+ * mark says otherwise; ✅ Approve closes it. Decided on a fresh read of the
+ * mark alone, never on the request's `applied` stamp: a stamped request whose
+ * mark was since reversed by hand is NOT written any more, and must stay
+ * rejectable (with its asker gone from ADMIN_IDS it could otherwise be
+ * neither approved nor rejected). An unreadable mark refuses: "could not be
+ * read" is never "not written".
  * @returns {Promise<{ok:true}|{ok:false, message:string}>}
  */
 async function rejectable({ aj }) {
   const written = { ok: false, message: 'This change is already written. Tap ✅ Approve to close it.' };
-  if (aj && aj.applied) return written;
   const k = reg().key(str(aj && aj.name));
   if (!k) return { ok: true };
   let now;

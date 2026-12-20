@@ -10929,11 +10929,9 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
           text += '\nTo assign a warehouse to a user, use 👥 Manage Users.';
         }
         if (removedWh.length) text += `\n\n➖ Removed (${removedWh.length}): ${removedWh.map((r) => mdWh(r.name)).join(' · ')}\n_Hidden where goods arrive or a store is assigned. Their sales stay in every report._`;
-        const addRow = [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }];
-        // WH-R1 — the door's button for an admin of the Railway list only (the door re-checks).
-        if ((config.access.adminIds || []).map(String).includes(String(uid))) addRow.push({ text: '➖ Remove Warehouse', callback_data: 'act:remove_warehouse' });
+        // WH-R1 — the door's button: this screen is for admins of the Railway list only (first line of the case), and the door re-checks.
         const rows = [
-          addRow,
+          [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }, { text: '➖ Remove Warehouse', callback_data: 'act:remove_warehouse' }],
           menuNav.backToMenuRow(),
         ];
         await editOrSend(bot, chatId, messageId, text, {

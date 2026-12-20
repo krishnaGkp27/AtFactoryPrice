@@ -243,6 +243,80 @@ test('Manage Catalog Stock ➕ Add: two taps of the same quantity at once add ON
   assert.equal(said(bot).filter((t) => /Catalog Stock/.test(t)).length, 1, 'one result card');
 });
 
+test('Manage Catalog Stock ➕ Add: the two taps send ONE message in all (the tap that is dropped says nothing)', async () => {
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const before = said(bot).length;
+  await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
+  assert.equal(said(bot).length - before, 1);
+});
+
+test('Manage Catalog Stock ➕ Add: a tap that waited while a NEW Add was opened adds nothing and leaves the new one alone', async () => {
+  const whReg = require(path.join(SRC, 'services/warehouseRegistry'));
+  const tick = () => new Promise((r) => setImmediate(r));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  // Two other holders of the lock (two removals being approved) stand between tap A and tap B.
+  let rel1; let rel2;
+  const g1 = whReg.withAssignLock(() => new Promise((r) => { rel1 = r; }));
+  const a = tap(bot, '777', 'cms:aqt:5');
+  for (let i = 0; i < 5; i += 1) await tick();
+  const g2 = whReg.withAssignLock(() => new Promise((r) => { rel2 = r; }));
+  const b = tap(bot, '777', 'cms:aqt:5');
+  for (let i = 0; i < 10; i += 1) await tick();
+  rel1(); await g1; await a;
+  // Whichever of the two taps went on, the place holds five once the first holder is gone or the second is.
+  // The person opens a new Add for another design while tap B still waits.
+  await tap(bot, '777', 'cms:add');
+  await tap(bot, '777', 'cms:adg:7002');
+  const mine = sessionStore.get('777');
+  assert.equal(mine.design, '7002');
+  rel2(); await g2; await b;
+  const rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1);
+  assert.equal(Number(rows[0][3]), 5, 'five, not ten');
+  assert.equal(sessionStore.get('777').design, '7002', 'the new Add is still open');
+  assert.equal(said(bot).filter((t) => /Catalog Stock\*\n/.test(t)).length, 1, 'one result card');
+});
+
+test('Manage Catalog Stock ➕ Add: after an unclear write a tap already waiting sends nothing; a tap made after the warning adds', async () => {
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  reset('');
+  const bot = fresh();
+  await cmsTo(bot, '777');
+  await tap(bot, '777', 'cms:awh:Northyard');
+  const realAtomic = sheetsClient.atomicWrite;
+  const realFindFresh = catalogStockRepo.findFresh;
+  let sent = 0; let late = null;
+  // The first write answers with an error and lands a moment AFTER the bot looked for it.
+  sheetsClient.atomicWrite = async (ops) => { sent += 1; if (sent === 1) { late = ops; throw new Error('socket hang up'); } return realAtomic(ops); };
+  catalogStockRepo.findFresh = async (...a) => {
+    const r = await realFindFresh.apply(catalogStockRepo, a);
+    if (late) { const l = late; late = null; setImmediate(() => realAtomic(l)); return null; }
+    return r;
+  };
+  try {
+    await Promise.all([tap(bot, '777', 'cms:aqt:5'), tap(bot, '777', 'cms:aqt:5')]);
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+  } finally { sheetsClient.atomicWrite = realAtomic; catalogStockRepo.findFresh = realFindFresh; }
+  assert.equal(sent, 1, 'the row was sent once');
+  catalogStockRepo.invalidateCache();
+  let rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1, 'one row, not two');
+  assert.equal(said(bot).filter((t) => /The row was sent and the answer was not clear/.test(t)).length, 1, 'the warning, once');
+  assert.ok(!said(bot).some((t) => /Catalog Stock\*\n/.test(t)), 'no result card for a tap nobody made after the warning');
+  assert.ok(sessionStore.get('777'), 'the session stays: the quantity can be sent again');
+  // The person reads the warning and taps again: that tap adds (the documented behaviour).
+  await tap(bot, '777', 'cms:aqt:5');
+  rows = sheets._store.get('CatalogStock').filter((r) => r[2] === 'Northyard');
+  assert.equal(rows.length, 1);
+  assert.equal(Number(rows[0][3]), 10);
+});
+
 // Kept last: an Add that did call Telegram inside the lock would hold it for the rest of the file.
 test('Manage Catalog Stock ➕ Add makes no Telegram call while it holds the assign lock (added, or refused)', async () => {
   const whReg = require(path.join(SRC, 'services/warehouseRegistry'));

@@ -430,11 +430,55 @@ test('reject: the mark already in the end state with no applied stamp is refused
   assert.equal(statusOf('R-RM000026'), 'pending');
 });
 
-test('rejectable: the request\'s own applied stamp refuses with no read of the mark', async () => {
+test('rejectable: a stamped request is judged on the mark as it reads NOW, never on the stamp', async () => {
+  const stamped = (aj) => ({ ...aj, applied: { at: '2026-12-20T09:00:00Z', by: '888' } });
+  const WRITTEN = { ok: false, message: 'This change is already written. Tap ✅ Approve to close it.' };
+  // Still in the end state: written.
+  seed({ removed: 'Chinos' });
+  assert.deepEqual(await removal.rejectable({ aj: stamped(REMOVE()) }), WRITTEN);
   seed();
+  assert.deepEqual(await removal.rejectable({ aj: stamped(RESTORE()) }), WRITTEN);
+  // Reversed by hand since: not written any more.
+  seed();
+  assert.deepEqual(await removal.rejectable({ aj: stamped(REMOVE()) }), { ok: true });
+  seed({ removed: 'Chinos' });
+  assert.deepEqual(await removal.rejectable({ aj: stamped(RESTORE()) }), { ok: true });
+  // Unreadable: not known, so not rejected, stamp or no stamp.
   failing.add('Settings');
-  const res = await removal.rejectable({ aj: { ...REMOVE(), applied: { at: '2026-12-20T09:00:00Z', by: '888' } } });
+  const res = await removal.rejectable({ aj: stamped(REMOVE()) });
   failing.clear();
-  assert.deepEqual(res, { ok: false, message: 'This change is already written. Tap ✅ Approve to close it.' });
+  settingsRepository.invalidateCache();
+  assert.equal(res.ok, false);
+  assert.match(res.message, /could not be read just now/);
+  seed();
   assert.deepEqual(await removal.rejectable({ aj: REMOVE() }), { ok: true });
+});
+
+test('a stamped request whose mark was reversed by hand, its asker gone from ADMIN_IDS: Approve is refused and Reject closes it', async () => {
+  for (const mode of ['remove', 'restore']) {
+    seed(mode === 'remove' ? {} : { removed: 'Chinos' });
+    queue('R-HX000001', '777', mode === 'remove' ? REMOVE() : RESTORE());
+    approvalQueueRepository.updateStatus = async () => { throw new Error('write refused (test)'); };
+    await assert.rejects(() => inventoryService.executeApprovedAction('R-HX000001', '888'));
+    approvalQueueRepository.updateStatus = realUpdateStatus;
+    assert.equal(statusOf('R-HX000001'), 'pending');
+    assert.ok(ajOf('R-HX000001').applied, 'run 1 wrote the mark and its stamp');
+    // The cell is put back by hand, and the asker leaves the admin list.
+    fake._store.set('Settings', [['key', 'value', 'updated_at'], ['WAREHOUSES_REMOVED', mode === 'remove' ? '' : 'Chinos', '2026-12-20T10:00:00Z']]);
+    settingsRepository.invalidateCache();
+    config.access.adminIds = ['888', '999'];
+    try {
+      const again = await inventoryService.executeApprovedAction('R-HX000001', '999');
+      assert.equal(again.ok, false, 'the pair no longer holds, and the mark is not in the end state');
+      assert.equal(statusOf('R-HX000001'), 'pending');
+      const rej = await inventoryService.rejectApproval('R-HX000001', '999');
+      assert.equal(rej.ok, true, rej.message);
+      assert.equal(statusOf('R-HX000001'), 'rejected');
+      assert.deepEqual(await removedNow(), mode === 'remove' ? [] : ['chinos'], 'the hand edit stands');
+      // The name is free again for a new request.
+      queue('R-HX000002', '888', mode === 'remove' ? REMOVE() : RESTORE());
+      const next = await inventoryService.executeApprovedAction('R-HX000002', '999');
+      assert.equal(next.ok, true, next.message);
+    } finally { config.access.adminIds = ['777', '888', '999']; }
+  }
 });
