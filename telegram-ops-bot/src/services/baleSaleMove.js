@@ -202,8 +202,13 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId, now = Date.now(
   const oddB = rb.find((r) => statusOf(r) !== 'available');
   if (oddB) return no('r_sold', `${R_FIRST}\nA than of ${R} is ${statusOf(oddB).replace(/_/g, ' ')}.`);
 
-  // 4 · the two bales are recorded alike: one store (the sold rows' cell included).
+  // 4 · the two bales are recorded alike: one store (the sold rows' cell
+  // included). A row that names NO store is refused: the request, its
+  // history link and the store's notice all go by the store.
   const ONE_STORE = 'Both bales must be wholly in one store.';
+  for (const x of both) {
+    if (rowsOf(x).some((r) => !str(r.warehouse))) return no('no_store', `${x.label} has a than with no store on record.\nFill in its store in the sheet first.`);
+  }
   for (const x of both) {
     const st = sw.storesOf(rowsOf(x));
     if (st.length > 1) return no('stores', `${x.label} has thans in two stores (${st.join(', ')}).\n${ONE_STORE}`);
@@ -280,6 +285,17 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId, now = Date.now(
     return no('r_sold_on_record', `${R_FIRST}\nA sale of ${R} is on record${rec.design ? ` (under design ${rec.design})` : ''}.`);
   }
 
+  // 6b · every sale on record under W names this store. The history link
+  // is written for the store and never guesses a row into it: a sale row
+  // with no store, or with another one, would keep reading as W's while
+  // the sheet says R (the customer's supply would then be listed twice).
+  const stray = strayStoreSale({ moves, W, design: da[0], container: ca[0], store: sa });
+  if (stray) {
+    return no('history_store', stray.store
+      ? `A sale of ${W} is on record at ${stray.store}.\n${ONE_STORE}`
+      : `A sale of ${W} is on record with no store.\nIts history cannot follow the sales: tell the developer.`);
+  }
+
   // 7 · nothing else in flight: an open transfer, then any other waiting request.
   for (const x of both) {
     const t = sw.transferNaming(pending, x, selfRequestId);
@@ -292,7 +308,35 @@ function ruleProblem({ a, b, pending, moves, all, selfRequestId, now = Date.now(
   return null;
 }
 
+/**
+ * A sale-side history row (sale, return, correction, restart) that reads as
+ * W's today and does not name the pair's store: none (`store: ''`) or
+ * another one. Null when every such row names it. A row written with an
+ * empty container counts as W's when its design and number are W's.
+ */
+const storeIn = (state) => { const i = str(state).indexOf('@'); return i >= 0 ? str(state).slice(i + 1).trim() : ''; };
+function strayStoreSale({ moves, W, design, container, store }) {
+  const list = moves || [];
+  if (!list.length) return null;
+  const current = baleRenumber.resolver(list);
+  const storesOfRow = baleRenumber._internals.storesOfRow;
+  const want = upper(store);
+  for (const m of list) {
+    if (!m || !baleRenumber.SALE_FAMILY.has(lower(m.kind))) continue;
+    const id = current(m);
+    if (upper(id.design) !== upper(design) || numKey(id.baleNo) !== numKey(W)) continue;
+    if (str(id.container) && upper(id.container) !== upper(container)) continue;
+    const at = storesOfRow(m);
+    if (!at.length) return { store: '' };
+    if (!at.includes(want)) return { store: storeIn(m.fromState) || storeIn(m.toState) || str(m.warehouse) };
+  }
+  return null;
+}
+
 /* ── the door ────────────────────────────────────────────────────────── */
+
+/** Reasons that can change: with one of them the other-way-round line is still said. */
+const REVERSE_HINT_OK = new Set(['transit', 'transfer', 'open_request', 'stores']);
 
 /**
  * The door's question (spec section 13): the switch refused the typed pair
@@ -320,6 +364,33 @@ async function judge({ all, pending, typed, self, loadMoves, askerId } = {}) {
   const wSold = mine.rows.some(isSold);
   const reverse = (n) => ({ ok: false, code: 'reverse', line: `Nothing of ${W} was sold.\nThe sold thans are on ${n}: type ${n} to ${W}.` });
 
+  // The bale history, read once and only when a branch needs it.
+  let history;
+  const loadHistory = () => {
+    if (!history) history = (loadMoves || (() => require('../repositories/baleMovementsRepository').getAllStrict()))();
+    return history;
+  };
+  /**
+   * Typed the other way round: `other` holds the sales, the open bale would
+   * take them. The line is said only when that pair could be corrected: the
+   * sold thans pair (same number, shade, length), and the full rule on the
+   * reversed pair, with the history, passes or fails only on something
+   * that can change (goods on the road, a waiting request, the store). Else
+   * the switch answers, as before this door existed.
+   */
+  const otherWay = async (other) => {
+    const open = { label: W, rows: mine.rows };
+    if (!pairsAlike(other, open)) return notThisDoor;
+    let moves;
+    try { moves = await loadHistory(); } catch (e) {
+      logger.warn(`baleSaleMove.judge: history read failed — ${e.message}`);
+      return { ok: false, code: 'unreadable', line: UNREADABLE_LINE };
+    }
+    const problem = ruleProblem({ a: other, b: open, pending, moves, all });
+    if (problem && !REVERSE_HINT_OK.has(problem.code)) return notThisDoor;
+    return reverse(other.label);
+  };
+
   const partner = baleSwitch.baleFor(all, typed, null);
   if (!partner.ok) {
     if (partner.code === 'no_shelf' && !wSold) {
@@ -330,9 +401,7 @@ async function judge({ all, pending, typed, self, loadMoves, askerId } = {}) {
       const hit = (all || []).filter((r) => str(r.packageNo) && numKey(r.packageNo) === k
         && upper(r.design) === upper(first.design) && upper(r.arrivalBatch) === upper(first.arrivalBatch)
         && upper(r.warehouse) === upper(first.warehouse));
-      // … and only when its sold thans pair with W's: a hint that could
-      // never open the card would send the admin the wrong way.
-      if (hit.some(isSold) && pairsAlike({ rows: hit }, { rows: mine.rows })) return reverse(str(hit[0].packageNo));
+      if (hit.some(isSold)) return otherWay({ label: str(hit[0].packageNo), rows: hit });
     }
     return notThisDoor;
   }
@@ -343,15 +412,13 @@ async function judge({ all, pending, typed, self, loadMoves, askerId } = {}) {
   // (a than was sold) answers, as it did before this door existed.
   const designsOf = (rows) => sw.distinct(rows.map((r) => r.design)).map(upper).sort().join('|');
   if (designsOf(mine.rows) !== designsOf(partner.rows)) return notThisDoor;
-  // Typed the other way round: said only when the pair could be corrected
-  // that way. Two bales recorded differently are the switch's to answer.
-  if (!wSold) return pairsAlike({ rows: partner.rows }, { rows: mine.rows }) ? reverse(partner.label) : notThisDoor;
+  if (!wSold) return otherWay({ label: partner.label, rows: partner.rows });
 
   const a = { label: W, rows: mine.rows };
   const b = { label: partner.label, rows: partner.rows };
   let moves;
   try {
-    moves = await (loadMoves || (() => require('../repositories/baleMovementsRepository').getAllStrict()))();
+    moves = await loadHistory();
   } catch (e) {
     logger.warn(`baleSaleMove.judge: history read failed — ${e.message}`);
     return { ok: false, code: 'unreadable', line: UNREADABLE_LINE };
@@ -543,7 +610,7 @@ function buyersLine(aj) {
  * @param {{requestId:string, askName?:string, appName?:string, closeName?:string}} o
  *   `appName` empty = nobody is named as the approval that wrote it
  */
-function adminText(aj, { requestId, askName, appName, closeName } = {}) {
+function adminText(aj, { requestId, askName, appName, closeName, byHand } = {}) {
   const cards = require('./approvalCards');
   const who = [`Asked by ${askName || 'an admin'}`];
   if (appName) who.push(`approved by ${appName}`);
@@ -552,6 +619,7 @@ function adminText(aj, { requestId, askName, appName, closeName } = {}) {
     `🧾 Sales of ${str(aj.a.packageNo)} are now on ${str(aj.b.packageNo)} · ${cards.shortRequestRef(requestId)}`,
     who.join(' · '),
     buyersLine(aj),
+    ...(byHand ? ['The numbers were changed by hand before the approval, which recorded it.'] : []),
     ...(appName ? [] : ['The approval that wrote it is not named on the request.']),
   ].join('\n');
 }
@@ -689,8 +757,9 @@ function historyPlan({ aj, moves, requestId, now, today }) {
 }
 
 /** The audit line: both numbers, every pair by row and id, the photo, both admins. */
-function auditPayload({ aj, requestId, requestedBy, approvedBy, cells }) {
+function auditPayload({ aj, requestId, requestedBy, approvedBy, cells, byHand }) {
   return {
+    ...(byHand ? { numbersChangedByHand: true } : {}),
     requestId, warehouse: aj.warehouse, container: aj.arrivalBatch || '',
     from: str(aj.a.packageNo), to: str(aj.b.packageNo),
     pairs: storedPairs(aj).map((p) => ({
@@ -762,7 +831,13 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
 
   // 3 · already done? Then nothing is written to stock: the request is closed.
   const seen = witnesses({ aj: req, fresh, moves, requestId });
-  if (seen.any) {
+  // The sheet shows every pair exchanged, but no approval of this request
+  // wrote it (no mark, no history row of it): the numbers were changed by
+  // hand. Nothing is claimed about an earlier approval. Two admins still
+  // stand behind what is RECORDED now, in one write: the history rows, the
+  // audit line and the mark. No stock cell is written.
+  const byHand = seen.rows && !seen.mark && !seen.history;
+  if (seen.any && !byHand) {
     if (!seen.mark) {
       try {
         const at = new Date().toISOString();
@@ -785,38 +860,47 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
   const pair = pairProblem(requestedBy || req.requestedBy, approvedBy);
   if (pair) return refuse(pair);
 
-  // 4 · both bales as when sent, the sale facts and the pairs included.
-  const as = notAsSent({ aj: req, fresh });
-  if (!as.ok) {
-    return refuse(`Nothing was changed: bale ${as.bale} is not as it was when this was sent (${as.why}). Reject this request. A new one shows the bales as they are now.`);
-  }
-  const { liveA, liveB } = as;
+  let liveA;
+  let liveB;
+  let forms = { ok: true, a: W, b: R };
+  if (!byHand) {
+    // 4 · both bales as when sent, the sale facts and the pairs included.
+    const as = notAsSent({ aj: req, fresh });
+    if (!as.ok) {
+      return refuse(`Nothing was changed: bale ${as.bale} is not as it was when this was sent (${as.why}). Reject this request. A new one shows the bales as they are now.`);
+    }
+    ({ liveA, liveB } = as);
 
-  // 5 · no empty row inside the stock; the number of each bale as the sheet stores it.
-  let gap;
-  let forms;
-  try {
-    gap = await inventoryRepository.firstGapRow();
-    if (!gap) forms = await baleSwitch.storedForms({ label: W, rows: liveA.rows }, { label: R, rows: liveB.rows });
-  } catch (e) {
-    return refuse(`Nothing was changed: the stock sheet could not be read (${why(e)}). ${AGAIN}`);
-  }
-  if (gap) return refuse(`Nothing was changed: row ${gap} of the Inventory sheet is empty, with stock below it. Remove that empty row in the sheet, then tap ✅ Approve again.`);
-  if (!forms.ok) return refuse(`Nothing was changed: ${forms.reason}`);
+    // 5 · no empty row inside the stock; the number of each bale as the sheet stores it.
+    let gap;
+    try {
+      gap = await inventoryRepository.firstGapRow();
+      if (!gap) forms = await baleSwitch.storedForms({ label: W, rows: liveA.rows }, { label: R, rows: liveB.rows });
+    } catch (e) {
+      return refuse(`Nothing was changed: the stock sheet could not be read (${why(e)}). ${AGAIN}`);
+    }
+    if (gap) return refuse(`Nothing was changed: row ${gap} of the Inventory sheet is empty, with stock below it. Remove that empty row in the sheet, then tap ✅ Approve again.`);
+    if (!forms.ok) return refuse(`Nothing was changed: ${forms.reason}`);
 
-  // 6 · the rule, again, on these reads.
-  const problem = ruleProblem({ a: { label: W, rows: liveA.rows }, b: { label: R, rows: liveB.rows }, pending, moves, all: fresh, selfRequestId: requestId });
-  if (problem) {
-    // The door's two lines as one sentence run: "Nothing was changed" already
-    // says what "Not possible yet" says at the door.
-    const reason = problem.reason.replace(/^Not possible yet: /, '').replace(/\n/g, ' ');
-    return refuse(`Nothing was changed: ${reason}${problem.wait ? ' Then tap ✅ Approve here again, or reject this request.' : ' Reject this request.'}`, { code: problem.code });
+    // 6 · the rule, again, on these reads.
+    const problem = ruleProblem({ a: { label: W, rows: liveA.rows }, b: { label: R, rows: liveB.rows }, pending, moves, all: fresh, selfRequestId: requestId });
+    if (problem) {
+      // The door's two lines as one sentence run: "Nothing was changed" already
+      // says what "Not possible yet" says at the door.
+      const reason = problem.reason.replace(/^Not possible yet: /, '').replace(/\n/g, ' ');
+      // A request that names either bale and still waits was raised while this
+      // correction waited: it is held by this one and cannot be approved first.
+      const tail = problem.code === 'open_request'
+        ? ` It was raised while this correction waited and cannot be approved before it. Reject ${problem.requestId ? require('./approvalCards').shortRequestRef(problem.requestId) : 'that request'} (it can be raised again afterwards), then tap ✅ Approve here again. Or reject this request.`
+        : (problem.wait ? ' Then tap ✅ Approve here again, or reject this request.' : ' Reject this request.');
+      return refuse(`Nothing was changed: ${problem.code === 'open_request' ? reason.replace(/ Decide it first\.$/, '') : reason}${tail}`, { code: problem.code });
+    }
   }
 
   // 7 · ONE write: the pairs' numbers, the history, the audit line, the request's mark.
   const now = new Date().toISOString();
   const token = crypto.randomBytes(8).toString('hex');
-  const done = { token, by: String(approvedBy || ''), at: now, doneAt: now };
+  const done = { token, by: String(approvedBy || ''), at: now, doneAt: now, ...(byHand ? { byHand: true } : {}) };
   const pairs = req.pairs.map((p) => ({ a: Number(p.a), b: Number(p.b) }));
   let ops;
   try {
@@ -826,13 +910,14 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
     if (!mark) return refuse('Nothing was changed: the request is no longer on the approvals sheet.');
     const history = historyPlan({ aj: req, moves, requestId, now, today: require('../utils/dates').todayInLagos() });
     ops = [
-      ...inventoryRepository.baleNumberOps([
+      // By hand: the numbers already read as they would be written.
+      ...(byHand ? [] : inventoryRepository.baleNumberOps([
         // W's sold row takes R's number; R's shelf row takes W's.
         ...pairs.map((p) => ({ rowIndex: p.a, value: forms.b })),
         ...pairs.map((p) => ({ rowIndex: p.b, value: forms.a })),
-      ], now),
+      ], now)),
       ...history.ops,
-      auditLogRepository.appendOp(ACTION, auditPayload({ aj: req, requestId, requestedBy, approvedBy, cells: forms }), approvedBy, now),
+      auditLogRepository.appendOp(ACTION, auditPayload({ aj: req, requestId, requestedBy, approvedBy, cells: forms, byHand }), approvedBy, now),
       mark,
     ];
   } catch (e) {
@@ -857,6 +942,14 @@ async function applyLocked({ requestId, aj, requestedBy, approvedBy }) {
     }
   } finally {
     inventoryRepository.invalidateCache();
+  }
+  if (byHand) {
+    logger.info(`${ACTION}: ${W} → ${R} @ ${req.warehouse} — the numbers were already exchanged by hand; request ${requestId} recorded it, by ${approvedBy}`);
+    return {
+      ok: true,
+      note: `🧾 The sheet already showed the sales of ${W} on ${R}: the numbers were changed by hand, not by this approval. The approval recorded it: the bale history, the audit line and this request now say so.`,
+      afterClosed: () => tellAfterClose({ aj: req, requestId, requestedBy, approvedBy, closedBy: '', byHand: true }),
+    };
   }
   logger.info(`${ACTION}: ${W} → ${R} @ ${req.warehouse} — ${pairs.length} pair(s) exchanged, request ${requestId}, by ${approvedBy}`);
 
@@ -913,7 +1006,7 @@ async function readBack({ aj, requestId, liveA, liveB, pendingBefore }) {
  * store's dispatch and warehouse people get one message that does not speak
  * of the sheet. Best effort: a notice never fails the correction it reports.
  */
-async function tellAfterClose({ aj, requestId, requestedBy, approvedBy, closedBy }) {
+async function tellAfterClose({ aj, requestId, requestedBy, approvedBy, closedBy, byHand }) {
   const cards = require('./approvalCards');
   const adminNotice = require('./adminNotice');
   const label = (id) => (id ? cards.resolveUserLabel(id).catch(() => String(id)) : Promise.resolve(''));
@@ -925,6 +1018,7 @@ async function tellAfterClose({ aj, requestId, requestedBy, approvedBy, closedBy
       askName,
       appName: approvedBy ? (appName || 'an admin') : '',
       closeName: closedBy ? (closeName || 'an admin') : '',
+      byHand: !!byHand,
     });
     await adminNotice.tell(text, { except: [asker, closedBy || approvedBy].filter(Boolean) });
   } catch (e) { logger.warn(`baleSaleMove: admins not told of ${requestId} — ${e.message}`); }
@@ -955,7 +1049,11 @@ async function rejectable({ requestId, aj }) {
   } catch (e) {
     return refuse(`the stock sheet and the bale history could not be read to see whether this correction was saved (${why(e)}). Try again in a minute.`);
   }
-  return witnesses({ aj, fresh, moves, requestId }).any ? saved : { ok: true };
+  // Every pair exchanged with no mark and no history row of this request:
+  // the numbers were changed by hand, no approval wrote it. The request may
+  // be rejected (✅ Approve would record the change instead).
+  const seen = witnesses({ aj, fresh, moves, requestId });
+  return (seen.mark || seen.history) ? saved : { ok: true };
 }
 
 module.exports = {

@@ -308,7 +308,7 @@ test('6d. the dispatcher\'s picker marks a bale a waiting switch holds, says why
   sessionStore.clear('777');
 });
 
-test('6d. a held bale tapped after the switch was decided is ticked like any other; while it still waits, or when the queue cannot be read, it is not', async () => {
+test('6d. a held bale tapped after the switch was decided: the picker is read again and the tap ticks nothing; while it still waits, or when the queue cannot be read, nothing changes', async () => {
   const open = async () => {
     world();
     await raiseSwitch();
@@ -321,14 +321,33 @@ test('6d. a held bale tapped after the switch was decided is ticked like any oth
   const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
   const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
 
-  // the switch is rejected while the picker is open: the next tap reads the holds again
+  // The switch is rejected while the picker is open: the next tap reads the holds
+  // again, and (EDB-4 review) the picker with them. The tap itself ticks nothing.
   let bot = await open();
   assert.deepEqual(chips(bot), ['🔒 759']);
   rowById(RID)[4] = 'rejected';
   await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
-  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759'], 'free again: ticked');
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'free again, and nothing ticked by this tap');
+  assert.deepEqual(chips(bot), ['759']);
+  assert.doesNotMatch(card(bot).args.text, /🔒/, 'the hold note is gone');
+  assert.ok(card(bot).args.text.includes('🔓 R-4F72 was decided: the bales here were read again. Check what is ticked.'), card(bot).args.text);
+  // His next tap is an ordinary one, and the one-time line is not repeated.
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759']);
   assert.deepEqual(chips(bot), ['✅ 759']);
-  assert.doesNotMatch(card(bot).args.text, /🔒/, 'the note is gone');
+  assert.doesNotMatch(card(bot).args.text, /was decided/);
+
+  // The switch is APPROVED while the picker is open: 759 now reads shade 4 and 756
+  // reads shade 7, so the chip he still sees is not a bale of this line any more.
+  bot = await open();
+  assert.deepEqual(chips(bot), ['🔒 759']);
+  const approved = await inventoryService.executeApprovedAction(RID, '888');
+  assert.equal(rowById(RID)[4], 'approved', JSON.stringify(approved));
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(chips(bot), ['756'], 'the line lists the bale that is shade 7 NOW');
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'the stale chip ticked nothing');
+  assert.deepEqual(sessionStore.get('777').pl[0].cands, ['756']);
+  assert.ok(card(bot).args.text.includes('🔓 R-4F72 was decided'), card(bot).args.text);
 
   // still waiting: the tap changes nothing
   bot = await open();
@@ -408,6 +427,129 @@ test('6d. a tap on a held bale that is overtaken by another tap during the re-re
     approvalQueueRepository.getAllPending = real;
     sessionStore.clear('777');
   }
+});
+
+test('6d. the picker is being read again after a hold ended, and another tap comes first (during the read of the transfer, or of the stock): nothing comes back', async () => {
+  const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+  /** Hold the NEXT call of `obj[name]` until `release()`; later calls go straight through. */
+  const gateNext = (obj, name) => {
+    const real = obj[name];
+    let release;
+    let reached;
+    const wait = new Promise((r) => { release = r; });
+    const atRead = new Promise((r) => { reached = r; });
+    let first = true;
+    obj[name] = async (...a) => {
+      if (first) { first = false; reached(); await wait; }
+      return real.apply(obj, a);
+    };
+    return { release, atRead, undo: () => { obj[name] = real; } };
+  };
+  const open = async () => {
+    world();
+    await raiseSwitch();
+    addTransfer(TR({ lines: [{ design: '9059', shade: '7', qty: 1 }, { design: '9059', shade: '9', qty: 1 }] }));
+    const bot = createFakeBot();
+    sessionStore.clear('777');
+    await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+    assert.deepEqual(chips(bot), ['🔒 759']);
+    rowById(RID)[4] = 'rejected'; // the hold has ended: the tap will read the picker again
+    return bot;
+  };
+  for (const [obj, name] of [[approvalQueueRepository, 'getByRequestId'], [inventoryRepository, 'getAll']]) {
+    // The picker is left while that read is on its way: it stays left.
+    let bot = await open();
+    let gate = gateNext(obj, name);
+    try {
+      const tap = controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+      await gate.atRead;
+      sessionStore.clear('777');
+      const drawn = bot.calls.length;
+      gate.release();
+      await tap;
+      assert.equal(sessionStore.get('777'), null, `${name}: the session that was cleared is not written back`);
+      assert.equal(bot.calls.filter((c, i) => i >= drawn && (c.method === 'sendMessage' || c.method === 'editMessageText')).length, 0, `${name}: no picker is drawn again`);
+    } finally { gate.undo(); }
+
+    // The next line is opened while that read is on its way: the picker stays on it, with its own ticks.
+    bot = await open();
+    gate = gateNext(obj, name);
+    try {
+      const tap = controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+      await gate.atRead;
+      await controller.handleCallbackQuery(bot, cb('trf:bl:nx', '777'));
+      assert.deepEqual(chips(bot), ['760']);
+      await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+      assert.deepEqual(chips(bot), ['✅ 760']);
+      const drawn = bot.calls.length;
+      gate.release();
+      await tap;
+      const after = sessionStore.get('777');
+      assert.deepEqual([after.idx, after.pl[0].sel, after.pl[1].sel], [1, [], ['760']], `${name}: the newer taps stand`);
+      assert.equal(bot.calls.filter((c, i) => i >= drawn && (c.method === 'sendMessage' || c.method === 'editMessageText')).length, 0, `${name}: the older tap draws nothing over them`);
+    } finally { gate.undo(); }
+  }
+  sessionStore.clear('777');
+});
+
+test('6d. the hold ended but the transfer is no longer waiting for its load: the tap reads no picker again and writes nothing', async () => {
+  const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+  for (const close of [(r) => { r[4] = 'rejected'; }, (r) => { const aj = JSON.parse(r[2]); aj.stage = 'in_transit'; r[2] = JSON.stringify(aj); }]) {
+    world();
+    await raiseSwitch();
+    addTransfer();
+    const bot = createFakeBot();
+    sessionStore.clear('777');
+    await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+    assert.deepEqual(chips(bot), ['🔒 759']);
+    rowById(RID)[4] = 'rejected';
+    close(rowById(TRID));
+    const before = sessionStore.get('777');
+    const drawn = bot.calls.length;
+    await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+    assert.equal(bot.calls.slice(drawn).filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').length, 0, 'nothing is drawn');
+    assert.equal(sessionStore.get('777'), before, 'the session is the one that was there');
+    assert.deepEqual(before.pl[0].sel, []);
+    sessionStore.clear('777');
+  }
+});
+
+test('6d. a picker read again keeps the ticks that still stand: another line\'s tick, the day the goods left, the line on screen', async () => {
+  const card = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+  const chips = (bot) => card(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data)).map((b) => b.text);
+  world();
+  await raiseSwitch();
+  addTransfer(TR({ lines: [{ design: '9059', shade: '9', qty: 1 }, { design: '9059', shade: '7', qty: 1 }] }));
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  // Line 1 (shade 9): 760 is free and is ticked. Line 2 (shade 7): 759 is held.
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['760']);
+  await controller.handleCallbackQuery(bot, cb('trf:bl:nx', '777'));
+  assert.deepEqual(chips(bot), ['🔒 759']);
+  const s0 = sessionStore.get('777');
+  s0.leftOn = '2026-12-10';
+  sessionStore.set('777', s0);
+  rowById(RID)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  const after = sessionStore.get('777');
+  assert.equal(after.idx, 1, 'still on the line he was on');
+  assert.deepEqual([after.pl[0].sel, after.pl[1].sel], [['760'], []], 'the tick on the other line stands; the tap ticked nothing');
+  assert.equal(after.leftOn, '2026-12-10', 'the day the goods left is kept');
+  assert.deepEqual(chips(bot), ['759']);
+  // A tick whose bale is no longer offered is dropped: 760 is sold out meanwhile, 759 held again by a new switch.
+  const s1 = sessionStore.get('777');
+  s1.held = { '759': 'R-4F72' };
+  sessionStore.set('777', s1);
+  fake._store.get('Inventory').forEach((r) => { if (r[0] === '760') r[7] = 'sold'; });
+  inventoryRepository.invalidateCache();
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  const again = sessionStore.get('777');
+  assert.deepEqual([again.pl[0].cands, again.pl[0].sel], [[], []], 'the tick of a bale that is gone is dropped');
+  sessionStore.clear('777');
 });
 
 test('6d. the picker\'s search marks a held bale too and does not tick it', async () => {

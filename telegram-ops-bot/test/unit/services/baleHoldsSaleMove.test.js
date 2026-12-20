@@ -117,6 +117,37 @@ test('a waiting sale correction holds both its bales against every other approva
   assert.equal(JSON.stringify(w.fake._store.get('Inventory')), before);
 });
 
+test('a store rename waits for a sale correction, or a bale switch, that names the store (the hold is read by store)', async () => {
+  const rename = (oldName, newName = 'Kano HQ') => ({ action: 'rename_warehouse', oldName, newName });
+  let w = world();
+  await raiseMove(w);
+  w.push('AB12-7', rename('Kano office'), '777');
+  let pending = await w.queueRepo.getAllPending();
+  assert.deepEqual(w.bs.freezeProblem({ pending, requestId: 'AB12-7', aj: rename('Kano office') }), {
+    requestId: '4F72-MOVE',
+    message: 'Nothing was changed: a sale correction at Kano office is still waiting (R-4F72), and it names the store. Decide the correction first, then approve this again.',
+  });
+  assert.ok(w.bs.freezeProblem({ pending, requestId: 'AB12-7', aj: rename('KANO OFFICE ') }), 'the store is compared without case or spaces');
+  assert.equal(w.bs.freezeProblem({ pending, requestId: 'AB12-7', aj: rename('Lagos') }), null, 'another store is renamed freely');
+  assert.equal(w.bs.freezeProblem({ pending, requestId: 'AB12-7', aj: rename('Lagos', 'Kano office') }), null, 'only the store that is renamed AWAY is held');
+  // Through the executor: the rename is refused before a row is touched, and stays waiting.
+  const before = JSON.stringify(w.fake._store.get('Inventory'));
+  const res = await w.inventoryService.executeApprovedAction('AB12-7', '888');
+  assert.equal(res.ok, false);
+  assert.match(res.message, /a sale correction at Kano office is still waiting \(R-4F72\)/);
+  assert.equal(JSON.stringify(w.fake._store.get('Inventory')), before, 'no row was renamed');
+  assert.equal(w.fake._store.get('ApprovalQueue').find((r) => r[0] === 'AB12-7')[4], 'pending');
+
+  w = world();
+  await raiseSwitch(w);
+  pending = await w.queueRepo.getAllPending();
+  assert.equal(w.bs.freezeProblem({ pending, requestId: 'AB12-7', aj: rename('Kano office') }).message,
+    'Nothing was changed: a bale switch at Kano office is still waiting (R-9C11), and it names the store. Decide the switch first, then approve this again.');
+  // With nothing waiting a rename is not held.
+  w = world();
+  assert.equal(w.bs.freezeProblem({ pending: await w.queueRepo.getAllPending(), requestId: 'AB12-7', aj: rename('Kano office') }), null);
+});
+
 test('a waiting switch keeps its own words, unchanged', async () => {
   const w = world();
   await raiseSwitch(w);

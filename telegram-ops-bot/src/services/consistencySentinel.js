@@ -111,9 +111,15 @@ function isRecent(ts, now) {
  * keeps its own `written` identity for checks that compare it with records
  * written at the same moment (an approved request).
  */
-function asOfToday(movements) {
+function asOfToday(movements, { plain = false } = {}) {
   const current = require('./baleRenumber').resolver(movements);
-  return (movements || []).map((m) => ({ ...m, ...current(m), written: { design: m.design, baleNo: m.baleNo, container: m.container } }));
+  // EDB-4 — `plain`: follow number corrections only. A sale correction moves
+  // SALES to another bale; it does not rename a bale, so a check about the
+  // label's own bookkeeping (the Current flags) reads every row, a sale row
+  // included, under the number it was written for.
+  return (movements || []).map((m) => ({
+    ...m, ...current(plain ? { ...m, forSale: false } : m), written: { design: m.design, baleNo: m.baleNo, container: m.container },
+  }));
 }
 
 /* ───────────────────────────── the checks ───────────────────────────── */
@@ -286,7 +292,11 @@ function checkCurrentFlags({ movements, now }) {
   const byBale = new Map();
   // EDB-2 — the rows written under a corrected number and the correction
   // row itself are ONE bale, whose one Current row is the correction's.
-  for (const m of asOfToday(movements)) {
+  // EDB-4 — the flag belongs to the LABEL: an old sale row that a sale
+  // correction now reads as the other bale's still counts under the number
+  // it was written for (else a legacy row with no container, whose flag the
+  // correction leaves up, is reported under the wrong bale every night).
+  for (const m of asOfToday(movements, { plain: true })) {
     const k = baleKey(m.design, m.baleNo, m.container);
     if (!byBale.has(k)) byBale.set(k, { label: `${m.baleNo} (${m.design}${m.container ? ` · ${m.container}` : ''})`, current: 0, newest: '' });
     const b = byBale.get(k);

@@ -110,7 +110,7 @@ function parseRef(ref) {
 const isRenumber = (m) => !!m && str(m.kind).toLowerCase() === KIND;
 const isSaleMove = (m) => !!m && str(m.kind).toLowerCase() === SALE_MOVE_KIND;
 /** Is this row, or this lookup, on the sale side (does it follow a `salemove` step)? */
-const saleSide = (m) => !!m && (m.forSale === true || SALE_FAMILY.has(str(m.kind).toLowerCase()));
+const saleSide = (m) => !!m && (m.forSale === true || (m.forSale !== false && SALE_FAMILY.has(str(m.kind).toLowerCase())));
 
 /**
  * The BaleMovements entry for one corrected bale.
@@ -402,7 +402,9 @@ const reaches = (s, rowStores) => !s.scoped || rowStores.some((w) => s.stores.in
  *   `restart`), and a lookup that says `forSale: true`, also follows the
  *   `salemove` steps: the sales entered on one bale read as the sales of the
  *   bale they were moved to. Every other row is read from an index built
- *   without those steps.
+ *   without those steps. A reader that asks about the ROW itself, not about
+ *   the sale it records (Data Health C4: which row of a bale's own log is
+ *   its Current one), passes `forSale: false` with a sale-family row.
  */
 function resolver(moves) {
   const plain = indexOf(moves);
@@ -659,5 +661,5 @@ async function currentNumberFor(item, ctx = {}) {
 module.exports = {
   KIND, SALE_MOVE_KIND, SALE_FAMILY, isSaleMove,
   refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor, successors,
-  _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf },
+  _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf, storesOfRow },
 };

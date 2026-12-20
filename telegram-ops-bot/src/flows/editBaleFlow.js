@@ -224,6 +224,7 @@ async function loadBale(bot, chatId, userId, rows) {
   session.numberLeft = [];
   delete session.sw;
   delete session.mv;
+  delete session._otherWay;
   session.ttlMs = TTL_MS;
   const want = session._wantNumber;
   delete session._wantNumber;
@@ -504,6 +505,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
   // and only while it is still this flow on this bale.
   const fresh = sessionStore.get(userId);
   if (!stillOnBale(fresh, session)) return;
+  // EDB-4 — this number is being answered now: an earlier other-way-round
+  // line is no longer the answer on screen, so its pair is no longer a door.
+  delete fresh._otherWay;
   if (sw && sw.ok) {
     // A switch is sent on its own: nothing else rides with it.
     const rest = baleEdit.buildPlan(fresh.rows, { ...fresh.edits, number: undefined }, []);
@@ -526,6 +530,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
   }
   if (problem) {
     fresh._refused = [...(fresh._refused || []), n.value].slice(-3);
+    // EDB-4 — the other-way-round line names a pair to type: typed on this
+    // screen, it opens that bale (handleText), as if typed at the door.
+    if (mv && mv.code === 'reverse') fresh._otherWay = { old: n.value, want: fresh.packageNo };
     sessionStore.set(userId, fresh);
     // EDB-4 — the correction's own two sentences say why, and nothing else:
     // the number rule and the switch are not what the admin was after.
@@ -1030,6 +1037,20 @@ async function handleText(bot, msg) {
   const text = String(msg.text || '').trim();
   if (!text) return false;
   if (session.step === 'bale') { await resolveBale(bot, chatId, userId, text); return true; }
+  // EDB-4 — "Nothing of 6148 was sold. The sold thans are on 6147: type 6147
+  // to 6148." That pair, typed on the screen that said so, opens bale 6147
+  // and asks the number 6148 of it, exactly as at the door.
+  const way = session._otherWay;
+  if (way && session.rows && session.step === 'number') {
+    const typed = splitRenumber(text);
+    if (typed && !typed.chained && baleEdit.numberKey(typed.old) === baleEdit.numberKey(way.old)
+      && baleEdit.numberKey(typed.want) === baleEdit.numberKey(way.want)) {
+      delete session._otherWay;
+      sessionStore.set(userId, session);
+      await resolveBale(bot, chatId, userId, text);
+      return true;
+    }
+  }
   if (session.step === 'yards_typed' || session.step === 'add_typed') {
     const n = baleEdit.parseYards(text);
     if (n == null) {

@@ -3499,13 +3499,13 @@ async function handleAction(bot, query, requestId, action) {
  * order's numbers appear as 📌 Ordered guidance only. Anchored on the
  * tapped card so everything edits in place.
  */
-async function startDispatchPicker(bot, chatId, userId, row, messageId) {
+async function startDispatchPicker(bot, chatId, userId, row, messageId, opts = {}) {
   const aj = row.actionJSON;
   // TRF-26 (spec 5g) — a row that carries loose thans is always picked in
   // complete bales and loose thans; a row raised with B + t is picked so
   // while the valve is on. Every other row keeps today's picker untouched.
   if (transferUnits.carriesLoose(aj) || (aj.unitMode === 'bt' && await looseThansOn())) {
-    await startDispatchPickerBt(bot, chatId, userId, row, messageId);
+    await startDispatchPickerBt(bot, chatId, userId, row, messageId, opts);
     return;
   }
   const inv = await availableInventory();
@@ -3529,22 +3529,63 @@ async function startDispatchPicker(bot, chatId, userId, row, messageId) {
   // until an admin has decided the switch. Read once, when the picker opens,
   // so the dispatcher sees it BEFORE the truck is loaded (the dispatch itself
   // asks again when it is sent, and refuses the whole load).
-  const held = await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
+  const held = opts.held || await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
+  // EDB-4 — a picker that is read AGAIN (heldTap): the ticks that still stand
+  // are kept, and nothing is written over a tap that came meanwhile.
+  if (opts.keep) {
+    if (sessionStore.get(userId) !== opts.keep) return;
+    carryTicks(opts.keep, pl);
+  }
   sessionStore.set(userId, {
     type: SESSION_TYPE, step: 'dispatch_pick',
     requestId: row.requestId, from: aj.from, to: aj.to, held,
     // TRF-16 — the date the goods physically leave the store. Defaults to
     // today, so the common case costs no taps; the dispatcher changes it
     // when he is logging a load that left earlier.
-    leftOn: dateCalendar.lagosISO(0),
+    leftOn: (opts.keep && opts.keep.leftOn) || dateCalendar.lagosISO(0),
     pl, idx: 0, flowMessageId: messageId || null,
     ttlMs: 30 * 60 * 1000, // physical bale picking — outlasts the default TTL
+    ...(opts.note ? { _note: opts.note } : {}),
   });
   const first = pl.findIndex((p) => p.choice);
   if (first === -1) { await showDispatchConfirm(bot, chatId, userId); return; }
   const session = sessionStore.get(userId);
-  session.idx = first; sessionStore.set(userId, session);
+  session.idx = opts.keep && pl[opts.keep.idx] ? opts.keep.idx : first; sessionStore.set(userId, session);
   await showBalePicker(bot, chatId, userId);
+}
+
+/** EDB-4 — the ticks of a picker that is read again: a bale still offered on the same line keeps its tick. */
+function carryTicks(old, pl) {
+  (old.pl || []).forEach((was, i) => {
+    const now = pl[i];
+    if (!now || now.design !== was.design || !sameShade(now.shade, was.shade)) return;
+    now.sel = (was.sel || []).filter((p) => now.cands.includes(p));
+  });
+}
+
+/**
+ * EDB-4 — the same for the B + t picker. A complete bale keeps its tick while
+ * it is still a complete bale of the line; a loose than while the same row is
+ * still a loose than of the same bale number. Everything else is unticked: an
+ * approved bale switch or sale correction has changed what those bales are.
+ */
+function carryTicksBt(old, pl) {
+  const looseOf = (line) => {
+    const m = new Map();
+    (line.ob || []).forEach((o) => o.rows.forEach((r) => m.set(String(r.r), `${o.n}|${r.u || ''}`)));
+    return m;
+  };
+  (old.pl || []).forEach((was, i) => {
+    const now = pl[i];
+    if (!now || now.design !== was.design || !sameShade(now.shade, was.shade)) return;
+    const keys = new Set(now.cb.map((c) => c.key));
+    now.selB = (was.selB || []).filter((k) => keys.has(k));
+    const live = looseOf(now);
+    const before = looseOf(was);
+    now.selT = (was.selT || []).filter((k) => live.has(k) && live.get(k) === before.get(k));
+    now.cPage = was.cPage || 0;
+    now.oPage = was.oPage || 0;
+  });
 }
 
 function nextChoiceIdx(session, fromIdx) {
@@ -3596,11 +3637,21 @@ async function showBalePicker(bot, chatId, userId) {
     ? `\n📌 Ordered: *${line.wanted.join(', ')}*`
       + (line.missing.length ? `\n⚠️ _${line.missing.join(', ')} not available here — pick a replacement._` : '')
     : '';
+  const reread = takeNote(userId, session);
   await render(bot, chatId, userId,
     `🚚 *${session.requestId}* — line ${session.idx + 1} of ${session.pl.length}\n`
     + `${line.design} · ${shadeLabel(line.shade)} — pick ${line.qty} bale(s)   _(${line.cands.length} in stock)_\n`
-    + `Selected: *${line.sel.length}/${line.qty}*${orderedNote}${heldNote(session, line.cands)}${moreNote}`,
+    + `Selected: *${line.sel.length}/${line.qty}*${orderedNote}${heldNote(session, line.cands)}${reread}${moreNote}`,
     rows);
+}
+
+/** EDB-4 — the one-time line of a picker that was read again (`\n…`, or ''); shown once. */
+function takeNote(userId, session) {
+  if (!session || !session._note) return '';
+  const note = `\n${session._note}`;
+  delete session._note;
+  sessionStore.set(userId, session);
+  return note;
 }
 
 /** EDB-3 — the waiting bale switch (or, EDB-4, sale correction) that holds this bale in the picker's store ('' = none). */
@@ -3609,27 +3660,66 @@ function heldBy(session, pkg) {
 }
 
 /**
- * EDB-3 — is this bale still held? The holds were read when the picker
- * opened, and the switch may have been approved or rejected since. A tap on
- * a held bale reads them once more: a bale that is free again is ticked
- * like any other. A read that fails lifts nothing. `session` is the stored
- * session the handler loaded: when another tap changed it during the read,
- * the answer is "still held" and nothing is touched.
+ * EDB-3 — the holds were read when the picker opened, and the request that
+ * holds a bale may have been decided since. A tap on a held bale reads them
+ * once more, strictly: a read that fails lifts nothing. Returns the fresh
+ * holds when `pkg` is FREE again; null while it is still held, when the read
+ * failed, or when another tap replaced the session during the read (this
+ * older copy is then not written back over it). `session` is the stored
+ * session the handler loaded.
  */
-async function stillHeld(userId, session, pkg) {
+async function liftedHolds(userId, session, pkg) {
+  const sw = require('../services/baleSwitch');
   let fresh;
   try {
-    fresh = await require('../services/baleSwitch').frozenNumbers(session.from, { strict: true });
+    fresh = await sw.frozenNumbers(session.from, { strict: true });
   } catch (_) {
-    return true;
+    return null;
   }
   // The read took a moment. A tap handled meanwhile (❌ Cancel, the next
-  // line, the confirm step) has replaced or cleared the session: this older
-  // copy is not written back over it, and the tap on the held bale does nothing.
+  // line, the confirm step) has replaced or cleared the session.
+  if (sessionStore.get(userId) !== session) return null;
+  if (sw.heldRef(fresh, pkg)) {
+    // Still held. Other holds may have come or gone: the next draw shows them.
+    session.held = fresh;
+    sessionStore.set(userId, session);
+    return null;
+  }
+  return fresh;
+}
+
+/**
+ * EDB-4 (review) — a tap on a bale the picker drew as held. Not a held bale:
+ * false, the tap goes on as any other. Still held: true, the tap does nothing.
+ * FREE AGAIN: the request that held it was decided, and an approved one has
+ * changed what the bales are (a bale switch exchanges two numbers, a sale
+ * correction moves the sold thans to the other bale), so the lists this
+ * picker was drawn from are out of date. A tick on the chip the person still
+ * sees would load a bale that is not what the chip says; the dispatch would
+ * then refuse the load and advise to decline the transfer. So the picker is
+ * read again from the stock: the ticks that still stand are kept, NOTHING is
+ * ticked by this tap (rule 2), and one line says what happened. True: the tap
+ * is finished. Until the new picker is stored nothing is written, so a read
+ * that fails leaves the hold on the screen and the next tap asks again.
+ */
+async function heldTap(bot, chatId, userId, session, pkg) {
+  const ref = heldBy(session, pkg);
+  if (!ref) return false;
+  const fresh = await liftedHolds(userId, session, pkg);
+  if (!fresh) return true;
+  let row;
+  try { row = await transferService.findTransfer(session.requestId); } catch (_) { return true; }
   if (sessionStore.get(userId) !== session) return true;
-  session.held = fresh;
-  sessionStore.set(userId, session);
-  return !!heldBy(session, pkg);
+  // The transfer is no longer waiting for its load: its own guards answer the next tap.
+  if (!row || row.status !== 'pending' || row.actionJSON.stage !== 'requested') return true;
+  try {
+    await startDispatchPicker(bot, chatId, userId, row, session.flowMessageId, {
+      keep: session,
+      held: fresh,
+      note: `🔓 ${mdEscape(`${ref} was decided: the bales here were read again. Check what is ticked.`)}`,
+    });
+  } catch (_) { /* the stock could not be read: the hold stays on the screen */ }
+  return true;
 }
 
 /** EDB-3 — one line under a picker that lists a held bale: which, why, until when. */
@@ -3684,7 +3774,7 @@ function openedLoaded(p, ob) {
  * the warehouse person loads what he physically loads (rule 2); the order
  * is a guide (option A), so nothing caps his load but the store.
  */
-async function startDispatchPickerBt(bot, chatId, userId, row, messageId) {
+async function startDispatchPickerBt(bot, chatId, userId, row, messageId, opts = {}) {
   const aj = row.actionJSON;
   const all = await inventoryRepository.getAll();
   const lowWh = (v) => String(v == null ? '' : v).trim().toLowerCase();
@@ -3717,13 +3807,20 @@ async function startDispatchPickerBt(bot, chatId, userId, row, messageId) {
     };
   });
   // EDB-3 — a bale named by a waiting bale switch cannot leave the store.
-  const held = await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
+  const held = opts.held || await require('../services/baleSwitch').frozenNumbers(aj.from).catch(() => ({}));
+  // EDB-4 — a picker that is read AGAIN (heldTap): the ticks that still stand
+  // are kept, and nothing is written over a tap that came meanwhile.
+  if (opts.keep) {
+    if (sessionStore.get(userId) !== opts.keep) return;
+    carryTicksBt(opts.keep, pl);
+  }
   sessionStore.set(userId, {
     type: SESSION_TYPE, step: 'dispatch_pick', bt: true,
     requestId: row.requestId, from: aj.from, to: aj.to, held,
-    leftOn: dateCalendar.lagosISO(0),
-    pl, idx: 0, flowMessageId: messageId || null,
+    leftOn: (opts.keep && opts.keep.leftOn) || dateCalendar.lagosISO(0),
+    pl, idx: opts.keep && pl[opts.keep.idx] ? opts.keep.idx : 0, flowMessageId: messageId || null,
     ttlMs: 30 * 60 * 1000,
+    ...(opts.note ? { _note: opts.note } : {}),
   });
   if (!pl.length) { await showDispatchConfirm(bot, chatId, userId); return; }
   await showBalePicker(bot, chatId, userId);
@@ -3796,6 +3893,9 @@ async function showBalePickerBt(bot, chatId, userId) {
     if (navO.length) { rows.push(navO); text.push(`🧵 ${listPager.pageLine(pgO)}`); }
   }
   if (line.unnumbered) text.push(`ℹ️ ${line.unnumbered === 1 ? '1 than without a bale number is' : `${line.unnumbered} thans without a bale number are`} not offered.`);
+  // EDB-4 — the one-time line of a picker that was read again.
+  const reread = session._note ? `\n${session._note}` : '';
+  delete session._note;
   sessionStore.set(userId, session);
   if (line.cb.length + line.ob.length >= SEARCH_MIN) rows.push([{ text: '🔎 Search bale #', callback_data: `trf:bl:sr:${L}` }]);
   rows.push([{ text: nextChoiceIdx(session, session.idx) === -1 ? '✅ Review' : '➡ Next', callback_data: `trf:bl:nx:${L}` }]);
@@ -3803,7 +3903,7 @@ async function showBalePickerBt(bot, chatId, userId) {
   rows.push([{ text: '↩ Not now', callback_data: `trf:bl:nn:${session.requestId}` },
     { text: '❌ Decline', callback_data: `trf:dec:${session.requestId}` }]);
   await render(bot, chatId, userId,
-    `${text.join('\n')}${heldNote(session, [...line.cb.map((c) => c.n), ...line.ob.map((o) => o.n)])}`, rows);
+    `${text.join('\n')}${heldNote(session, [...line.cb.map((c) => c.n), ...line.ob.map((o) => o.n)])}${reread}`, rows);
 }
 
 /**
@@ -3961,8 +4061,9 @@ async function handlePickBt(bot, chatId, userId, session, rest) {
   if (t.stale || btTapToast(session, rest)) return true;
   const line = session.pl[session.idx];
   const { verb, num } = t;
-  // A held bale stays where it is; `stillHeld` writes nothing over a newer tap.
-  const blocked = async (n) => !!heldBy(session, n) && stillHeld(userId, session, n);
+  // A held bale stays where it is; one that is free again has the picker read
+  // again instead of a tick (heldTap). Either way the tap is finished.
+  const blocked = (n) => heldTap(bot, chatId, userId, session, n);
   if (session.step === 'dispatch_open') {
     const ob = line.ob[session._ob];
     if (!ob) return true;
@@ -7126,7 +7227,7 @@ async function handleCallback(bot, query) {
         const at = line.sel.indexOf(pkg);
         // EDB-3 — held by a waiting bale switch: the card says so. Asked again
         // at the tap, because the switch may have been decided since.
-        if (at < 0 && heldBy(session, pkg) && await stillHeld(userId, session, pkg)) return true;
+        if (at < 0 && await heldTap(bot, chatId, userId, session, pkg)) return true;
         if (at >= 0) line.sel.splice(at, 1);              // untick
         else if (line.sel.length < line.qty) line.sel.push(pkg); // tick
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest
@@ -7143,7 +7244,7 @@ async function handleCallback(bot, query) {
         const at = line.sel.indexOf(pkg);
         // EDB-3 — held by a waiting bale switch: the card says so. Asked again
         // at the tap, because the switch may have been decided since.
-        if (at < 0 && heldBy(session, pkg) && await stillHeld(userId, session, pkg)) return true;
+        if (at < 0 && await heldTap(bot, chatId, userId, session, pkg)) return true;
         if (at >= 0) line.sel.splice(at, 1);              // deselect
         else if (line.sel.length < line.qty) line.sel.push(pkg); // add
         else { line.sel.shift(); line.sel.push(pkg); }    // at cap → swap oldest

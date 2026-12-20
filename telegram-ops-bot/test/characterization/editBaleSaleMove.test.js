@@ -336,11 +336,17 @@ test('c · the gate finds the same correction already waiting: the card says so,
 /* ── d · refusals in place of the card ───────────────────────────────── */
 
 const swapRow = (rows, pkg, than, row) => rows.map((r) => (r[0] === pkg && r[5] === String(than) ? row : r));
+/** The history of a world in which the sales are on 6148 and nothing of 6147 was ever sold. */
+const SALES_ON_6148 = (n) => [
+  move('6147', 'receive', { thans: 5, current: true }),
+  move('6148', 'receive', { thans: 5 }),
+  ...Array.from({ length: n }, (_, i) => move('6148', 'sale', { at: `2026-02-27T10:0${i}:00.000Z`, to: 'sold @ Kano office', current: i === n - 1 })),
+];
 const REFUSALS = [
   { name: '6147 in two stores', entryOnly: true, inventory: () => [...swapRow(W_ROWS(), '6147', 5, inv('6147', 5, 30, { wh: 'Lagos' })), ...R_ROWS()], line: '6147 has thans in two stores (Kano office, Lagos).\nBoth bales must be wholly in one store.' },
   { name: 'a than of 6148 sold', inventory: () => [...W_ROWS(), ...swapRow(R_ROWS(), '6148', 5, sold('6148', 5, 'Buyer Two', '2026-09-01'))], line: '6148 must be whole on the shelf with nothing ever sold from it.\nA than of 6148 is sold.', today: TODAY_6148.replace('on the shelf', 'partly sold') },
-  { name: 'the sold thans are on the typed bale', typed: '6147 to 6148', inventory: () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27'))], line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' },
-  { name: 'the typed bale has nothing on the shelf', inventory: () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...[1, 2, 3, 4, 5].map((k) => sold('6148', k, 'Buyer One', '2026-02-27'))], line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' },
+  { name: 'the sold thans are on the typed bale', typed: '6147 to 6148', moves: () => SALES_ON_6148(1), inventory: () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27'))], line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' },
+  { name: 'the typed bale has nothing on the shelf', moves: () => SALES_ON_6148(5), inventory: () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...[1, 2, 3, 4, 5].map((k) => sold('6148', k, 'Buyer One', '2026-02-27'))], line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' },
   { name: 'lengths differ', inventory: () => [...W_ROWS(), ...swapRow(R_ROWS(), '6148', 2, inv('6148', 2, 28))], line: '6147/2 was sold as 30 yd and 6148/2 is 28 yd.\nThe thans must be the same length.', either: true },
   { name: 'shades differ', inventory: () => [...W_ROWS(), ...swapRow(R_ROWS(), '6148', 2, inv('6148', 2, 30, { shade: '7' }))], line: '6147/2 is shade 9 and 6148/2 is shade 7.\nThe thans must be the same shade.', either: true },
   { name: 'a waiting request names 6148', queue: [waiting('4F72AAAA', { action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '6148', warehouse: 'Kano office' }] })], line: 'Not possible yet: request R-4F72 (sale bale) is waiting and names bale 6148.\nDecide it first.' },
@@ -351,7 +357,7 @@ for (const r of REFUSALS) {
   test(`d · refused (${r.name}): only the correction's two sentences, the prompt without the switch sentence; nothing raised`, async () => {
     for (const door of ['entry', 'number step']) {
       if (door === 'number step' && (r.typed || r.entryOnly)) continue;
-      seed({ inventory: r.inventory ? r.inventory() : undefined, queue: r.queue || [] });
+      seed({ inventory: r.inventory ? r.inventory() : undefined, moves: r.moves ? r.moves() : undefined, queue: r.queue || [] });
       const bot = md.strict(createFakeBot());
       if (door === 'entry') await typeAtEntry(bot, r.typed || '6147 to 6148');
       else await typeAtNumberStep(bot, '6148');
@@ -369,6 +375,58 @@ for (const r of REFUSALS) {
     }
   });
 }
+
+test('d · the other-way-round line names a pair: typed on the screen that said so, it opens that bale and its card', async () => {
+  // The sale is on 6148 and nothing of 6147 was sold: "6147 to 6148" is the wrong way round.
+  const stock = () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27'))];
+  const HINT = `⚠️ Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.\n\n${PROMPT_REFUSED}`;
+  for (const door of ['entry', 'number step']) {
+    seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+    const bot = md.strict(createFakeBot());
+    if (door === 'entry') await typeAtEntry(bot, '6147 to 6148');
+    else await typeAtNumberStep(bot, '6148');
+    assert.equal(shown(bot), HINT, door);
+    assert.equal(session().packageNo, '6147', door);
+    // He types exactly what the line says, on that screen.
+    await controller.handleMessage(bot, msg('6148 to 6147'));
+    assert.equal(session().packageNo, '6148', `${door}: the bale that holds the sale is open`);
+    assert.ok(session().mv, `${door}: its correction card is open`);
+    const text = shown(bot);
+    assert.ok(text.startsWith('🧾 Sale entered on the wrong bale\n🏭 Kano office · 🚢 Feb26\n9043-B · Shade 9\n\nNow\n6148 · 1 than sold · 4 on the shelf\n6147 · 5 thans on the shelf · 150 yd\n'), `${door}:\n${text}`);
+    assert.ok(text.includes('\nSales that move to 6147\n1. 27-Feb-2026 · Buyer One · than 1 · 30 yd\n'), `${door}:\n${text}`);
+    assert.ok(text.endsWith('📷 6148 ❗\nSend a photo of bale 6148: still packed, with its label.'), `${door}:\n${text}`);
+    assert.equal(session()._otherWay, undefined, `${door}: the hint is spent`);
+    assert.equal(queueRows().length, 0, `${door}: nothing raised by typing`);
+  }
+});
+
+test('d · the other-way-round pair is taken only as the line names it, and only while that line is the last answer', async () => {
+  const stock = () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27')), ...[1, 2, 3].map((k) => inv('6150', k, 30))];
+  // Another pair on that screen is not the hint: it is read as this bale's new number, and refused as such.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  let bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  await controller.handleMessage(bot, msg('6150 to 6147'));
+  assert.equal(session().packageNo, '6147', 'bale 6147 stays open');
+  assert.equal(session().mv, undefined);
+  assert.ok(!bot.allText().includes('🧾 Sale entered on the wrong bale'), 'no card for a pair the line did not name');
+  // The hint is for the answer on screen: once another number was answered, the pair is no longer taken.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147' });
+  await controller.handleMessage(bot, msg('6150'));
+  assert.equal(session()._otherWay, undefined, 'another answer replaced the hint');
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6147', 'the pair is read as this bale\'s number now, not as a door');
+  assert.equal(session().mv, undefined);
+  // Opening another bale forgets it too.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  await typeAtEntry(bot, '6150');
+  assert.equal(session()._otherWay, undefined);
+});
 
 test('d · the bale history cannot be read by the correction: only its could-not-check line', async () => {
   seed();

@@ -685,6 +685,19 @@ function freezeProblem({ pending, requestId, aj } = {}) {
   if (!aj || HOLDING_ACTIONS.has(aj.action) || RECEIVE_ACTIONS.has(aj.action)) return null;
   try {
     for (const sw of waitingSwitches(pending, requestId)) {
+      // EDB-4 (review) — a store rename names no bale, yet it moves every row
+      // of the store to another name: the hold, which is read by store, would
+      // be lifted in silence (and the waiting request could then only be
+      // refused as "not as it was sent"). The rename waits for the decision.
+      if (aj.action === 'rename_warehouse') {
+        const store = upper(sw.actionJSON.warehouse);
+        if (!store || store !== upper(aj.oldName)) continue;
+        const w = holdWords(sw.actionJSON.action);
+        return {
+          requestId: sw.requestId,
+          message: `Nothing was changed: ${w.what} at ${str(sw.actionJSON.warehouse)} is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}), and it names the store. Decide ${w.short} first, then approve this again.`,
+        };
+      }
       for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
         const label = str(stored && stored.packageNo);
         if (!label) continue;
