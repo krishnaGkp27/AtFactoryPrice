@@ -20,6 +20,8 @@ const catalogueHoldingsView = require('../flows/catalogueHoldingsView');
 const { withCatalogueLock } = require('../services/catalogueLock');
 const { rowsOf, rowNumbers, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
 const sheetsClient = require('../repositories/sheetsClient');
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 
 const DESIGNS_PER_PAGE = 12;
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -337,7 +339,7 @@ async function startLoanCatalogFlow(bot, chatId, userId, messageId)   { await st
 
 async function startCatFlow(bot, chatId, userId, messageId, fc) {
   const user = await usersRepo.findByUserId(userId);
-  const warehouses = (user && user.warehouses) || [];
+  const warehouses = await whReg().pickable((user && user.warehouses) || []);
   const session = { type: fc.sessionType, step: 'warehouse', flowPrefix: fc.prefix, flowMessageId: messageId, designPage: 0 };
 
   if (warehouses.length === 1) {
@@ -353,8 +355,14 @@ async function startCatFlow(bot, chatId, userId, messageId, fc) {
 
 async function renderWarehousePicker(bot, chatId, userId, session, fc) {
   const user = await usersRepo.findByUserId(userId);
-  let whList = (user && user.warehouses) || [];
-  if (!whList.length) { try { whList = await inventoryRepo.getWarehouses(); } catch (_) { whList = []; } }
+  const heldWh = ((user && user.warehouses) || []).filter(Boolean);
+  let whList = await whReg().pickable((user && user.warehouses) || []);
+  if (!whList.length && heldWh.length) { // WH-R1 — every place of theirs was removed: never the whole company
+    const kb = { inline_keyboard: [[{ text: '❌ Cancel', callback_data: `${fc.prefix}:cancel` }]] };
+    const msg = await editOrSend(bot, chatId, session.flowMessageId, `${fc.title}\n\nNo place of yours is open.`, { reply_markup: kb });
+    trackMsg(session, msg); saveSession(userId, session); return;
+  }
+  if (!whList.length) { try { whList = await whReg().pickable(await inventoryRepo.getWarehouses()); } catch (_) { whList = []; } }
   if (!whList.length) {
     const msg = await editOrSend(bot, chatId, session.flowMessageId, '⚠️ No warehouses configured. Please contact admin.');
     trackMsg(session, msg); saveSession(userId, session); return;
@@ -538,6 +546,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
 
   if (data.startsWith(`${prefix}:wh:`)) {
     session.warehouse = data.replace(`${prefix}:wh:`, '');
+    if (whReg().isIn(await whReg().removedSet('lenient'), session.warehouse)) { delete session.warehouse; await renderWarehousePicker(bot, chatId, userId, session, fc); return true; }
     session.step = 'design'; session.designPage = 0;
     saveSession(userId, session);
     await renderDesignPicker(bot, chatId, userId, session, fc);
@@ -762,7 +771,12 @@ async function renderReturnWhPicker(bot, chatId, userId, session) {
   let allWhs;
   try { allWhs = await inventoryRepo.getWarehouses(); } catch (_) { allWhs = []; }
   const whSet = new Set([...originalWhs, ...allWhs]);
-  const whList = Array.from(whSet);
+  const whList = await whReg().pickable(Array.from(whSet));
+  if (!whList.length && whSet.size) { // WH-R1 — every place was removed (never taken by the one-place pick below)
+    const rows = [[{ text: '◀️ Back', callback_data: 'crf:back:items' }, { text: '❌ Cancel', callback_data: 'crf:cancel' }]];
+    const msg = await editOrSend(bot, chatId, session.flowMessageId, 'No place to return to is open. Restore one first.', { reply_markup: { inline_keyboard: rows } });
+    trackMsg(session, msg); saveSession(userId, session); return;
+  }
   if (whList.length === 0 && originalWhs.length === 1) {
     session.returnWarehouse = originalWhs[0]; session.step = 'confirm'; saveSession(userId, session);
     await renderReturnConfirm(bot, chatId, userId, session); return;
@@ -876,6 +890,7 @@ async function handleReturnCb(bot, callbackQuery) {
   }
   if (data.startsWith('crf:rtwh:')) {
     session.returnWarehouse = data.replace('crf:rtwh:', '');
+    if (whReg().isIn(await whReg().removedSet('lenient'), session.returnWarehouse)) { delete session.returnWarehouse; await renderReturnWhPicker(bot, chatId, userId, session); return true; }
     session.step = 'confirm'; saveSession(userId, session);
     await renderReturnConfirm(bot, chatId, userId, session);
     return true;
@@ -1367,7 +1382,7 @@ async function showCmsAddWarehousePicker(bot, chatId, userId) {
   saveSession(userId, session);
 
   let warehouses = [];
-  try { warehouses = await inventoryRepo.getWarehouses(); } catch (_) {}
+  try { warehouses = await whReg().pickable(await inventoryRepo.getWarehouses()); } catch (_) {}
   if (!warehouses.length) {
     await editOrSend(bot, chatId, session.flowMessageId,
       '⚠️ No warehouses found in inventory.', { parse_mode: 'Markdown' });
@@ -1431,6 +1446,16 @@ async function submitCmsAdd(bot, chatId, userId) {
   const qty = parseInt(session.quantity, 10) || 0;
   if (qty <= 0) {
     await bot.sendMessage(chatId, '⚠️ Quantity must be greater than 0.');
+    return;
+  }
+  // WH-R1 — a direct write: the place is checked against the removed list (strict).
+  let removedWh;
+  try { removedWh = await whReg().removedSet('strict'); } catch (_) {
+    await bot.sendMessage(chatId, '⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.');
+    return;
+  }
+  if (whReg().isIn(removedWh, session.warehouse)) {
+    await bot.sendMessage(chatId, `⚠️ Nothing was added: ${session.warehouse} was removed.`);
     return;
   }
 
@@ -1700,6 +1725,7 @@ async function handleCmsCallback(bot, callbackQuery) {
     const wh = data.slice('cms:awh:'.length);
     const s = sessionStore.get(uid);
     if (!s) return true;
+    if (whReg().isIn(await whReg().removedSet('lenient'), wh)) { await showCmsAddWarehousePicker(bot, chatId, uid); return true; }
     s.warehouse = wh;
     saveSession(uid, s);
     await showCmsAddQuantityPicker(bot, chatId, uid);
