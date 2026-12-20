@@ -521,7 +521,16 @@ async function dispatch(bot, chatId, id, s, op, answer) {
         await answer(`It could not be checked just now whether the earlier Send went through with the reason "${sent.label}". Tap the reason again in a minute.`, true);
         arg = s.sentReasonKey;
       } else if (row) {
-        await answer(`The request already sent carries the reason "${sent.label}". To change it, ask another admin to reject it in 🛂 Approvals, then send again.`, true);
+        const status = String(row.status || 'pending').trim().toLowerCase();
+        if (status === 'pending') {
+          await answer(`The request already sent carries the reason "${sent.label}". To change it, ask another admin to reject it in 🛂 Approvals, then send again.`, true);
+        } else {
+          // Decided meanwhile: it cannot be rejected (again), so that advice would lead nowhere.
+          const ref = require('../services/approvalCards').shortRequestRef(s.requestId);
+          await answer(status === 'rejected'
+            ? `${ref} was already sent with the reason "${sent.label}" and is rejected. To ask again, tap ❌ Cancel and open ➖ Remove Warehouse again.`
+            : `${ref} was already sent with the reason "${sent.label}" and is ${status}. Nothing more to send: tap ❌ Cancel.`, true);
+        }
         arg = s.sentReasonKey;
       } else {
         Object.assign(s, { attempted: false, sentReasonKey: null, adminsTold: false });

@@ -1194,3 +1194,33 @@ test('after a lost Send, a new reason via ⬅ Back is not dropped in silence: th
     onceEach(bot);
   } finally { undo(); }
 });
+
+test('after a lost Send whose request was DECIDED meanwhile, a new reason is answered with what happened, never with "ask another admin to reject it"', async () => {
+  for (const decision of ['reject', 'approve']) {
+    seed({ list: 'Chinos', removed: '' });
+    const undo = loseOneRaise();
+    try {
+      const bot = makeBot();
+      await tap(bot, KRISHNA, 'act:remove_warehouse');
+      await tap(bot, KRISHNA, 'whr:p:0');
+      await tap(bot, KRISHNA, 'whr:why:m');
+      const rid = sessionStore.get(KRISHNA).requestId;
+      await tap(bot, KRISHNA, 'whr:send');
+      await tap(bot, MUSA, `${decision}:${rid}`, 43);
+      const status = decision === 'reject' ? 'rejected' : 'approved';
+      assert.equal(String(queueRows()[0][4]).toLowerCase(), status);
+      await tap(bot, KRISHNA, 'whr:back');
+      await tap(bot, KRISHNA, 'whr:why:c');
+      const alert = answers(bot).pop().args.opts;
+      const ref = `R-${rid.slice(0, 4).toUpperCase()}`;
+      assert.equal(alert.show_alert, true);
+      assert.equal(alert.text, decision === 'reject'
+        ? `${ref} was already sent with the reason "Added by mistake" and is rejected. To ask again, tap ❌ Cancel and open ➖ Remove Warehouse again.`
+        : `${ref} was already sent with the reason "Added by mistake" and is approved. Nothing more to send: tap ❌ Cancel.`);
+      assert.ok(alert.text.length <= 200, 'a tap answer holds 200 characters');
+      assert.match(last(bot, KRISHNA).args.text, /\nReason: Added by mistake$/, 'the card keeps the stored reason');
+      assert.equal(queueRows().length, 1, 'nothing new was raised');
+      assert.deepEqual(bot.refused, []);
+    } finally { undo(); }
+  }
+});

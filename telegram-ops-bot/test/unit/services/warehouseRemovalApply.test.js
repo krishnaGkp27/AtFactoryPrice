@@ -454,6 +454,28 @@ test('rejectable: a stamped request is judged on the mark as it reads NOW, never
   assert.deepEqual(await removal.rejectable({ aj: REMOVE() }), { ok: true });
 });
 
+test('a request altered by hand (its name and key differ) can always be rejected: Approve refuses it and says "Reject it"', async () => {
+  // The mark in the request's end state would otherwise refuse the reject too:
+  // a request that can be neither approved nor rejected, blocking the name.
+  for (const mode of ['remove', 'restore']) {
+    const aj = { ...(mode === 'remove' ? REMOVE() : RESTORE()), key: 'lagos' };
+    seed(mode === 'remove' ? { removed: 'Chinos' } : {});
+    assert.deepEqual(await removal.rejectable({ aj }), { ok: true });
+    queue('R-AL000001', '777', aj);
+    const app = await inventoryService.executeApprovedAction('R-AL000001', '888');
+    assert.equal(app.ok, false);
+    assert.match(app.message, /the request was altered \(its name and key differ\)\. Reject it\./);
+    assert.equal(statusOf('R-AL000001'), 'pending');
+    const rej = await inventoryService.rejectApproval('R-AL000001', '888');
+    assert.equal(rej.ok, true, rej.message);
+    assert.equal(statusOf('R-AL000001'), 'rejected');
+    assert.deepEqual(await removedNow(), mode === 'remove' ? ['chinos'] : [], 'the mark is not touched by the reject');
+  }
+  // The same request with its own key is NOT rejectable while its change is in force.
+  seed({ removed: 'Chinos' });
+  assert.equal((await removal.rejectable({ aj: REMOVE() })).ok, false);
+});
+
 test('a stamped request whose mark was reversed by hand, its asker gone from ADMIN_IDS: Approve is refused and Reject closes it', async () => {
   for (const mode of ['remove', 'restore']) {
     seed(mode === 'remove' ? {} : { removed: 'Chinos' });
