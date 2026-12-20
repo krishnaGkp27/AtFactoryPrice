@@ -556,8 +556,18 @@ its check.
 waiting switches of its store when it opens: a held bale is drawn `🔒 759`,
 its tick is not taken, and the card says `🔒 759: in a bale switch that waits
 for an admin (R-4F72). It cannot be loaded until the switch is decided.` A
-tap on a held bale reads the holds once more, so a bale whose switch was
-decided meanwhile is ticked like any other (a read that fails lifts nothing).
+tap on a held bale reads the holds once more (a read that fails lifts
+nothing). **Changed 20-Dec-2026 (EDB-4 review):** a bale whose switch was
+decided meanwhile is no longer "ticked like any other". An approved switch
+has changed what the two numbers are, so once a request that held ANY bale
+of the picker was decided the picker is read again from the stock: the
+ticks that still stand are kept (never on a bale held now), that tap ticks
+nothing, and one line says so (`🔓 R-4F72 was decided: the bales here were
+read again. Check what is ticked.`). Its chips then carry a revision
+(`trf:bl:t:0:r1`; in the bales-and-thans picker the tail `r1` on the
+screen's name), and a late tap of an older chip is answered `The bales were
+read again — use the card on screen.` A store rename now waits while a
+switch names the store (`specs/EDB-4_SALE_ON_WRONG_BALE.md`, section 14).
 A switch raised after the picker opened is caught when the dispatch is sent
 (`Nothing was moved: bale 759 is in a bale switch that is still waiting
 (R-4F72). It is free once an admin has approved or rejected the switch.`).

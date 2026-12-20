@@ -84,7 +84,7 @@ const DECIDED_MAX = 60;
 const CATEGORIES = [
   { key: 'sales', label: '💰 Sales', actions: ['sell_than', 'sell_package', 'sell_batch', 'sell_mixed', 'sell', 'sale_bundle', 'supply_request'] },
   { key: 'crm', label: '👤 Customers & contacts', actions: ['add_customer', 'add_contact', 'add_contact_link', 'update_contact_info'] },
-  { key: 'intake', label: '📦 Stock intake', actions: ['receive_goods', 'bulk_receive_goods', 'add', 'add_stock', 'edit_bale', 'switch_bales'], dual: true },
+  { key: 'intake', label: '📦 Stock intake', actions: ['receive_goods', 'bulk_receive_goods', 'add', 'add_stock', 'edit_bale', 'switch_bales', 'move_bale_sales'], dual: true },
   { key: 'finance', label: '💵 Finance', actions: ['record_payment', 'update_price', 'finalize_landed_cost', 'record_office_expense', 'add_bank', 'remove_bank', 'confirm_bank_reconciliation', 'set_forex_rate'], dual: true },
   // PAY-2 §2 G — money LEAVING the office gets its own group: the payment
   // request and the payee-account door it depends on, both dual-admin.
@@ -896,6 +896,11 @@ function docPeeks(aj) {
   // EDB-3 — a bale switch carries two pictures, one per bale: one chip each.
   if (aj.action === 'switch_bales') {
     for (const p of require('../services/baleSwitch').photosOf(aj)) out.push({ fileId: p.fileId, label: p.label, asPhoto: p.kind !== 'document' });
+  }
+  // EDB-4 — a sale correction carries one picture: the bale the sales were
+  // entered on, still packed. Its card says "Photo below": the chip is it.
+  if (aj.action === 'move_bale_sales') {
+    for (const p of require('../services/baleSaleMove').photosOf(aj)) out.push({ fileId: p.fileId, label: p.label, asPhoto: p.kind !== 'document' });
   }
   return out;
 }

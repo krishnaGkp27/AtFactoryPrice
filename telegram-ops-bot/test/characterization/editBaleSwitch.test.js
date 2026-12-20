@@ -164,7 +164,9 @@ test('2 · a number no row carries is an ordinary number correction: the label p
 const SOLD_LINE = (n) => `A switch is not possible: a than of ${n} was sold. It needs two bales nothing was ever sold from.`;
 const REFUSALS = [
   { name: 'a than of 756 sold', inventory: () => [...B759(), ...B756().map((r) => (r[5] === '3' ? inv('756', 3, 30, { shade: '4', status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r))], today: TODAY_756.replace('on the shelf', 'partly sold'), line: SOLD_LINE('756') },
-  { name: 'a than of 759 sold', inventory: () => [...B759().map((r) => (r[5] === '2' ? inv('759', 2, 30, { status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r)), ...B756()], line: SOLD_LINE('759') },
+  // EDB-4 (20-Dec-2026): the bale on the card holds a sale and the typed bale is whole and of the same design, so the
+  // pair is read as a sale entered on the wrong bale first: its two sentences, then the switch's own reason.
+  { name: 'a than of 759 sold', inventory: () => [...B759().map((r) => (r[5] === '2' ? inv('759', 2, 30, { status: 'sold', soldTo: 'Ahmad', soldDate: '2026-12-05' }) : r)), ...B756()], text: `⚠️ 759/2 is shade 7 and 756/2 is shade 4.\nThe thans must be the same shade.\n${SOLD_LINE('759').replace('A switch is not possible:', 'A switch is not possible either:')}\n\n${PROMPT_REFUSED}` },
   { name: '759 was sold and returned (history: return)', moves: [move('759', 'return')], line: SOLD_LINE('759') },
   { name: '756 was sold and put back (history: sale)', moves: [move('756', 'sale', { shade: '4' })], line: SOLD_LINE('756') },
   { name: 'two stores', inventory: () => [...B759({ wh: 'Lagos' }), ...B756()], line: 'A switch is not possible: 759 is at Lagos and 756 at Kano office. It needs both bales in one store.' },
@@ -187,7 +189,7 @@ for (const r of REFUSALS) {
       const bot = createFakeBot();
       if (door === 'entry') await typeAtEntry(bot, '759 to 756');
       else await typeAtNumberStep(bot, '756');
-      assert.equal(lastCard(bot).args.text, refusal(r.today || TODAY_756, r.line), door);
+      assert.equal(lastCard(bot).args.text, r.text || refusal(r.today || TODAY_756, r.line), door);
       assert.deepEqual(kbRows(bot), [['⬅ Back to card|edb:card']], door);
       assert.equal(session().step, 'number', door);
       assert.equal(session().sw, undefined, door);

@@ -28,6 +28,12 @@
  *                 | switch (EDB-3: two bales' numbers were exchanged;
  *                 BaleNo = the label, Ref = `with <other> | was <n>t`,
  *                 User = `approval:<request>`)
+ *                 | salemove (EDB-4: the sales entered on one bale were
+ *                 moved to the bale they left from; two rows, one per bale:
+ *                 for the bale that took them Ref = `was <other> @ <store>`,
+ *                 which the sale side of the history follows; for the other
+ *                 Ref = `sales to <other> | <n>t`, which nobody follows;
+ *                 User = `approval:<request>`)
  *   K Ref         transfer id, customer — whatever identifies the event
  *   L User        who did it
  *   M Current     'YES' on the bale's most recent row, else blank

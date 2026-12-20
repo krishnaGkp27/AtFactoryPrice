@@ -65,6 +65,8 @@ const WRITE_ACTIONS = [
   'release_backup',
   // EDB-3 — switching two bales on the stock sheet (see ALWAYS list below).
   'switch_bales',
+  // EDB-4 — a sale entered on the wrong bale (see ALWAYS list below).
+  'move_bale_sales',
   'remove_warehouse', 'restore_warehouse', // WH-R1 — remove / restore a warehouse (two admins)
 ];
 
@@ -197,6 +199,17 @@ const ALWAYS_APPROVAL_ACTIONS = [
   // own, so the number-correction path (edit_bale) never sees a switch.
   // Tap-flow only — never in the intentParser enum.
   'switch_bales',
+  // EDB-4 (owner, 20-Dec-2026: "make a one-step door for 'sale entered on
+  // the wrong bail,' through which I can replace the bail number exactly.
+  // Everything else takes place by itself (internally) with proper logging";
+  // on the rule and the layout: "Go ahead with the build and deploy") — the
+  // sales entered on bale W are moved to bale R: for each sold than of W,
+  // the rows W/k and R/k exchange Inventory column A, nothing else. One
+  // admin asks from inside ✏️ Edit Bale's number step, a DIFFERENT admin
+  // approves against a photo of W still packed. A type of its own, so
+  // neither the number correction (edit_bale) nor the switch (switch_bales)
+  // ever sees it. Tap-flow only — never in the intentParser enum.
+  'move_bale_sales',
   'remove_warehouse', 'restore_warehouse', // WH-R1 — remove / restore a warehouse (two admins)
 ];
 
@@ -265,6 +278,10 @@ const DUAL_ADMIN_ACTIONS = [
   // refuses a pair that is not two different ADMIN_IDS admins, so the
   // sole-admin self-approval the queue otherwise allows switches nothing.
   'switch_bales',
+  // EDB-4 — two admins behind a sale moved to another bale, on the same
+  // terms as the switch: the executor (services/baleSaleMove.applyApproved)
+  // refuses a pair that is not two different ADMIN_IDS admins.
+  'move_bale_sales',
   // WH-ADD2 (owner, 20-Dec-2026: "Add Warehouse moves to two admins as well") —
   // an employee's request needs two admins; an admin's own needs one other admin.
   'add_warehouse',
@@ -381,6 +398,7 @@ function formatAction(action) {
     set_reminder_config: 'reminder on/off/cadence change',
     release_backup: 'backup release', // BKP-3
     switch_bales: 'bale switch', // EDB-3
+    move_bale_sales: 'sale correction', // EDB-4
     remove_warehouse: 'warehouse removal', restore_warehouse: 'warehouse restore', // WH-R1
   };
   return map[action] || action.replace(/_/g, ' ');

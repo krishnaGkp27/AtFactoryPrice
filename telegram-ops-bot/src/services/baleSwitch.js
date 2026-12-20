@@ -643,9 +643,30 @@ function nowLines(aj) {
 
 /* ── the freeze ──────────────────────────────────────────────────────── */
 
-/** The waiting switches in a list of waiting requests, other than `exceptRequestId`. */
+/**
+ * EDB-4 (owner, 20-Dec-2026) — the sale correction (services/baleSaleMove)
+ * freezes its two bales exactly as a switch does. Its action is named here
+ * as a string because baleSaleMove requires this module, not the other way
+ * round.
+ */
+const SALE_MOVE_ACTION = 'move_bale_sales';
+/** The requests that hold both of their bales while they wait. */
+const HOLDING_ACTIONS = new Set([ACTION, SALE_MOVE_ACTION]);
+
+/** What holds a bale, in the words of the freeze messages. */
+function holdWords(action) {
+  return action === SALE_MOVE_ACTION
+    ? { what: 'a sale correction', short: 'the correction' }
+    : { what: 'a bale switch', short: 'the switch' };
+}
+
+/**
+ * The waiting requests that freeze their bales (a bale switch, and since
+ * EDB-4 a sale correction), other than `exceptRequestId`. The name is kept:
+ * every caller asks "what holds this bale".
+ */
 function waitingSwitches(pending, exceptRequestId) {
-  return others(pending, exceptRequestId).filter((p) => p.actionJSON.action === ACTION);
+  return others(pending, exceptRequestId).filter((p) => HOLDING_ACTIONS.has(p.actionJSON.action));
 }
 
 /**
@@ -659,9 +680,24 @@ function waitingSwitches(pending, exceptRequestId) {
  * @returns {null|{message:string, requestId:string}}
  */
 function freezeProblem({ pending, requestId, aj } = {}) {
-  if (!aj || aj.action === ACTION || RECEIVE_ACTIONS.has(aj.action)) return null;
+  // A switch and a sale correction each have their own rule against a
+  // waiting request that names their bales (requestNaming): neither is held here.
+  if (!aj || HOLDING_ACTIONS.has(aj.action) || RECEIVE_ACTIONS.has(aj.action)) return null;
   try {
     for (const sw of waitingSwitches(pending, requestId)) {
+      // EDB-4 (review) — a store rename names no bale, yet it moves every row
+      // of the store to another name: the hold, which is read by store, would
+      // be lifted in silence (and the waiting request could then only be
+      // refused as "not as it was sent"). The rename waits for the decision.
+      if (aj.action === 'rename_warehouse') {
+        const store = upper(sw.actionJSON.warehouse);
+        if (!store || store !== upper(aj.oldName)) continue;
+        const w = holdWords(sw.actionJSON.action);
+        return {
+          requestId: sw.requestId,
+          message: `Nothing was changed: ${w.what} at ${str(sw.actionJSON.warehouse)} is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}), and it names the store. Decide ${w.short} first, then approve this again.`,
+        };
+      }
       for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
         const label = str(stored && stored.packageNo);
         if (!label) continue;
@@ -669,9 +705,10 @@ function freezeProblem({ pending, requestId, aj } = {}) {
         if (!n) continue;
         const store = upper(sw.actionJSON.warehouse);
         if (n.warehouses.length && store && !n.warehouses.some((w) => upper(w) === store)) continue;
+        const w = holdWords(sw.actionJSON.action);
         return {
           requestId: sw.requestId,
-          message: `Nothing was changed: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). Decide the switch first, then approve this again.`,
+          message: `Nothing was changed: bale ${label} is in ${w.what} that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). Decide ${w.short} first, then approve this again.`,
         };
       }
     }
@@ -712,9 +749,10 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
     for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
       const label = str(stored && stored.packageNo);
       if (label && keys.has(numKey(label))) {
+        const w = holdWords(sw.actionJSON.action);
         return {
           requestId: sw.requestId,
-          message: `Nothing was ${verb}: bale ${label} is in a bale switch that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). It is free once an admin has approved or rejected the switch.`,
+          message: `Nothing was ${verb}: bale ${label} is in ${w.what} that is still waiting (${require('./approvalCards').shortRequestRef(sw.requestId)}). It is free once an admin has approved or rejected ${w.short}.`,
         };
       }
     }
@@ -735,6 +773,11 @@ async function frozenProblem(numbers, store, { verb = 'moved' } = {}) {
  */
 async function frozenNumbers(store, { strict = false } = {}) {
   const out = {};
+  // EDB-4 — which kind of request holds each number, for the screen's words
+  // (`heldWords`). Not enumerable: the map itself stays `{<number>: <ref>}`,
+  // which callers compare and copy as it is.
+  const kinds = {};
+  Object.defineProperty(out, 'kinds', { value: kinds, enumerable: false });
   let pending;
   try {
     pending = await require('../repositories/approvalQueueRepository').getAllPending();
@@ -749,7 +792,9 @@ async function frozenNumbers(store, { strict = false } = {}) {
       if (st && str(store) && st !== upper(store)) continue;
       for (const stored of [sw.actionJSON.a, sw.actionJSON.b]) {
         const k = numKey(stored && stored.packageNo);
-        if (k) out[k] = require('./approvalCards').shortRequestRef(sw.requestId);
+        if (!k) continue;
+        out[k] = require('./approvalCards').shortRequestRef(sw.requestId);
+        kinds[k] = sw.actionJSON.action;
       }
     }
   } catch (e) { logger.warn(`baleSwitch.frozenNumbers: ${e.message}`); }
@@ -758,6 +803,19 @@ async function frozenNumbers(store, { strict = false } = {}) {
 
 /** The reference of the waiting switch that holds this number, or ''. */
 const heldRef = (held, number) => (held && held[numKey(number)]) || '';
+
+/**
+ * EDB-4 — the words for the request that holds this number in a map from
+ * `frozenNumbers` ({what, short}, as `holdWords`). A map without its kinds
+ * (an older object, a copy) answers the switch's words, as before EDB-4.
+ * @param {Object<string,string>} held
+ * @param {string|number} number
+ * @returns {{what:string, short:string}}
+ */
+function heldWords(held, number) {
+  const kinds = held && held.kinds;
+  return holdWords(kinds ? kinds[numKey(number)] : ACTION);
+}
 
 /* ── the approval ────────────────────────────────────────────────────── */
 
@@ -1184,8 +1242,14 @@ module.exports = {
   // cards
   describe, line, approvalSummary, oneLine, photosOf, nowLines, storeNotice,
   // the rule and the freeze
-  baleFor, ruleProblem, freezeProblem, frozenProblem, frozenNumbers, heldRef, waitingSwitches,
+  baleFor, ruleProblem, freezeProblem, frozenProblem, frozenNumbers, heldRef, heldWords, waitingSwitches,
   // the approval
   pairProblem, witnesses, applyApproved, rejectable,
-  _internals: { historyPlan, auditPayload, sameReading, shadeText, identityOf, sameIdentity, tellAfterClose, readBack },
+  _internals: {
+    historyPlan, auditPayload, sameReading, shadeText, identityOf, sameIdentity, tellAfterClose, readBack,
+    // EDB-4 — reused by services/baleSaleMove (each unchanged).
+    SALE_MOVE_ACTION, HOLDING_ACTIONS, holdWords, DISPATCH_GRACE_MS, NOT_ON_LIST,
+    soldOnRecord, transferNaming, requestNaming, refOf, storesOf, distinct, onAdminList,
+    slim, sameUid, fmtYards, byThan, statusOf, numKey,
+  },
 };

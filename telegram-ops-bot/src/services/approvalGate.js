@@ -413,11 +413,13 @@ async function nudge({ bot, requestId, byUserId, now = Date.now() }) {
   const note = `🔔 ${label} asks for a decision · waiting ${ageWords(row.createdAt, now) || 'a while'} · reminder ${nudges.length + 1}`;
   // EDB-3 — a bale switch's card says "Two photos above": the two pictures
   // go before it here too, as at Send and on the hourly reminder.
-  if (aj.action === 'switch_bales') {
+  // EDB-4 — a sale correction's card says "Photo above": its one picture too.
+  const picsOf = { switch_bales: './baleSwitch', move_bale_sales: './baleSaleMove' }[aj.action];
+  if (picsOf) {
     try {
-      const pics = require('./baleSwitch').photosOf(aj).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }));
+      const pics = require(picsOf).photosOf(aj).map((p) => ({ fileId: p.fileId, kind: p.kind, caption: p.caption }));
       if (pics.length) await approvalCards.forwardAttachmentsToAdmins(bot, requestId, pics, undefined, { only: targets });
-    } catch (e) { logger.warn(`approvalGate: switch photos for ${requestId} not re-sent: ${e.message}`); }
+    } catch (e) { logger.warn(`approvalGate: photos of ${requestId} not re-sent: ${e.message}`); }
   }
   await require('../events/approvalEvents').notifyAdminsApprovalRequest(
     bot, requestId, label, card, row.riskReason || 'Pending approval', undefined,

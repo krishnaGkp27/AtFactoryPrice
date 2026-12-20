@@ -106,6 +106,8 @@ const ACTION_LABELS = {
   catalog_entry: '📥 catalogue entry',
   // EDB-3 — the numbers of two bales exchanged on the stock sheet.
   switch_bales: 'bale switch',
+  // EDB-4 — the sales entered on one bale moved to the bale they left from.
+  move_bale_sales: 'sale correction',
   sale_bundle: 'sale bale',
   revert_sale_bundle: 'revert sale bale',
   sell_package: 'sell bale',
@@ -1777,6 +1779,11 @@ async function buildCardFromActionJSON(aj, opts = {}) {
     // (The inbox passes who raised it: there the two photos open from the chips under the card.)
     if (aj.action === 'switch_bales') {
       return require('./baleSwitch').approvalSummary(aj, { decided: opts.decided, chips: Object.prototype.hasOwnProperty.call(opts, 'requester') });
+    }
+    // EDB-4 — a sale entered on the wrong bale: the same card the other
+    // admin was sent (in the inbox the photo opens from the chip under it).
+    if (aj.action === 'move_bale_sales') {
+      return require('./baleSaleMove').approvalSummary(aj, { decided: opts.decided, chips: Object.prototype.hasOwnProperty.call(opts, 'requester') });
     }
     // REV-1 — a revert raised from the tap door says WHICH sale it undoes.
     // A row raised by the old typed line carries only an id and falls

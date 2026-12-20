@@ -149,6 +149,25 @@ const ENTRIES = Object.freeze({
     },
     oneLine: (aj) => `${(aj && aj.a && aj.a.packageNo) || '?'} ⇄ ${(aj && aj.b && aj.b.packageNo) || '?'} · ${(aj && aj.warehouse) || '?'}`,
   },
+  // EDB-4 (owner, 20-Dec-2026) — a sale entered on the wrong bale: the sold
+  // thans of one bale are moved to another, two admins. One open request per
+  // pair of bales, whichever way round and whoever asks (the door's own rule
+  // already refuses a bale that any waiting request names; this refuses the
+  // same pair raised twice at the same instant).
+  move_bale_sales: {
+    icon: '🧾',
+    label: 'Sale on wrong bale',
+    twin: {
+      key: (aj) => {
+        const k = (b) => String((b && b.packageNo) || '').replace(/\s+/g, '').replace(/^0+(?=\d)/, '').toLowerCase();
+        const pair = [k(aj && aj.a), k(aj && aj.b)].sort();
+        const store = String((aj && aj.warehouse) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return pair[0] && pair[1] ? `salemove:${store}:${pair.join('+')}` : null;
+      },
+      policy: 'refuse', scope: 'open', anyRequester: true,
+    },
+    oneLine: (aj) => require('./baleSaleMove').oneLine(aj),
+  },
   // CAT-E1 (owner, 04-Dec-2026) — an employee's catalogue entry, entered by
   // typing or as a sheet, one admin approves. CAT-L1 (05-Dec-2026): what
   // came in ADDS, as one new load. The same lines sent again while the first

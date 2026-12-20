@@ -46,7 +46,7 @@ const ENGINE_ALLOWED = {
   'services/inventoryService.js': 'approved requests: the freeze is checked once, before any action runs',
   'services/transferService.js': 'dispatch asks the freeze and notes its picks first; receipt and reject act on bales on the road',
   'services/transferRepair.js': 'a one-off repair of one August transfer, guarded by its fingerprint',
-  'controllers/telegramController.js': '/revert_packages: sold rows only (a bale in a switch has none)',
+  'controllers/telegramController.js': '/revert_packages: sold rows only; with no approved request behind it the engine asks the freeze first (stockEngine.assertNotHeld)',
 };
 
 /** inventoryRepository's functions that write the stock sheet. */
@@ -62,6 +62,7 @@ const REPO_ALLOWED = {
   'services/inventoryService.js': 'a price change: a cell that belongs to the cloth',
   'services/baleEditService.js': 'an approved bale edit: its request names the bale',
   'services/baleSwitch.js': 'the switch itself',
+  'services/baleSaleMove.js': 'a sale moved to another bale: its request names both bales, and both are frozen while it waits',
   'services/transferService.js': 'ids for picked rows, AFTER the freeze was asked',
   'services/transferRepair.js': 'a one-off repair of one August transfer, guarded by its fingerprint',
   'repositories/designCategoriesRepository.js': "a design's category: a cell that belongs to the cloth",

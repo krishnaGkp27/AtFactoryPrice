@@ -104,6 +104,48 @@ test('C2: RET-4 — an approved return_thans is an approved return, not a wolf',
   assert.equal(pending.length, 1);
 });
 
+test('C2: RET-5 — an approved typed return (return_bundle) is an approved return for every bale it names', () => {
+  const ret = (baleNo) => move({ kind: 'return', baleNo });
+  const bundle = (status, items) => ({ requestId: 'RB1', status, actionJSON: { action: 'return_bundle', items } });
+  // One item per than, several bales on one request: each bale's return row is covered.
+  const items = [{ packageNo: '869', thanNo: 1 }, { packageNo: '869', thanNo: 2 }, { packageNo: '870', thanNo: 5 }];
+  assert.deepEqual(checkReturnsAreApproved({ movements: [ret('869'), ret('870')], resolved: [bundle('approved', items)] }), []);
+  // A bale the request does not name is still reported.
+  const other = checkReturnsAreApproved({ movements: [ret('869'), ret('871')], resolved: [bundle('approved', items)] });
+  assert.equal(other.length, 1);
+  assert.match(other[0], /Return of Bale 871 /);
+  // A waiting or rejected typed return covers nothing.
+  for (const status of ['pending', 'rejected']) {
+    assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle(status, items)] }).length, 1, status);
+  }
+  // A request with no items, or an item with no bale, never throws and covers nothing.
+  assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle('approved', undefined)] }).length, 1);
+  assert.equal(checkReturnsAreApproved({ movements: [ret('869')], resolved: [bundle('approved', [null, {}])] }).length, 1);
+});
+
+test('C2: a return dated before its approval is the request\'s own (the day the goods came back, then the day it was approved)', () => {
+  // The return card asks the day the goods came back; the history row is dated
+  // that day, the request is approved later. More than the two-day window apart.
+  const ret = move({ kind: 'return', movedOn: '2026-10-01' });
+  const req = (action, body, extra = {}) => ({ requestId: 'RB2', status: 'approved', resolvedAt: '2026-10-20T09:00:00.000Z', actionJSON: { action, ...body, ...extra } });
+  const bundle = { items: [{ packageNo: '869', thanNo: 1 }] };
+  // with the return day on the request: its own
+  assert.deepEqual(checkReturnsAreApproved({ movements: [ret], resolved: [req('return_bundle', bundle, { returnedOn: '2026-10-01' })] }), []);
+  assert.deepEqual(checkReturnsAreApproved({ movements: [ret], resolved: [req('return_thans', { packageNo: '869', thanNos: [1] }, { returnedOn: '2026-10-01' })] }), []);
+  // within two days of the return day counts too (the window, around either day)
+  assert.deepEqual(checkReturnsAreApproved({ movements: [move({ kind: 'return', movedOn: '2026-10-03' })], resolved: [req('return_bundle', bundle, { returnedOn: '2026-10-01' })] }), []);
+  // a return on a day that is neither near the return day nor near the approval is still reported
+  for (const day of ['2026-10-10', '2026-09-20']) {
+    const far = checkReturnsAreApproved({ movements: [move({ kind: 'return', movedOn: day })], resolved: [req('return_bundle', bundle, { returnedOn: '2026-10-01' })] });
+    assert.equal(far.length, 1, day);
+  }
+  // a request that names no return day keeps the approval day alone
+  assert.equal(checkReturnsAreApproved({ movements: [ret], resolved: [req('return_bundle', bundle)] }).length, 1);
+  assert.deepEqual(checkReturnsAreApproved({ movements: [move({ kind: 'return', movedOn: '2026-10-19' })], resolved: [req('return_bundle', bundle)] }), []);
+  // a return day that is not a day is passed over, never thrown on
+  assert.equal(checkReturnsAreApproved({ movements: [ret], resolved: [req('return_bundle', bundle, { returnedOn: 'soon' })] }).length, 1);
+});
+
 /* ── C3 ── */
 test('C3 flags stranded in-transit rows and transfers claiming landed bales', () => {
   const transit = invRow({ status: 'in_transit', warehouse: 'Kano office', soldTo: '', soldDate: '' });
