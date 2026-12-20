@@ -1,0 +1,79 @@
+# BCD-1 — the bale card says where each than is
+
+**Built 20-Dec-2026. Tested offline only. Goes live on the owner's word.**
+
+## The owner's words
+
+20-Dec-2026, with the bale card of 6147 (four thans sold at Kano office, than 5 moved to
+Lagos by transfer `16Dec·01`): "I can see the bail 6147 is still showing in the Kano office,
+even after I approved it for transfer. Why is it show in kano office". On the layout shown the
+same day (transfer cards and the bale card): **"Go with the build only for bail card."**
+
+## What was wrong
+
+The bale card (typed `6147`, `Bale 6147`, `Bale details of 6147`) printed ONE store for the
+whole bale: the store of the bale's first row (`inventoryService.getPackageSummary`,
+`thans[0].warehouse`). A transfer moves only the thans that are on the shelf, and a sold than
+keeps the store it was sold from. So a bale part sold in one store, with the rest moved to
+another, still read as the first store. A than on the road was drawn like a sold than (red, no
+buyer) and was in neither total.
+
+## What the card does now
+
+A bale whose thans all sit in **one store, with nothing on the road, reads exactly as before**
+(byte for byte: `Indent: … | Warehouse: …`).
+
+A bale whose thans sit in **more than one store, or with a than on the road**:
+
+```
+📦 Bale 6147
+Design: 9043-B | Shade: 9
+Indent: ST/1321
+Stores: Kano office (4 sold) · Lagos (1 on the shelf)
+Price: 3,500/yd
+
+Thans (1/5 available):
+🔴 Than 3: 30 yds → Qaribullah (13-Jul-2026) · Kano office
+🔴 Than 2: 30 yds → Qaribullah (06-Aug-2026) · Kano office
+🔴 Than 4: 30 yds → Qaribullah (18-Aug-2026) · Kano office
+🔴 Than 1: 30 yds → ABBA (27-Feb-2026) · Kano office
+🟢 Than 5: 30 yds · Lagos
+
+Available: 1 thans, 30 yds | Sold: 4 thans, 120 yds
+```
+
+- The `Stores:` line names each store in the order of the thans, with its counts
+  (`4 sold`, `1 on the shelf`, both when a store holds both).
+- A than on the road: `🚚 Than 5: 30 yds · on the road to Lagos`; the `Stores:` line ends
+  `on the road to Lagos (1)`; the last line gains `| On the road: 1 thans, 30 yds`.
+  A whole bale on the road is drawn this way too.
+- The price line is unchanged (shown to whoever could see it before).
+- A store name is escaped, so a name with `_` or `*` cannot make Telegram refuse the card.
+
+## Code
+
+- `src/utils/baleCardPlaces.js` (new, pure): `of(thans)` → `split`, `line`, `iconOf`, `tailOf`,
+  `roadThans`, `roadYards`.
+- `src/services/inventoryService.js` `getPackageSummary`: each than carries its `warehouse`.
+- `src/controllers/telegramController.js`, the `package_detail` case (owner approved "about six
+  lines in the main controller file for the bale card"): 11 lines added, 4 changed, one require.
+- No sheet, Settings key, action code or approval change.
+
+## Tests
+
+`test/unit/utils/baleCardPlaces.test.js` (10) and `test/characterization/baleCardStores.test.js`
+(5, the real controller on a bot that refuses what Telegram refuses).
+
+## Not done (the owner's word)
+
+- The transfer cards and the dispatcher's picker still print a part-sold bale as a bare number and
+  `×1B` (the marker layout shown the same day: he chose the bale card only).
+- 📋 List Bales still prints the store of a bale's first row (`6147 · Kano office · 1/5t`), and the
+  Edit Bale refusal names the first row's store.
+- The card does not say how a than came to be where it is.
+
+## The owner's live check
+
+1. Type `6147`. The card reads `Stores: Kano office (4 sold) · Lagos (1 on the shelf)` and than 5
+   ends `· Lagos`.
+2. Type a bale that sits in one store. Its card reads as it always did.

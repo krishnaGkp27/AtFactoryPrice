@@ -140,6 +140,9 @@ async function getPackageSummary(packageNo, opts = {}) {
       thanNo: t.thanNo,
       yards: t.yards,
       status: t.status,
+      // BCD-1 — each than's own store, so the bale card can say where a
+      // split bale's thans are (a than on the road carries its destination).
+      warehouse: t.warehouse,
       soldTo: t.soldTo || null,
       soldDate: t.soldDate || null,
     })),

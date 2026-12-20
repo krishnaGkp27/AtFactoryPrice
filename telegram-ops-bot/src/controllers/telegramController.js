@@ -24,6 +24,7 @@ const { cmpNumericAware, aggregateStockModel } = require('../utils/inventoryPick
 const cartFormat = require('../utils/cartFormat');
 const shadeWords = require('../utils/shadeWords'); // MIX-1 — `Mixed` for a no-shade stand-in key
 const listPager = require('../utils/listPager'); // PGN-1 — ◀ Back / Next ▶ on a long picker
+const baleCardPlaces = require('../utils/baleCardPlaces'); // BCD-1 — where each than of a bale is
 const settingsRepo = require('../repositories/settingsRepository');
 const usersRepository = require('../repositories/usersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
@@ -4667,17 +4668,23 @@ async function handleMessage(bot, msg) {
         // DCAT-1: category label rides along with the design number.
         const pkgCat = await designCategoriesRepo.categoryOf(summary.design);
         reply += `Design: ${summary.design}${pkgCat ? ` · ${pkgCat}` : ''} | Shade: ${summary.shade}\n`;
-        reply += `Indent: ${summary.indent} | Warehouse: ${summary.warehouse}\n`;
+        // BCD-1 — a bale in one store reads as before; a bale whose thans sit
+        // in two stores, or on the road, names each than's place.
+        const places = baleCardPlaces.of(summary.thans);
+        reply += places.split
+          ? `Indent: ${summary.indent}\nStores: ${places.line}\n`
+          : `Indent: ${summary.indent} | Warehouse: ${summary.warehouse}\n`;
         if (pricingService.canSeeSalePrice(userId)) {
           reply += `Price: ${money.saleRate(summary.pricePerYard)}\n\n`;
         }
         reply += `Thans (${summary.availableThans}/${summary.totalThans} available):\n`;
         summary.thans.forEach((t) => {
-          const icon = t.status === 'available' ? '🟢' : '🔴';
+          const icon = places.iconOf(t);
           const sold = t.soldTo ? ` → ${t.soldTo} (${fmtDate(t.soldDate)})` : '';
-          reply += `${icon} Than ${t.thanNo}: ${fmtQty(t.yards)} yds${sold}\n`;
+          reply += `${icon} Than ${t.thanNo}: ${fmtQty(t.yards)} yds${sold}${places.tailOf(t)}\n`;
         });
-        reply += `\n*Available: ${summary.availableThans} thans, ${fmtQty(summary.availableYards)} yds | Sold: ${summary.soldThans} thans, ${fmtQty(summary.soldYards)} yds*`;
+        const onRoad = places.roadThans ? ` | On the road: ${places.roadThans} thans, ${fmtQty(places.roadYards)} yds` : '';
+        reply += `\n*Available: ${summary.availableThans} thans, ${fmtQty(summary.availableYards)} yds | Sold: ${summary.soldThans} thans, ${fmtQty(summary.soldYards)} yds${onRoad}*`;
         await sendLong(bot, chatId, reply, { parse_mode: 'Markdown' });
         return;
       }
