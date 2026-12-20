@@ -1751,6 +1751,7 @@ const CMS_DOUBLED = Symbol('catalogue stock held in two rows');
 const CMS_WH_REMOVED = Symbol('catalogue stock place removed');
 const CMS_WH_UNREAD = Symbol('removed list unread');
 const CMS_CLOSED = Symbol('catalogue stock add already closed');
+const CMS_OVERTAKEN = Symbol('catalogue stock add overtaken while it waited');
 /** Results after which the session stays open (the quantity can be sent again). */
 const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_DOUBLED]);
 /**
@@ -1760,6 +1761,23 @@ const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_
  */
 let cmsAddSeq = 0;
 const newCmsAddId = () => `${Date.now().toString(36)}-${(cmsAddSeq += 1)}`;
+/**
+ * The last Submit of each person that closed or renewed its Add (its row was
+ * written, or the write's answer was not clear), as the Add's id with the
+ * values sent. A tap that waited and finds its Add gone is that same Submit
+ * tapped twice when it carries the same id and the same values: it is passed
+ * over in silence. Any other tap that finds its Add gone is TOLD that it was
+ * not added (a different quantity, another place after Back, a second Add
+ * finished meanwhile, an Add the person left while the tap waited): the live
+ * code wrote those, and passing them over in silence lost an entry nobody
+ * was told about. Nothing is written or withheld on this memory: it only
+ * chooses between saying nothing and saying so.
+ */
+const cmsLastSubmit = new Map();
+const cmsSubmitSig = (s, qty) => [s.addId, s.design, s.catalogSize, s.warehouse, qty]
+  .map((v) => String(v === undefined || v === null ? '' : v).trim()).join('\u0001');
+const cmsOvertakenText = (s, qty) =>
+  `⚠️ Not added: ${s.design} · ${s.catalogSize} · ${qty} at ${s.warehouse}. It had to wait, and the screen changed before it could be saved. If it is still needed, add it again.`;
 /**
  * FIX-CMSSTALE — is the session in the store an ➕ Add that already holds
  * these fields? A chip of an earlier Add card (or one tapped while another
@@ -1779,8 +1797,16 @@ const cmsDoubledText = (design, size, place, rows) =>
   `⚠️ Nothing was changed: ${doubledText(design, size, place, rows)}. ${MAKE_ONE} Until then the bot changes neither.`;
 
 async function submitCmsAdd(bot, chatId, userId) {
-  const session = sessionStore.get(userId);
-  if (!session) return;
+  const stored = sessionStore.get(userId);
+  if (!stored) return;
+  // FIX-CMSSNAP: this Submit saves what its card showed when it was tapped.
+  // The store hands out the session object itself, and the next chip
+  // handler writes onto that object before it saves: a design, size or place
+  // chip of an older card, tapped while this row was still being saved,
+  // changed what was saved (and the place that was checked against the
+  // removed list was then not the place that was written). A copy cannot be
+  // changed by a later tap.
+  const session = { ...stored };
   // FIX-CMSSTALE: only an Add that has its design, size and place writes.
   // An old quantity chip tapped while another screen's session was open used
   // to add a row with no design and no size from that session's fields.
@@ -1844,7 +1870,9 @@ async function submitCmsAdd(bot, chatId, userId) {
   // between them. No Telegram call inside it. Of several taps of one Submit
   // the first to get here writes: the session in the store must still be
   // this Add (`addId`), so a tap that waited while another wrote, or while
-  // a new Add was opened, adds nothing and touches nothing.
+  // a new Add was opened, adds nothing and touches nothing. The same Submit
+  // tapped twice is passed over in silence; any other tap that is not taken
+  // is told so (`cmsLastSubmit`), after the lock is released.
   //
   // Once its row is written the Add ENDS as it always has: the session in
   // the store is closed and the Add's card comes down, also when the person
@@ -1858,14 +1886,18 @@ async function submitCmsAdd(bot, chatId, userId) {
     const cur = sessionStore.get(userId);
     return cur && cur.type === session.type && cur.addId === session.addId ? cur : null;
   };
+  const sig = cmsSubmitSig(session, qty);
   const existing = await whReg().withAssignLock(async () => {
-    if (!mine()) return CMS_CLOSED;
+    if (!mine()) return cmsLastSubmit.get(String(userId)) === sig ? CMS_CLOSED : CMS_OVERTAKEN;
     let removedWh;
     try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
     if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
     const res = await writeRow();
-    if (!CMS_KEPT.has(res)) sessionStore.clear(userId);
-    else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
+    if (!CMS_KEPT.has(res)) {
+      cmsLastSubmit.set(String(userId), sig);
+      sessionStore.clear(userId);
+    } else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
+      cmsLastSubmit.set(String(userId), sig);
       // The row may have landed: a tap already waiting behind this one must
       // not send it again. Under a new id the session is another Add to it;
       // a tap made after the warning adds as before. Only this Add's own
@@ -1876,6 +1908,8 @@ async function submitCmsAdd(bot, chatId, userId) {
     return res;
   });
   if (existing === CMS_CLOSED) return;
+  // Plain text on purpose: a design or a place may hold a Markdown character.
+  if (existing === CMS_OVERTAKEN) { await bot.sendMessage(chatId, cmsOvertakenText(session, qty)); return; }
   if (existing === CMS_WH_UNREAD) { await bot.sendMessage(chatId, '⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.'); return; }
   if (existing === CMS_WH_REMOVED) { await bot.sendMessage(chatId, `⚠️ Nothing was added: ${session.warehouse} was removed.`); return; }
   // In each of these the session stays: the quantity can be tapped or typed again.
