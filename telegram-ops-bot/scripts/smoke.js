@@ -1755,6 +1755,7 @@ async function runS14c() {
   delete require.cache[require.resolve('../src/repositories/settingsRepository')];
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({}),
+    getAllStrict: async () => ({}), // WH-R1 — the arrival check reads the removed list strictly
     set: async () => {},
   });
   // Stub auth so we can flip admin status without env vars.
@@ -6925,6 +6926,7 @@ async function runS38() {
       'BRANCH_WAREHOUSES.Lagos': 'IDUMOTA,OKE-ARIN',
       'BRANCH_WAREHOUSES.Kano': 'Kano office',
     }),
+    getAllStrict: async () => ({}), // WH-R1 — the arrival check reads the removed list strictly
     set: async () => {},
   });
   delete require.cache[require.resolve('../src/services/branchService')];
@@ -8519,6 +8521,33 @@ function runS55() {
   }
 }
 
+function runS56() {
+  // ---- S56 WH-R1: remove / restore a warehouse (specs/WH-R1_REMOVE_WAREHOUSE.md) ----
+  const risk56 = require('../src/risk/evaluate');
+  const codes = ['remove_warehouse', 'restore_warehouse'];
+  const missing = codes.filter((c) => !risk56.WRITE_ACTIONS.includes(c) || !risk56.ALWAYS_APPROVAL_ACTIONS.includes(c)
+    || !risk56.DUAL_ADMIN_ACTIONS.includes(c));
+  if (!missing.length) pass('S56.1 evaluate: remove_warehouse + restore_warehouse are write, always-approval and two-admin');
+  else fail('S56.1', `not in every list: ${missing.join(', ')}`);
+
+  if (risk56.requiredAdminApprovals({ action: 'remove_warehouse', requesterIsAdmin: true, adminCount: 2 }) === 1
+    && risk56.requiredAdminApprovals({ action: 'restore_warehouse', requesterIsAdmin: false, adminCount: 3 }) === 2) {
+    pass('S56.2 evaluate: an admin\'s removal needs one other admin');
+  } else fail('S56.2', 'requiredAdminApprovals wrong for the warehouse codes');
+
+  const set56 = fs.readFileSync(path.join(__dirname, '../src/repositories/settingsRepository.js'), 'utf8');
+  if (/\bWAREHOUSES_REMOVED:\s*''/.test(set56)) pass('S56.3 settings: WAREHOUSES_REMOVED default is blank (nothing removed)');
+  else fail('S56.3', 'WAREHOUSES_REMOVED default missing from settingsRepository.DEFAULTS');
+
+  const ae56 = fs.readFileSync(path.join(__dirname, '../src/events/approvalEvents.js'), 'utf8');
+  if (!/remove_warehouse|restore_warehouse|warehouseRemoval/.test(ae56)) pass('S56.4 approvalEvents.js is not changed by WH-R1');
+  else fail('S56.4', 'approvalEvents.js names the WH-R1 codes: it must not be changed');
+
+  const ip56 = fs.readFileSync(path.join(__dirname, '../src/ai/intentParser.js'), 'utf8');
+  if (!/remove_warehouse|restore_warehouse/.test(ip56)) pass('S56.5 intentParser: the warehouse removal is tap only');
+  else fail('S56.5', 'intentParser names remove_warehouse / restore_warehouse');
+}
+
 function runS51() {
   // ---- S51 ST-1 Part A: tappable Sell Bale flow (specs/ST-1_TAPPABLE_SALE.md) ----
   const sbSrc = fs.readFileSync(path.join(__dirname, '../src/flows/sellBaleFlow.js'), 'utf8');
@@ -8614,6 +8643,7 @@ function runS51() {
   try { runS53(); } catch (e) { fail('S53 unexpected error', e.message); }
   try { await runS54(); } catch (e) { fail('S54 unexpected error', e.message); }
   try { runS55(); } catch (e) { fail('S55 unexpected error', e.message); }
+  try { runS56(); } catch (e) { fail('S56 unexpected error', e.message); }
 
   const total  = results.length;
   const warned = results.filter((r) => r.warned).length;

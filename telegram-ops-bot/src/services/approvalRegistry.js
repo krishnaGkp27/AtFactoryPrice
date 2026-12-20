@@ -42,6 +42,12 @@
 
 const money = require('../utils/money');
 
+/** WH-R1 — one twin key per warehouse NAME (from the name, never a stored key). */
+function whTwinKey(aj) {
+  const k = require('./warehouseRegistry').key(aj && aj.name);
+  return k ? `wh:${k}` : null;
+}
+
 const DEFAULT_TWIN = Object.freeze({ key: null, policy: 'flag', scope: 'window', anyRequester: false });
 
 const ENTRIES = Object.freeze({
@@ -91,6 +97,20 @@ const ENTRIES = Object.freeze({
     // refused while the first is open, whoever asks.
     twin: { key: (aj) => (aj && aj.saleRefId ? `sale:${aj.saleRefId}` : null), policy: 'refuse', scope: 'open', anyRequester: true },
     oneLine: (aj) => [aj.customer || '', aj.goods || '', aj.saleRef ? `sale ${aj.saleRef}` : ''].filter(Boolean).join(' · '),
+  },
+  // WH-R1 — a warehouse removed by one Settings mark, and restored; two admins. The twin is a same-action
+  // backstop; one open request per NAME across both actions is the door's lock + strict read and the executor.
+  remove_warehouse: {
+    icon: '➖',
+    label: 'Remove warehouse',
+    twin: { key: whTwinKey, policy: 'refuse', scope: 'open', anyRequester: true },
+    oneLine: (aj) => [aj.name, aj.reason].filter(Boolean).join(' · '),
+  },
+  restore_warehouse: {
+    icon: '↩️',
+    label: 'Restore warehouse',
+    twin: { key: whTwinKey, policy: 'refuse', scope: 'open', anyRequester: true },
+    oneLine: (aj) => aj.name || '',
   },
   // BKP-3 (owner, 19-Nov-2026) — a backup on demand: one admin asks, a
   // different admin approves, the files go to those two. One at a time:
