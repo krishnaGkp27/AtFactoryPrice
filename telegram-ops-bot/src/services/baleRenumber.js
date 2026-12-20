@@ -34,6 +34,18 @@
 const logger = require('../utils/logger');
 
 const KIND = 'renumber';
+/**
+ * EDB-4 (owner, 20-Dec-2026) — a sale entered on the wrong bale. The history
+ * row of this kind written for the bale that now carries the sales
+ * (BaleNo = R, Ref `was <W> @ <store>`) is a step that ONLY the sale side
+ * follows: history rows of the sale family, and lookups about a decided
+ * sale (`locate`, `successors`, `forSale`). Every other row of W (intake,
+ * transfers, edits, switches) stays with W. The row written for W itself
+ * (Ref `sales to <R> | <n>t`) does not read as `was …`: nobody follows it.
+ */
+const SALE_MOVE_KIND = 'salemove';
+/** The kinds that record a than leaving a bale for a customer, or coming back. */
+const SALE_FAMILY = new Set(['sale', 'return', 'correction', 'restart']);
 const MAX_HOPS = 25;
 /** How far a sale's movement rows may sit from its approval's resolved time. */
 const SALE_RUN_WINDOW_MS = 5 * 60 * 1000;
@@ -96,6 +108,9 @@ function parseRef(ref) {
 }
 
 const isRenumber = (m) => !!m && str(m.kind).toLowerCase() === KIND;
+const isSaleMove = (m) => !!m && str(m.kind).toLowerCase() === SALE_MOVE_KIND;
+/** Is this row, or this lookup, on the sale side (does it follow a `salemove` step)? */
+const saleSide = (m) => !!m && (m.forSale === true || SALE_FAMILY.has(str(m.kind).toLowerCase()));
 
 /**
  * The BaleMovements entry for one corrected bale.
@@ -253,8 +268,13 @@ function writtenAfter(s, st) {
  * `seen` keeps, per design | number, every non-blank container a row of the
  * log names (a correction's old identity included), with the row's stamp:
  * the evidence that two bales share a design and a number.
+ *
+ * EDB-4 — `withSaleMoves`: the `salemove` steps are indexed too (each marked
+ * `saleOnly`). The resolver keeps BOTH indexes and reads a row that is not on
+ * the sale side from the one built without them, so such a row is read
+ * exactly as it was before the kind existed, whatever the log holds.
  */
-function indexOf(moves) {
+function indexOf(moves, withSaleMoves = false) {
   const exact = new Map();
   const loose = new Map();
   const seen = new Map();
@@ -268,7 +288,8 @@ function indexOf(moves) {
   for (const m of moves || []) {
     if (!m) continue;
     see(m.design, m.baleNo, m.container, stampOf(m.timestamp, m.rowIndex));
-    if (!isRenumber(m)) continue;
+    const saleOnly = isSaleMove(m);
+    if (!isRenumber(m) && !(withSaleMoves && saleOnly)) continue;
     const p = parseRef(m.ref);
     if (!p || !str(m.baleNo)) continue;
     const fromDesign = p.fromDesign || str(m.design);
@@ -278,6 +299,8 @@ function indexOf(moves) {
     const step = {
       design: str(m.design), baleNo: str(m.baleNo), container: str(m.container),
       fromDesign, from: p.from, stamp: stampOf(m.timestamp, m.rowIndex),
+      // EDB-4 — a `salemove` step: followed by the sale side only.
+      saleOnly,
       // Store-scoped (another bale kept the old number): the stores, upper-cased.
       scoped: !!p.scoped, stores: p.stores.map((w) => w.toUpperCase()),
       // The corrected bale's own stores: the Ref's list (`[…]` or the scoped
@@ -374,12 +397,21 @@ const reaches = (s, rowStores) => !s.scoped || rowStores.some((w) => s.stores.in
  *   number freed and later given to another bale stays with each bale's own
  *   rows. A store-scoped correction (`was 6061 @ IDUMOTA`) reaches only rows
  *   whose FromState / ToState (or `warehouse`) names one of its stores.
+ *
+ *   EDB-4 — a row of the sale family (`sale`, `return`, `correction`,
+ *   `restart`), and a lookup that says `forSale: true`, also follows the
+ *   `salemove` steps: the sales entered on one bale read as the sales of the
+ *   bale they were moved to. Every other row is read from an index built
+ *   without those steps.
  */
 function resolver(moves) {
-  const idx = indexOf(moves);
+  const plain = indexOf(moves);
+  const withSale = (moves || []).some(isSaleMove) ? indexOf(moves, true) : plain;
   const same = (m) => ({ design: str(m && m.design), baleNo: str(m && m.baleNo), container: str(m && m.container) });
-  if (!idx.size) return same;
+  if (!plain.size && !withSale.size) return same;
   return function current(m) {
+    const idx = saleSide(m) ? withSale : plain;
+    if (!idx.size) return same(m);
     const out = same(m);
     const rowStores = storesOfRow(m);
     let st = stampOf(m && m.timestamp, m && m.rowIndex);
@@ -401,15 +433,18 @@ function resolver(moves) {
  * some earlier moment (a sale request's items, a decided record).
  *
  * @param {Array<object>} moves
- * @param {{design?:string, baleNo:string, container?:string, at?:string, warehouse?:string}} was
+ * @param {{design?:string, baleNo:string, container?:string, at?:string, warehouse?:string, forSale?:boolean}} was
  *        `at` — ISO time the number was written down; without it every
  *        correction of that number is followed. `warehouse` — the store it
- *        was written in (a store-scoped correction needs it).
+ *        was written in (a store-scoped correction needs it). `forSale` —
+ *        the number was written down for a SALE (EDB-4: it then also follows
+ *        a sale moved to another bale).
  * @returns {{design:string, baleNo:string, container:string, changed:boolean}}
  */
 function currentNumber(moves, was = {}) {
   const cur = resolver(moves)({
     design: was.design, baleNo: was.baleNo, container: was.container, timestamp: was.at, warehouse: was.warehouse,
+    forSale: was.forSale === true,
   });
   return { ...cur, changed: numKey(cur.baleNo) !== numKey(was.baleNo) };
 }
@@ -441,7 +476,10 @@ const dayOf = (v) => {
  *
  * `touched` — some correction on record replaced this number (any design,
  * any container, any store): the caller then checks the goods before it
- * acts on either number.
+ * acts on either number. EDB-4 — so does a number that TOOK another bale's
+ * sales (the `salemove` step's own number): its sold thans belong to several
+ * sales, some entered under the other number, and a decided sale of it is
+ * undone by the goods (customer and day), never by the number alone.
  *
  * `ambiguity: 'sales'` (with `bales`, the count) — several bales of this
  * number were sold to this customer in this store that day, and the sale's
@@ -467,11 +505,13 @@ function locate(moves, item = {}, ctx = {}) {
     baleNo, design: str(item.design || ctx.design), container: str(item.arrivalBatch || item.container || ctx.container),
     changed: false, ambiguous, touched, ...(why ? { ambiguity: why, ...extra } : {}),
   });
-  const idx = indexOf(moves);
+  // A decided SALE: the `salemove` steps count (EDB-4).
+  const idx = indexOf(moves, true);
   if (!baleNo || !idx.size) return unchanged();
   // Nothing about this number was ever corrected: nothing to look up.
   const nk = numKey(baleNo);
-  touched = [...idx.loose.values()].some((l) => l.some((s) => numKey(s.from) === nk));
+  touched = [...idx.loose.values()].some((l) => l.some((s) => numKey(s.from) === nk
+    || (s.saleOnly && numKey(s.baleNo) === nk)));
   if (!touched) return unchanged();
 
   let design = str(item.design || ctx.design);
@@ -553,7 +593,7 @@ function locate(moves, item = {}, ctx = {}) {
       return unchanged(true);
     }
   }
-  const cur = resolver(moves)({ design, baleNo, container, timestamp: at, rowIndex: row, ...where });
+  const cur = resolver(moves)({ design, baleNo, container, timestamp: at, rowIndex: row, ...where, forSale: true });
   return { ...cur, changed: numKey(cur.baleNo) !== nk || lower(cur.design) !== lower(design), ambiguous: false, touched };
 }
 
@@ -563,7 +603,8 @@ function locate(moves, item = {}, ctx = {}) {
  * whose bale `locate` cannot single out (written before the movement log,
  * no design): the caller checks each against the goods sold to the sale's
  * own customer. A store-scoped correction counts only for an item of one
- * of its stores; a design on the item narrows it to that design.
+ * of its stores; a design on the item narrows it to that design. EDB-4 — the
+ * item is a SALE's, so a number its sales were moved to counts as well.
  *
  * @param {Array<object>} moves
  * @param {{packageNo:string, design?:string, warehouse?:string}} item
@@ -577,12 +618,12 @@ function successors(moves, item = {}) {
   const cur = resolver(moves);
   const out = [];
   for (const m of moves || []) {
-    if (!isRenumber(m)) continue;
+    if (!isRenumber(m) && !isSaleMove(m)) continue;
     const p = parseRef(m.ref);
     if (!p || numKey(p.from) !== nk || !str(m.baleNo)) continue;
     if (design && (p.fromDesign || str(m.design)).toUpperCase() !== design) continue;
     if (p.scoped && !(wh && p.stores.some((w) => w.toUpperCase() === wh))) continue;
-    const now = cur(m).baleNo || str(m.baleNo);
+    const now = cur({ ...m, forSale: true }).baleNo || str(m.baleNo);
     if (numKey(now) !== nk && !out.includes(now)) out.push(now);
   }
   return out;
@@ -616,6 +657,7 @@ async function currentNumberFor(item, ctx = {}) {
 }
 
 module.exports = {
-  KIND, refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor, successors,
+  KIND, SALE_MOVE_KIND, SALE_FAMILY, isSaleMove,
+  refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor, successors,
   _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf },
 };

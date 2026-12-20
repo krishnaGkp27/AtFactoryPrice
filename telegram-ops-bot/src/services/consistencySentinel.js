@@ -200,7 +200,12 @@ function checkReturnsAreApproved({ movements, resolved, now }) {
     if (!aliases.has(k)) aliases.set(k, new Set());
     aliases.get(k).add(upper(m.written.baleNo));
     aliases.get(k).add(upper(m.baleNo));
-    if (String(m.kind || '').toLowerCase() === 'renumber') {
+    // EDB-4 — the `salemove` row written for the bale that took another
+    // bale's sales reads `was <old> @ <store>`: a revert of one of those
+    // sales names the old number, so it counts as this bale's too. The row
+    // written for the old bale (`sales to …`) does not parse: no alias.
+    const kind = String(m.kind || '').toLowerCase();
+    if (kind === 'renumber' || kind === require('./baleRenumber').SALE_MOVE_KIND) {
       const p = require('./baleRenumber').parseRef(m.ref);
       if (p) aliases.get(k).add(upper(p.from));
     }

@@ -237,8 +237,13 @@ async function build(q) {
   // written under a number (or design) later corrected by ✏️ Edit Bale join
   // the bale's current rows, and print the number it carries now. The
   // correction itself moves nothing and is not a line on this page.
-  const current = require('./baleRenumber').resolver(logged || []);
-  const moves = (logged || []).filter((m) => lower(m.kind) !== 'renumber')
+  // EDB-4 — a `salemove` row (sales entered on the wrong bale moved to the
+  // right one) is a correction of the record too: it moves no stock, so it is
+  // dropped by name. The sale rows it re-points are read through `current`.
+  const renumber = require('./baleRenumber');
+  const current = renumber.resolver(logged || []);
+  const notAMove = new Set([renumber.KIND, renumber.SALE_MOVE_KIND]);
+  const moves = (logged || []).filter((m) => !notAMove.has(lower(m.kind)))
     .map((m) => ({ ...m, ...current(m) }));
   // EDB-3 — a bale switch exchanges the number between two bales' rows. A
   // move logged BEFORE it carries the than count the sheet held then, which
