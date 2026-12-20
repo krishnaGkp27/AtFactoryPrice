@@ -416,6 +416,8 @@ function rowsOfKey(stock, design, size, place) {
  * @param {object} ctx
  * @param {string[]} ctx.designs    every design code the stock sheet or the catalogue stock knows
  * @param {string[]} ctx.places     every office / store / warehouse the bot knows
+ * @param {string[]} [ctx.allPlaces] WH-R1 — the same, removed places included (lines are matched on it)
+ * @param {string[]} [ctx.removed]   WH-R1 — warehouseRegistry keys of the removed places
  * @param {Array<object>} ctx.customers  customersRepository rows
  * @param {Array<object>} ctx.stock      catalogStockRepository rows
  * @param {Array<object>} ctx.held       catalogueHoldings.outstanding(...) records
@@ -493,7 +495,9 @@ function readOnce(laid, ctx, cut) {
     if (!design) { no(line, `design ${quoted(r.design)} is not in the stock sheet`); continue; }
     const size = SIZES[norm(r.size)];
     if (!size) { no(line, `the size is Big or Small, not ${quoted(r.size)}`); continue; }
-    const place = placeOf(ctx.places, r.place);
+    // WH-R1 — matched on every place, so a prefix never lands on another one; a removed place is refused.
+    const place = placeOf(ctx.allPlaces || ctx.places, r.place);
+    if (place && (ctx.removed || []).includes(require('./warehouseRegistry').key(place))) { no(line, `place ${quoted(r.place)} was removed`, 'place'); continue; }
     if (!place) { no(line, `place ${quoted(r.place)} is not known`, 'place'); continue; }
     const q = text(r.quantity);
     if (!/^\d{1,6}$/.test(q)) { no(line, `the quantity is a whole number, not ${quoted(r.quantity)}`); continue; }

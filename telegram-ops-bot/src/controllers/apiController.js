@@ -1065,6 +1065,15 @@ async function postOpsPin(req, res) {
     const info = await linkedAccessService.infoFor(personId);
     if (!info) return res.status(422).json({ ok: false, error: 'Only linked customers/marketers can be pinned.' });
     if (warehouse) {
+      // WH-R1 — a removed warehouse is never pinned (strict); an unpin (blank) is never refused.
+      const whReg = require('../services/warehouseRegistry');
+      let removedWh;
+      try { removedWh = await whReg.removedSet('strict'); } catch (_) {
+        return res.status(503).json({ ok: false, error: 'The warehouse list could not be checked just now. Nothing was changed. Try again.' });
+      }
+      if (whReg.isIn(removedWh, warehouse)) {
+        return res.status(422).json({ ok: false, error: `"${warehouse}" was removed as a warehouse. Pick another one, or Auto.` });
+      }
       // A pin must name a warehouse that actually exists in live inventory —
       // a typo here would silently zero the person's §16 cap.
       const inventoryRepository = require('../repositories/inventoryRepository');

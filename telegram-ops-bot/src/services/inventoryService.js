@@ -1696,7 +1696,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       if (!stores.length && item && item.user) {
         try {
           const u = await require('../repositories/usersRepository').findByUserId(String(item.user));
-          if (u && Array.isArray(u.warehouses) && u.warehouses.length === 1) stores = [u.warehouses[0]];
+          // WH-R1 — the requester's removed store is never stamped silently.
+          if (u && Array.isArray(u.warehouses) && u.warehouses.length === 1
+            && !require('./warehouseRegistry').isIn(await require('./warehouseRegistry').removedSet('lenient'), u.warehouses[0])) stores = [u.warehouses[0]];
         } catch (_) { stores = []; }
       }
       let customer = own;

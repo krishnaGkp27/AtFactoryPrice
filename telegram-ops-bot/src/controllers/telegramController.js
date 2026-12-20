@@ -2325,10 +2325,15 @@ async function showAddCustomerStoreStepOrConfirm(bot, chatId, userId) {
   const goConfirm = async () => { session.step = 'confirm'; sessionStore.set(userId, session); await showAddCustomerConfirmation(bot, chatId, userId); };
   if (!personTypeIsCustomer(session) || Array.isArray(session.stores)) { await goConfirm(); return; }
   let mine = [];
+  let held = 0;
   if (!config.access.adminIds.includes(userId)) {
     try { const u = await usersRepository.findByUserId(userId); mine = (u && Array.isArray(u.warehouses)) ? u.warehouses.filter(Boolean) : []; } catch (_) { mine = []; }
+    held = mine.length;
+    mine = await require('../services/warehouseRegistry').pickable(mine); // WH-R1 — a removed store is never stamped
   }
   if (mine.length === 1) { session.stores = [mine[0]]; await goConfirm(); return; }
+  // WH-R1 — every store of theirs was removed: placed later, never the whole company.
+  if (held && !mine.length) { session.stores = []; await goConfirm(); return; }
   const places = mine.length ? mine : await _cdPlaces();
   if (!places.length) { session.stores = []; await goConfirm(); return; }
   session.step = 'store';
@@ -2937,6 +2942,11 @@ async function _cdList(bot, chatId, userId, messageId, key, pageNo, map, scope) 
 }
 /** 🏙 Change store — the places a prospect can be re-placed in (A–Z). */
 async function _cdPlaces() {
+  // WH-R1 — a removed store is not a customer's store.
+  return require('../services/warehouseRegistry').pickable(await _cdPlacesAll());
+}
+/** The same places with the removed ones kept: the index a 🏙 Change store chip carries. */
+async function _cdPlacesAll() {
   try {
     const places = await require('../services/locationService').allPlaces();
     return places.filter((p) => p.status !== 'closed').map((p) => p.name).sort((a, b) => a.localeCompare(b, 'en'));
@@ -6395,10 +6405,11 @@ async function proceedAfterContainer(bot, chatId, userId) {
   // TV-9 — a store's holding: closed bale = B, opened bale = t (Kano too);
   // the Total below is the SUM of these chips.
   const held = { bales: 0, thans: 0 };
+  const removedWh = await require('../services/warehouseRegistry').removedSet('lenient'); // WH-R1 — a removed store is marked, never hidden
   const rows = warehouses.map((w) => {
     const c = qty.count(inPlay.filter((r) => r.warehouse === w), { holding: true });
     held.bales += c.bales; held.thans += c.thans;
-    return [{ text: `🏭 ${w} · ${unitDisplayService.formatCounts({ ...c, empty: '0B' })}`, callback_data: `srf_wh:${w}` }];
+    return [{ text: `🏭 ${w} · ${unitDisplayService.formatCounts({ ...c, empty: '0B' })}${require('../services/warehouseRegistry').markIn(removedWh, w)}`, callback_data: `srf_wh:${w}` }];
   });
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
   const safe = (v) => String(v).replace(/[*_`[\]]/g, '\\$&');
@@ -8668,6 +8679,12 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     const choices = Array.isArray(session._storeChoices) ? session._storeChoices : [];
     session.stores = val === '__later__' ? [] : (choices[parseInt(val, 10)] ? [choices[parseInt(val, 10)]] : []);
     delete session._storeChoices;
+    // WH-R1 — a chip of a store removed since it was drawn: the store step again.
+    if (session.stores.length && !(await require('../services/warehouseRegistry').pickable(session.stores)).length) {
+      delete session.stores; sessionStore.set(uid, session);
+      await showAddCustomerStoreStepOrConfirm(bot, callbackQuery.message.chat.id, uid);
+      return;
+    }
     session.step = 'confirm';
     sessionStore.set(uid, session);
     await showAddCustomerConfirmation(bot, callbackQuery.message.chat.id, uid);
@@ -8722,6 +8739,21 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     const session = sessionStore.get(uid);
     if (!session || session.type !== 'add_customer_flow') { await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired.' }); return; }
     await bot.answerCallbackQuery(callbackQuery.id, { text: 'Submitting...' });
+    // WH-R1 — the customer's store is checked again (strict): a removed one is never sent.
+    if (Array.isArray(session.stores) && session.stores.length) {
+      const whReg = require('../services/warehouseRegistry');
+      let removedWh;
+      try { removedWh = await whReg.removedSet('strict'); } catch (_) {
+        await bot.sendMessage(chatId, '⚠️ The warehouse list could not be checked just now. Nothing was sent. Tap ✅ Submit for Approval again.');
+        return;
+      }
+      if (whReg.firstIn(removedWh, session.stores)) {
+        delete session.stores; sessionStore.set(uid, session);
+        await bot.sendMessage(chatId, '🏙 That store was removed. Pick another one, or place later.');
+        await showAddCustomerStoreStepOrConfirm(bot, chatId, uid);
+        return;
+      }
+    }
 
     // CON-1 — ONE pipeline. Every person raised here queues as
     // `add_contact`, so every approval card carries the CNET-2 triage
@@ -10200,13 +10232,19 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         await renderCustomerCard(bot, chatId, messageId, customerName, 'h', uid);
         return;
       }
-      const places = await _cdPlaces();
-      if (!isPick) {
+      // WH-R1 — a chip carries its index in the UNFILTERED list, so a store removed
+      // after the chips were drawn never shifts a tap onto another store.
+      const places = await _cdPlacesAll();
+      const whReg = require('../services/warehouseRegistry');
+      const removedWh = await whReg.removedSet('lenient');
+      const pickedGone = isPick && (!places[idx] || whReg.isIn(removedWh, places[idx]));
+      if (!isPick || pickedGone) {
         const rows = [];
-        for (let i = 0; i < places.length; i += 2) {
+        const live = places.map((p, j) => j).filter((j) => !whReg.isIn(removedWh, places[j]));
+        for (let i = 0; i < live.length; i += 2) {
           const chip = (j) => ({ text: `🏙 ${places[j]}`, callback_data: `cd:css:${j}:${customerName.slice(0, CB_NAME_MAX)}` });
-          const row = [chip(i)];
-          if (places[i + 1]) row.push(chip(i + 1));
+          const row = [chip(live[i])];
+          if (live[i + 1] !== undefined) row.push(chip(live[i + 1]));
           rows.push(row);
         }
         rows.push([{ text: '⬅ Back to customer', callback_data: `cd:c:${customerName.slice(0, CB_NAME_MAX)}` }]);
@@ -12075,15 +12113,19 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     await bot.answerCallbackQuery(callbackQuery.id);
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
 
-    const warehouses = await inventoryRepository.getWarehouses();
     const user = await usersRepository.findByUserId(targetUserId);
     const current = user ? user.warehouses : [];
+    // WH-R1 — a removed store is offered only to a person who holds it (ticked, marked, last).
+    const whReg = require('../services/warehouseRegistry');
+    const removedWh = await whReg.removedSet('lenient');
+    const warehouses = whReg.pickableIn(removedWh, await inventoryRepository.getWarehouses());
+    for (const w of current) if (whReg.isIn(removedWh, w) && !warehouses.includes(w)) warehouses.push(w);
     const rows = warehouses.map((w) => {
       const has = current.includes(w);
-      return [{ text: `${has ? '✅' : '⬜'} ${w}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
+      return [{ text: `${has ? '✅' : '⬜'} ${w}${whReg.markIn(removedWh, w)}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
     });
     rows.push([{ text: '💾 Save', callback_data: `adm_ws:${targetUserId}` }]);
-    sessionStore.set(uid, { type: 'adm_flow', action: 'assign_wh', targetUserId, pendingWarehouses: [...current] });
+    sessionStore.set(uid, { type: 'adm_flow', action: 'assign_wh', targetUserId, pendingWarehouses: [...current], heldAtStart: [...current] });
     await bot.sendMessage(chatId, `🏭 Toggle warehouses for ${user ? user.name : targetUserId}:`, { reply_markup: { inline_keyboard: rows } });
 
   } else if (data.startsWith('adm_wt:')) {
@@ -12094,15 +12136,24 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     if (!session || session.type !== 'adm_flow') return;
 
     if (!session.pendingWarehouses) session.pendingWarehouses = [];
+    // WH-R1 — a removed store can be ticked back only by a person who held it.
+    const whReg = require('../services/warehouseRegistry');
+    const removedWh = await whReg.removedSet('lenient');
+    const heldWh = session.heldAtStart || session.pendingWarehouses;
+    if (whReg.isIn(removedWh, wh) && !heldWh.includes(wh) && !session.pendingWarehouses.includes(wh)) {
+      await bot.answerCallbackQuery(callbackQuery.id, { text: `${wh} was removed. It cannot be given to anyone.` });
+      return;
+    }
     const idx = session.pendingWarehouses.indexOf(wh);
     if (idx >= 0) { session.pendingWarehouses.splice(idx, 1); }
     else { session.pendingWarehouses.push(wh); }
     sessionStore.set(uid, session);
 
-    const warehouses = await inventoryRepository.getWarehouses();
+    const warehouses = whReg.pickableIn(removedWh, await inventoryRepository.getWarehouses());
+    for (const w of heldWh) if (whReg.isIn(removedWh, w) && !warehouses.includes(w)) warehouses.push(w);
     const rows = warehouses.map((w) => {
       const has = session.pendingWarehouses.includes(w);
-      return [{ text: `${has ? '✅' : '⬜'} ${w}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
+      return [{ text: `${has ? '✅' : '⬜'} ${w}${whReg.markIn(removedWh, w)}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
     });
     rows.push([{ text: '💾 Save', callback_data: `adm_ws:${targetUserId}` }]);
     await bot.answerCallbackQuery(callbackQuery.id, { text: `${idx >= 0 ? 'Removed' : 'Added'} ${wh}` });
@@ -12116,6 +12167,23 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     if (!session || session.type !== 'adm_flow') return;
 
     await bot.answerCallbackQuery(callbackQuery.id, { text: 'Saving...' });
+    // WH-R1 — a store ADDED here is checked against the removed list (strict); a held one is kept.
+    const addedWh = (session.pendingWarehouses || []).filter((w) => !(session.heldAtStart || []).includes(w));
+    if (addedWh.length) {
+      const whReg = require('../services/warehouseRegistry');
+      let removedWh;
+      try { removedWh = await whReg.removedSet('strict'); } catch (_) {
+        await bot.sendMessage(chatId, '⚠️ Nothing was saved: the warehouse list could not be checked just now. Tap 💾 Save again.');
+        return;
+      }
+      const gone = whReg.firstIn(removedWh, addedWh);
+      if (gone) {
+        await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
+        await bot.sendMessage(chatId, `⚠️ Nothing was saved: ${gone} was removed. Open the list again.`);
+        sessionStore.clear(uid);
+        return;
+      }
+    }
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
 
     const ok = await usersRepository.updateWarehouses(targetUserId, session.pendingWarehouses || []);
