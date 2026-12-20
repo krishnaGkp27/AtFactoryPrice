@@ -196,6 +196,30 @@ async function renderError(bot, chatId, userId, errorText) {
   await render(bot, chatId, userId, `⚠️ ${errorText}`, rows);
 }
 
+/**
+ * WH-R1 — a REMOVED name is answered "was removed" and pointed to ↩️ Restore
+ * (two admins), never queued as a new warehouse. Strict read: a failed read
+ * sends nothing. Returns true when it answered (the caller stops).
+ */
+async function answerRemoved(bot, chatId, userId, name) {
+  const reg = require('../services/warehouseRegistry');
+  let removed;
+  try { removed = await reg.removedSet('strict'); } catch (_) {
+    await render(bot, chatId, userId, '⚠️ Could not check the removed warehouses just now. Nothing was sent. Tap 🔄 Try again in a minute.',
+      [[{ text: '🔄 Try again', callback_data: 'wh:retry' }], cancelRow()]);
+    return true;
+  }
+  if (!reg.isIn(removed, name)) return false;
+  const isEnvAdm = (require('../config').access.adminIds || []).map(String).includes(String(userId));
+  await render(bot, chatId, userId,
+    `⚠️ *${name}* was removed.\n${isEnvAdm
+      ? 'To bring it back, use ↩️ Restore: two admins approve it.'
+      : 'An admin can bring it back with ↩️ Restore in 🏭 Warehouses.'}`,
+    [...(isEnvAdm ? [[{ text: '↩️ Restore a removed warehouse', callback_data: 'whr:rs' }]] : []),
+      [{ text: '🔄 Try again', callback_data: 'wh:retry' }], cancelRow()]);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Entry
 // ---------------------------------------------------------------------------
@@ -255,6 +279,9 @@ async function handleText(bot, msg) {
       'Only letters, digits, spaces, and hyphens are allowed.\nExamples: `Kano`, `Lagos Main`, `Aba-North`.');
     return true;
   }
+
+  // WH-R1 — a removed name is not added again: it is restored (strict read; a failed read refuses).
+  if (await answerRemoved(bot, chatId, userId, name)) return true;
 
   // Dedup against the MERGED list (Inventory-derived ∪ WAREHOUSE_LIST).
   // This catches the edge case where a name exists only as Inventory rows
@@ -320,6 +347,8 @@ async function handleCallback(bot, query) {
       await renderError(bot, chatId, userId, 'No name in session. Tap Back and type a name.');
       return true;
     }
+    // WH-R1 — the name may have been removed while this card was open.
+    if (await answerRemoved(bot, chatId, userId, session.name)) return true;
     await submit(bot, chatId, userId);
     return true;
   }

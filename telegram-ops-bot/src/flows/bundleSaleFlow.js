@@ -301,9 +301,12 @@ async function startWithThans(bot, chatId, userId, parsed) {
       .filter((w) => w.toLowerCase().includes(hint) || hint.includes(w.toLowerCase()));
     if (matches.length === 1) [warehouse] = matches;
     else if (matches.length > 1) {
+      // WH-R1 — a removed store keeps its stock to sell: offered, marked.
+      const whReg = require('../services/warehouseRegistry');
+      const removedWh = await whReg.removedSet('lenient');
       await bot.sendMessage(chatId,
         `🏭 Which store did you mean by “${hint}”?`,
-        { reply_markup: { inline_keyboard: matches.slice(0, 6).map((w) => [{ text: `🏭 ${w}`, callback_data: `bs:wh:${w}` }]) } });
+        { reply_markup: { inline_keyboard: matches.slice(0, 6).map((w) => [{ text: `🏭 ${w}${whReg.markIn(removedWh, w)}`, callback_data: `bs:wh:${w}` }]) } });
       return true;
     } else {
       // SELL-T3b — an unknown store name used to fall through silently to
@@ -665,7 +668,10 @@ async function renderWarehousePicker(bot, chatId, userId) {
   }
   session._multiWarehouse = true;
   sessionStore.set(userId, session);
-  const rows = warehouses.map((w) => ([{ text: `🏬 ${w}`, callback_data: `bs:wh:${w}` }]));
+  // WH-R1 — a removed store keeps its stock to sell: listed, marked.
+  const whReg = require('../services/warehouseRegistry');
+  const removedWh = await whReg.removedSet('lenient');
+  const rows = warehouses.map((w) => ([{ text: `🏬 ${w}${whReg.markIn(removedWh, w)}`, callback_data: `bs:wh:${w}` }]));
   rows.push([{ text: '⬅ Back to containers', callback_data: 'bs:back' }]);
   rows.push(cancelRow());
   await render(bot, chatId, userId,

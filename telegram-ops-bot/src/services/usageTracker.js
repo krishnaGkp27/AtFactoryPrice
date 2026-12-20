@@ -32,6 +32,7 @@ const PREFIX_FEATURES = {
   'bulkrcv:': 'add_stock_csv',
   'pr:': 'photo_receive_goods',
   'wh:': 'manage_warehouses',
+  'whr:': 'remove_warehouse', // WH-R1 — ➖ Remove Warehouse / ↩️ Restore
   'wai:': 'warehouse_audit',
   'bs:': 'bundle_sale',
   'udf:': 'display_units',
