@@ -1234,3 +1234,56 @@ test('PRC-2 review 2 #22: a decided payment record prints no "Date:" (not the da
   // a pending card keeps its Date line (the day the payment would be booked)
   assert.match(await approvalCards.buildCardFromActionJSON(blank), new RegExp(`\\nDate: ${fmtDate(todayInLagos())}\\n`));
 });
+
+/* ── APR-OLD (19-Dec-2026): the amount step on a payment that has grown old ── */
+
+test('APR-OLD: ✅ Approve with <amount> on a payment that has grown old is asked about first; ✅ Approve anyway carries the amount', async () => {
+  reset();
+  const gate = require(path.join(SRC, 'services/oldRequestGate'));
+  const bot = createFakeBot();
+  const { id, promptId } = await blankForMusa(bot); // while young: the step is open and 50000 is typed
+  setCreatedAt(id, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000 - 60000).toISOString());
+  gate._reset();
+  gate.forceDays(14);
+  try {
+    const before = JSON.stringify(rowOf(id));
+    let from = bot.calls.length;
+    await controller.handleCallbackQuery(bot, stepCb(`prc:ay:${id}:50000`, MUSA, promptId, 71, dmChips(id)));
+    assert.equal(JSON.stringify(rowOf(id)), before, 'no amount and no signature on the row');
+    const confirm = sentTo(bot, MUSA, from).find((c) => /^⚠️ This request is 30 days old\n/.test(c.args.text));
+    assert.ok(confirm, 'the confirm card');
+    assert.equal(confirm.args.opts.reply_to_message_id, 71, 'it answers the approval card the chip pointed at');
+    assert.deepEqual(chipsOf(confirm), [`✅ Approve anyway|apg:oy:${id}`, `❌ Reject|apg:on:${id}`]);
+    assert.equal(bot.calls.slice(from).filter((c) => c.method === 'editMessageText' && c.args.opts.message_id === promptId).length, 0,
+      'the step card is not closed: nothing was approved');
+    assert.equal(textsTo(bot, ABDUL, from).length, 0, 'the requester hears nothing');
+
+    from = bot.calls.length;
+    await controller.handleCallbackQuery(bot, {
+      id: 'cq', data: `apg:oy:${id}`, from: { id: MUSA },
+      message: {
+        message_id: 900, chat: { id: MUSA }, text: confirm.args.text,
+        reply_to_message: { message_id: 71, chat: { id: MUSA }, reply_markup: { inline_keyboard: dmChips(id) } },
+      },
+    });
+    const aj = jsonOf(id);
+    assert.equal(aj.amount, 50000, 'the amount typed before the question is saved');
+    assert.equal(aj.amountPending, false);
+    assert.equal(aj.amountBy.id, MUSA);
+    assert.deepEqual(aj.approvals, [MUSA], 'and it is Musa\'s approval 1 of 2');
+    assert.equal(statusOf(id), 'pending');
+    const wiped = bot.calls.slice(from).filter((c) => c.method === 'editMessageReplyMarkup').map((c) => c.args.opts.message_id);
+    assert.ok(wiped.includes(71), 'the approval card is sealed');
+    assert.ok(textsTo(bot, ABDUL, from).some((t) => /💵 Amount entered by Musa: 50,000/.test(t)));
+
+    // the second admin, on the same old request, is asked for themselves
+    from = bot.calls.length;
+    await approveDm(bot, JOHN, id, 72);
+    assert.ok(sentTo(bot, JOHN, from).some((c) => /^⚠️ This request is 30 days old\n/.test(c.args.text)), 'John gets his own confirm card');
+    assert.deepEqual(jsonOf(id).approvals, [MUSA]);
+  } finally {
+    gate.forceDays(0);
+    gate._reset();
+  }
+});
+

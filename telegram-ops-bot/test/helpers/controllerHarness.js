@@ -49,7 +49,12 @@ function installFakeSheets(fake) {
     original[m] = sc[m];
     sc[m] = fake[m].bind(fake);
   }
-  return () => Object.assign(sc, original);
+  // APR-OLD (19-Dec-2026) — an old request asks before it is approved. The
+  // fixtures of the older tests carry dates of months ago and mean nothing
+  // by them, so the question is switched off here; a test of the question
+  // itself calls oldRequestGate.forceDays(<days> | null) after this.
+  src('services/oldRequestGate').forceDays(0);
+  return () => { Object.assign(sc, original); src('services/oldRequestGate').forceDays(null); };
 }
 
 /**

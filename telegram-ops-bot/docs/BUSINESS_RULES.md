@@ -2089,6 +2089,63 @@ Spec: `specs/ATT-RPT-2_ATTENDANCE_BY_DATES_AND_PERSON.md`.
   may be approved in either order; with a photo already live the admin
   chooses between adding a page and replacing.
 
+## 27 · An old request asks before it is approved, and every approval names its approver
+
+**Locked 19-Dec-2026 (owner, APR-OLD).** *(26 is kept for the audit report's
+unit, AUD-D2, which is built and waits for its own word to go live.)*
+
+> "I can see all these approvals being approved by a user whose number is
+> shown, but there is no name for that. Let me know how I will get it and who
+> this user is. Also, the approval which is being approved, I need to check
+> against which approval and what access has been provided to them. There
+> could be an approval made by mistake"
+
+That morning one admin approved everything waiting in three groups of the
+🛂 Approvals list in six minutes; fourteen of the requests were 99 to 222
+days old, and each was carried out against the records of that day. On the
+four changes proposed: *"Go with the recommendation."*
+
+- **A request that has waited 14 days or more asks before it is approved.**
+  The bot shows the admin how old it is, what it is, and who raised it when,
+  with `✅ Approve anyway` and `❌ Reject`. Nothing is signed, written or
+  started until ✅ Approve anyway. The number of days is Settings
+  `APPROVAL_OLD_DAYS` (14; `0` = the question is off; an empty cell is 14).
+- **It is a question, not a lock.** An old request can still be approved,
+  and who may approve is decided where it always was (§11, §21). Each admin
+  answers for themselves: on a two-admin request the second admin is asked
+  too. An answer stands for one hour.
+- **A request whose date cannot be read, or lies in the future, is asked
+  about.**
+- **Every door that approves asks:** the request's card, the 🛂 inbox, the
+  routing chips of a person request (before the routing is written), a sale
+  wizard picked up again, the supplier picker of a request that was never
+  approved (the person who was picked is assigned at the answer), and the
+  buttons of the steps an approval opens (a typed amount, an entered rate,
+  the paying account), whose figure is carried through the question.
+- **Not asked:** rejecting; closing a sale whose goods are gone as done (it
+  runs nothing); a transfer's own steps (§8 has its own reminders); a
+  re-pick after a supplier declined; the last step of the sale wizard.
+- **A request that cannot be read approves nothing.** The admin is told to
+  tap again.
+- **Every approval names its approver.** The name on the Users sheet stands
+  alone. A person with no Users row is shown by the name they gave Telegram
+  WITH their number beside it (`Musa K (8794000000)`): a Telegram name is
+  chosen by its holder, so it never stands alone on a record of who
+  approved. Only when no name can be found is the number shown alone.
+  Records already written with a bare number are looked up again when they
+  are shown; the sheet is not rewritten.
+- **The admins are listed on 👥 Manage Users**, by number and name. Who can
+  approve in 🛂 Approvals is the Railway `ADMIN_IDS` list and nothing typed
+  into a sheet (§22 says the same of the backup). A person who holds the
+  admin role on the Users sheet without being on that list is named there
+  too, with what the bot lets them do. **What it lets them do is older than
+  this rule and is the owner's to rule on:** among other things a request
+  of theirs that needs two admins is approved by one admin, they approve
+  transfer dispatches and confirm receipts, a transfer they dispatch
+  themselves moves stock at once, and they see customer balances.
+
+Spec: `specs/APR-OLD_OLD_REQUESTS_AND_APPROVER_NAMES.md`.
+
 ## Direction recorded (15-Dec-2026): each person sees what concerns their work
 
 Not a build yet. The owner, signing off the bale switch:
@@ -2183,5 +2240,8 @@ Not a build yet. The owner, signing off the bale switch:
 | 15-Dec-2026 | Found while proposing the switch, reproduced offline: an admin's own transfer dispatch changed stock first and wrote its bale numbers on its request only afterwards, and found its rows by row id alone. A number exchanged between two bales in that moment would have put the wrong number on the road, and nothing that reads the waiting requests could see the dispatch coming. The dispatch now records its picked numbers on its row before it moves anything, and a move by row id refuses a row whose number is no longer the number picked. | §1 (15-Dec amendment: "whatever changes stock names its bales first"), §8 |
 | 15-Dec-2026 | Found the same day, reproduced offline: a label picture sent as a File in ✏️ Edit Bale reached no admin (only a photo was passed on), and a bale edit's picture was never shown again in 🛂 Approvals or in the hourly reminder. Both kinds now reach every other admin before the card, the inbox carries a chip that opens the picture, and the reminder sends it again. | §3 (the image is the evidence the second admin signs against) (FIX-EDBPHOTO) |
 | 19-Dec-2026 | A transfer for a customer had to carry a design's complete bales AND the thans left in its opened bales, repacked together (owner, 16-Dec, with the Supply Request picker reading `2B + 6t` beside a transfer card reading `Shade 3 ×3`). An opened bale counted as one bale on every transfer door, the warehouse person saw bare numbers and could neither see nor choose the thans, ticking an opened bale sent every than it held, and every card counted in bales. Owner's rulings of 19-Dec: the repacked thans are no longer in their bale number and the total of thans is the truth; a complete bale is never opened for a transfer; bales, loose thans or both, at the order and at the load; the order is a guide and every difference is said in words; one tap may take all the loose thans of a line; a view switch on the admin's card; the destination store's selling screens are a second step. | §8 (TRF-26), §2, §4, §6c, §1 |
+| 19-Dec-2026 | Between 09:26 and 09:32 one admin went through three groups of the 🛂 Approvals list and approved at least 21 requests; fourteen had waited 99 to 222 days (old catalogue photos, two warehouses, two people added, one switched off) and each ran against the records of that day. A waiting request never expired and nothing asked before an old one was approved. The approver had no row on the Users sheet, and every card and record showed a bare number: the executor looked the name up without a bot and the miss was cached, so Telegram was never asked. 86 usage-log events were lost the same morning because the age of an old request, in milliseconds, did not fit an integer column and Postgres refused the whole batch. | §27 (APR-OLD, APR-NAME, ADM-1, FIX-USAGEDUR) |
+| 19-Dec-2026 | Found while building §27, read from the code: an Approve on a request that could not be READ (both reads of the queue failed) went on with no row, so every guard that starts with "is there a row" was skipped (decided already, your own request, super-admin only, the second admin of a two-admin request) and the executor read the queue by itself: when its own read then succeeded, the request was carried out on that one tap. | §27: a request that cannot be read approves nothing |
+| 19-Dec-2026 | Found by the independent review of §27's admins list, read from the code and reproduced in a test: `⧉ Reject as duplicate` accepted anyone the bot calls an admin (the Users-sheet role included), wrote `Duplicate of R-XXXX …` on the request, and then handed the tap to the ordinary reject, which takes only an id of `ADMIN_IDS`. A person with the sheet role alone was refused AFTER the reason was written: the request stayed open carrying a reject reason nobody had decided. Older than §27 (10-Nov-2026). | FIX-DUPNOTE: the chip asks the reject's own question before it writes |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

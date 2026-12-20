@@ -26,6 +26,8 @@
  *                         at most once per REQUEST_NUDGE_HOURS (owner: a day)
  *   📋 Open it            `apg:st:<id>`    — where the request stands
  *   ⧉ Reject as duplicate `apg:dup:<id>`   — admin, one tap, on a flagged twin
+ *   ✅ Approve anyway     `apg:oy:<id>`    — APR-OLD: the confirm card of an old request
+ *   ❌ Reject             `apg:on:<id>`    — (services/oldRequestGate.js)
  *
  * What it deliberately does NOT do: decide or execute. `approvalEvents`
  * and the executors stay as they are, and `risk/evaluate.js` stays the one
@@ -453,11 +455,14 @@ async function showStatus(bot, chatId, userId, requestId) {
     return;
   }
   const aj = row.actionJSON || {};
-  const trail = progress.trailOf(aj);
-  for (const s of trail) if (!s.name && s.id) s.name = await nameOf(s.id, bot);
+  // APR-NAME — every signer by name: a signature recorded while a name could
+  // not be read holds the bare number, and is looked up again for the card.
+  const approverStamp = require('./approverStamp');
+  const trail = await approverStamp.refreshTrail(progress.trailOf(aj), bot);
+  const shownRow = row.approver ? { ...row, approver: await approverStamp.displayLabel(row.approver, bot) } : row;
   const pending = String(row.status || '').toLowerCase() === 'pending';
   const text = progress.buildStatus({
-    row, signoffs: trail, required: requiredFor(row),
+    row: shownRow, signoffs: trail, required: requiredFor(row),
     raisedByName: await nameOf(row.user, bot),
     ageWords: pending ? `${ageWords(row.createdAt)} waiting` : '',
   });
@@ -477,11 +482,17 @@ async function showStatus(bot, chatId, userId, requestId) {
  */
 async function rejectAsDuplicate(bot, callbackQuery, requestId) {
   const uid = String(callbackQuery.from.id);
-  const auth = require('../middlewares/auth');
   const answer = async (text, alert) => {
     try { await bot.answerCallbackQuery(callbackQuery.id, { text, show_alert: !!alert }); } catch (_) { /* stale query */ }
   };
-  if (!auth.isAdmin(uid)) { await answer('Admins only.', true); return; }
+  // FIX-DUPNOTE (19-Dec-2026) — the reject this hands over to takes only an
+  // id in Railway ADMIN_IDS (the approval handler's own question), so the
+  // same question is asked here, BEFORE the reason is stamped. A person with
+  // the admin role on the Users sheet alone used to pass the wider "is an
+  // admin" check, leave "Duplicate of …" on the row, and then be refused:
+  // the request stayed open with a reason nobody had decided.
+  const config = require('../config');
+  if (!((config.access && config.access.adminIds) || []).map(String).includes(uid)) { await answer('Admins only.', true); return; }
   const row = await queueRepo().getByRequestId(requestId);
   if (!row || String(row.status || '').toLowerCase() !== 'pending') { await answer('Already resolved — nothing to do.', true); return; }
   let others = [];
@@ -573,6 +584,14 @@ async function handleCallback(bot, callbackQuery) {
   }
   if (op === 'st') { await answer(); await showStatus(bot, chatId, userId, id); return true; }
   if (op === 'dup') { await rejectAsDuplicate(bot, callbackQuery, id); return true; }
+  // APR-OLD — the confirm card of an old request: ✅ Approve anyway
+  // (`apg:oy:<id>[:<c|p|ok|s<user id>>]`: the tail is the routing chip or the
+  // supplier the card was drawn for) and ❌ Reject (`apg:on:<id>`). The tap is not
+  // answered here: the ordinary handler it is handed to answers it.
+  if (op === 'oy' || op === 'on') {
+    await require('./oldRequestGate').decide(bot, callbackQuery, op === 'oy' ? 'approve' : 'reject', id);
+    return true;
+  }
   await answer();
   return true;
 }

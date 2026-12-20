@@ -919,9 +919,11 @@ function docPeekChips(aj, idx) {
 async function paymentStatusLine(live, bot) {
   const aj = (live && live.actionJSON) || {};
   if (aj.action !== 'request_payment') return '';
+  // The finance seat who paid or declined is not an approver: the plain
+  // name, as the Paid and Declined notices print the same person.
   const nameOf = async (id) => {
     try {
-      return (await require('../services/approverStamp').labelFor({ actorId: id, bot })) || String(id || '');
+      return (await require('../services/approverStamp').labelFor({ actorId: id, bot, plain: true })) || String(id || '');
     } catch (_) { return String(id || ''); }
   };
   try {
@@ -929,7 +931,8 @@ async function paymentStatusLine(live, bot) {
     const queueStatus = String(live.status || '').toLowerCase();
     let line = '';
     if (queueStatus === 'rejected' || (pay && pay.status === 'rejected')) {
-      line = `❌ Rejected by ${live.approver || 'admin'}`;
+      // APR-NAME — a rejecter stored as a bare number is looked up again.
+      line = `❌ Rejected by ${(await require('../services/approverStamp').displayLabel(live.approver, bot)) || 'admin'}`;
     } else if (!pay) {
       line = '';
     } else if (pay.status === 'done') {
@@ -988,7 +991,14 @@ async function renderItem(bot, chatId, userId, idx) {
       // confirmed arrival, so it is worded as received, never as an approval.
       const isTransfer = TRANSFER_ACTIONS.includes(String((live.actionJSON || {}).action || ''));
       const verdict = st === 'approved' ? (isTransfer ? 'received' : 'approved') : st;
-      const byWhom = live.approver ? ` by ${mdEscape(String(live.approver))}` : '';
+      // APR-NAME — a decider stored as a bare number (an admin with no Users
+      // row, stamped before 19-Dec-2026) is looked up again for the record.
+      const decider = live.approver ? await require('../services/approverStamp').displayLabel(live.approver, bot) : '';
+      // The sentence is drawn in italics, and inside italics nothing can be
+      // escaped: a name that holds an underscore (a Telegram name is chosen
+      // by its holder) would end the italics early and Telegram would refuse
+      // the whole record. `italic` prints such a sentence plain and escaped.
+      const byWhom = decider ? ` by ${String(decider)}` : '';
       // REV-1 — an approved sale can be reverted from its own record: the
       // admin sees whether a revert is done, waiting, or can be asked for.
       const saleRevert = require('../services/saleRevert');
@@ -1003,7 +1013,7 @@ async function renderItem(bot, chatId, userId, idx) {
         else if (rs.state === 'none') revertRows.push([{ text: '↩️ Revert this sale', callback_data: `abx:rev:${idx}` }]);
       }
       await render(bot, chatId, userId,
-        `${escCard(card)}\n\n${st === 'approved' ? '✅' : '❌'} _Already ${verdict}${byWhom}${when} — no action needed._${payLine}${revertLine}`,
+        `${escCard(card)}\n\n${st === 'approved' ? '✅' : '❌'} ${require('../services/transferPurpose').italic(`Already ${verdict}${byWhom}${when} — no action needed.`)}${payLine}${revertLine}`,
         [
           ...(peekChips.length ? [peekChips] : []),
           ...revertRows,
@@ -1216,6 +1226,9 @@ async function delegateDecision(bot, query, userId, ref, decision, opts) {
   // was decided, so this card stays as it is (its buttons, no footer). The
   // pick comes back through here (paymentFlow.pickPayFrom) and ends below.
   if (outcome && outcome.asked) return;
+  // APR-OLD review (19-Dec-2026) — a request that could not be READ was not
+  // decided either: the card stays for another try, as the alert says.
+  if (outcome && outcome.refused === 'unreadable') return;
 
   // The decided card is now a record. Re-anchor the inbox onto a FRESH
   // message so the admin can carry straight on — and so this never competes

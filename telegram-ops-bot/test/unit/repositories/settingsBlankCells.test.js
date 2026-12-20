@@ -70,6 +70,7 @@ const IN_DEFAULTS = {
   REQUEST_NUDGE_HOURS: 'number',
   APPROVAL_TWIN_GUARD: 'number',
   APPROVAL_DOUBLE_TAP_SECONDS: 'number',
+  APPROVAL_OLD_DAYS: 'number',             // APR-OLD — default 14; an empty cell is 14, never "off"
   TYPED_CUSTOMER_LINE: 'number',           // CUS-4 — default 1 (on); an empty cell is still on
   ADD_CUSTOMER_APPROVALS: 'number',        // ACA-1 — default 1 (one admin); an empty cell is one admin, never 0
   OFFSITE_BACKUP_ENABLED: 'number',        // BKP-4 — default 0 (OFF); an empty cell is off too

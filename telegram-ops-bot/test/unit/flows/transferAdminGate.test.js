@@ -105,6 +105,47 @@ test('an ADMIN dispatching flips immediately — their action is the approval', 
   assert.equal(st.row.actionJSON.stage, 'in_transit');
 });
 
+test('a person with the admin role on the Users sheet who is NOT in ADMIN_IDS dispatches at once too', async () => {
+  // ADM-1 (19-Dec-2026) — 👥 Manage Users tells the owner so
+  // (userRoster.SHEET_ADMIN_LINES: "a transfer they dispatch themselves
+  // moves stock at once"). This pins what the screen says: completeDispatch
+  // asks the wider "is an admin" question, which the sheet role answers.
+  // Whether such a person should hold that power is the owner's to rule on;
+  // a change here changes that line.
+  const usersRepository = require(path.join(SRC, 'repositories/usersRepository'));
+  const auth = require(path.join(SRC, 'middlewares/auth'));
+  const SHEET_ADMIN = '5151';
+  const realGetAll = usersRepository.getAll;
+  usersRepository.getAll = async () => [
+    { user_id: SHEET_ADMIN, name: 'Office', role: 'admin', status: 'active' },
+    { user_id: ABDUL, name: 'Abdul', role: 'employee', status: 'active' },
+  ];
+  try {
+    await auth.refresh();
+    assert.equal(auth.isAdmin(SHEET_ADMIN), true, 'the sheet role answers the wider question');
+    assert.equal(String(process.env.ADMIN_IDS).split(',').map((x) => x.trim()).includes(SHEET_ADMIN), false, 'and they are not on the Railway list');
+    const st = harness();
+    const done = await flow._internals.completeDispatch(createFakeBot(),
+      { requestId: REQ, pl: [{ sel: ['869'] }], leftOn: '2026-08-04' }, SHEET_ADMIN);
+    assert.equal(done.ok, true);
+    assert.notEqual(done.adminReview, true, 'not parked for an admin');
+    assert.equal(st.flips.length, 1, 'the stock moved on their own dispatch');
+    assert.equal(st.row.actionJSON.stage, 'in_transit');
+    // the employee beside them is still parked
+    const st2 = harness();
+    const parked = await flow._internals.completeDispatch(createFakeBot(),
+      { requestId: REQ, pl: [{ sel: ['869'] }], leftOn: '2026-08-04' }, ABDUL);
+    assert.equal(parked.adminReview, true);
+    assert.equal(st2.flips.length, 0);
+  } finally {
+    // forget the sheet-role admin again, without ever reading a real sheet
+    usersRepository.getAll = async () => [];
+    await auth.refresh();
+    usersRepository.getAll = realGetAll;
+  }
+  assert.equal(require(path.join(SRC, 'middlewares/auth')).isAdmin('5151'), false, 'the later tests start without them');
+});
+
 test('approve runs the REAL dispatch with the stored picks and stamps who', async () => {
   const st = harness();
   {

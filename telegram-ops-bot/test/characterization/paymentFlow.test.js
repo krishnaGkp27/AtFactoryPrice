@@ -646,6 +646,63 @@ test('PAY-1/2: Decline needs a reason; the reason reaches the requester AND both
   assert.deepEqual(EVENTS.find((e) => e.kind === 'notified').detail, { notice: 'declined', to: [ABDUL, AJEET, JOHN] });
 });
 
+/* ── APR-NAME (19-Dec-2026): a stored bare number on the notices ── */
+
+test('APR-NAME: the Paid and Declined notices name an approver whose record holds a bare number', async () => {
+  const MUSA = '8794000000'; // made up: an admin with no row on the Users sheet
+  NAMES[MUSA] = `Musa K (${MUSA})`; // what the name lookup answers for an approver
+  try {
+    reset();
+    seedApproved({ approved_by: `Ajeet ‖ ${MUSA}` });
+    seedApprovedEvent();
+    const bot = createFakeBot();
+    await controller.handleCallbackQuery(bot, cb('pay:done:PAY-9', OFFICE, 4321));
+    const paid = dmsTo(bot, ABDUL)[0].args.text;
+    assert.ok(paid.endsWith(`Ref PAY-9 · approved by Ajeet ‖ Musa K (${MUSA})`), paid);
+    assert.equal(REQUESTS[0].approved_by, `Ajeet ‖ ${MUSA}`, 'the stored cell stands');
+
+    reset();
+    seedApproved({ payment_id: 'PAY-7', approved_by: MUSA });
+    QUEUED[0].actionJSON.payment_id = 'PAY-7';
+    const bot2 = createFakeBot();
+    await controller.handleCallbackQuery(bot2, cb('pay:dec:PAY-7', OFFICE, 4321));
+    await controller.handleMessage(bot2, msg(OFFICE, 'Account name does not match the invoice'));
+    const declined = dmsTo(bot2, ABDUL)[0].args.text;
+    assert.ok(declined.endsWith(`Ref PAY-7 · approved by Musa K (${MUSA})`), declined);
+  } finally {
+    delete NAMES[MUSA];
+  }
+});
+
+test('APR-NAME: My requests names a signer whose signature was stored as a bare number', async () => {
+  const MUSA = '8794000000';
+  NAMES[MUSA] = `Musa K (${MUSA})`;
+  try {
+    reset();
+    REQUESTS.push({
+      payment_id: 'PAY-3', payee_name: 'Abdul', payee_type: 'employee', amount_ngn: 4000,
+      account_number: '7048940378', bank: 'OPAY', status: 'pending_approval', raised_by: ABDUL,
+      raised_at: '2026-09-09T13:32:00.000Z', approval_request_id: 'REQ-3',
+    });
+    QUEUED.push({
+      requestId: 'REQ-3', user: ABDUL, status: 'pending',
+      actionJSON: { action: 'request_payment', payment_id: 'PAY-3', approvals: [MUSA], signoffs: [{ id: MUSA, name: MUSA, at: '2026-09-09T13:40:00.000Z' }] },
+    });
+    const realPending = approvalQueueRepository.getAllPending;
+    approvalQueueRepository.getAllPending = async () => QUEUED.filter((q) => q.status === 'pending');
+    try {
+      const bot = createFakeBot();
+      await controller.handleCallbackQuery(bot, cb('act:payments', ABDUL));
+      await controller.handleCallbackQuery(bot, cb('pay:start:mine', ABDUL));
+      assert.ok(lastText(bot).includes(`🔏 1 signed — Musa K (${MUSA})`), lastText(bot));
+    } finally {
+      approvalQueueRepository.getAllPending = realPending;
+    }
+  } finally {
+    delete NAMES[MUSA];
+  }
+});
+
 /* ── my requests ── */
 
 test('PAY-1/2: My requests reports each one in plain words, with its reason', async () => {

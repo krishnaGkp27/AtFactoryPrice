@@ -2961,6 +2961,24 @@ async function purposeRows(requestId, row, viewerId) {
   return out;
 }
 
+/**
+ * APR-NAME (19-Dec-2026) — a closed transfer names who closed it. A row
+ * stamped before that day may hold a bare number where an admin has no row
+ * on the Users sheet: it is looked up again when the card is drawn. The
+ * stored cell is never rewritten; anything that is not a bare number comes
+ * back exactly as stored. Never throws.
+ */
+async function withCloser(row, bot) {
+  if (!row || String(row.status) !== 'rejected' || !row.approver) return row;
+  try {
+    // With no bot of the caller's, the one bound at boot is asked.
+    const shown = await require('../services/approverStamp').displayLabel(row.approver, bot);
+    return shown && shown !== row.approver ? { ...row, approver: shown } : row;
+  } catch (_) {
+    return row;
+  }
+}
+
 /** Best-effort id→name map for the people on a transfer. */
 async function nameMap(ids) {
   const out = {};
@@ -3002,6 +3020,7 @@ async function pushContext(requestId, aj) {
 
 /** Full detail card for the "View details" expansion. */
 async function detailCard(row, opts = {}) {
+  row = await withCloser(row);
   const aj = await ensureLineBales(row.actionJSON);
   const names = await nameMap([aj.dispatcher, aj.receiver]);
   const head = [
@@ -5858,6 +5877,7 @@ async function showActionCard(bot, query, requestId, opts = {}) {
   // TRF-25 — the card is drawn from the transfer as it stands once the
   // decision on its new customer is settled (as the View details card does).
   row = await settleCustomerNotice(bot, row, userId);
+  row = await withCloser(row, bot);
   const aj = row.actionJSON;
   // TRF-25 — whatever card a list or a request number opens, the buttons
   // that are the reader's own are on it: 👤 Name the customer (until one is

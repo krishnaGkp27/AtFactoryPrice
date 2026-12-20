@@ -47,9 +47,45 @@ const money = require('../utils/money');
  *      appearing on digest cards). Pass `bot` whenever you have one.
  *   4. The raw id, only when every source comes up empty.
  * Results are cached ~10 min so list renders don't hammer Sheets/Telegram.
+ *
+ * APR-NAME (19-Dec-2026). The cache keeps HOW a name was found, and whether
+ * Telegram was asked. Before this it kept only the text: the approval
+ * executor stamps the Approver cell through this lookup with no bot, so the
+ * bare id of an admin who has no Users row was cached as their "name" for ten
+ * minutes, and the card built a moment later WITH the bot never reached
+ * Telegram: an admin with no row on the Users sheet was printed, and stored,
+ * as a ten-digit number.
  */
-const _nameCache = new Map(); // id → { label, at }
+const _nameCache = new Map(); // id → { name, source, triedBot, at }
+const _nameAsks = new Map(); // `${id}|bot` / `${id}|nobot` → the lookup under way
+let _pendingMemo = null; // { at, rows: Promise } — the PendingUsers rows, kept a few seconds
+const PENDING_MEMO_MS = 5 * 1000;
 const NAME_CACHE_TTL_MS = 10 * 60 * 1000;
+/** "No name" from a lookup that DID ask Telegram is believed only this long. */
+const NAME_MISS_TTL_MS = 60 * 1000;
+/** Only an id made of digits is put to Telegram (a script's `drive-import` is not a chat). */
+const TELEGRAM_ID_RE = /^\d{1,16}$/;
+/**
+ * How long a name lookup waits for Telegram. The approval executor stamps the
+ * Approver cell through this lookup: a slow Telegram answer must never hold
+ * up the write that closes a request. Past it the lookup answers "no name"
+ * (the number is printed) and the next reader asks again within a minute.
+ */
+const NAME_ASK_MS = 3000;
+let _nameAskMs = NAME_ASK_MS;
+
+/**
+ * The promise's answer, or a rejection once `ms` have passed. The timer is
+ * cleared either way; it is not unref'd, so a wait that is the only thing
+ * left still ends with its rejection.
+ */
+function withinMs(promise, ms) {
+  let timer = null;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+  });
+  return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * LBL-1 (owner, 07-Aug-2026) — the owner's vocabulary for action codes, in
@@ -86,37 +122,128 @@ function actionLabel(action) {
   return ACTION_LABELS[a] || a.replace(/_/g, ' ');
 }
 
-async function resolveUserLabel(userId, bot) {
+/**
+ * APR-NAME — who a Telegram id is, and where the name comes from.
+ * `source` is 'users' (the Users sheet: the company's own record), 'pending'
+ * (PendingUsers: what the person's Telegram profile said when they pressed
+ * Start), 'telegram' (the profile name, asked now) or 'none'.
+ * Never throws; a source that cannot be read is passed over.
+ * @param {string|number} userId
+ * @param {object} [bot] pass it whenever there is one: without it Telegram is not asked
+ * @returns {Promise<{id:string, name:string, source:'users'|'pending'|'telegram'|'none'}>}
+ */
+async function lookupUser(userId, bot) {
   const key = String(userId || '').trim();
-  if (!key) return 'Unknown';
+  if (!key) return { id: '', name: '', source: 'none' };
+  const canAsk = !!bot && typeof bot.getChat === 'function' && TELEGRAM_ID_RE.test(key);
   const hit = _nameCache.get(key);
-  if (hit && Date.now() - hit.at < NAME_CACHE_TTL_MS) return hit.label;
-  let label = '';
+  if (hit) {
+    const miss = hit.source === 'none';
+    const ttl = miss && hit.triedBot ? NAME_MISS_TTL_MS : NAME_CACHE_TTL_MS;
+    const fresh = Date.now() - hit.at < ttl;
+    // A "no name" answer found WITHOUT Telegram is no answer for a caller
+    // who can ask Telegram.
+    if (fresh && !(miss && !hit.triedBot && canAsk)) return { id: key, name: hit.name, source: hit.source };
+  }
+  // One lookup per id at a time: a list that names the same person on eight
+  // rows asks the sheets and Telegram once.
+  const flight = `${key}|${canAsk ? 'bot' : 'nobot'}`;
+  const underWay = _nameAsks.get(flight);
+  if (underWay) return underWay;
+  const asking = lookupUserNow(key, bot, canAsk).finally(() => { _nameAsks.delete(flight); });
+  _nameAsks.set(flight, asking);
+  return asking;
+}
+
+/** The lookup itself (lookupUser has answered from the cache where it could). Never throws. */
+async function lookupUserNow(key, bot, canAsk) {
+  let name = '';
+  let source = 'none';
+  let triedBot = false;
   try {
     const u = await usersRepository.findByUserId(key);
-    if (u && u.name) label = u.name;
+    if (u && u.name) { name = String(u.name); source = 'users'; }
   } catch (_) { /* next source */ }
-  if (!label) {
+  if (!name) {
     try {
-      const pendingUsersRepository = require('../repositories/pendingUsersRepository');
-      const rows = await pendingUsersRepository.getAll();
-      const p = rows.find((r) => String(r.telegram_id) === key);
-      if (p) label = [p.first_name, p.last_name].filter(Boolean).join(' ') || (p.username ? `@${p.username}` : '');
+      const rows = await pendingRowsSoon();
+      const p = (rows || []).find((r) => String(r.telegram_id) === key);
+      if (p) name = [p.first_name, p.last_name].filter(Boolean).join(' ') || (p.username ? `@${p.username}` : '');
+      if (name) source = 'pending';
     } catch (_) { /* next source */ }
   }
-  if (!label && bot && typeof bot.getChat === 'function') {
+  if (!name && canAsk) {
+    triedBot = true;
     try {
-      const c = await bot.getChat(key);
-      label = [c.first_name, c.last_name].filter(Boolean).join(' ') || (c.username ? `@${c.username}` : '');
-    } catch (_) { /* user never messaged the bot */ }
+      const c = await withinMs(bot.getChat(key), _nameAskMs);
+      name = (c && ([c.first_name, c.last_name].filter(Boolean).join(' ') || (c.username ? `@${c.username}` : ''))) || '';
+      if (name) source = 'telegram';
+    } catch (_) { /* never messaged the bot, or Telegram did not answer in time */ }
   }
-  if (!label) label = key;
-  _nameCache.set(key, { label, at: Date.now() });
-  return label;
+  // Two lookups of one id can be under way together, one with a bot and one
+  // without. A "no name" found WITHOUT asking Telegram never replaces what
+  // the other found meanwhile (a name, or a "no name" that did ask Telegram):
+  // it would hide that answer from every caller without a bot.
+  const now = Date.now();
+  const held = _nameCache.get(key);
+  if (!name && !triedBot && held) {
+    const ttl = held.source === 'none' ? (held.triedBot ? NAME_MISS_TTL_MS : 0) : NAME_CACHE_TTL_MS;
+    if (now - held.at < ttl) return { id: key, name: held.name, source: held.source };
+  }
+  _nameCache.set(key, { name, source, triedBot, at: now });
+  return { id: key, name, source };
+}
+
+/**
+ * The PendingUsers rows, read at most once in PENDING_MEMO_MS. That sheet
+ * has no cache of its own, and a screen that names several people who are
+ * not on the Users sheet would otherwise read it once for each of them.
+ */
+function pendingRowsSoon() {
+  const now = Date.now();
+  if (_pendingMemo && now - _pendingMemo.at < PENDING_MEMO_MS) return _pendingMemo.rows;
+  const rows = Promise.resolve().then(() => require('../repositories/pendingUsersRepository').getAll());
+  const memo = { at: now, rows };
+  _pendingMemo = memo;
+  rows.catch(() => { if (_pendingMemo === memo) _pendingMemo = null; }); // a failed read is not kept
+  return rows;
+}
+
+/**
+ * APR-NAME — an APPROVER as cards and records print them: the Users-sheet
+ * name alone; else the name the person gave Telegram WITH the number beside
+ * it (a profile name is chosen by its holder, so it never stands alone on a
+ * record of who approved); else the number.
+ * @param {{id:string, name:string, source:string}} who from lookupUser
+ * @returns {string}
+ */
+function approverText(who) {
+  if (!who || !who.id) return '';
+  if (!who.name) return who.id;
+  return who.source === 'users' ? who.name : `${who.name} (${who.id})`;
+}
+
+/**
+ * A person's name for a card. `opts.approver` asks for the approver form
+ * (approverText); without it the text is what it always was: the name, else
+ * the id, and 'Unknown' for no id at all.
+ * @param {string|number} userId
+ * @param {object} [bot]
+ * @param {{approver?:boolean}} [opts]
+ */
+async function resolveUserLabel(userId, bot, opts) {
+  const key = String(userId || '').trim();
+  if (!key) return 'Unknown';
+  const who = await lookupUser(key, bot);
+  if (opts && opts.approver) return approverText(who);
+  return who.name || key;
 }
 
 /** Test hook — clear the name cache. */
-function _resetNameCacheForTests() { _nameCache.clear(); }
+function _resetNameCacheForTests() { _nameCache.clear(); _nameAsks.clear(); _pendingMemo = null; }
+
+/** Test hook: how long a lookup waits for Telegram (no argument = the real wait). Returns the wait now in force. */
+function _setNameAskMsForTests(ms) { _nameAskMs = Number(ms) > 0 ? Number(ms) : NAME_ASK_MS; return _nameAskMs; }
 
 /** Best-effort CRM enrichment — returns { phone, address } or {}. */
 async function customerContact(customerName) {
@@ -1819,8 +1946,11 @@ async function forwardAttachmentsToAdmins(bot, requestId, attachments, excludeId
 module.exports = {
   billMarks, // VRF-5
   resolveUserLabel,
+  lookupUser,
+  approverText,
   actionLabel,
   _resetNameCacheForTests,
+  _setNameAskMsForTests,
   sortSaleItems,
   // CARD-4 — the one enrichment every sale door resolves goods through.
   enrichBundleItems,

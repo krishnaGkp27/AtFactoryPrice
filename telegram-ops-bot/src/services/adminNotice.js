@@ -23,6 +23,15 @@ function bind(bot) {
   _bot = bot || null;
 }
 
+/**
+ * The bot bound at boot, or null. APR-NAME (19-Dec-2026): a service that is
+ * called without a bot (the approval executor) needs one to ask Telegram for
+ * the profile name of an approver who has no row on the Users sheet.
+ */
+function boundBot() {
+  return _bot;
+}
+
 /** Every admin the bot knows: Railway ADMIN_IDS and the Users-sheet admins. */
 function adminIds() {
   const ids = new Set((config.access.adminIds || []).map(String));
@@ -72,4 +81,4 @@ async function tellPeople(ids, text) {
   return sendTo(list, text, 'person(s)');
 }
 
-module.exports = { bind, tell, tellPeople, adminIds };
+module.exports = { bind, boundBot, tell, tellPeople, adminIds };

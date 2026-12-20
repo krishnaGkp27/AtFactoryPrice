@@ -335,10 +335,21 @@ async function sendFinanceCard(bot, paymentId, opts = {}) {
     try {
       pay.approved_by_name = await approverStamp.labelFor({ actorId: pay.approved_by, bot });
     } catch (_) { /* the card matters more than the name on it */ }
+  } else if (pay.approved_by && !pay.approved_by_name) {
+    // APR-NAME — the cell holds the pair as it was stamped ("Krishna ‖
+    // 8794000000" when one name could not be read then): a part that is
+    // only a number is looked up again for the card. The cell is not
+    // rewritten.
+    try {
+      const shown = await approverStamp.displayLabel(pay.approved_by, bot);
+      if (shown && shown !== pay.approved_by) pay.approved_by_name = shown;
+    } catch (_) { /* the stored text stands */ }
   }
   if (pay.raised_by && !pay.raised_by_name) {
     try {
-      pay.raised_by_name = await approverStamp.labelFor({ actorId: pay.raised_by, bot });
+      // The requester is not an approver: the name as every other card
+      // prints it, with no number beside it.
+      pay.raised_by_name = await approverStamp.labelFor({ actorId: pay.raised_by, bot, plain: true });
     } catch (_) { /* same */ }
   }
   const reason = await paymentService.reasonFor(pay);
