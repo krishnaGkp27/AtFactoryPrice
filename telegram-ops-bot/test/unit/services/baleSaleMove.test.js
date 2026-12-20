@@ -300,11 +300,12 @@ test('judge: typed the other way round, the line says which way to type it', asy
   // the bale on the card is 6148 (nothing sold); the typed 6147 holds the sales and a than on the shelf
   let w = world();
   let j = await judged(w, '6147', SELF(w, '6148'));
-  assert.deepEqual(j, { ok: false, code: 'reverse', line: 'Nothing of 6148 was sold.\nThe sold thans are on 6147: type 6147 to 6148.' });
+  // `other` and `rows`: the bale that holds the sales as it was judged (its stored number, its rows), for the door
+  assert.deepEqual(j, { ok: false, code: 'reverse', other: '6147', rows: [2, 3, 4, 5, 6], line: 'Nothing of 6148 was sold.\nThe sold thans are on 6147: type 6147 to 6148.' });
   // the typed 6147 is sold out: nothing of it on the shelf
   w = world({ inventory: [...W_ROWS().slice(0, 4), sold('6147', 5, 'Buyer One', '2026-03-01'), ...R_ROWS()] });
   j = await judged(w, '6147', SELF(w, '6148'));
-  assert.deepEqual(j, { ok: false, code: 'reverse', line: 'Nothing of 6148 was sold.\nThe sold thans are on 6147: type 6147 to 6148.' });
+  assert.deepEqual(j, { ok: false, code: 'reverse', other: '6147', rows: [2, 3, 4, 5, 6], line: 'Nothing of 6148 was sold.\nThe sold thans are on 6147: type 6147 to 6148.' });
 });
 
 test('judge: not this door when neither bale holds a sale, or the typed number is no bale on the shelf for another reason', async () => {
@@ -386,6 +387,61 @@ test('judge: the other-way-round line is judged on the whole rule of the reverse
   const all = await w.inventoryRepository.getAll(true);
   const j = await w.sm.judge({ all, pending: [], typed: '6148', self: SELF(w), loadMoves: async () => { throw new Error('quota'); } });
   assert.equal(j.code, 'unreadable');
+});
+
+test('judge: the other-way-round line is not said when a reason that can change hides one that never will', async () => {
+  // the open bale is 6148 (nothing sold), the typed 6147 holds the sales
+  const rev = async (inventory, moves) => {
+    const w = world({ inventory, ...(moves ? { moves } : {}) });
+    return (await judged(w, '6147', SELF(w, '6148'))).code;
+  };
+  const onRoad = (rows) => rows.map((r) => { if (r[5] === '5') r[7] = 'in_transit'; return r; });
+  const inLagos = (rows) => rows.map((r) => { r[8] = 'Lagos'; return r; });
+  // the plain pair: the hint, also with a than of the open bale on the road, or the open bale in another store
+  assert.equal(await rev([...W_ROWS(), ...R_ROWS()]), 'reverse');
+  assert.equal(await rev([...W_ROWS(), ...onRoad(R_ROWS())]), 'reverse');
+  assert.equal(await rev([...W_ROWS(), ...inLagos(R_ROWS())]), 'reverse');
+  // two receipts never match: no hint, alone or behind a than on the road or another store
+  const otherReceipt = () => R_ROWS().map((r) => { r[19] = 'GRN-9'; return r; });
+  assert.equal(await rev([...W_ROWS(), ...otherReceipt()]), 'not_this_door');
+  assert.equal(await rev([...W_ROWS(), ...onRoad(otherReceipt())]), 'not_this_door');
+  assert.equal(await rev([...W_ROWS(), ...inLagos(otherReceipt())]), 'not_this_door');
+  // another indent: the same
+  const otherIndent = () => R_ROWS().map((r) => { r[1] = 'ST/9999'; return r; });
+  assert.equal(await rev([...W_ROWS(), ...otherIndent()]), 'not_this_door');
+  assert.equal(await rev([...W_ROWS(), ...onRoad(otherIndent())]), 'not_this_door');
+  assert.equal(await rev([...W_ROWS(), ...inLagos(otherIndent())]), 'not_this_door');
+  // a waiting request on the open bale can change; behind it, two receipts cannot
+  const sale = { requestId: '9BF6-1', actionJSON: { action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '6148', thanNo: 5 }] } };
+  let w = world();
+  assert.equal((await judged(w, '6147', SELF(w, '6148'), [sale])).code, 'reverse');
+  w = world({ inventory: [...W_ROWS(), ...otherReceipt()] });
+  assert.equal((await judged(w, '6147', SELF(w, '6148'), [sale])).code, 'not_this_door');
+  // a than with NO store needs the sheet: no hint
+  assert.equal(await rev([...W_ROWS(), ...R_ROWS().map((r) => { if (r[5] === '5') r[8] = ''; return r; })]), 'not_this_door');
+  // The store the pair is judged in is where the SALES are. The bale that holds them has its FIRST than on
+  // the shelf in another store (it can come back): the hint is still said.
+  const firstThanAway = () => [
+    inv('6147', 1, 30, { wh: 'Lagos' }),
+    sold('6147', 2, 'Buyer Two', '2026-08-06'),
+    sold('6147', 3, 'Buyer Two', '2026-07-13'),
+    ...R_ROWS(),
+  ];
+  const twoSales = () => [
+    move('6147', 'receive', { thans: 3 }),
+    move('6148', 'receive', { thans: 5, current: true }),
+    move('6147', 'sale', { at: '2026-07-13T10:00:00.000Z', to: 'sold @ Kano office' }),
+    move('6147', 'sale', { at: '2026-08-06T10:00:00.000Z', to: 'sold @ Kano office', current: true }),
+  ];
+  assert.equal(await rev(firstThanAway(), twoSales()), 'reverse');
+  // A SOLD than never moves: the bale's sold thans in two stores can never be corrected. No hint.
+  const soldInTwoStores = () => [
+    sold('6147', 1, 'Buyer One', '2026-02-27'),
+    sold('6147', 2, 'Buyer Two', '2026-08-06', { wh: 'Lagos' }),
+    inv('6147', 3, 30),
+    ...R_ROWS(),
+  ];
+  assert.equal(await rev(soldInTwoStores(), [move('6147', 'receive', { thans: 3 }), move('6148', 'receive', { thans: 5, current: true })]), 'not_this_door');
 });
 
 test('pairsAlike: each sold than once, with the same than number, shade and length on the other bale', () => {
@@ -496,12 +552,15 @@ test('rule · every sale on record under W names this store (the history link is
   const saleOf = (o) => move('6147', 'sale', { at: '2026-07-13T10:00:00.000Z', to: 'sold @ Kano office', ...o });
   // a sale row written with no store: the store-scoped link would not reach it
   assert.deepEqual(await reason(undefined, { moves: [...base(), saleOf({ from: 'available', to: 'sold' })] }),
-    ['history_store', 'A sale of 6147 is on record with no store.\nIts history cannot follow the sales: tell the developer.']);
+    ['history_store', 'A sale of 6147 is written in the bale history with no store.\nIts history cannot follow the sales: tell the developer.']);
   // a return row with no store counts the same (the sale side)
   assert.deepEqual((await reason(undefined, { moves: [...HISTORY(), move('6147', 'return', { at: '2026-03-02T10:00:00.000Z', from: 'sold', to: 'available' })] }))[0], 'history_store');
-  // a sale on record at another store
+  // a sale written at another store: a fault of the history, said as one (both bales ARE in one store)
   assert.deepEqual(await reason(undefined, { moves: [...base(), saleOf({ from: 'available @ Lagos', to: 'sold @ Lagos' })] }),
-    ['history_store', 'A sale of 6147 is on record at Lagos.\nBoth bales must be wholly in one store.']);
+    ['history_store', 'A sale of 6147 is written in the bale history at Lagos, not at Kano office.\nIts history cannot follow the sales: tell the developer.']);
+  // the store spelled another way in the history is the same fault (the link matches the exact name)
+  assert.deepEqual(await reason(undefined, { moves: [...base(), saleOf({ from: 'available @ Kano', to: 'sold @ Kano' })] }),
+    ['history_store', 'A sale of 6147 is written in the bale history at Kano, not at Kano office.\nIts history cannot follow the sales: tell the developer.']);
   // not counted: a row that is not on the sale side; another bale; another design; another container
   const fine = async (extra) => {
     const w = world({ moves: [...HISTORY(), ...extra] });
@@ -514,6 +573,15 @@ test('rule · every sale on record under W names this store (the history link is
   // a sale row with an EMPTY container and W's design and number is W's: with the store it passes, without it is refused
   await fine([move('6147', 'sale', { batch: '', at: '2026-06-01T10:00:00.000Z', to: 'sold @ Kano office' })]);
   assert.equal((await reason(undefined, { moves: [...HISTORY(), move('6147', 'sale', { batch: '', at: '2026-06-01T10:00:00.000Z', from: 'available', to: 'sold' })] }))[0], 'history_store');
+  // … and one that names ANOTHER store cannot be told to be this bale's (the same number lives in other
+  // containers) and is never reached by the link, written for this store: passed over, it reads as before
+  await fine([move('6147', 'sale', { batch: '', at: '2026-06-01T10:00:00.000Z', from: 'available @ Lagos', to: 'sold @ Lagos' })]);
+  // with W's own container on the row it IS this bale's: refused
+  assert.equal((await reason(undefined, { moves: [...HISTORY(), move('6147', 'sale', { at: '2026-06-01T10:00:00.000Z', from: 'available @ Lagos', to: 'sold @ Lagos' })] }))[0], 'history_store');
+  // a row with no container at THIS store written another way (case, spaces) is most likely this bale's
+  // own old sale, which the link (exact name) would leave behind: refused
+  assert.deepEqual(await reason(undefined, { moves: [...HISTORY(), move('6147', 'sale', { batch: '', at: '2026-06-01T10:00:00.000Z', from: 'available @ Kano  office', to: 'sold @ Kano  office' })] }),
+    ['history_store', 'A sale of 6147 is written in the bale history at Kano  office, not at Kano office.\nIts history cannot follow the sales: tell the developer.']);
 });
 
 test('rule · a container on record, and the same one', async () => {
@@ -752,7 +820,7 @@ test('approve refuses and changes nothing', async (t) => {
     await raise(w);
     await refusesUntouched(w, (x) => {
       x.fake._store.get('ApprovalQueue').push(['9BF6-1', '4242', JSON.stringify({ action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '6148', thanNo: 5 }] }), '', 'pending', '', '', '']);
-    }, 'Nothing was changed: request R-9BF6 (sale bale) is waiting and names bale 6148. It was raised while this correction waited and cannot be approved before it. Reject R-9BF6 (it can be raised again afterwards), then tap ✅ Approve here again. Or reject this request.');
+    }, 'Nothing was changed: request R-9BF6 (sale bale) is waiting and names bale 6148. Neither can be approved while the other waits. Reject R-9BF6 (it can be raised again afterwards), then tap ✅ Approve here again. Or reject this request.');
   });
   await t.test('an open transfer names a bale', async () => {
     const w = world();
@@ -885,7 +953,7 @@ test('witnesses: each alone is enough; none before the write; a pair half exchan
   assert.equal(w.sm.witnesses({ aj: { ...aj, pairs: [] }, fresh, moves: [], requestId: '4F72-AAAA' }).rows, false, 'no stored pair is no proof');
 });
 
-test('rejectable: before the write yes; after it no, by the mark or by the history row; numbers changed by hand were not written by an approval', async () => {
+test('rejectable: before the write yes; after it no, by the mark or by the history row; numbers changed by hand are put back first', async () => {
   const w = world();
   const aj = await raise(w);
   assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: true });
@@ -896,8 +964,19 @@ test('rejectable: before the write yes; after it no, by the mark or by the histo
   assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: false, message: SAVED }, 'the mark removed: the history row');
   const store = w.fake._store.get('BaleMovements');
   store.splice(0, store.length, ...store.filter((r) => r[9] !== 'salemove'));
-  // the rows read exchanged, with no mark and no history row of this request: nobody approved that, so it may be rejected
-  assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: true }, 'both removed: the rows alone are a change made by hand');
+  // the rows read exchanged, with no mark and no history row of this request: a change made by hand. A
+  // rejection would leave the numbers exchanged with no history behind them: Approve records it, or the
+  // numbers are put back first
+  const BY_HAND = 'the sheet already shows the numbers of these sales exchanged, by hand. ✅ Approve records that change. To drop this request instead, put the two numbers back in the sheet as they were, then reject.';
+  assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: false, message: BY_HAND }, 'both removed: the rows alone are a change made by hand');
+  // the numbers put back as they were: the request may be rejected again
+  for (const r of w.fake._store.get('Inventory').slice(1)) {
+    const than = Number(r[5]);
+    if (than <= 4) r[0] = r[0] === '6147' ? '6148' : '6147';
+  }
+  w.inventoryRepository.invalidateCache();
+  assert.deepEqual(colA(w), ORIGINAL_A);
+  assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: true }, 'put back: nothing is written, it may be rejected');
   const saved = w.movesRepo.getAllStrict;
   w.movesRepo.getAllStrict = async () => { throw new Error('quota'); };
   try {
@@ -943,8 +1022,8 @@ test('numbers exchanged by hand while the request waits: the approval records it
   const fresh = await w.inventoryRepository.getAll(true);
   const moves = await w.movesRepo.getAllStrict();
   assert.deepEqual(w.sm.witnesses({ aj, fresh, moves, requestId: '4F72-AAAA' }), { mark: false, history: false, rows: true, any: true });
-  // no approval wrote it: the request may be rejected
-  assert.deepEqual(await w.sm.rejectable({ requestId: '4F72-AAAA', aj }), { ok: true });
+  // no approval wrote it, but the sheet shows it: a rejection is refused until the numbers are put back
+  assert.equal((await w.sm.rejectable({ requestId: '4F72-AAAA', aj })).ok, false);
   // two different admins still stand behind what is recorded
   const own = await apply(w, '4F72-AAAA', '777');
   assert.deepEqual([own.ok, own.message], [false, 'Nothing was changed: a sale correction needs a second admin.']);
@@ -978,10 +1057,163 @@ test('numbers exchanged by hand while the request waits: the approval records it
   // recorded once: the next Approve finds the mark and writes nothing
   const again = await apply(w, '4F72-AAAA', '999');
   assert.equal(again.ok, true);
-  assert.match(again.note, /were already moved to 6148 by an earlier approval/);
+  assert.equal(again.note, '🧾 The numbers of these sales were changed by hand in the sheet (6147 to 6148), and an earlier approval recorded it. This tap closed the request and changed nothing again.');
   assert.equal(w.moveRows().filter((r) => r[9] === 'salemove').length, 2);
   // and it can no longer be rejected
   assert.equal((await w.sm.rejectable({ requestId: '4F72-AAAA', aj: JSON.parse(w.queueRows()[0][2]) })).ok, false);
+});
+
+test('numbers exchanged by hand AND something else changed: the same checks as an ordinary approval refuse, nothing is recorded', async (t) => {
+  const NOTE = ' The sheet already shows the numbers of these sales exchanged, by hand, not by an approval: nothing was recorded.';
+  const BACK = `${NOTE} Put the two numbers back in the sheet as they were, then reject this request. A new one shows the bales as they are now.`;
+  /** The pair numbers exchanged by hand, then one more hand edit on each row. */
+  const handed = (w, also) => {
+    exchangeByHand(w);
+    if (also) for (const r of w.fake._store.get('Inventory').slice(1)) also(r);
+    w.inventoryRepository.invalidateCache();
+  };
+  // each row is named as the request stored it: rows 2 to 6 are 6147's, rows 7 to 11 are 6148's
+  const cases = [
+    ['every row of both bales swapped, not only the sold thans',
+      (r) => { if (Number(r[5]) === 5) r[0] = r[0] === '6147' ? '6148' : '6147'; },
+      'bale 6147 is not as it was when this was sent (than 5 is no longer on row 6).'],
+    ['a paired shelf than sold since',
+      (r) => { if (r[0] === '6147' && r[5] === '1') { r[7] = 'sold'; r[11] = 'Buyer Two'; r[12] = '2026-12-19'; } },
+      'bale 6148 is not as it was when this was sent (than 1 on row 7 changed).'],
+    ['a paired shelf than on the road',
+      (r) => { if (r[0] === '6147' && r[5] === '2') r[7] = 'in_transit'; },
+      'bale 6148 is not as it was when this was sent (than 2 on row 8 changed).'],
+    ['a paired shelf than in another store',
+      (r) => { if (r[0] === '6147' && r[5] === '3') r[8] = 'Lagos'; },
+      'bale 6148 is not as it was when this was sent (than 3 on row 9 changed).'],
+    ['the than of R that has no partner sold since',
+      (r) => { if (r[0] === '6148' && r[5] === '5') { r[7] = 'sold'; r[11] = 'Buyer Two'; r[12] = '2026-12-19'; } },
+      'bale 6148 is not as it was when this was sent (than 5 on row 11 changed).'],
+    ['the sold thans moved to another store',
+      (r) => { if (r[7] === 'sold') r[8] = 'Lagos'; },
+      'bale 6147 is not as it was when this was sent (than 1 on row 2 changed).'],
+    ['another design on a than outside the pairs',
+      (r) => { if (r[0] === '6148' && r[5] === '5') r[3] = '9999'; },
+      'bale 6148 is not as it was when this was sent (another bale carries its number now).'],
+  ];
+  for (const [name, also, why] of cases) {
+    await t.test(name, async () => {
+      const w = world();
+      await raise(w);
+      handed(w, also);
+      await refusesUntouched(w, null, `Nothing was changed: ${why}${BACK}`);
+      assert.equal(w.moveRows().filter((r) => r[9] === 'salemove').length, 0, 'no history row');
+      assert.equal(JSON.parse(w.queueRows()[0][2]).apply, undefined, 'no mark');
+    });
+  }
+  await t.test('an open transfer names a bale: it waits, and says the numbers were changed by hand', async () => {
+    const w = world();
+    await raise(w);
+    handed(w);
+    w.fake._store.get('ApprovalQueue').push(['TRF1-1', '4242', JSON.stringify({ action: 'transfer_stock', packageNos: ['6148'], bales: ['6148'], stage: 'requested', fromWarehouse: 'Kano office', toWarehouse: 'Lagos' }), '', 'pending', '2026-12-20T11:00:00.000Z', '', '']);
+    const res = await refusesUntouched(w, null, /^Nothing was changed: transfer R-TRF1 is open and names bale 6148\..* Then tap ✅ Approve here again\. The sheet already shows the numbers of these sales exchanged, by hand, not by an approval: nothing was recorded\.$/);
+    assert.equal(res.code, 'transfer');
+  });
+  await t.test('a waiting request names a bale: neither can be approved first, and this one cannot be rejected as it stands', async () => {
+    const w = world();
+    const aj = await raise(w);
+    handed(w);
+    w.fake._store.get('ApprovalQueue').push(['9BF6-1', '4242', JSON.stringify({ action: 'sale_bundle', warehouse: 'Kano office', items: [{ packageNo: '6148', thanNo: 5 }] }), '', 'pending', '', '', '']);
+    await refusesUntouched(w, null, `Nothing was changed: request R-9BF6 (sale bale) is waiting and names bale 6148. Neither can be approved while the other waits. Reject R-9BF6 (it can be raised again afterwards), then tap ✅ Approve here again.${NOTE}`);
+    assert.equal((await w.sm.rejectable({ requestId: '4F72-AAAA', aj })).ok, false);
+  });
+  await t.test('the person who asked is no longer an admin: the sentence names the way out that works (a rejection is refused as it stands)', async () => {
+    const w = world();
+    const aj = await raise(w);
+    handed(w);
+    await refusesUntouched(w, null,
+      `Nothing was changed: the person who asked for this correction is not on the bot's own admin list (Railway ADMIN_IDS).${NOTE} Put the two numbers back in the sheet as they were, then reject this request; an admin on that list raises it again.`,
+      '888', '4242');
+    assert.equal((await w.sm.rejectable({ requestId: '4F72-AAAA', aj })).ok, false);
+    // not by hand, the sentence is the ordinary one
+    const w2 = world();
+    await raise(w2);
+    await refusesUntouched(w2, null, 'Nothing was changed: the person who asked for this correction is not on the bot\'s own admin list (Railway ADMIN_IDS). Reject this request; an admin on that list raises it again.', '888', '4242');
+  });
+  await t.test('a number typed by hand in another form (06148 beside 6148) is not recorded: one bale in two forms', async () => {
+    const w = world();
+    await raise(w);
+    // the pair numbers exchanged by hand, the sold rows typed with a leading zero
+    for (const r of w.fake._store.get('Inventory').slice(1)) {
+      const than = Number(r[5]);
+      if (r[0] === '6147' && than <= 4) r[0] = '06148';
+      else if (r[0] === '6148' && than <= 4) r[0] = '6147';
+    }
+    w.inventoryRepository.invalidateCache();
+    const res = await refusesUntouched(w, null, /^Nothing was changed: the number of bale 6148 is stored in two forms on the sheet \(rows [\d, ]+\)\. Make them the same in the sheet first\. Then tap ✅ Approve here again\. The sheet already shows the numbers of these sales exchanged, by hand, not by an approval: nothing was recorded\.$/);
+    assert.ok(res);
+    // made one form, the same approval records it
+    for (const r of w.fake._store.get('Inventory').slice(1)) if (r[0] === '06148') r[0] = '6148';
+    w.inventoryRepository.invalidateCache();
+    assert.equal((await apply(w)).ok, true);
+  });
+  await t.test('an empty row inside the stock stops it like any approval', async () => {
+    const w = world();
+    await raise(w);
+    handed(w);
+    // Below both bales, with stock under it: the rows of the pair keep their place, so this IS the by-hand path.
+    const rows = w.fake._store.get('Inventory');
+    rows.push(new Array(INV_HEADER.length).fill(''));
+    rows.push(inv('6150', 1, 30));
+    w.inventoryRepository.invalidateCache();
+    const before = snapshot(w);
+    const res = await apply(w);
+    assert.equal(res.ok, false);
+    assert.equal(res.message, 'Nothing was changed: row 12 of the Inventory sheet is empty, with stock below it. Remove that empty row in the sheet, then tap ✅ Approve again.');
+    assert.equal(snapshot(w), before);
+  });
+  await t.test('with nothing else changed it is recorded (the clean case stands)', async () => {
+    const w = world();
+    await raise(w);
+    handed(w);
+    const res = await apply(w);
+    assert.equal(res.ok, true, res.message);
+    assert.equal(w.moveRows().filter((r) => r[9] === 'salemove').length, 2);
+    assert.equal(JSON.parse(w.queueRows()[0][2]).apply.byHand, true);
+  });
+});
+
+test('numbers exchanged by hand: a record whose answer is lost says what is in doubt, and the retry still says by hand', async () => {
+  const w = world();
+  await raise(w);
+  exchangeByHand(w);
+  const inv0 = JSON.stringify(w.invRows());
+  const sheets = src('repositories/sheetsClient');
+  const realWrite = sheets.atomicWrite;
+  const realGet = w.queueRepo.getByRequestId;
+  // the write lands, its answer is lost, and the request cannot be read back
+  sheets.atomicWrite = async (ops) => { await realWrite.call(sheets, ops); throw new Error('socket hang up'); };
+  w.queueRepo.getByRequestId = async () => { throw new Error('read failed'); };
+  let first;
+  try { first = await apply(w); } finally { sheets.atomicWrite = realWrite; w.queueRepo.getByRequestId = realGet; }
+  assert.deepEqual([first.ok, first.message], [false, 'It is not known whether the change made by hand (6147 to 6148) was recorded (socket hang up). Do not reject. Tap ✅ Approve again in a minute.']);
+  assert.equal(JSON.stringify(w.invRows()), inv0, 'no stock cell was written');
+  // the next Approve finds the mark: it closes, writes nothing again, and still says the numbers were changed by hand
+  const sent = [];
+  const notice = src('services/adminNotice');
+  const realTell = notice.tell;
+  notice.tell = async (text) => { sent.push(text); };
+  try {
+    const again = await apply(w, '4F72-AAAA', '999');
+    assert.equal(again.ok, true, again.message);
+    assert.equal(again.note, '🧾 The numbers of these sales were changed by hand in the sheet (6147 to 6148), and an earlier approval recorded it. This tap closed the request and changed nothing again.');
+    assert.equal(again.writtenBy, '888');
+    assert.equal(w.moveRows().filter((r) => r[9] === 'salemove').length, 2, 'the history was written once');
+    await again.afterClosed();
+  } finally { notice.tell = realTell; }
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].split('\n').pop(), 'The numbers were changed by hand before the approval, which recorded it.');
+  // an ordinary correction closed on a retry says nothing of the kind
+  const w2 = world();
+  await raise(w2);
+  assert.equal((await apply(w2)).ok, true);
+  const plain = await apply(w2, '4F72-AAAA', '999');
+  assert.equal(plain.note, '🧾 The sales of 6147 were already moved to 6148 by an earlier approval. This tap closed the request and changed nothing again.');
 });
 
 test('numbers exchanged by hand: the admins\' notice says so, the store\'s line is unchanged', () => {
@@ -1078,7 +1310,7 @@ test('once written, the same line typed again is the reversed pair: it says whic
   await raise(w);
   assert.equal((await apply(w)).ok, true);
   close(w, '4F72-AAAA');
-  assert.deepEqual(await judged(w), { ok: false, code: 'reverse', line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' });
+  assert.deepEqual(await judged(w), { ok: false, code: 'reverse', other: '6148', rows: [2, 3, 4, 5, 11], line: 'Nothing of 6147 was sold.\nThe sold thans are on 6148: type 6148 to 6147.' });
 });
 
 /* ── afterClosed ─────────────────────────────────────────────────────── */

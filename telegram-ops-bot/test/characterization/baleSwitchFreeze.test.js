@@ -331,8 +331,18 @@ test('6d. a held bale tapped after the switch was decided: the picker is read ag
   assert.deepEqual(chips(bot), ['759']);
   assert.doesNotMatch(card(bot).args.text, /🔒/, 'the hold note is gone');
   assert.ok(card(bot).args.text.includes('🔓 R-4F72 was decided: the bales here were read again. Check what is ticked.'), card(bot).args.text);
-  // His next tap is an ordinary one, and the one-time line is not repeated.
+  // The chips of the picker that was read again carry its revision. A late second tap of the
+  // chip he pressed before (the old callback) is answered and ticks nothing: by its position
+  // it would mean whatever bale stands there NOW.
+  const fresh = card(bot).args.opts.reply_markup.inline_keyboard.flat().find((b) => b.text === '759');
+  assert.equal(fresh.callback_data, 'trf:bl:t:0:r1');
+  const answered = bot.calls.length;
   await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'the old chip ticks nothing');
+  assert.deepEqual(bot.calls.slice(answered).filter((c) => c.method === 'answerCallbackQuery').map((c) => c.args.opts && c.args.opts.text),
+    ['The bales were read again — use the card on screen.']);
+  // His next tap, on the chip that is on screen, is an ordinary one, and the one-time line is not repeated.
+  await controller.handleCallbackQuery(bot, cb(fresh.callback_data, '777'));
   assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759']);
   assert.deepEqual(chips(bot), ['✅ 759']);
   assert.doesNotMatch(card(bot).args.text, /was decided/);
@@ -546,9 +556,246 @@ test('6d. a picker read again keeps the ticks that still stand: another line\'s 
   sessionStore.set('777', s1);
   fake._store.get('Inventory').forEach((r) => { if (r[0] === '760') r[7] = 'sold'; });
   inventoryRepository.invalidateCache();
-  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  const onScreen = card(bot).args.opts.reply_markup.inline_keyboard.flat().find((b) => b.text === '759');
+  assert.equal(onScreen.callback_data, 'trf:bl:t:0:r1', 'the chip on screen names the picker\'s revision');
+  await controller.handleCallbackQuery(bot, cb(onScreen.callback_data, '777'));
   const again = sessionStore.get('777');
   assert.deepEqual([again.pl[0].cands, again.pl[0].sel], [[], []], 'the tick of a bale that is gone is dropped');
+  assert.equal(again._rev, 2, 'read again a second time: another revision');
+  sessionStore.clear('777');
+});
+
+/* EDB-4 (second review) — the picker read again: any hold that ended, the revision, a draw that fails, the form. */
+
+/** Two waiting requests in one store: the switch of 759 and 756 (RID), and a second one that names 761 and 762. */
+const RID2 = '9b1caaaa-0000-4000-8000-000000000009';
+const TWO_HOLDS = () => [
+  ...bale('759', [30, 30, 30, 30, 30], { shade: '7' }),
+  ...bale('756', [30, 30, 30, 30, 30, 22], { shade: '4' }),
+  ...bale('761', [30, 30], { shade: '7' }),
+  ...bale('762', [30, 30, 30], { shade: '4' }),
+  ...bale('760', [30, 30], { shade: '9' }),
+];
+const addSecondHold = (a = '761', b = '762') => fake._store.get('ApprovalQueue').push([RID2, '888',
+  JSON.stringify({ action: 'switch_bales', warehouse: KANO, arrivalBatch: 'Dec26', a: { packageNo: a, rows: [] }, b: { packageNo: b, rows: [] }, packageNos: [a, b], requestedBy: '888' }),
+  'x', 'pending', new Date(Date.now() - 1800e3).toISOString(), '', '']);
+const pickerCard = (bot) => bot.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText').pop();
+const pickerChips = (bot) => pickerCard(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:t:/.test(b.callback_data));
+const chipOf = (bot, text) => pickerChips(bot).find((b) => b.text === text);
+
+test('6d. a tap on a bale that is STILL held, after another hold of the picker ended: the picker is read again all the same', async () => {
+  world(TWO_HOLDS());
+  await raiseSwitch();
+  addSecondHold();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  assert.deepEqual(pickerChips(bot).map((b) => b.text), ['🔒 759', '🔒 761']);
+  // The switch of 759 and 756 is APPROVED: 759 now reads shade 4, 756 shade 7. He taps 761, which is still held.
+  const approved = await inventoryService.executeApprovedAction(RID, '888');
+  assert.equal(rowById(RID)[4], 'approved', JSON.stringify(approved));
+  await controller.handleCallbackQuery(bot, cb(chipOf(bot, '🔒 761').callback_data, '777'));
+  const after = sessionStore.get('777');
+  assert.deepEqual(after.pl[0].cands, ['756', '761'], 'the line lists what is shade 7 NOW');
+  assert.deepEqual(after.pl[0].sel, [], 'nothing ticked by the tap');
+  assert.deepEqual(pickerChips(bot).map((b) => [b.text, b.callback_data]), [['756', 'trf:bl:t:0:r1'], ['🔒 761', 'trf:bl:t:1:r1']]);
+  assert.ok(pickerCard(bot).args.text.includes('🔓 R-4F72 was decided: the bales here were read again. Check what is ticked.'), pickerCard(bot).args.text);
+  assert.equal(baleSwitch.heldRef(after.held, '761'), 'R-9B1C', 'the hold that still waits is kept');
+  // The chip he saw before at position 0 was 759: a late tap of it is answered and ticks nothing (it would mean 756 now).
+  const n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, []);
+  assert.deepEqual(bot.calls.slice(n).map((c) => [c.method, c.args.opts && c.args.opts.text]), [['answerCallbackQuery', 'The bales were read again — use the card on screen.']]);
+  // Both holds decided at once are named together.
+  world(TWO_HOLDS());
+  await raiseSwitch();
+  addSecondHold();
+  addTransfer();
+  const bot2 = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot2, cb(`trf:acc:${TRID}`, '777'));
+  rowById(RID)[4] = 'rejected';
+  rowById(RID2)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot2, cb(chipOf(bot2, '🔒 759').callback_data, '777'));
+  assert.ok(pickerCard(bot2).args.text.includes('🔓 R-4F72, R-9B1C were decided: the bales here were read again. Check what is ticked.'), pickerCard(bot2).args.text);
+  sessionStore.clear('777');
+});
+
+test('6d. a picker read again keeps no tick on a bale that is held NOW', async () => {
+  world(TWO_HOLDS());
+  await raiseSwitch();
+  addTransfer(TR({ lines: [{ design: '9059', shade: '7', qty: 2 }] }));
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  // 761 is free and ticked; 759 is held. Then a second request names 761, and the first is rejected.
+  await controller.handleCallbackQuery(bot, cb(chipOf(bot, '761').callback_data, '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['761']);
+  addSecondHold();
+  rowById(RID)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot, cb(chipOf(bot, '🔒 759').callback_data, '777'));
+  const after = sessionStore.get('777');
+  assert.deepEqual(after.pl[0].sel, [], 'the tick of a bale that is held now is dropped');
+  assert.deepEqual(pickerChips(bot).map((b) => b.text), ['759', '🔒 761']);
+  sessionStore.clear('777');
+});
+
+test('6d. the new card of a picker read again cannot be drawn: his next tap is answered and draws it, with its one-time line', async () => {
+  world();
+  await raiseSwitch();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  rowById(RID)[4] = 'rejected';
+  // Telegram refuses both the edit and the fresh message of the new card.
+  const realEdit = bot.editMessageText;
+  const realSend = bot.sendMessage;
+  bot.editMessageText = async () => { throw new Error('ETELEGRAM: 500'); };
+  bot.sendMessage = async () => { throw new Error('ETELEGRAM: 500'); };
+  try { await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777')); } finally { bot.editMessageText = realEdit; bot.sendMessage = realSend; }
+  // The picker that was read again is the session (nothing is put back over it); its card is still owed.
+  const now = sessionStore.get('777');
+  assert.equal(now._rev, 1);
+  assert.equal(baleSwitch.heldRef(now.held, '759'), '', 'the hold is over');
+  assert.deepEqual(now.pl[0].sel, []);
+  assert.ok(now._note && now._note.includes('R-4F72 was decided'), 'the one-time line is kept until its card is drawn');
+  // He still sees the old card. Its chip is of the earlier lists: answered, nothing ticked, and the card is drawn now.
+  const n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(bot.calls.slice(n).filter((c) => c.method === 'answerCallbackQuery').map((c) => c.args.opts && c.args.opts.text),
+    ['The bales were read again — use the card on screen.']);
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'the old chip ticked nothing');
+  assert.deepEqual(pickerChips(bot).map((b) => [b.text, b.callback_data]), [['759', 'trf:bl:t:0:r1']]);
+  assert.ok(pickerCard(bot).args.text.includes('🔓 R-4F72 was decided'), 'the one-time line is not lost');
+  assert.equal(sessionStore.get('777')._note, undefined, 'shown once');
+  // Once the card is on screen a late old tap draws nothing more.
+  const m = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  assert.deepEqual(bot.calls.slice(m).map((c) => c.method), ['answerCallbackQuery']);
+  sessionStore.clear('777');
+});
+
+test('6d. a chip of the legacy picker ticks only on the screen it was drawn for: not from the review, not in another shape', async () => {
+  world([
+    ...bale('759', [30, 30, 30, 30, 30], { shade: '7' }),
+    ...bale('756', [30, 30, 30, 30, 30, 22], { shade: '4' }),
+    ...bale('761', [30, 30], { shade: '7' }),
+    ...bale('763', [30, 30], { shade: '7' }),
+  ]);
+  await raiseSwitch();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  rowById(RID)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));           // the picker is read again (revision 1)
+  await controller.handleCallbackQuery(bot, cb(chipOf(bot, '761').callback_data, '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['761']);
+  await controller.handleCallbackQuery(bot, cb('trf:bl:nx', '777'));            // ✅ Review
+  assert.equal(sessionStore.get('777').step, 'dispatch_confirm');
+  const answers = (from) => bot.calls.slice(from).filter((c) => c.method === 'answerCallbackQuery').map((c) => c.args.opts && c.args.opts.text);
+  // A late tap of a chip of the EARLIER lists, with the review on screen: nothing ticked, nothing swapped out.
+  let n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:2', '777'));
+  assert.deepEqual(answers(n), ['The bales were read again — use the card on screen.']);
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['761']);
+  assert.equal(sessionStore.get('777').step, 'dispatch_confirm');
+  // A late tap of a chip of the CURRENT lists, with the review on screen: the same (the grid is no longer on screen).
+  n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:t:2:r1', '777'));
+  assert.deepEqual(answers(n), ['That card is out of date — use the card on screen.']);
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['761']);
+  assert.equal(bot.calls.slice(n).filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').length, 0, 'the review stays on screen');
+
+  // A search-result callback in the other picker's shape is never read as a position.
+  world();
+  addTransfer();
+  const bot2 = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot2, cb(`trf:acc:${TRID}`, '777'));
+  await controller.handleCallbackQuery(bot2, cb('trf:bl:sr', '777'));
+  await controller.handleMessage(bot2, msg('75'));
+  assert.equal(sessionStore.get('777').step, 'dispatch_search');
+  n = bot2.calls.length;
+  await controller.handleCallbackQuery(bot2, { ...cb('trf:bl:m:0s9r4:2', '777'), message: { chat: { id: '777' }, message_id: 99999 } });
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'nothing ticked');
+  assert.deepEqual(bot2.calls.slice(n).filter((c) => c.method === 'answerCallbackQuery').map((c) => c.args.opts && c.args.opts.text), ['That card is out of date — use the card on screen.']);
+  // The search's own chip still ticks.
+  await controller.handleCallbackQuery(bot2, cb('trf:bl:m:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759']);
+  sessionStore.clear('777');
+});
+
+test('6d. a request decided elsewhere in the store does not have this picker read again', async () => {
+  world(TWO_HOLDS());
+  await raiseSwitch();
+  // A second waiting request names two bales of ANOTHER shade (762) and one that is not in this store's lines at all.
+  addSecondHold('762', '760');
+  addTransfer();   // one line: design 9059 shade 7 → 759 (held by the switch) and 761
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  assert.deepEqual(pickerChips(bot).map((b) => b.text), ['🔒 759', '761']);
+  // The OTHER request is decided; the switch that holds 759 still waits. A tap on 759 changes nothing.
+  rowById(RID2)[4] = 'rejected';
+  const n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb(chipOf(bot, '🔒 759').callback_data, '777'));
+  const after = sessionStore.get('777');
+  assert.equal(after._rev, undefined, 'not read again');
+  assert.equal(bot.calls.slice(n).filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').length, 0, 'nothing drawn');
+  assert.equal(baleSwitch.heldRef(after.held, '759'), 'R-4F72');
+  sessionStore.clear('777');
+});
+
+test('6d. a picker read again keeps the form it was opened in, whatever the valve says by then', async () => {
+  const looseThans = src('flows/transferFlow')._internals.looseThans;
+  world();
+  await raiseSwitch();
+  // A row raised in bales and thans, opened while the valve is OFF: the legacy picker.
+  addTransfer(TR({ unitMode: 'bt', lines: [{ design: '9059', shade: '7', qty: 1, thans: 0 }] }));
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  assert.equal(!!sessionStore.get('777').bt, false);
+  rowById(RID)[4] = 'rejected';
+  looseThans.force(true);
+  try {
+    await controller.handleCallbackQuery(bot, cb('trf:bl:t:0', '777'));
+  } finally { looseThans.force(false); }
+  const after = sessionStore.get('777');
+  assert.equal(!!after.bt, false, 'still the picker he opened');
+  assert.deepEqual(pickerChips(bot).map((b) => b.callback_data), ['trf:bl:t:0:r1']);
+  sessionStore.clear('777');
+});
+
+test('6d. the search results of a picker read again carry its revision, and older results are refused', async () => {
+  world();
+  await raiseSwitch();
+  addTransfer();
+  const bot = createFakeBot();
+  sessionStore.clear('777');
+  await controller.handleCallbackQuery(bot, cb(`trf:acc:${TRID}`, '777'));
+  await controller.handleCallbackQuery(bot, cb('trf:bl:sr', '777'));
+  await controller.handleMessage(bot, msg('75'));
+  const result = () => pickerCard(bot).args.opts.reply_markup.inline_keyboard.flat().filter((b) => /^trf:bl:m:/.test(b.callback_data));
+  assert.deepEqual(result().map((b) => [b.text, b.callback_data]), [['🔒 759', 'trf:bl:m:0']]);
+  // The switch is rejected; the held match is tapped: the picker is read again (the grid, revision 1).
+  rowById(RID)[4] = 'rejected';
+  await controller.handleCallbackQuery(bot, cb('trf:bl:m:0', '777'));
+  assert.equal(sessionStore.get('777').step, 'dispatch_pick');
+  assert.deepEqual(pickerChips(bot).map((b) => b.callback_data), ['trf:bl:t:0:r1']);
+  // A new search names the revision; the old result does not answer.
+  await controller.handleCallbackQuery(bot, cb('trf:bl:sr', '777'));
+  await controller.handleMessage(bot, msg('75'));
+  assert.deepEqual(result().map((b) => [b.text, b.callback_data]), [['⬜ 759', 'trf:bl:m:0:r1']]);
+  const n = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:m:0', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, [], 'the older result ticks nothing');
+  assert.deepEqual(bot.calls.slice(n).map((c) => [c.method, c.args.opts && c.args.opts.text]), [['answerCallbackQuery', 'The bales were read again — use the card on screen.']]);
+  await controller.handleCallbackQuery(bot, cb('trf:bl:m:0:r1', '777'));
+  assert.deepEqual(sessionStore.get('777').pl[0].sel, ['759']);
   sessionStore.clear('777');
 });
 

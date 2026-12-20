@@ -195,6 +195,7 @@ const exchangeByHand = (w) => {
 const OLD = '2026-12-20T10:00:00.000Z';
 const PENDING = (rid, how) => `Sale correction ${rid} (6147 → 6148 @ Kano office) is still waiting, but it is already written (${how}). Open it and tap ✅ Approve once: it closes the request and changes nothing again.`;
 const REJECTED = (rid, how) => `Sale correction ${rid} (6147 → 6148 @ Kano office) was REJECTED, but it is written (${how}). Check bales 6147 and 6148 on the sheet; it is undone by the same door typed the other way (6148 to 6147).`;
+const BY_HAND = (rid) => `Sale correction ${rid} (6147 → 6148 @ Kano office) is still waiting, and the sheet already shows the numbers of its sales exchanged: no approval of this request wrote that (changed by hand). Open it and tap ✅ Approve: when both bales are otherwise as sent it records the change (bale history, audit line) and writes no stock cell. To drop the request instead, put the two numbers back in the sheet first.`;
 
 test('C12 · correction: a waiting one not yet written is clean; written and approved is clean', async () => {
   const w = world();
@@ -227,11 +228,12 @@ test('C12 · correction: each witness alone names a waiting request', async () =
   await raise(w);
   w.fake._store.get('BaleMovements').push([OLD, '2026-12-20', R, '9043-B', '9', 'Feb26', 4, `available @ ${WH}`, `available @ ${WH}`, 'salemove', refFor(W, '', [WH]), 'approval:4F72AAAA', 'YES']);
   assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [PENDING('4F72AAAA', 'its history rows')]);
-  // the rows alone
+  // the rows alone: no approval of this request wrote that. Its Approve RECORDS the change, and it
+  // cannot be rejected while the numbers stay exchanged, so the line says that, not "changes nothing again"
   w = world();
   await raise(w);
   exchangeByHand(w);
-  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [PENDING('4F72AAAA', 'the rows carry the exchanged numbers')]);
+  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [BY_HAND('4F72AAAA')]);
 });
 
 test('C12 · correction: a REJECTED one is named by its mark or its history rows, never by the rows alone', async () => {
@@ -275,7 +277,7 @@ test('C12 · correction: an approved twin of the SAME direction explains the row
   w.queueRows().find((r) => r[0] === '9B11AAAA')[2] = JSON.stringify(twin);
   setStatus(w, '9B11AAAA', 'approved');
   w.moveRows().filter((r) => r[9] === 'salemove').forEach((r) => { r[11] = 'approval:SOMEONE'; });
-  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [PENDING('4F72AAAA', 'the rows carry the exchanged numbers')],
+  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [BY_HAND('4F72AAAA')],
     'an approved request with no mark and no history row of its own explains nothing');
 
   // the other direction: an approved undo (6148 → 6147) with its own mark
@@ -289,7 +291,7 @@ test('C12 · correction: an approved twin of the SAME direction explains the row
   };
   w.fake._store.get('ApprovalQueue').push(['9B11AAAA', '777', JSON.stringify(undo), 'dual_admin_required', 'approved', OLD, OLD, 'Musa']);
   exchangeByHand(w);
-  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [PENDING('4F72AAAA', 'the rows carry the exchanged numbers')]);
+  assert.deepEqual(checkSwitchesSettled(await ctxOf(w)), [BY_HAND('4F72AAAA')]);
 });
 
 test('C12 · a switch and a correction in one run: each is worded as its own kind, the switch first', () => {

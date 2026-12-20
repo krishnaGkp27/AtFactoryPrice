@@ -528,8 +528,13 @@ const PAIR_KINDS = [
     service: () => require('./baleSaleMove'),
     rowsWitness: 'the rows carry the exchanged numbers',
     pairKey: (aj) => { const [W, R] = pairOf(aj).map(numKeyOf); return `${storeKey(aj)}|${W}>${R}`; },
-    text: (status, rid, W, R, store, how) => (status === 'pending'
-      ? `Sale correction ${rid} (${W} → ${R} @ ${store}) is still waiting, but it is already written (${how}). Open it and tap ✅ Approve once: it closes the request and changes nothing again.`
+    // rowsOnly: the numbers read exchanged with no mark and no history row of
+    // this request: changed by hand. Its Approve RECORDS the change (history,
+    // audit line), and it cannot be rejected while the numbers stay exchanged.
+    text: (status, rid, W, R, store, how, rowsOnly) => (status === 'pending'
+      ? (rowsOnly
+        ? `Sale correction ${rid} (${W} → ${R} @ ${store}) is still waiting, and the sheet already shows the numbers of its sales exchanged: no approval of this request wrote that (changed by hand). Open it and tap ✅ Approve: when both bales are otherwise as sent it records the change (bale history, audit line) and writes no stock cell. To drop the request instead, put the two numbers back in the sheet first.`
+        : `Sale correction ${rid} (${W} → ${R} @ ${store}) is still waiting, but it is already written (${how}). Open it and tap ✅ Approve once: it closes the request and changes nothing again.`)
       : `Sale correction ${rid} (${W} → ${R} @ ${store}) was REJECTED, but it is written (${how}). Check bales ${W} and ${R} on the sheet; it is undone by the same door typed the other way (${R} to ${W}).`),
     twice: (m, k, req, rows) => `Bale ${m.baleNo} (${m.design}${m.container ? ` · ${m.container}` : ''}) has ${k} sale-correction rows of request ${req} (rows ${rows.join(', ')}): it was logged twice; the correction itself was written once.`,
   },
@@ -574,7 +579,7 @@ function checkSwitchesSettled({ inventory, movements, queueRows, now }) {
       if (status === 'pending' && (isRecent(aj.apply && aj.apply.doneAt, now) || written.some((m) => isRecent(m.timestamp, now)))) continue;
       const [A, B] = pairOf(aj);
       const how = [w.mark && 'its done mark', w.history && 'its history rows', w.rows && k.rowsWitness].filter(Boolean).join(', ');
-      findings.push(k.text(status, q.requestId, A, B, aj.warehouse || '?', how));
+      findings.push(k.text(status, q.requestId, A, B, aj.warehouse || '?', how, !mine));
     }
   }
   return findings;

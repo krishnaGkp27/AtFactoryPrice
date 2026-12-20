@@ -414,7 +414,7 @@ test('d · the other-way-round pair is taken only as the line names it, and only
   seed({ inventory: stock(), moves: SALES_ON_6148(1) });
   bot = md.strict(createFakeBot());
   await typeAtEntry(bot, '6147 to 6148');
-  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147' });
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] });
   await controller.handleMessage(bot, msg('6150'));
   assert.equal(session()._otherWay, undefined, 'another answer replaced the hint');
   await controller.handleMessage(bot, msg('6148 to 6147'));
@@ -426,6 +426,121 @@ test('d · the other-way-round pair is taken only as the line names it, and only
   await typeAtEntry(bot, '6147 to 6148');
   await typeAtEntry(bot, '6150');
   assert.equal(session()._otherWay, undefined);
+});
+
+test('d · the other-way-round pair lives until the next tap or typed line, and never drops changes that were not sent', async () => {
+  const stock = () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27')), ...[1, 2, 3].map((k) => inv('6150', k, 30))];
+  const hinted = async () => {
+    seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+    const bot = md.strict(createFakeBot());
+    await typeAtEntry(bot, '6147 to 6148');
+    assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] });
+    return bot;
+  };
+  // Any Edit Bale button spends it: back to the card, then the number screen again.
+  let bot = await hinted();
+  await controller.handleCallbackQuery(bot, cb('edb:card', '777'));
+  assert.equal(session()._otherWay, undefined, 'a tap spent the hint');
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6147', 'the pair is no longer a door');
+  assert.equal(session().mv, undefined);
+  assert.ok(!bot.allText().includes('🧾 Sale entered on the wrong bale'));
+  // A typed line that is not the pair spends it too, whatever it is.
+  bot = await hinted();
+  await controller.handleMessage(bot, msg('6150 to 6147'));
+  assert.equal(session()._otherWay, undefined, 'a typed line spent the hint');
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6147');
+  assert.equal(session().mv, undefined);
+  // The pair typed with a leading zero is the same two bales: opened by the numbers the sheet stores.
+  bot = await hinted();
+  await controller.handleMessage(bot, msg('06148 to 6147'));
+  assert.equal(session().packageNo, '6148', 'the bale that holds the sale is open');
+  assert.ok(session().mv, 'its correction card is open');
+  assert.equal(session()._wantNumber, undefined);
+  assert.ok(!bot.allText().includes('No bale'), 'never a "no such bale" for the pair the line named');
+  // Changes on the open card that were not sent are not dropped: said, and the bale stays open.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147');
+  await controller.handleCallbackQuery(bot, cb('edb:f:shade', '777'));
+  await controller.handleMessage(bot, msg('4'));
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  await controller.handleMessage(bot, msg('6148'));
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] });
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6147', 'bale 6147 stays open');
+  assert.equal(session().edits.header.shade, '4', 'its unsent change is kept');
+  assert.equal(session().mv, undefined);
+  // The way out named is to DROP them: sent instead, they would hold this bale until an admin decides them.
+  const UNSENT = `⚠️ Bale 6147 has changes that are not sent. Drop them first (⬅ Back to card, then ❌ Cancel), then open ✏️ Edit Bale again and type 6148 to 6147. If they are sent instead, the correction waits until an admin has decided them.\n\n${PROMPT_REFUSED}`;
+  assert.equal(shown(bot), UNSENT);
+  assert.equal(session()._otherWay, undefined);
+  assert.equal(queueRows().length, 0);
+  // A new NUMBER accepted earlier and not sent is such a change too: here another bale would be opened.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6160');
+  assert.equal(session().edits.number, '6160', 'the new number is accepted and waits for its photo');
+  await controller.handleCallbackQuery(bot, cb('edb:n', '777'));
+  await controller.handleMessage(bot, msg('6148'));
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] });
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6147', 'bale 6147 stays open');
+  assert.equal(session().edits.number, '6160', 'its unsent number change is kept');
+  assert.equal(session().mv, undefined);
+  assert.ok(shown(bot).startsWith('⚠️ Bale 6147 has changes that are not sent. Drop them first'), shown(bot));
+});
+
+test('d · the other-way-round pair opens the bale the line named, also when its number lives in a second place', async () => {
+  // 6148 at Kano office holds the sale; another bale carries the number 6148 in Lagos (another container).
+  const stock = () => [
+    ...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)),
+    ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27')),
+    ...[1, 2].map((k) => sold('6148', k, 'Buyer Two', '2025-05-01', { wh: 'Lagos', uid: `BAL-OLD-6148-${k}` })).map((r) => { r[21] = 'Jan25'; return r; }),
+  ];
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  const bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] });
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.notEqual(session().step, 'group', 'never "which physical bale" for the bale the line itself named');
+  assert.equal(session().packageNo, '6148');
+  assert.equal(session().warehouse, 'Kano office', 'the Kano office bale, the one that holds the sale');
+  assert.ok(session().mv, 'its correction card is open');
+  assert.ok(shown(bot).startsWith('🧾 Sale entered on the wrong bale\n🏭 Kano office · 🚢 Feb26\n'), shown(bot));
+});
+
+test('d · the other-way-round pair when the bale it names is gone, or the stock cannot be read: said, and bale 6147 stays as it was', async () => {
+  const stock = () => [...[1, 2, 3, 4, 5].map((k) => inv('6147', k, 30)), ...swapRow(R_ROWS(), '6148', 1, sold('6148', 1, 'Buyer One', '2026-02-27'))];
+  // 6148 was renumbered on the sheet between the line and the typed pair.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  let bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  assert.ok(session()._otherWay);
+  fakeSheets._store.get('Inventory').forEach((r) => { if (r[0] === '6148') r[0] = '6150'; });
+  inventoryRepository.invalidateCache();
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(shown(bot), `⚠️ Bale 6148 is not on the sheet under that number any more. Look at both bale cards, then start ✏️ Edit Bale again.\n\n${PROMPT_REFUSED}`);
+  assert.equal(session().packageNo, '6147', 'bale 6147 stays open');
+  assert.equal(session().step, 'number');
+  assert.equal(session()._wantNumber, undefined, 'no number is left waiting to be read as 6147\'s new one');
+  assert.equal(session()._otherWay, undefined);
+  assert.ok(!bot.allText().includes('No bale'), 'never the entry\'s "No bale" screen over an open bale');
+  // The stock cannot be read at that moment: not "no such bale"; the same line is good once more.
+  seed({ inventory: stock(), moves: SALES_ON_6148(1) });
+  bot = md.strict(createFakeBot());
+  await typeAtEntry(bot, '6147 to 6148');
+  const real = inventoryRepository.getAll;
+  inventoryRepository.getAll = async () => { throw new Error('quota'); };
+  try { await controller.handleMessage(bot, msg('6148 to 6147')); } finally { inventoryRepository.getAll = real; }
+  assert.equal(shown(bot), `⚠️ The stock could not be read just now. Type the same line again in a moment.\n\n${PROMPT_REFUSED}`);
+  assert.equal(session().packageNo, '6147');
+  assert.deepEqual(session()._otherWay, { old: '6148', want: '6147', rows: [7, 8, 9, 10, 11] }, 'the line is still good');
+  await controller.handleMessage(bot, msg('6148 to 6147'));
+  assert.equal(session().packageNo, '6148', 'typed again, it opens the bale');
+  assert.ok(session().mv);
 });
 
 test('d · the bale history cannot be read by the correction: only its could-not-check line', async () => {

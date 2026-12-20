@@ -147,7 +147,7 @@ function exampleNumber(session, typed) {
   return ['6016', '6061', '7016', '8016', '9016'].find((x) => !avoid.has(baleEdit.numberKey(x))) || 'the new number';
 }
 
-async function resolveBale(bot, chatId, userId, raw) {
+async function resolveBale(bot, chatId, userId, raw, { preferRows = null } = {}) {
   const session = sessionStore.get(userId);
   if (!session) return;
   const pair = splitRenumber(raw);
@@ -169,6 +169,14 @@ async function resolveBale(bot, chatId, userId, raw) {
   }
   const groups = [...baleEdit.groupPhysical(rows).values()];
   if (groups.length === 1) { await loadBale(bot, chatId, userId, groups[0]); return; }
+  // EDB-4 — the other-way-round line named ONE bale (the one that holds the
+  // sales). When its number lives in more than one place, that bale is
+  // opened, not asked about again: the group that holds its rows.
+  if (preferRows && preferRows.length) {
+    const want = new Set(preferRows.map(String));
+    const mine = groups.filter((g) => g.some((r) => want.has(String(r.rowIndex))));
+    if (mine.length === 1) { await loadBale(bot, chatId, userId, mine[0]); return; }
+  }
   // EDB-2 — "6061 to 6016" on a bale whose thans sit in two stores: when
   // every group is the SAME bale (numberScope), there is nothing to ask.
   if (session._wantNumber) {
@@ -532,7 +540,9 @@ async function acceptNumber(bot, chatId, userId, raw) {
     fresh._refused = [...(fresh._refused || []), n.value].slice(-3);
     // EDB-4 — the other-way-round line names a pair to type: typed on this
     // screen, it opens that bale (handleText), as if typed at the door.
-    if (mv && mv.code === 'reverse') fresh._otherWay = { old: n.value, want: fresh.packageNo };
+    // It carries both numbers as the sheet stores them (`06147` typed is
+    // still bale 6147), and lives until the next tap or typed line.
+    if (mv && mv.code === 'reverse') fresh._otherWay = { old: mv.other || n.value, want: fresh.packageNo, rows: mv.rows || [] };
     sessionStore.set(userId, fresh);
     // EDB-4 — the correction's own two sentences say why, and nothing else:
     // the number rule and the switch are not what the admin was after.
@@ -1040,14 +1050,45 @@ async function handleText(bot, msg) {
   // EDB-4 — "Nothing of 6148 was sold. The sold thans are on 6147: type 6147
   // to 6148." That pair, typed on the screen that said so, opens bale 6147
   // and asks the number 6148 of it, exactly as at the door.
+  // The line is the answer on screen only until the next tap or typed line:
+  // whatever is typed now spends it.
   const way = session._otherWay;
+  if (way) { delete session._otherWay; sessionStore.set(userId, session); }
   if (way && session.rows && session.step === 'number') {
     const typed = splitRenumber(text);
     if (typed && !typed.chained && baleEdit.numberKey(typed.old) === baleEdit.numberKey(way.old)
       && baleEdit.numberKey(typed.want) === baleEdit.numberKey(way.want)) {
-      delete session._otherWay;
-      sessionStore.set(userId, session);
-      await resolveBale(bot, chatId, userId, text);
+      // Opening the other bale drops what was changed on this card and not
+      // sent: a new number accepted earlier counts too (here ANOTHER bale is
+      // opened). Sending them instead would hold this bale until an admin
+      // has decided them, so the way out named is to drop them.
+      const unsent = baleEdit.buildPlan(session.rows, { ...session.edits, number: undefined }, []);
+      if (unsent.changeCount || session.edits.number) {
+        await openNumber(bot, chatId, userId,
+          `⚠️ Bale ${mdEscape(session.packageNo)} has changes that are not sent. Drop them first (⬅ Back to card, then ❌ Cancel), then open ✏️ Edit Bale again and type ${mdEscape(way.old)} to ${mdEscape(way.want)}. If they are sent instead, the correction waits until an admin has decided them.`,
+          { refused: true });
+        return true;
+      }
+      // The bale the line named must still be there under that number (it may
+      // have been renumbered since the line was drawn). A read that fails is
+      // not "no such bale": the line stays good and is typed again.
+      let stock = null;
+      try { stock = await inventoryRepository.getAll(); } catch (e) { logger.warn(`editBaleFlow.otherWay: ${e.message}`); }
+      if (!stock) {
+        session._otherWay = way;
+        sessionStore.set(userId, session);
+        await openNumber(bot, chatId, userId, '⚠️ The stock could not be read just now. Type the same line again in a moment.', { refused: true });
+        return true;
+      }
+      if (!stock.some((r) => upper(r.packageNo) === upper(way.old))) {
+        await openNumber(bot, chatId, userId,
+          `⚠️ Bale ${mdEscape(way.old)} is not on the sheet under that number any more. Look at both bale cards, then start ✏️ Edit Bale again.`,
+          { refused: true });
+        return true;
+      }
+      // By the numbers as the sheet stores them, whatever spelling was typed,
+      // and the bale the line named when that number lives in two places.
+      await resolveBale(bot, chatId, userId, `${way.old} to ${way.want}`, { preferRows: way.rows });
       return true;
     }
   }
@@ -1280,6 +1321,9 @@ async function handleCallback(bot, query) {
   const g = await guardSession(bot, query, SESSION_TYPE, { expiredText: '⏳ The Edit Bale session expired — open ✏️ Edit Bale again.' });
   if (!g) return true;
   const { session, chatId, userId } = g;
+  // EDB-4 — an other-way-round line is the answer on screen only until the
+  // next tap: any Edit Bale button spends it (the stored session, in place).
+  if (session._otherWay) delete session._otherWay;
 
   // EDB-3 — the switch card's own two buttons act only for the pair the
   // session holds now; any other Edit Bale button first drops a switch that

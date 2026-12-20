@@ -680,6 +680,15 @@ test('a picker left open over the approval offers the bales as they read NOW', a
     `🔓 ${shortRequestRef(RID)} was decided: the bales here were read again. Check what is ticked.`,
   ].join('\n'));
   assert.deepEqual(invRows(), before, 'a tap moves nothing');
+  // The chips of the picker that was read again name its revision; the chip he pressed before
+  // (the old callback) is answered and ticks nothing: by its position it would mean 6147 now.
+  const kbNow = kb(now).flat();
+  assert.deepEqual(kbNow.slice(0, 4).map((b) => b.callback_data), ['trf:bl:c:0r1:0', 'trf:bl:la:0r1', 'trf:bl:o:0r1:0', 'trf:bl:od:0r1:0']);
+  const answers = bot.calls.length;
+  await controller.handleCallbackQuery(bot, cb('trf:bl:c:0:0', 'kk', (now.args.opts || {}).message_id || now.mid || 5));
+  assert.deepEqual(sessionStore.get('kk').pl[0].selB, [], 'the old chip ticks nothing');
+  assert.deepEqual(bot.calls.slice(answers).map((c) => [c.method, c.args.opts && c.args.opts.text]),
+    [['answerCallbackQuery', 'The bales were read again — use the card on screen.']]);
   // The line is shown once: the next draw of the picker does not repeat it.
   await tap(bot, 'kk', /📦 6147/);
   assert.ok(!shown(screen(bot, 'kk')).includes('was decided'), shown(screen(bot, 'kk')));
