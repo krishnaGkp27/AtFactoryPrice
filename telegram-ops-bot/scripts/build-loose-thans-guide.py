@@ -206,7 +206,7 @@ def build(d):
 <div class="cols">
   <div class="col">
     <div class="who">🛂 The admin approves</div>
-    <div class="slead">A second admin checks the load and taps {btn('✅ Approve dispatch')}. Only then do the goods go on the road.
+    <div class="slead">An admin checks the load and taps {btn('✅ Approve dispatch')}. Only then do the goods go on the road.
     {btn('🔁 Show in thans')} changes the view only. It changes nothing in the stock.</div>
     {card(c("adminCardB"), who="View 1: bales + thans")}
     {snippet("View 2 · after " + html.escape("🔁 Show in thans"), [gray_t])}
