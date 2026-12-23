@@ -1,7 +1,9 @@
 # RATE-3 — ✏️ Change rate and ↩️ Revert sale, under the invoice message
 
 Status: **PROPOSAL, 22-Dec-2026. Nothing is built.** It waits for the owner's
-word on section 9. Written against the live code `62a8b7a0`; a build starts
+word on section 9. The sale that started it is settled: he reverted it on
+22-Dec and it was sold again and approved on 23-Dec. His "I have done with it.
+Thank you." (23-Dec) closes that sale; it is not a go for this build. Written against the live code `62a8b7a0`; a build starts
 from `origin/main`, not from the session branch.
 
 Owner, 22-Dec-2026, with a screenshot of the message a sale approval ends
@@ -389,6 +391,19 @@ serious. Those not already answered above:
 14. Tests of 25 existing files or cases change on purpose (17 of them raise a
     revert without figures); `saleOverlapIncident.test.js` has the revert
     fault pinned and is turned round.
+15. **The one revert made before this build** (the owner's own, 22-Dec-2026;
+    his ApprovalQueue export of that day holds no earlier one). Its history
+    rows read `Kind return · Ref <customer> · User <who asked>`: nothing in
+    them names the sale, so no reader can tell them from goods that really
+    came back. The customer's 📒 Supply Ledger therefore lists a return of 79
+    thans, and when the second sale carries the first one's date it shows the
+    customer holding 79 thans too few (run offline on the live code, 23-Dec:
+    10 thans supplied, reverted, sold again on the same date reads `Net with
+    customer: 0 thans`; dated another day the net is right). Display only:
+    stock, account and invoice do not read it. Release 2 brings a small
+    owner-run script, dry run first, that finds those rows by the approved
+    revert request (the sale's bales, the minutes of its approval) and turns
+    their Kind into the correction kind the new revert writes.
 
 ## 12. Found on the way, not part of this
 
