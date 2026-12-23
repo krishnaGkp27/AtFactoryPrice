@@ -135,6 +135,12 @@ ask for their status instead of starting new features; help execute them if aske
 
 Known follow-up waiting on Emin's Task-4 finding: if photo archives to Drive are failing
 (service-account quota), build the OAuth-as-user upload fix for `driveBackup`.
+**Seen failing in the live log, 23-Dec-2026:** the Drive copy of a sale's bill
+(`approvalEvents.uploadSaleDocToDrive`) failed for five approved sales from 19 to 23-Dec:
+three with Google's `Service Accounts do not have storage quota`, two because the file is
+over Telegram's 20 MB download limit (`file is too big`; the same limit stopped two transfer
+documents on 22-Dec). Nobody is told; the bill itself stays on the request in Telegram.
+The OAuth fix answers the first kind only.
 Remove each row (and this section when empty) once signed off.
 
 ## Session start ritual (do this BEFORE any work)
