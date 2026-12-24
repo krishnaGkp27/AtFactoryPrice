@@ -26,6 +26,7 @@ const shadeWords = require('../utils/shadeWords'); // MIX-1 — `Mixed` for a no
 const listPager = require('../utils/listPager'); // PGN-1 — ◀ Back / Next ▶ on a long picker
 const baleCardPlaces = require('../utils/baleCardPlaces'); // BCD-1 — where each than of a bale is
 const settingsRepo = require('../repositories/settingsRepository');
+const menuFavourites = require('../services/menuFavourites'); // MNU-2 — the personal row under the fixed grid
 const usersRepository = require('../repositories/usersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
 const productTypesRepo = require('../repositories/productTypesRepository');
@@ -5573,7 +5574,7 @@ const GREETINGS = /^(hi|hello|hey|start|menu|home|main\s*menu)$/i;
  * by their own usage. A hub containing only one allowed sub-activity is
  * auto-promoted to top level (no redundant single-item drilldown).
  */
-async function buildGreetingMenuMarkup(userId, showAll = false) {
+async function buildGreetingMenuMarkup(userId, showAll = false, chatId = null) {
   const isAdminUser = config.access.adminIds.includes(userId);
   const user = await usersRepository.findByUserId(userId);
   // Multi-dept users (e.g. Yarima in Sales + Dispatch) see the UNION
@@ -5715,8 +5716,9 @@ async function buildGreetingMenuMarkup(userId, showAll = false) {
   //
   // Counts are still recorded (they feed the usage analytics and the hub
   // aggregates above) — they simply no longer move buttons under people.
-  // If recency is wanted later it belongs in a separate pinned row ABOVE a
-  // frozen grid, never as a re-sort of the grid itself.
+  // MNU-2 (24-Dec-2026) — what a person opens most has ONE row of its own,
+  // UNDER the frozen grid (above it, every tile would move whenever the row
+  // appears or goes). It is never a re-sort of the grid itself.
 
   const MAX_MENU = 6;
   const visible = showAll ? entries : entries.slice(0, MAX_MENU);
@@ -5726,6 +5728,12 @@ async function buildGreetingMenuMarkup(userId, showAll = false) {
     const row = [entryToButton(visible[i])];
     if (visible[i + 1]) row.push(entryToButton(visible[i + 1]));
     rows.push(row);
+  }
+  // MNU-2 — the person's own row: first screen only, their own chat only (a
+  // group must not see it), never a field role. It never moves a grid tile.
+  if (!showAll && !fieldRole && chatId != null && String(chatId) === String(userId)) {
+    const favRow = await menuFavourites.rowFor(userId, entries, MAX_MENU);
+    if (favRow.length) rows.push(favRow);
   }
   if (!showAll && entries.length > MAX_MENU) {
     rows.push([{ text: `📋 More Options (${entries.length - MAX_MENU})`, callback_data: 'act:__more__' }]);
@@ -5862,7 +5870,7 @@ async function renderMenuView(bot, { chatId, userId, markup, view, viewParams = 
 }
 
 async function buildGreetingMenu(bot, chatId, userId, showAll = false) {
-  const markup = await buildGreetingMenuMarkup(userId, showAll);
+  const markup = await buildGreetingMenuMarkup(userId, showAll, chatId);
   await renderMenuView(bot, {
     chatId, userId, markup,
     view: showAll ? 'main_menu.all' : 'main_menu',
@@ -6005,7 +6013,7 @@ async function renderHubSubmenu(bot, chatId, messageId, userId, hubId, callbackQ
  * Edit an existing message back to the greeting menu (used by ⬅ Back).
  */
 async function renderGreetingMenuEdit(bot, chatId, messageId, userId, showAll = false, callbackQuery = null) {
-  const markup = await buildGreetingMenuMarkup(userId, showAll);
+  const markup = await buildGreetingMenuMarkup(userId, showAll, chatId);
   await renderMenuView(bot, {
     chatId, userId, markup,
     view: showAll ? 'main_menu.all' : 'main_menu',
@@ -10443,6 +10451,15 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     // this one becomes the menu, which the janitor would otherwise tombstone),
     // and the hub the user works under is remembered for the "⬅ Back to <Hub>" footer.
     if (actCode === '__back__' || actCode.startsWith('__hub__:')) await sessionJanitor.leaveFlow(bot, uid, messageId);
+    // MNU-2 — a tile tapped on the person's own row is menu navigation like a
+    // section tap (a live flow ends), then the tile opens as from its section.
+    if (actCode.startsWith('__fav__:')) {
+      const fav = menuFavourites.tileOf(actCode);
+      if (!fav) { await renderGreetingMenuEdit(bot, chatId, messageId, uid, false); return; }
+      await sessionJanitor.leaveFlow(bot, uid, messageId);
+      navGuard.rememberHub(uid, fav.hub);
+      actCode = fav.callback.slice(4);
+    }
     if (actCode === '__back__') navGuard.rememberHub(uid, null);
     // Hub tap → expand sub-activities in place (no keyboard wipe).
     if (actCode.startsWith('__hub__:')) {

@@ -1621,6 +1621,8 @@ the file. Please go ahead with the recommendation."*
 - **No tap is silent.** Every callback is answered; a re-anchor says so.
 - **Menu order is fixed and semantic**, never sorted by usage. The surface
   people hit most often must be the one they can build muscle memory for.
+  (Amended 24-Dec-2026, MNU-2: one personal row under the fixed grid; see
+  below. The grid itself is still never sorted.)
 - **The menu is always one tap away** — a registered Menu button and `/menu`
   are infrastructure, not features. No flow may depend on scrolling history
   to find a live keyboard.
@@ -1652,6 +1654,27 @@ chart: *"Go with all your recommendations"*.
 - **Moves never change who may do what.** Only a tile's place changed — its
   code, name, icon and button did not — so department lists, old buttons in
   people's chats, audit history and usage counts all keep working.
+
+**Amended 24-Dec-2026 (MNU-2)** — owner, on a screenshot of the main menu:
+*"are you still rearranging the tiles on the basis of usage, personalised to
+that particular user?"*; on the layout shown: *"Go with your recommendation
+and deploy"*.
+
+- **The grid stays fixed.** Its order, its first screen and More Options are
+  the same for everyone who holds the same tiles, as locked on 17-Aug.
+- **One personal row, under the grid.** On the first screen of a person's own
+  chat, above More Options, up to two buttons `⭐ <tile name>` open the tiles
+  that person opened on the most different days of the last four complete
+  weeks. Under the grid, never above it: a row on top would move every grid
+  tile each time the row appears or goes.
+- **It never shows what the person may not open.** The row is picked at every
+  draw from the tiles the person can reach at that moment, and never repeats
+  an entry of their first screen. It is not drawn in a group chat, nor for a
+  marketer, a salesman or a linked customer.
+- **It changes at most once a week** (the window moves on a Monday), needs at
+  least five different days for a tile, and counts taps only: typed lines are
+  not counted.
+- **Settings `MENU_PERSONAL_TILES`**: 2 (default) · 1 · 0 = no row.
 
 ### 15b · Customer money views live on the website, not in the bot
 

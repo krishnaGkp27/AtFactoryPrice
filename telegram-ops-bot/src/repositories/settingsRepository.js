@@ -179,6 +179,11 @@ const DEFAULTS = {
   // the card says what it is, who raised it and when. 0 = never ask. An
   // empty cell is the default; so is a cell that is not a number.
   APPROVAL_OLD_DAYS: 14,
+  // MNU-2 (owner, 24-Dec-2026) — the main menu's personal row: how many of
+  // the person's own most-opened tiles are drawn UNDER the fixed grid. 2 =
+  // one row of two (the default), 1 = one tile, 0 = no row. An empty cell is
+  // the default. The grid itself never changes (BUSINESS_RULES 15).
+  MENU_PERSONAL_TILES: 2,
   // PRC-2 (owner, 16-Nov-2026) — hours a request ASKED of one named admin
   // (💵 Payment Received → "Who should approve it?") waits on that admin
   // alone, with no signature, before reminders and 🔔 Remind approvers go

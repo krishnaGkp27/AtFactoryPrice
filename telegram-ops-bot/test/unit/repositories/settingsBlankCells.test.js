@@ -71,6 +71,7 @@ const IN_DEFAULTS = {
   APPROVAL_TWIN_GUARD: 'number',
   APPROVAL_DOUBLE_TAP_SECONDS: 'number',
   APPROVAL_OLD_DAYS: 'number',             // APR-OLD — default 14; an empty cell is 14, never "off"
+  MENU_PERSONAL_TILES: 'number',           // MNU-2 — default 2 (the row is on); an empty cell is 2, type 0 for no row
   TYPED_CUSTOMER_LINE: 'number',           // CUS-4 — default 1 (on); an empty cell is still on
   ADD_CUSTOMER_APPROVALS: 'number',        // ACA-1 — default 1 (one admin); an empty cell is one admin, never 0
   WAREHOUSES_REMOVED: 'text',              // WH-R1 — empty = nothing is removed

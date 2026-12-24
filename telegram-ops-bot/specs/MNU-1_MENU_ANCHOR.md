@@ -99,6 +99,9 @@ Verified by walking every flow module (pre-flight, 17-Aug).
   today. This is D-1.
 - **Frozen menu order** (D-3) — registry order, not per-emission usage
   sort. Nothing in the test suite pins the current sort.
+  (24-Dec-2026, MNU-2: the grid stays frozen; one personal row of the
+  person's two most-opened tiles is drawn under it. See
+  `specs/MNU-2_PERSONAL_ROW.md`.)
 - **`setMyCommands` + `setChatMenuButton` + descriptions** — kills the
   cold-start "send a message to summon the menu" ritual (D-6).
 

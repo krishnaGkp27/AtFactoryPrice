@@ -1,0 +1,283 @@
+'use strict';
+
+/**
+ * src/services/menuFavourites.js — MNU-2 (24-Dec-2026).
+ *
+ * The owner: "are you still rearranging the tiles on the basis of usage,
+ * personalised to that particular user?" … "Go with your recommendation and
+ * deploy".
+ *
+ * The main menu's grid stays fixed (BUSINESS_RULES 15). ONE row of up to two
+ * buttons is drawn UNDER the grid, above More Options: the tiles this person
+ * opened on the most different days of the last four complete weeks. Under
+ * the grid, because a row on top moves every grid tile whenever it appears
+ * or goes, which is the fault rule 15 was written against.
+ *
+ * What this module holds:
+ *   - the window (four complete Lagos weeks, so a row changes only on a Monday);
+ *   - ONE read of the recorded tile taps for everyone, kept in memory. What is
+ *     kept is the COUNTS, never a chosen row: the row is picked at every draw
+ *     from the tiles the person may open at that moment, so a tile whose
+ *     access was removed leaves at once (BUSINESS_RULES 18);
+ *   - the pick itself, a pure function.
+ *
+ * The menu never waits for the database, with one bounded exception: the very
+ * first draw of a process, when nothing has been read yet, waits at most
+ * COLD_WAIT_MS. A failed read is remembered for RETRY_AFTER_FAIL_MS, so a slow
+ * database is asked again by nobody in between.
+ */
+
+const logger = require('../utils/logger');
+const postgresPool = require('../db/postgresPool');
+const usageTracker = require('./usageTracker');
+const activityRegistry = require('./activityRegistry');
+const settingsRepository = require('../repositories/settingsRepository');
+
+const LAGOS_TZ = 'Africa/Lagos';
+const LAGOS_OFFSET = '+01:00'; // Lagos keeps UTC+1 all year
+const WINDOW_WEEKS = 4;
+const MIN_DAYS = 5; // different days a tile must have been opened on
+const MAX_TILES = 2; // one row
+const DEFAULT_TILES = 2;
+const FAV_PREFIX = 'act:__fav__:';
+const STAR = '⭐';
+const QUERY_TIMEOUT_MS = 8000;
+const LOAD_TIMEOUT_MS = 10000;
+const COLD_WAIT_MS = 700;
+const RETRY_AFTER_FAIL_MS = 10 * 60 * 1000;
+
+/**
+ * One row per person and tile for the window. The bounds are on the bare `ts`
+ * column, so the index on ts is used; the Lagos day is worked out only for
+ * the rows inside the window.
+ */
+const SQL = `SELECT user_id, feature,
+        COUNT(DISTINCT (ts AT TIME ZONE '${LAGOS_TZ}')::date)::int AS days,
+        COUNT(*)::int AS taps
+   FROM usage_events
+  WHERE ts >= $1 AND ts < $2 AND surface = 'tap' AND event = 'tile_tapped'
+  GROUP BY user_id, feature`;
+
+/** { key, counts: Map<userId, Map<feature, {days, taps}>> } of the last good read. */
+let _state = null;
+let _inflight = null;
+let _failedAt = 0;
+let _lastTiles = DEFAULT_TILES;
+/** Test seams: a reader in place of the database, and "recording is on". */
+let _reader = null;
+let _enabled = null;
+
+function isoDay(d) { return d.toISOString().slice(0, 10); }
+
+/**
+ * The window in force at `now`: the four complete Lagos weeks (Monday to
+ * Sunday) before the week `now` lies in.
+ * @param {Date|number} [now]
+ * @returns {{ key: string, from: string, to: string }} key = this week's Monday
+ */
+function weekWindow(now = Date.now()) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: LAGOS_TZ }).format(new Date(now));
+  const day = new Date(`${today}T00:00:00Z`); // the Lagos calendar day, held as a UTC date
+  const sinceMonday = (day.getUTCDay() + 6) % 7;
+  const monday = new Date(day.getTime() - sinceMonday * 86400000);
+  const from = new Date(monday.getTime() - WINDOW_WEEKS * 7 * 86400000);
+  return {
+    key: isoDay(monday),
+    from: `${isoDay(from)}T00:00:00${LAGOS_OFFSET}`,
+    to: `${isoDay(monday)}T00:00:00${LAGOS_OFFSET}`,
+  };
+}
+
+/** Recording on and a database to read: without both there is no row. */
+function enabled() {
+  if (_enabled !== null) return _enabled;
+  try { return usageTracker.isEnabled(); } catch (_) { return false; }
+}
+
+function within(promise, ms, what) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+/** The database read. The values go as the SECOND argument: the pool's wrapper would overwrite `config.values`. */
+async function readRows(win) {
+  if (_reader) return _reader(win);
+  const res = await postgresPool.query({ text: SQL, query_timeout: QUERY_TIMEOUT_MS }, [win.from, win.to]);
+  return (res && res.rows) || [];
+}
+
+function index(rows) {
+  const counts = new Map();
+  for (const r of rows || []) {
+    const uid = String((r && r.user_id) || '');
+    const feature = String((r && r.feature) || '');
+    const days = Number(r && r.days) || 0;
+    if (!uid || !feature || days <= 0) continue;
+    if (!counts.has(uid)) counts.set(uid, new Map());
+    counts.get(uid).set(feature, { days, taps: Number(r.taps) || 0 });
+  }
+  return counts;
+}
+
+/**
+ * Read the window once for everyone. One read in flight at a time; a failure
+ * keeps whatever was read before and is remembered so the next draws do not
+ * ask again.
+ * @returns {Promise<boolean>} true when the counts in memory are this window's
+ */
+function refresh(win = weekWindow()) {
+  if (_inflight) return _inflight;
+  _inflight = within(Promise.resolve().then(() => readRows(win)), LOAD_TIMEOUT_MS, 'the usage read')
+    .then((rows) => {
+      _state = { key: win.key, counts: index(rows) };
+      _failedAt = 0;
+      return true;
+    })
+    .catch((e) => {
+      _failedAt = Date.now();
+      logger.warn(`menuFavourites: usage read failed, no personal row from it (${e.message})`);
+      return false;
+    })
+    .finally(() => { _inflight = null; });
+  return _inflight;
+}
+
+/**
+ * This person's counts for the window, or null when there is nothing to pick
+ * from (recording off, nothing read yet, the read failed).
+ * @returns {Promise<Map<string, {days:number, taps:number}>|null>}
+ */
+async function countsFor(userId, now = Date.now()) {
+  if (!enabled()) return null;
+  const win = weekWindow(now);
+  const uid = String(userId);
+  if (_state && _state.key === win.key) return _state.counts.get(uid) || new Map();
+  const mayAsk = !_failedAt || (Date.now() - _failedAt) >= RETRY_AFTER_FAIL_MS;
+  if (_state) {
+    // Last week's counts: the row stays as it was while the new week is read.
+    if (mayAsk) refresh(win);
+    return _state.counts.get(uid) || new Map();
+  }
+  if (!mayAsk) return null;
+  const p = refresh(win);
+  let timer;
+  await Promise.race([p, new Promise((r) => { timer = setTimeout(r, COLD_WAIT_MS); })]);
+  clearTimeout(timer);
+  return _state ? (_state.counts.get(uid) || new Map()) : null;
+}
+
+/** Read the window at start-up, so the first menu of a process already has its row. Never throws. */
+function warm() {
+  try { if (enabled()) refresh(); } catch (_) { /* the menu draws without the row */ }
+}
+
+const REG_INDEX = new Map(activityRegistry.getAll().map((a, i) => [a.code, i]));
+const regIndex = (a) => (REG_INDEX.has(a.code) ? REG_INDEX.get(a.code) : Number.MAX_SAFE_INTEGER);
+
+/** The name a tile's taps are recorded under: its callback after `act:`. Null for a tile that is not a plain `act:` tile. */
+function featureOf(activity) {
+  const cb = activity && typeof activity.callback === 'string' ? activity.callback : '';
+  const m = /^act:([^:]+)$/.exec(cb);
+  return m && !m[1].startsWith('__') ? m[1] : null;
+}
+
+/**
+ * The tiles that may stand in the row: what the menu's own grouping surfaces
+ * for this person, minus every tile that is already an entry of the first
+ * screen. `entries` is the list the menu builder draws its grid from.
+ * @param {Array<{kind:string, activity?:object, activities?:object[]}>} entries
+ * @param {number} firstScreen how many entries the first screen shows
+ */
+function candidatesFrom(entries, firstScreen) {
+  const out = [];
+  const seen = new Set();
+  const add = (a) => {
+    if (!a || seen.has(a.code) || !featureOf(a)) return;
+    seen.add(a.code);
+    out.push(a);
+  };
+  (entries || []).forEach((e, i) => {
+    if (!e) return;
+    if (e.kind === 'hub') { for (const a of e.activities || []) add(a); return; }
+    if (i >= firstScreen) add(e.activity); // a tile or a door beyond the first screen
+  });
+  return out;
+}
+
+/**
+ * The row: up to `n` candidates opened on at least MIN_DAYS different days,
+ * most days first (then most taps, then the menu register's order), and
+ * drawn in the register's order so two tiles that trade rank do not trade
+ * places.
+ */
+function pick(counts, candidates, n = DEFAULT_TILES) {
+  const max = Math.max(0, Math.min(MAX_TILES, Math.floor(Number(n) || 0)));
+  if (!max || !counts || typeof counts.get !== 'function') return [];
+  const scored = [];
+  for (const a of candidates || []) {
+    const c = counts.get(featureOf(a));
+    if (c && c.days >= MIN_DAYS) scored.push({ a, days: c.days, taps: c.taps || 0 });
+  }
+  scored.sort((x, y) => (y.days - x.days) || (y.taps - x.taps) || (regIndex(x.a) - regIndex(y.a)));
+  return scored.slice(0, max).map((s) => s.a).sort((x, y) => regIndex(x) - regIndex(y));
+}
+
+/** Settings MENU_PERSONAL_TILES: 0 = no row, 1 or 2 tiles. An unreadable sheet keeps the last value read. */
+async function tilesSetting() {
+  try {
+    const s = await settingsRepository.getAll();
+    const v = Number(s && s.MENU_PERSONAL_TILES);
+    _lastTiles = Number.isFinite(v) ? Math.max(0, Math.min(MAX_TILES, Math.floor(v))) : DEFAULT_TILES;
+  } catch (_) { /* the last value read stands */ }
+  return _lastTiles;
+}
+
+function buttonFor(activity) {
+  return { text: `${STAR} ${activity.label}`, callback_data: `${FAV_PREFIX}${featureOf(activity)}` };
+}
+
+/**
+ * The buttons of this person's row, or [] for no row. Never throws.
+ * @param {string|number} userId
+ * @param {Array} entries the menu builder's entries, in grid order
+ * @param {number} firstScreen how many of them the first screen shows
+ */
+async function rowFor(userId, entries, firstScreen) {
+  try {
+    const n = await tilesSetting();
+    if (!n) return [];
+    const counts = await countsFor(userId);
+    if (!counts || !counts.size) return [];
+    return pick(counts, candidatesFrom(entries, firstScreen), n).map(buttonFor);
+  } catch (e) {
+    logger.warn(`menuFavourites.rowFor failed, the menu is drawn without the row (${e.message})`);
+    return [];
+  }
+}
+
+/** The tile a starred button stands for, from the text after `act:`; null when it names none. */
+function tileOf(actCode) {
+  const tail = String(actCode || '');
+  if (!tail.startsWith('__fav__:')) return null;
+  const a = activityRegistry.getByCallback(`act:${tail.slice('__fav__:'.length)}`);
+  return a && featureOf(a) ? a : null;
+}
+
+module.exports = {
+  rowFor, tileOf, warm,
+  weekWindow, candidatesFrom, pick, featureOf, countsFor, refresh,
+  FAV_PREFIX, MIN_DAYS, MAX_TILES, WINDOW_WEEKS,
+  _internals: {
+    SQL, QUERY_TIMEOUT_MS, COLD_WAIT_MS, RETRY_AFTER_FAIL_MS, index, buttonFor, tilesSetting,
+    /** Tests: a reader in place of the database (null = the database), and recording on / off (null = ask the tracker). */
+    install({ reader = null, enabled: on = null } = {}) { _reader = reader; _enabled = on; },
+    reset() { _state = null; _inflight = null; _failedAt = 0; _lastTiles = DEFAULT_TILES; _reader = null; _enabled = null; },
+    state: () => _state,
+    failedAt: () => _failedAt,
+    setFailedAt(v) { _failedAt = v; },
+  },
+};
