@@ -286,10 +286,14 @@ async function showWarehouses(bot, chatId, userId) {
     return;
   }
   s._warehouses = warehouses; s.step = 'warehouse'; save(userId, s);
+  // WH-R1 — a removed store keeps its stock to sell: listed, marked.
+  const whReg = require('../services/warehouseRegistry');
+  const removedWh = await whReg.removedSet('lenient');
+  const label = (w) => `🏭 ${w}${whReg.markIn(removedWh, w)}`;
   const rows = [];
   for (let i = 0; i < warehouses.length; i += 2) {
-    const row = [{ text: `🏭 ${warehouses[i]}`, callback_data: `sb:wh:${i}` }];
-    if (warehouses[i + 1]) row.push({ text: `🏭 ${warehouses[i + 1]}`, callback_data: `sb:wh:${i + 1}` });
+    const row = [{ text: label(warehouses[i]), callback_data: `sb:wh:${i}` }];
+    if (warehouses[i + 1]) row.push({ text: label(warehouses[i + 1]), callback_data: `sb:wh:${i + 1}` });
     rows.push(row);
   }
   rows.push(cancelRow());

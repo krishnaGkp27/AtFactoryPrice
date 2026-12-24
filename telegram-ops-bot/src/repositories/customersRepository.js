@@ -186,6 +186,6 @@ async function updateRow(customerId, fields) {
 }
 
 module.exports = {
-  getAll, findById, findByName, searchByName,
+  getAll, findById, findByName, searchByName, isHusk,
   append, updateOutstanding, updateRow, setStores, noteFirstSale, invalidateCache, SHEET,
 };

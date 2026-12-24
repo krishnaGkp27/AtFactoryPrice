@@ -15,6 +15,12 @@ const inventoryService = require('../../../src/services/inventoryService');
 const approvalQueueRepository = require('../../../src/repositories/approvalQueueRepository');
 const auditLogRepository = require('../../../src/repositories/auditLogRepository');
 
+// WH-R1: the removed-warehouse check of the approval executor reads Settings
+// strictly; this file runs without a Settings sheet, so nothing is removed here.
+const warehouseRegistryWH = require('../../../src/services/warehouseRegistry');
+warehouseRegistryWH._force(new Set());
+test.after(() => warehouseRegistryWH._force(null));
+
 auditLogRepository.append = async () => {};   // success-tail audit write
 
 // ---- computeWarehouseCsv (pure) ----
@@ -49,6 +55,7 @@ test('computeWarehouseCsv: non-string csv treated as empty', () => {
 function stubSettings(current) {
   const writes = [];
   settingsRepository.getAll = async () => ({ THAN_VISIBILITY_WAREHOUSES: current });
+  settingsRepository.getAllFresh = async () => ({ THAN_VISIBILITY_WAREHOUSES: current });
   settingsRepository.set = async (key, value) => { writes.push({ key, value }); return { key, value }; };
   unitDisplayService.invalidateCache();
   return writes;
@@ -89,5 +96,8 @@ test('executeApprovedAction(set_unit_display): invalid mode surfaces as failure'
     actionJSON: { action: 'set_unit_display', warehouse: 'Kano office', mode: 'yards' },
   }];
   approvalQueueRepository.updateStatus = async () => {};
-  await assert.rejects(() => inventoryService.executeApprovedAction('R-BAD', 'admin-2'), /mode must be/);
+  // FIX-SETLIST — the executor turns the throw into a refusal: nothing written, the request waits.
+  const res = await inventoryService.executeApprovedAction('R-BAD', 'admin-2');
+  assert.equal(res.ok, false);
+  assert.match(res.message, /mode must be/);
 });

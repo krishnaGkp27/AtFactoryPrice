@@ -103,6 +103,8 @@ async function render(bot, chatId, userId, prompt, rows) {
 }
 
 const { cancelRow } = require('../utils/flowKit').rowsFor('gr');
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 const { trackAux, disposeAux } = require('../utils/flowKit');
 
 // ---------------------------------------------------------------------------
@@ -129,8 +131,9 @@ async function listAllWarehouses() {
   return Array.from(all).sort();
 }
 
-async function showWarehouseStep(bot, chatId, userId) {
-  const warehouses = await listAllWarehouses();
+async function showWarehouseStep(bot, chatId, userId, { note = '' } = {}) {
+  // WH-R1 — a removed warehouse is not offered.
+  const warehouses = await whReg().pickable(await listAllWarehouses());
   const rows = [];
   for (let i = 0; i < warehouses.length; i += 2) {
     const row = [{ text: `🏭 ${warehouses[i]}`, callback_data: `gr:wh:${warehouses[i]}` }];
@@ -140,9 +143,9 @@ async function showWarehouseStep(bot, chatId, userId) {
   rows.push([{ text: '➕ New warehouse', callback_data: 'gr:wh_new' }]);
   rows.push(cancelRow());
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
-  const prompt = warehouses.length
+  const prompt = note + (warehouses.length
     ? 'Select the *receiving warehouse*:'
-    : '_No warehouses registered yet._ Tap ➕ to register one (dual-admin approval).';
+    : '_No warehouses registered yet._ Tap ➕ to register one (dual-admin approval).');
   await render(bot, chatId, userId, prompt, rows);
 }
 
@@ -427,6 +430,19 @@ async function submit(bot, chatId, userId, msgOrNull) {
   const supplierId = session.supplier_id || '';
   const shade = session.shade === '__none__' ? '' : (session.shade || '');
 
+  // WH-R1 — the warehouse was removed while the wizard was open: nothing is
+  // sent, the bales stay, only the warehouse is asked again.
+  if (session.warehouse && whReg().isIn(await whReg().removedSet('lenient'), session.warehouse)) {
+    const gone = session.warehouse;
+    delete session.warehouse;
+    // The next warehouse picked returns straight to the review card.
+    session.reaskWarehouse = true;
+    sessionStore.set(userId, session);
+    await render(bot, chatId, userId, whReg().arrivedText(gone, { md: true }),
+      [[{ text: '⬅ Change warehouse', callback_data: 'gr:back:warehouse' }], cancelRow()]);
+    return;
+  }
+
   // TRF-INT3 (owner rule 1) — collision gate at SUBMIT time, before anything
   // is queued: a bale number already LIVE (available / in_transit) in this
   // warehouse is refused with a definite reason. The executor re-checks at
@@ -630,7 +646,23 @@ async function handleCallback(bot, callbackQuery) {
 
   // Warehouse
   if (data.startsWith('gr:wh:')) {
+    // WH-R1 — a chip drawn before the warehouse was removed: asked again.
+    const picked = data.slice('gr:wh:'.length);
+    if (whReg().isIn(await whReg().removedSet('lenient'), picked)) {
+      await showWarehouseStep(bot, chatId, userId, { note: `🔒 ${whReg().mdName(picked)} was removed. Pick another warehouse.\n\n` });
+      return true;
+    }
     session.warehouse = data.slice('gr:wh:'.length);
+    // WH-R1 — the warehouse asked again after a refused Submit: the rest of
+    // the receipt is unchanged, so the review card comes back at once.
+    if (session.reaskWarehouse && Array.isArray(session.bales) && session.bales.length) {
+      delete session.reaskWarehouse;
+      session.step = 'confirm';
+      sessionStore.set(userId, session);
+      await showConfirmStep(bot, chatId, userId);
+      return true;
+    }
+    delete session.reaskWarehouse;
     session.step = 'supplier';
     sessionStore.set(userId, session);
     await showSupplierStep(bot, chatId, userId);

@@ -332,6 +332,6 @@ test('C13 · a switch row and a correction row of one request and bale are two k
   ]);
 });
 
-test('Data Health still runs 15 checks', () => {
-  assert.equal(sentinel.CHECK_TOTAL, 15);
+test('Data Health runs 16 checks: the sale correction added none (C16 is the removed-warehouse check, WH-R1)', () => {
+  assert.equal(sentinel.CHECK_TOTAL, 16);
 });

@@ -20,6 +20,8 @@ const catalogueHoldingsView = require('../flows/catalogueHoldingsView');
 const { withCatalogueLock } = require('../services/catalogueLock');
 const { rowsOf, rowNumbers, doubledText, MAKE_ONE } = require('../utils/catalogueKey');
 const sheetsClient = require('../repositories/sheetsClient');
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 
 const DESIGNS_PER_PAGE = 12;
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -337,7 +339,7 @@ async function startLoanCatalogFlow(bot, chatId, userId, messageId)   { await st
 
 async function startCatFlow(bot, chatId, userId, messageId, fc) {
   const user = await usersRepo.findByUserId(userId);
-  const warehouses = (user && user.warehouses) || [];
+  const warehouses = await whReg().pickable((user && user.warehouses) || []);
   const session = { type: fc.sessionType, step: 'warehouse', flowPrefix: fc.prefix, flowMessageId: messageId, designPage: 0 };
 
   if (warehouses.length === 1) {
@@ -353,8 +355,14 @@ async function startCatFlow(bot, chatId, userId, messageId, fc) {
 
 async function renderWarehousePicker(bot, chatId, userId, session, fc) {
   const user = await usersRepo.findByUserId(userId);
-  let whList = (user && user.warehouses) || [];
-  if (!whList.length) { try { whList = await inventoryRepo.getWarehouses(); } catch (_) { whList = []; } }
+  const heldWh = ((user && user.warehouses) || []).filter(Boolean);
+  let whList = await whReg().pickable((user && user.warehouses) || []);
+  if (!whList.length && heldWh.length) { // WH-R1 — every place of theirs was removed: never the whole company
+    const kb = { inline_keyboard: [[{ text: '❌ Cancel', callback_data: `${fc.prefix}:cancel` }]] };
+    const msg = await editOrSend(bot, chatId, session.flowMessageId, `${fc.title}\n\nNo place of yours is open.\nAsk an admin to give you a store in 👥 Manage Users.`, { reply_markup: kb });
+    trackMsg(session, msg); saveSession(userId, session); return;
+  }
+  if (!whList.length) { try { whList = await whReg().pickable(await inventoryRepo.getWarehouses()); } catch (_) { whList = []; } }
   if (!whList.length) {
     const msg = await editOrSend(bot, chatId, session.flowMessageId, '⚠️ No warehouses configured. Please contact admin.');
     trackMsg(session, msg); saveSession(userId, session); return;
@@ -538,6 +546,7 @@ async function handleCatFlowCb(bot, callbackQuery, prefix) {
 
   if (data.startsWith(`${prefix}:wh:`)) {
     session.warehouse = data.replace(`${prefix}:wh:`, '');
+    if (whReg().isIn(await whReg().removedSet('lenient'), session.warehouse)) { delete session.warehouse; await renderWarehousePicker(bot, chatId, userId, session, fc); return true; }
     session.step = 'design'; session.designPage = 0;
     saveSession(userId, session);
     await renderDesignPicker(bot, chatId, userId, session, fc);
@@ -762,7 +771,12 @@ async function renderReturnWhPicker(bot, chatId, userId, session) {
   let allWhs;
   try { allWhs = await inventoryRepo.getWarehouses(); } catch (_) { allWhs = []; }
   const whSet = new Set([...originalWhs, ...allWhs]);
-  const whList = Array.from(whSet);
+  const whList = await whReg().pickable(Array.from(whSet));
+  if (!whList.length && whSet.size) { // WH-R1 — every place was removed (never taken by the one-place pick below)
+    const rows = [[{ text: '◀️ Back', callback_data: 'crf:back:items' }, { text: '❌ Cancel', callback_data: 'crf:cancel' }]];
+    const msg = await editOrSend(bot, chatId, session.flowMessageId, 'No place to return to is open. Restore one first.', { reply_markup: { inline_keyboard: rows } });
+    trackMsg(session, msg); saveSession(userId, session); return;
+  }
   if (whList.length === 0 && originalWhs.length === 1) {
     session.returnWarehouse = originalWhs[0]; session.step = 'confirm'; saveSession(userId, session);
     await renderReturnConfirm(bot, chatId, userId, session); return;
@@ -876,6 +890,7 @@ async function handleReturnCb(bot, callbackQuery) {
   }
   if (data.startsWith('crf:rtwh:')) {
     session.returnWarehouse = data.replace('crf:rtwh:', '');
+    if (whReg().isIn(await whReg().removedSet('lenient'), session.returnWarehouse)) { delete session.returnWarehouse; await renderReturnWhPicker(bot, chatId, userId, session); return true; }
     session.step = 'confirm'; saveSession(userId, session);
     await renderReturnConfirm(bot, chatId, userId, session);
     return true;
@@ -1317,7 +1332,7 @@ async function showCmsMainMenu(bot, chatId, userId, messageId) {
 
 async function showCmsAddDesignPrompt(bot, chatId, userId, messageId) {
   sessionStore.clear(userId);
-  saveSession(userId, { type: 'cms_add_flow', step: 'design' });
+  saveSession(userId, { type: 'cms_add_flow', step: 'design', addId: newCmsAddId() });
 
   let designs = [];
   try {
@@ -1367,7 +1382,7 @@ async function showCmsAddWarehousePicker(bot, chatId, userId) {
   saveSession(userId, session);
 
   let warehouses = [];
-  try { warehouses = await inventoryRepo.getWarehouses(); } catch (_) {}
+  try { warehouses = await whReg().pickable(await inventoryRepo.getWarehouses()); } catch (_) {}
   if (!warehouses.length) {
     await editOrSend(bot, chatId, session.flowMessageId,
       '⚠️ No warehouses found in inventory.', { parse_mode: 'Markdown' });
@@ -1414,6 +1429,59 @@ const CMS_UNSAVED = Symbol('catalogue stock not saved');
 const CMS_UNSEEN = Symbol('catalogue stock write not seen yet');
 const CMS_UNCLEAR = Symbol('catalogue stock write unclear');
 const CMS_DOUBLED = Symbol('catalogue stock held in two rows');
+// WH-R1 — the place was removed / the removed list could not be read / a second tap of a Submit already written.
+const CMS_WH_REMOVED = Symbol('catalogue stock place removed');
+const CMS_WH_UNREAD = Symbol('removed list unread');
+const CMS_CLOSED = Symbol('catalogue stock add already closed');
+const CMS_OVERTAKEN = Symbol('catalogue stock add overtaken while it waited');
+/** Results after which the session stays open (the quantity can be sent again). */
+const CMS_KEPT = new Set([CMS_UNREAD, CMS_UNSAVED, CMS_UNSEEN, CMS_UNCLEAR, CMS_DOUBLED]);
+/**
+ * One ➕ Add from its first screen to its write. A Submit tap that waited
+ * (for the lock) goes on only while the session in the store is still this
+ * Add: not after another tap of it wrote, and not after a new Add was opened.
+ */
+let cmsAddSeq = 0;
+const newCmsAddId = () => `${Date.now().toString(36)}-${(cmsAddSeq += 1)}`;
+/**
+ * The Submits of each person that were already ANSWERED, as the Add's id
+ * with the values sent: its row was written, its write's answer was not
+ * clear (the person was warned), or it was told that it was not added. A tap
+ * that waited and finds its Add gone is such a Submit tapped again when it
+ * carries the same id and the same values: it is passed over in silence
+ * (one answer for one entry, however often it was tapped). Any other tap
+ * that finds its Add gone is TOLD that it was not added (another quantity,
+ * another place after Back, a second Add finished meanwhile, an Add the
+ * person left while the tap waited): the live code wrote those, and passing
+ * them over in silence lost an entry nobody was told about. Nothing is
+ * written or withheld on this memory: it only chooses between saying
+ * nothing and saying so. The last few per person are kept (an id belongs to
+ * one Add, so an older entry can never be met again).
+ */
+const cmsAnswered = new Map();
+const CMS_ANSWERED_KEPT = 20;
+const cmsWasAnswered = (userId, sig) => (cmsAnswered.get(String(userId)) || []).includes(sig);
+const cmsNoteAnswered = (userId, sig) => {
+  const k = String(userId);
+  const list = (cmsAnswered.get(k) || []).filter((x) => x !== sig);
+  list.push(sig);
+  cmsAnswered.set(k, list.slice(-CMS_ANSWERED_KEPT));
+};
+const cmsSubmitSig = (s, qty) => [s.addId, s.design, s.catalogSize, s.warehouse, qty]
+  .map((v) => String(v === undefined || v === null ? '' : v).trim()).join('\u0001');
+// True wherever it can appear (the Add was closed by an earlier save, by the
+// person, or renewed after an unclear write), and it never tells the person
+// to add again without looking: an earlier entry may be in the sheet.
+const cmsOvertakenText = (s, qty) =>
+  `⚠️ Not added: ${s.design} · ${s.catalogSize} · ${qty} at ${s.warehouse}. It had to wait and was not saved. Open 📋 View stock before you add it again.`;
+/**
+ * FIX-CMSSTALE — is the session in the store an ➕ Add that already holds
+ * these fields? A chip of an earlier Add card (or one tapped while another
+ * screen's session is open) is not acted on: the Add's chips wrote onto
+ * whatever session was there.
+ */
+const isCmsAdd = (s, needs = []) => !!s && s.type === 'cms_add_flow' && needs.every((k) => s[k] !== undefined && s[k] !== null && String(s[k]).trim() !== '');
+const CMS_STALE_TEXT = '⚠️ Nothing was added: that button is from an earlier screen. Open ➕ Add Catalog Stock again.';
 const CMS_UNREAD_TEXT = '⚠️ The catalogue stock could not be read right now, so nothing was changed. Try again in a minute.';
 /**
  * The sheet holds this design + size + place in more than one row (typed in
@@ -1425,8 +1493,23 @@ const cmsDoubledText = (design, size, place, rows) =>
   `⚠️ Nothing was changed: ${doubledText(design, size, place, rows)}. ${MAKE_ONE} Until then the bot changes neither.`;
 
 async function submitCmsAdd(bot, chatId, userId) {
-  const session = sessionStore.get(userId);
-  if (!session) return;
+  const stored = sessionStore.get(userId);
+  if (!stored) return;
+  // FIX-CMSSNAP: this Submit saves what its card showed when it was tapped.
+  // The store hands out the session object itself, and the next chip
+  // handler writes onto that object before it saves: a design, size or place
+  // chip of an older card, tapped while this row was still being saved,
+  // changed what was saved (and the place that was checked against the
+  // removed list was then not the place that was written). A copy cannot be
+  // changed by a later tap.
+  const session = { ...stored };
+  // FIX-CMSSTALE: only an Add that has its design, size and place writes.
+  // An old quantity chip tapped while another screen's session was open used
+  // to add a row with no design and no size from that session's fields.
+  if (!isCmsAdd(session, ['design', 'catalogSize', 'warehouse'])) {
+    await bot.sendMessage(chatId, CMS_STALE_TEXT);
+    return;
+  }
 
   const qty = parseInt(session.quantity, 10) || 0;
   if (qty <= 0) {
@@ -1440,7 +1523,7 @@ async function submitCmsAdd(bot, chatId, userId) {
   // read is not a sheet without the row: nothing is added on a failed read
   // (it would be a second row for the same design, size and place).
   let twins = [];
-  const existing = await withCatalogueLock(async () => {
+  const writeRow = () => withCatalogueLock(async () => {
     let held;
     try { held = await catalogStockRepo.findAllFresh(session.design, session.catalogSize, session.warehouse); } catch (_) { return CMS_UNREAD; }
     if (held.length > 1) { twins = held; return CMS_DOUBLED; }
@@ -1477,6 +1560,59 @@ async function submitCmsAdd(bot, chatId, userId) {
     catalogStockRepo.invalidateCache();
     return row;
   });
+  // WH-R1 — a direct write: the place is checked against the removed list
+  // (strict), and the check and the write run together under the removal's
+  // assign lock, taken OUTSIDE the catalogue lock, so a removal cannot fall
+  // between them. No Telegram call inside it. Of several taps of one Submit
+  // the first to get here writes: the session in the store must still be
+  // this Add (`addId`), so a tap that waited while another wrote, or while
+  // a new Add was opened, adds nothing and touches nothing. A Submit that
+  // was already answered is passed over in silence when it is tapped again;
+  // any other tap that is not taken is told so, once (`cmsAnswered`), after
+  // the lock is released.
+  //
+  // Once its row is written the Add ENDS as it always has: the session in
+  // the store is closed and the Add's card comes down, also when the person
+  // opened another screen while the row was being written (that screen is
+  // closed with it). Keeping that screen was tried twice and each way left
+  // a worse corner (a session with no card; a card with live chips): the
+  // Add's chips carry no mark of the Add they belong to, so nothing here
+  // can tell whose card a message is.
+  /** The session in the store, while it is still THIS Add's (else null). */
+  const mine = () => {
+    const cur = sessionStore.get(userId);
+    return cur && cur.type === session.type && cur.addId === session.addId ? cur : null;
+  };
+  const sig = cmsSubmitSig(session, qty);
+  const existing = await whReg().withAssignLock(async () => {
+    if (!mine()) {
+      if (cmsWasAnswered(userId, sig)) return CMS_CLOSED;
+      cmsNoteAnswered(userId, sig);
+      return CMS_OVERTAKEN;
+    }
+    let removedWh;
+    try { removedWh = await whReg().removedSet('strict'); } catch (_) { return CMS_WH_UNREAD; }
+    if (whReg().isIn(removedWh, session.warehouse)) return CMS_WH_REMOVED;
+    const res = await writeRow();
+    if (!CMS_KEPT.has(res)) {
+      cmsNoteAnswered(userId, sig);
+      sessionStore.clear(userId);
+    } else if (res === CMS_UNSEEN || res === CMS_UNCLEAR) {
+      cmsNoteAnswered(userId, sig);
+      // The row may have landed: a tap already waiting behind this one must
+      // not send it again. Under a new id the session is another Add to it;
+      // a tap made after the warning adds as before. Only this Add's own
+      // session is renewed: another screen's is left exactly as it is.
+      const cur = mine();
+      if (cur) saveSession(userId, { ...cur, addId: newCmsAddId() });
+    }
+    return res;
+  });
+  if (existing === CMS_CLOSED) return;
+  // Plain text on purpose: a design or a place may hold a Markdown character.
+  if (existing === CMS_OVERTAKEN) { await bot.sendMessage(chatId, cmsOvertakenText(session, qty)); return; }
+  if (existing === CMS_WH_UNREAD) { await bot.sendMessage(chatId, '⚠️ Nothing was added: the warehouse list could not be checked just now. Try again.'); return; }
+  if (existing === CMS_WH_REMOVED) { await bot.sendMessage(chatId, `⚠️ Nothing was added: ${session.warehouse} was removed.`); return; }
   // In each of these the session stays: the quantity can be tapped or typed again.
   if (existing === CMS_UNREAD) { await bot.sendMessage(chatId, CMS_UNREAD_TEXT); return; }
   if (existing === CMS_DOUBLED) { await bot.sendMessage(chatId, cmsDoubledText(session.design, session.catalogSize, session.warehouse, twins)); return; }
@@ -1681,7 +1817,13 @@ async function handleCmsCallback(bot, callbackQuery) {
   }
   if (data.startsWith('cms:adg:')) {
     const design = data.slice('cms:adg:'.length);
-    const s = sessionStore.get(uid) || { type: 'cms_add_flow' };
+    // FIX-CMSSTALE: a design chip of an earlier Add card does nothing while
+    // another screen's session is open (it wrote the design onto that
+    // session and drew the Add over its card). With no session at all it
+    // starts an Add, as it always has.
+    const open = sessionStore.get(uid);
+    if (open && !isCmsAdd(open)) return true;
+    const s = open || { type: 'cms_add_flow', addId: newCmsAddId() };
     s.design = design;
     saveSession(uid, s);
     await showCmsAddSizePicker(bot, chatId, uid);
@@ -1690,7 +1832,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:asz:')) {
     const size = data.slice('cms:asz:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design'])) return true;
     s.catalogSize = size;
     saveSession(uid, s);
     await showCmsAddWarehousePicker(bot, chatId, uid);
@@ -1699,7 +1841,8 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:awh:')) {
     const wh = data.slice('cms:awh:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design', 'catalogSize'])) return true;
+    if (whReg().isIn(await whReg().removedSet('lenient'), wh)) { await showCmsAddWarehousePicker(bot, chatId, uid); return true; }
     s.warehouse = wh;
     saveSession(uid, s);
     await showCmsAddQuantityPicker(bot, chatId, uid);
@@ -1708,7 +1851,7 @@ async function handleCmsCallback(bot, callbackQuery) {
   if (data.startsWith('cms:aqt:')) {
     const val = data.slice('cms:aqt:'.length);
     const s = sessionStore.get(uid);
-    if (!s) return true;
+    if (!isCmsAdd(s, ['design', 'catalogSize', 'warehouse'])) return true;
     if (val === '__custom__') {
       s.step = 'custom_qty';
       saveSession(uid, s);
@@ -1726,6 +1869,12 @@ async function handleCmsCallback(bot, callbackQuery) {
     const target = data.slice('cms:aback:'.length);
     const s = sessionStore.get(uid);
     if (!s) { await showCmsMainMenu(bot, chatId, uid, messageId); return true; }
+    // FIX-CMSSTALE: a ◀️ Back of an earlier Add card does nothing while another
+    // screen's session is open, or for a step this Add has not reached (it set
+    // that session's step and drew the Add's picker over its card; Back to the
+    // design step closed it).
+    const reached = { design: [], size: ['design'], warehouse: ['design', 'catalogSize'] }[target];
+    if (!reached || !isCmsAdd(s, reached)) return true;
     if (target === 'design') { await showCmsAddDesignPrompt(bot, chatId, uid, s.flowMessageId); }
     else if (target === 'size') { await showCmsAddSizePicker(bot, chatId, uid); }
     else if (target === 'warehouse') { await showCmsAddWarehousePicker(bot, chatId, uid); }

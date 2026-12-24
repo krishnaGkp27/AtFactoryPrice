@@ -179,6 +179,11 @@ const DEFAULTS = {
   // the card says what it is, who raised it and when. 0 = never ask. An
   // empty cell is the default; so is a cell that is not a number.
   APPROVAL_OLD_DAYS: 14,
+  // MNU-2 (owner, 24-Dec-2026) — the main menu's personal row: how many of
+  // the person's own most-opened tiles are drawn UNDER the fixed grid. 2 =
+  // one row of two (the default), 1 = one tile, 0 = no row. An empty cell is
+  // the default. The grid itself never changes (BUSINESS_RULES 15).
+  MENU_PERSONAL_TILES: 2,
   // PRC-2 (owner, 16-Nov-2026) — hours a request ASKED of one named admin
   // (💵 Payment Received → "Who should approve it?") waits on that admin
   // alone, with no signature, before reminders and 🔔 Remind approvers go
@@ -198,6 +203,10 @@ const DEFAULTS = {
   // different admins; an admin's own entry: one other admin; the admin's
   // ⚡ Quick Add is closed). Read by services/customerApprovals.js.
   ADD_CUSTOMER_APPROVALS: 1,
+  // WH-R1 (owner, 20-Dec-2026) — the warehouses taken out of new work, by name, comma-separated (; or a
+  // new line read too), compared by services/warehouseRegistry.key. Blank = nothing removed. Written only
+  // by the remove_warehouse / restore_warehouse executors; clearing it by hand undoes every removal.
+  WAREHOUSES_REMOVED: '',
   // TXT-1 (owner, 01-Nov-2026) — may the AI read a typed sentence for the
   // sheet? 0 = never: the three local script lines (sell / return /
   // transfer) or the chips card, OpenAI is not called; `reads` = the AI
@@ -380,6 +389,7 @@ async function getAllStrict() {
   return readFresh();
 }
 
+/** No cache; throws when the sheet cannot be read; refreshes the cache. FIX-SETLIST / WH-R1. */
 async function readFresh() {
   const rows = await sheets.readRange(SHEET, 'A2:C');
   const map = { ...DEFAULTS };
@@ -465,4 +475,4 @@ async function ensureRow(key, value) {
   });
 }
 
-module.exports = { getAll, getAllStrict, set, ensureRow, invalidateCache, ensureHeader, DEFAULTS };
+module.exports = { getAll, getAllStrict, getAllFresh: readFresh, set, ensureRow, invalidateCache, ensureHeader, DEFAULTS };

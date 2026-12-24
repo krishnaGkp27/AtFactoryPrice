@@ -38,7 +38,10 @@
  *   C13 one `switch` (or `salemove`) history row per bale per request —
  *      two (two bot processes during a deploy) are reported;
  *   C14 an open transfer whose rows (by row id) no longer carry a number the
- *      transfer names — the stock changed under the load (EDB-3 §6).
+ *      transfer names — the stock changed under the load (EDB-3 §6);
+ *   C15 a dispatch that was started and did not finish (EDB-3);
+ *   C16 live stock (any row that is not sold) at a warehouse Settings
+ *      WAREHOUSES_REMOVED marks removed (WH-R1).
  *
  * A CHECKER MUST NOT ACCUSE LEGITIMATE STATES (SEN-1b adversarial
  * review, 07-Aug-2026 — 17 confirmed findings fixed before deploy):
@@ -737,6 +740,63 @@ function checkUnfinishedDispatch({ inventory, pending, now }) {
   return findings;
 }
 
+/**
+ * C16 — WH-R1: live stock at a removed warehouse. A removed store can take
+ * goods back (a return, a sale revert, a restart, a rejected transfer, a
+ * receipt): they are accepted, and this says they are there. One line per
+ * store, every spelling of it named, rows on the road to it apart. Rows the
+ * snapshot leaves out (neither bale number nor design) are not seen. An
+ * unreadable mark is ONE line saying the check did not run. Pure.
+ * @param {{inventory: object[], removed: {ok:boolean, set?:Set<string>, why?:string}|Set<string>}} ctx
+ * @returns {string[]}
+ */
+function checkRemovedWarehouseStock({ inventory, removed }) {
+  const mark = removed instanceof Set ? { ok: true, set: removed } : (removed || { ok: true, set: new Set() });
+  if (!mark.ok) {
+    return [`The list of removed warehouses (Settings WAREHOUSES_REMOVED) could not be read just now (${mark.why || 'unknown error'}), so this check did not run. Run 🩺 Data Health again in a minute.`];
+  }
+  if (!mark.set || !mark.set.size) return [];
+  const R = require('./warehouseRegistry');
+  const unit = require('./unitDisplayService');
+  const state = (r) => String((r && r.status) || '').trim().toLowerCase();
+  const groups = new Map(); // key → { spellings: Map<spelling, n>, shelf, road, odd: Map<status, rows> }
+  for (const r of inventory || []) {
+    const k = R.key(r && r.warehouse);
+    if (!k || !mark.set.has(k) || state(r) === 'sold') continue;
+    if (!groups.has(k)) groups.set(k, { spellings: new Map(), shelf: [], road: [], odd: new Map() });
+    const g = groups.get(k);
+    const spelt = R.tidy(r.warehouse);
+    g.spellings.set(spelt, (g.spellings.get(spelt) || 0) + 1);
+    const s = state(r);
+    if (s === '' || s === 'available') g.shelf.push(r);
+    else if (s === 'in_transit') g.road.push(r);
+    else g.odd.set(s, [...(g.odd.get(s) || []), r]);
+  }
+  if (!groups.size) return [];
+  const roster = unit.buildBaleRoster(inventory || []);
+  const qty = (rows, k) => unit.formatQty(rows.map((r) => ({ ...r, warehouse: k })), { holding: true, roster });
+  const quoted = (list) => {
+    const q = list.map((s) => `"${s}"`);
+    return q.length > 1 ? `${q.slice(0, -1).join(', ')} and ${q[q.length - 1]}` : q.join('');
+  };
+  const out = [];
+  for (const [k, g] of groups) {
+    const spellings = [...g.spellings.entries()].sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], 'en')).map((e) => e[0]);
+    const parts = [];
+    if (g.shelf.length) parts.push(`${qty(g.shelf, k)} on the shelf`);
+    if (g.road.length) parts.push(`${qty(g.road, k)} on the road to it`);
+    const oddN = [...g.odd.values()].reduce((n, rs) => n + rs.length, 0);
+    if (oddN) parts.push(`${oddN} row${oddN === 1 ? '' : 's'} with an unusual status (${[...g.odd.keys()].map((s) => `"${s}"`).join(', ')})`);
+    const nums = [...g.shelf, ...g.road, ...[...g.odd.values()].flat()].map((r) => r.rowIndex).filter(Boolean).sort((a, b) => a - b);
+    const rows = nums.length ? ` — row${nums.length === 1 ? '' : 's'} ${nums.slice(0, 5).join(', ')}${nums.length > 5 ? ', …' : ''}` : '';
+    const name = spellings[0];
+    const written = spellings.length > 1 ? ` (written ${quoted(spellings)})` : '';
+    out.push({ name, line: `${name}${written} is removed but holds ${parts.join(' · ')}${rows}. `
+      + 'Sell them or move them out with 🚚 Transfer Stock, or restore the warehouse (🏭 Warehouses → ➖ Remove Warehouse → ↩️ Restore).' });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'en')).map((o) => o.line);
+}
+
 /* ───────────────────────────── orchestration ───────────────────────────── */
 
 /**
@@ -762,12 +822,24 @@ const CHECKS = [
   { id: 'C13', title: 'One switch or correction row per bale per request', run: checkSwitchRowsOnce },
   { id: 'C14', title: 'Open transfers carry the numbers they name', run: checkTransferNumbers },
   { id: 'C15', title: 'No dispatch is left half done', run: checkUnfinishedDispatch },
+  { id: 'C16', title: 'No stock at a removed warehouse', run: checkRemovedWarehouseStock },
 ];
 
 /** How many checks one run performs. */
 const CHECK_TOTAL = CHECKS.length;
 
 let _inflight = null;
+
+/**
+ * WH-R1 — the removed-warehouse mark for C16, read strictly but SETTLED: a
+ * failed read neither aborts the other checks nor reads as "nothing removed".
+ * @returns {Promise<{ok:true, set:Set<string>}|{ok:false, why:string}>}
+ */
+async function readRemovedMark() {
+  try { return { ok: true, set: await require('./warehouseRegistry').removedSet('strict') }; } catch (e) {
+    return { ok: false, why: (e && e.message) || 'unknown error' };
+  }
+}
 
 /**
  * Run every check against ONE snapshot of each sheet.
@@ -785,15 +857,16 @@ let _inflight = null;
 async function runAll() {
   if (_inflight) return _inflight;
   _inflight = (async () => {
-    const [inventory, movements, queueRows] = await Promise.all([
+    const [inventory, movements, queueRows, removed] = await Promise.all([
       inventoryRepository.getAll(true),
       baleMovementsRepository.getAllStrict(),
       approvalQueueRepository.getAllWithRowIndex(),
+      readRemovedMark(),
     ]);
     const now = Date.now();
     const pending = queueRows.filter((q) => String(q.status || '').toLowerCase() === 'pending');
     const resolved = queueRows.filter((q) => String(q.status || '').toLowerCase() !== 'pending');
-    const ctx = { inventory, movements, pending, resolved, queueRows, now };
+    const ctx = { inventory, movements, pending, resolved, queueRows, now, removed };
     const checks = [];
     for (const c of CHECKS) {
       const out = await c.run(ctx);
@@ -938,6 +1011,7 @@ module.exports = {
     checkRequestIdUniqueness, checkPendingSalesAlreadySold, baleKey, isIsoDay, isRecent,
     checkSoldDatesReadable, checkUidsUnique, checkShadeSpellings, checkCount, // ISC-1 C9–C11
     checkSwitchesSettled, checkSwitchRowsOnce, checkTransferNumbers, checkUnfinishedDispatch, // EDB-3 C12–C15
+    checkRemovedWarehouseStock, readRemovedMark, // WH-R1 C16
     BMV_CUTOFF, DM_LINES_PER_CHECK, GRACE_MS, C9_EXAMPLES,
   },
 };

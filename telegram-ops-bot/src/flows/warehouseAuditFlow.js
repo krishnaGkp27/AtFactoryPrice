@@ -105,9 +105,12 @@ const MARK_MISSING = 'missing';
  * onboarding dataset. Deduped case-insensitively, first spelling wins, so
  * Inventory's spelling of a store beats the dataset's.
  *
+ * WH-R1 — a removed warehouse is left out unless `includeRemoved` (the typed
+ * batch reads every name, so it can say why a removed one is not audited).
+ *
  * @returns {Promise<string[]>} sorted display names
  */
-async function auditWarehouses() {
+async function auditWarehouses({ includeRemoved = false } = {}) {
   const seen = new Map();
   const add = (name) => {
     const s = String(name || '').trim();
@@ -121,7 +124,15 @@ async function auditWarehouses() {
   } catch (_) { /* Settings optional */ }
   try { onboardingStock.stores().forEach(add); }
   catch (_) { /* dataset optional */ }
-  return [...seen.values()].sort();
+  const list = [...seen.values()].sort();
+  return includeRemoved ? list : whReg().pickable(list);
+}
+
+const whReg = () => require('../services/warehouseRegistry');
+
+/** WH-R1 — why a removed warehouse is not audited. */
+function removedAuditText(name) {
+  return `⚠️ ${name} was removed, so it is not audited. Restore it first (🏭 Warehouses → ➖ Remove Warehouse → ↩️ Restore a removed warehouse).`;
 }
 
 /**
@@ -358,14 +369,14 @@ async function start(bot, chatId, userId, messageId) {
 
 /* ───────────────────────────── WAU-2: location ───────────────────────────── */
 
-async function renderLocationPicker(bot, chatId, userId) {
+async function renderLocationPicker(bot, chatId, userId, { note = '' } = {}) {
   const session = sessionStore.get(userId);
   if (!session) return;
   const warehouses = await auditWarehouses();
   if (!warehouses.length) {
     sessionStore.clear(userId);
     await render(bot, chatId, userId,
-      '🔍 Warehouse Audit\n\nNo warehouses with stock found.',
+      `${note}🔍 Warehouse Audit\n\nNo warehouses with stock found.`,
       [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]]);
     return;
   }
@@ -383,13 +394,13 @@ async function renderLocationPicker(bot, chatId, userId) {
     session.location = locations[0];
     session.step = 'pick_warehouse';
     sessionStore.set(userId, session);
-    await renderWarehousePicker(bot, chatId, userId);
+    await renderWarehousePicker(bot, chatId, userId, { note });
     return;
   }
   const rows = locations.map((l, i) => ([{ text: `📍 ${l} (${byLoc.get(l).length} warehouse${byLoc.get(l).length > 1 ? 's' : ''})`, callback_data: `wai:loc:${i}` }]));
   rows.push(closeRow());
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
-  await render(bot, chatId, userId, '🔍 Warehouse Audit\n\nSelect the location:', rows);
+  await render(bot, chatId, userId, `${note}🔍 Warehouse Audit\n\nSelect the location:`, rows);
 }
 
 /* ───────────────────────────── WAU-2: checklist ───────────────────────────── */
@@ -1002,10 +1013,15 @@ async function handleBatchText(bot, msg) {
   const chatId = msg.chat.id;
   if (!config.warehouseAudit || !config.warehouseAudit.enabled) return false;
   const { parseAuditBatch } = require('../utils/auditCountParser');
-  const warehouses = await auditWarehouses();
+  const warehouses = await auditWarehouses({ includeRemoved: true });
   const parsed = parseAuditBatch(msg.text, warehouses);
   if (!parsed.ok) {
     await bot.sendMessage(chatId, `⚠️ ${parsed.error}`);
+    return true;
+  }
+  // WH-R1 — a removed warehouse is not audited; nothing is recorded.
+  if (whReg().isIn(await whReg().removedSet('lenient'), parsed.warehouse)) {
+    await bot.sendMessage(chatId, removedAuditText(parsed.warehouse));
     return true;
   }
   const location = await locationOf(parsed.warehouse);
@@ -1117,18 +1133,20 @@ async function handleFlagClear(bot, query) {
 
 /* ───────────────────────────── warehouse ───────────────────────────── */
 
-async function renderWarehousePicker(bot, chatId, userId) {
+async function renderWarehousePicker(bot, chatId, userId, { note = '' } = {}) {
   const session = sessionStore.get(userId);
   if (!session) return;
-  // WAU-2: only this location's warehouses.
-  const warehouses = (session._locWarehouses && session._locWarehouses[session.location]) || [];
+  // WAU-2: only this location's warehouses. WH-R1 — a store removed since the list was read is left out.
+  const warehouses = whReg().pickableIn(await whReg().removedSet('lenient'),
+    (session._locWarehouses && session._locWarehouses[session.location]) || []);
   if (!warehouses.length) {
     session.step = 'pick_location';
     sessionStore.set(userId, session);
-    await renderLocationPicker(bot, chatId, userId);
+    await renderLocationPicker(bot, chatId, userId, { note });
     return;
   }
-  if (warehouses.length === 1) {
+  // WH-R1 — after a refused stale tap the one store left is offered, never opened unasked.
+  if (warehouses.length === 1 && !note) {
     session.warehouse = warehouses[0];
     session.auditMode = await getAuditMode(warehouses[0]);
     session.step = 'checklist';
@@ -1147,7 +1165,7 @@ async function renderWarehousePicker(bot, chatId, userId) {
   if ((session._locations || []).length > 1) rows.push(backRow('⬅ Locations'));
   rows.push(closeRow());
   await render(bot, chatId, userId,
-    `🔍 Warehouse Audit — 📍 ${session.location}\n\nSelect the warehouse to audit:`, rows);
+    `${note}🔍 Warehouse Audit — 📍 ${session.location}\n\nSelect the warehouse to audit:`, rows);
 }
 
 /* ───────────────────────────── design ───────────────────────────── */
@@ -1753,6 +1771,13 @@ async function handleCallback(bot, query) {
   if (data.startsWith('wai:wh:')) {
     const i = parseInt(data.slice('wai:wh:'.length), 10);
     const wh = (session._warehouses || [])[i];
+    // WH-R1 — a chip of a list drawn before the store was removed: the lists are read again.
+    if (wh && whReg().isIn(await whReg().removedSet('lenient'), wh)) {
+      session.step = 'pick_location';
+      sessionStore.set(userId, session);
+      await renderLocationPicker(bot, chatId, userId, { note: `${removedAuditText(wh)}\n\n` });
+      return true;
+    }
     if (wh) {
       session.warehouse = wh;
       session.auditMode = await getAuditMode(wh);

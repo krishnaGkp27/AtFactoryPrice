@@ -64,14 +64,26 @@ async function canRequest(userId) {
 
 /* ───────────────────────── screens ───────────────────────── */
 
-async function renderWarehousePicker(bot, chatId, userId) {
+const whReg = () => require('../services/warehouseRegistry');
+
+/** WH-R1 — a list drawn before the store was removed: drawn again, saying why. True when it was. */
+async function refuseRemoved(bot, chatId, userId, session, warehouse) {
+  if (!whReg().isIn(await whReg().removedSet('lenient'), warehouse)) return false;
+  session.target = null;
+  sessionStore.set(userId, session);
+  await renderWarehousePicker(bot, chatId, userId, { note: `🔒 ${whReg().mdName(warehouse)} was removed. Pick another warehouse.\n\n` });
+  return true;
+}
+
+async function renderWarehousePicker(bot, chatId, userId, { note = '' } = {}) {
   const session = sessionStore.get(userId);
   if (!session) return;
-  const warehouses = await inventoryRepository.getWarehouses();
+  // WH-R1 — a removed warehouse is not offered (its unit cannot be changed).
+  const warehouses = await whReg().pickable(await inventoryRepository.getWarehouses());
   if (!warehouses.length) {
     sessionStore.clear(userId);
     await render(bot, chatId, userId,
-      '📐 *Warehouse Display Units*\n\n_No warehouses found in inventory._',
+      `${note}📐 *Warehouse Display Units*\n\n_No warehouses found in inventory._`,
       [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]]);
     return;
   }
@@ -87,7 +99,7 @@ async function renderWarehousePicker(bot, chatId, userId) {
   rows.push(closeRow());
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
   await render(bot, chatId, userId,
-    '📐 *Warehouse Display Units*\n\nHow stock counts appear on supply screens.\nTap a warehouse to switch its display unit:',
+    `${note}📐 *Warehouse Display Units*\n\nHow stock counts appear on supply screens.\nTap a warehouse to switch its display unit:`,
     rows);
 }
 
@@ -108,6 +120,7 @@ async function submitRequest(bot, chatId, userId) {
   const session = sessionStore.get(userId);
   if (!session || !session.target) return;
   const { warehouse, from, to } = session.target;
+  if (await refuseRemoved(bot, chatId, userId, session, warehouse)) return;
 
   // Duplicate guard: one pending switch per warehouse at a time.
   const pending = await approvalQueueRepository.getAllPending();
@@ -215,6 +228,7 @@ async function handleCallback(bot, query) {
     const i = parseInt(data.slice('udf:wh:'.length), 10);
     const warehouse = (session._whs || [])[i];
     if (!warehouse) return true;
+    if (await refuseRemoved(bot, chatId, userId, session, warehouse)) return true;
     const isThans = await unitDisplayService.isThanVisibilityWarehouse(warehouse);
     session.target = { warehouse, from: isThans ? 'thans' : 'bales', to: isThans ? 'bales' : 'thans' };
     session.step = 'confirm';

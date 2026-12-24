@@ -26,6 +26,7 @@ const shadeWords = require('../utils/shadeWords'); // MIX-1 — `Mixed` for a no
 const listPager = require('../utils/listPager'); // PGN-1 — ◀ Back / Next ▶ on a long picker
 const baleCardPlaces = require('../utils/baleCardPlaces'); // BCD-1 — where each than of a bale is
 const settingsRepo = require('../repositories/settingsRepository');
+const menuFavourites = require('../services/menuFavourites'); // MNU-2 — the personal row under the fixed grid
 const usersRepository = require('../repositories/usersRepository');
 const inventoryRepository = require('../repositories/inventoryRepository');
 const productTypesRepo = require('../repositories/productTypesRepository');
@@ -2325,10 +2326,15 @@ async function showAddCustomerStoreStepOrConfirm(bot, chatId, userId) {
   const goConfirm = async () => { session.step = 'confirm'; sessionStore.set(userId, session); await showAddCustomerConfirmation(bot, chatId, userId); };
   if (!personTypeIsCustomer(session) || Array.isArray(session.stores)) { await goConfirm(); return; }
   let mine = [];
+  let held = 0;
   if (!config.access.adminIds.includes(userId)) {
     try { const u = await usersRepository.findByUserId(userId); mine = (u && Array.isArray(u.warehouses)) ? u.warehouses.filter(Boolean) : []; } catch (_) { mine = []; }
+    held = mine.length;
+    mine = await require('../services/warehouseRegistry').pickable(mine); // WH-R1 — a removed store is never stamped
   }
   if (mine.length === 1) { session.stores = [mine[0]]; await goConfirm(); return; }
+  // WH-R1 — every store of theirs was removed: placed later, never the whole company.
+  if (held && !mine.length) { session.stores = []; await goConfirm(); return; }
   const places = mine.length ? mine : await _cdPlaces();
   if (!places.length) { session.stores = []; await goConfirm(); return; }
   session.step = 'store';
@@ -2937,6 +2943,11 @@ async function _cdList(bot, chatId, userId, messageId, key, pageNo, map, scope) 
 }
 /** 🏙 Change store — the places a prospect can be re-placed in (A–Z). */
 async function _cdPlaces() {
+  // WH-R1 — a removed store is not a customer's store.
+  return require('../services/warehouseRegistry').pickable(await _cdPlacesAll());
+}
+/** The same places with the removed ones kept: the index a 🏙 Change store chip carries. */
+async function _cdPlacesAll() {
   try {
     const places = await require('../services/locationService').allPlaces();
     return places.filter((p) => p.status !== 'closed').map((p) => p.name).sort((a, b) => a.localeCompare(b, 'en'));
@@ -5559,11 +5570,12 @@ const GREETINGS = /^(hi|hello|hey|start|menu|home|main\s*menu)$/i;
  * Build the hub-based greeting menu.
  * Activities belonging to a hub are collapsed behind a single hub button;
  * only standalone activities (hub === null) remain at top level alongside
- * the hubs. Hubs are sorted by aggregated sub-activity usage; standalones
- * by their own usage. A hub containing only one allowed sub-activity is
+ * the hubs. The order is the menu register's, never usage (BUSINESS_RULES
+ * 15); the person's own row under the grid is drawn by menuFavourites
+ * (MNU-2). A hub containing only one allowed sub-activity is
  * auto-promoted to top level (no redundant single-item drilldown).
  */
-async function buildGreetingMenuMarkup(userId, showAll = false) {
+async function buildGreetingMenuMarkup(userId, showAll = false, chatId = null) {
   const isAdminUser = config.access.adminIds.includes(userId);
   const user = await usersRepository.findByUserId(userId);
   // Multi-dept users (e.g. Yarima in Sales + Dispatch) see the UNION
@@ -5680,7 +5692,7 @@ async function buildGreetingMenuMarkup(userId, showAll = false) {
   const { hubs, standalone } = activityRegistry.groupByHub(allowed);
 
   // Build a unified list of entries (hub OR standalone activity),
-  // each with an aggregated usage count for sorting.
+  // in the menu register's order. `count` is always 0 and sorts nothing.
   const entries = [];
   for (const { hub, activities } of hubs) {
     if (hub.opens) { entries.push({ kind: 'door', hub, activity: activities[0], count: 0 }); continue; } // NAV-3
@@ -5705,8 +5717,9 @@ async function buildGreetingMenuMarkup(userId, showAll = false) {
   //
   // Counts are still recorded (they feed the usage analytics and the hub
   // aggregates above) — they simply no longer move buttons under people.
-  // If recency is wanted later it belongs in a separate pinned row ABOVE a
-  // frozen grid, never as a re-sort of the grid itself.
+  // MNU-2 (24-Dec-2026) — what a person opens most has ONE row of its own,
+  // UNDER the frozen grid (above it, every tile would move whenever the row
+  // appears or goes). It is never a re-sort of the grid itself.
 
   const MAX_MENU = 6;
   const visible = showAll ? entries : entries.slice(0, MAX_MENU);
@@ -5716,6 +5729,12 @@ async function buildGreetingMenuMarkup(userId, showAll = false) {
     const row = [entryToButton(visible[i])];
     if (visible[i + 1]) row.push(entryToButton(visible[i + 1]));
     rows.push(row);
+  }
+  // MNU-2 — the person's own row: first screen only, their own chat only (a
+  // group must not see it), never a field role. It never moves a grid tile.
+  if (!showAll && !fieldRole && chatId != null && String(chatId) === String(userId)) {
+    const favRow = await menuFavourites.rowFor(userId, entries, MAX_MENU);
+    if (favRow.length) rows.push(favRow);
   }
   if (!showAll && entries.length > MAX_MENU) {
     rows.push([{ text: `📋 More Options (${entries.length - MAX_MENU})`, callback_data: 'act:__more__' }]);
@@ -5852,7 +5871,7 @@ async function renderMenuView(bot, { chatId, userId, markup, view, viewParams = 
 }
 
 async function buildGreetingMenu(bot, chatId, userId, showAll = false) {
-  const markup = await buildGreetingMenuMarkup(userId, showAll);
+  const markup = await buildGreetingMenuMarkup(userId, showAll, chatId);
   await renderMenuView(bot, {
     chatId, userId, markup,
     view: showAll ? 'main_menu.all' : 'main_menu',
@@ -5862,7 +5881,7 @@ async function buildGreetingMenu(bot, chatId, userId, showAll = false) {
 
 /**
  * Render a hub's sub-activities in place (editing the tapped message).
- * Sub-activities are ordered by the user's individual usage counts.
+ * Sub-activities stand in the menu register's order (BUSINESS_RULES 15).
  */
 async function renderHubSubmenu(bot, chatId, messageId, userId, hubId, callbackQuery = null) {
   const hub = activityRegistry.getHub(hubId);
@@ -5995,7 +6014,7 @@ async function renderHubSubmenu(bot, chatId, messageId, userId, hubId, callbackQ
  * Edit an existing message back to the greeting menu (used by ⬅ Back).
  */
 async function renderGreetingMenuEdit(bot, chatId, messageId, userId, showAll = false, callbackQuery = null) {
-  const markup = await buildGreetingMenuMarkup(userId, showAll);
+  const markup = await buildGreetingMenuMarkup(userId, showAll, chatId);
   await renderMenuView(bot, {
     chatId, userId, markup,
     view: showAll ? 'main_menu.all' : 'main_menu',
@@ -6395,10 +6414,11 @@ async function proceedAfterContainer(bot, chatId, userId) {
   // TV-9 — a store's holding: closed bale = B, opened bale = t (Kano too);
   // the Total below is the SUM of these chips.
   const held = { bales: 0, thans: 0 };
+  const removedWh = await require('../services/warehouseRegistry').removedSet('lenient'); // WH-R1 — a removed store is marked, never hidden
   const rows = warehouses.map((w) => {
     const c = qty.count(inPlay.filter((r) => r.warehouse === w), { holding: true });
     held.bales += c.bales; held.thans += c.thans;
-    return [{ text: `🏭 ${w} · ${unitDisplayService.formatCounts({ ...c, empty: '0B' })}`, callback_data: `srf_wh:${w}` }];
+    return [{ text: `🏭 ${w} · ${unitDisplayService.formatCounts({ ...c, empty: '0B' })}${require('../services/warehouseRegistry').markIn(removedWh, w)}`, callback_data: `srf_wh:${w}` }];
   });
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
   const safe = (v) => String(v).replace(/[*_`[\]]/g, '\\$&');
@@ -7860,6 +7880,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['pr:'], handle: (bot, cq) => photoReceiveFlow.handleCallback(bot, cq) },
   // Warehouse / inventory flows.
   { prefixes: ['wh:'], handle: (bot, cq) => warehouseFlow.handleCallback(bot, cq) },
+  // WH-R1 — ➖ Remove Warehouse / ↩️ Restore (every tap re-checks ADMIN_IDS and the private chat).
+  { prefixes: ['whr:'], handle: (bot, cq) => require('../flows/warehouseRemoveFlow').handleCallback(bot, cq) },
   { prefixes: ['lcost:'], handle: (bot, cq) => require('../flows/landedCostFlow').handleCallback(bot, cq) },
   { prefixes: ['bops:'], handle: (bot, cq) => require('../flows/dailyBranchOpsFlow').handleCallback(bot, cq) },
   { prefixes: ['ofex:'], handle: (bot, cq) => require('../flows/officeExpenseFlow').handleCallback(bot, cq) },
@@ -8666,6 +8688,12 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     const choices = Array.isArray(session._storeChoices) ? session._storeChoices : [];
     session.stores = val === '__later__' ? [] : (choices[parseInt(val, 10)] ? [choices[parseInt(val, 10)]] : []);
     delete session._storeChoices;
+    // WH-R1 — a chip of a store removed since it was drawn: the store step again.
+    if (session.stores.length && !(await require('../services/warehouseRegistry').pickable(session.stores)).length) {
+      delete session.stores; sessionStore.set(uid, session);
+      await showAddCustomerStoreStepOrConfirm(bot, callbackQuery.message.chat.id, uid);
+      return;
+    }
     session.step = 'confirm';
     sessionStore.set(uid, session);
     await showAddCustomerConfirmation(bot, callbackQuery.message.chat.id, uid);
@@ -8720,6 +8748,21 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     const session = sessionStore.get(uid);
     if (!session || session.type !== 'add_customer_flow') { await bot.answerCallbackQuery(callbackQuery.id, { text: 'Session expired.' }); return; }
     await bot.answerCallbackQuery(callbackQuery.id, { text: 'Submitting...' });
+    // WH-R1 — the customer's store is checked again (strict): a removed one is never sent.
+    if (Array.isArray(session.stores) && session.stores.length) {
+      const whReg = require('../services/warehouseRegistry');
+      let removedWh;
+      try { removedWh = await whReg.removedSet('strict'); } catch (_) {
+        await bot.sendMessage(chatId, '⚠️ The warehouse list could not be checked just now. Nothing was sent. Tap ✅ Submit for Approval again.');
+        return;
+      }
+      if (whReg.firstIn(removedWh, session.stores)) {
+        delete session.stores; sessionStore.set(uid, session);
+        await bot.sendMessage(chatId, '🏙 That store was removed. Pick another one, or place later.');
+        await showAddCustomerStoreStepOrConfirm(bot, chatId, uid);
+        return;
+      }
+    }
 
     // CON-1 — ONE pipeline. Every person raised here queues as
     // `add_contact`, so every approval card carries the CNET-2 triage
@@ -10198,13 +10241,24 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         await renderCustomerCard(bot, chatId, messageId, customerName, 'h', uid);
         return;
       }
-      const places = await _cdPlaces();
-      if (!isPick) {
+      // WH-R1 — a chip carries its index in the UNFILTERED list, so a store removed
+      // after the chips were drawn never shifts a tap onto another store.
+      const places = await _cdPlacesAll();
+      const whReg = require('../services/warehouseRegistry');
+      // A pick is a direct write: the mark is read strictly; a failed read changes nothing.
+      let removedWh;
+      try { removedWh = await whReg.removedSet(isPick ? 'strict' : 'lenient'); } catch (_) {
+        await bot.sendMessage(chatId, 'Nothing was changed: the warehouse list could not be checked just now.');
+        return;
+      }
+      const pickedGone = isPick && (!places[idx] || whReg.isIn(removedWh, places[idx]));
+      if (!isPick || pickedGone) {
         const rows = [];
-        for (let i = 0; i < places.length; i += 2) {
+        const live = places.map((p, j) => j).filter((j) => !whReg.isIn(removedWh, places[j]));
+        for (let i = 0; i < live.length; i += 2) {
           const chip = (j) => ({ text: `🏙 ${places[j]}`, callback_data: `cd:css:${j}:${customerName.slice(0, CB_NAME_MAX)}` });
-          const row = [chip(i)];
-          if (places[i + 1]) row.push(chip(i + 1));
+          const row = [chip(live[i])];
+          if (live[i + 1] !== undefined) row.push(chip(live[i + 1]));
           rows.push(row);
         }
         rows.push([{ text: '⬅ Back to customer', callback_data: `cd:c:${customerName.slice(0, CB_NAME_MAX)}` }]);
@@ -10398,6 +10452,15 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     // this one becomes the menu, which the janitor would otherwise tombstone),
     // and the hub the user works under is remembered for the "⬅ Back to <Hub>" footer.
     if (actCode === '__back__' || actCode.startsWith('__hub__:')) await sessionJanitor.leaveFlow(bot, uid, messageId);
+    // MNU-2 — a tile tapped on the person's own row is menu navigation like a
+    // section tap (a live flow ends), then the tile opens as from its section.
+    if (actCode.startsWith('__fav__:')) {
+      const fav = menuFavourites.tileOf(actCode);
+      if (!fav) { await renderGreetingMenuEdit(bot, chatId, messageId, uid, false); return; }
+      await sessionJanitor.leaveFlow(bot, uid, messageId);
+      navGuard.rememberHub(uid, fav.hub);
+      actCode = fav.callback.slice(4);
+    }
     if (actCode === '__back__') navGuard.rememberHub(uid, null);
     // Hub tap → expand sub-activities in place (no keyboard wipe).
     if (actCode.startsWith('__hub__:')) {
@@ -10653,6 +10716,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         await warehouseFlow.start(bot, chatId, uid, messageId);
         break;
       }
+      case 'remove_warehouse':
+        // WH-R1 — ➖ Remove Warehouse / ↩️ Restore (two admins; the flow re-checks ADMIN_IDS and the private chat).
+        await require('../flows/warehouseRemoveFlow').start(bot, chatId, uid, messageId);
+        break;
       case 'set_design_category': {
         // DCAT-1: design → product-category mapping. Admin-only entry;
         // the action itself sits in ALWAYS_APPROVAL_ACTIONS so a 2nd
@@ -10865,15 +10932,24 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
         // inventoryRepository.getWarehouses() and silently dropped names
         // that existed only in the settings CSV.
         const { raw: whs } = await warehouseFlow.listMergedWarehouses();
+        // WH-R1 — removed names listed apart (lenient: a failed read shows them with the others); every name escaped.
+        const whReg = require('../services/warehouseRegistry');
+        const removedWh = await whReg.entries('lenient');
+        const activeWh = whReg.pickableIn(new Set(removedWh.map((r) => r.key)), whs);
+        const mdWh = whReg.mdName;
         let text = '🏭 *Warehouses*\n\n';
-        if (whs.length === 0) {
+        if (activeWh.length === 0 && removedWh.length) {
+          text += '_No active warehouse._'; // WH-R1 — stores exist, every one removed
+        } else if (activeWh.length === 0) {
           text += '_No warehouses registered yet._\nTap below to add one.\n';
         } else {
-          for (const w of whs) text += `• ${w}\n`;
+          for (const w of activeWh) text += `• ${mdWh(w)}\n`;
           text += '\nTo assign a warehouse to a user, use 👥 Manage Users.';
         }
+        if (removedWh.length) text += `\n\n➖ Removed (${removedWh.length}): ${removedWh.map((r) => mdWh(r.name)).join(' · ')}\n_Hidden where goods arrive or a store is assigned. Their sales stay in every report._`;
+        // WH-R1 — the door's button: this screen is for admins of the Railway list only (first line of the case), and the door re-checks.
         const rows = [
-          [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }],
+          [{ text: '➕ Add Warehouse', callback_data: 'act:add_warehouse' }, { text: '➖ Remove Warehouse', callback_data: 'act:remove_warehouse' }],
           menuNav.backToMenuRow(),
         ];
         await editOrSend(bot, chatId, messageId, text, {
@@ -12060,15 +12136,19 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     await bot.answerCallbackQuery(callbackQuery.id);
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
 
-    const warehouses = await inventoryRepository.getWarehouses();
     const user = await usersRepository.findByUserId(targetUserId);
     const current = user ? user.warehouses : [];
+    // WH-R1 — a removed store is offered only to a person who holds it (ticked, marked, last).
+    const whReg = require('../services/warehouseRegistry');
+    const removedWh = await whReg.removedSet('lenient');
+    const warehouses = whReg.pickableIn(removedWh, await inventoryRepository.getWarehouses());
+    for (const w of current) if (whReg.isIn(removedWh, w) && !warehouses.includes(w)) warehouses.push(w);
     const rows = warehouses.map((w) => {
       const has = current.includes(w);
-      return [{ text: `${has ? '✅' : '⬜'} ${w}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
+      return [{ text: `${has ? '✅' : '⬜'} ${w}${whReg.markIn(removedWh, w)}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
     });
     rows.push([{ text: '💾 Save', callback_data: `adm_ws:${targetUserId}` }]);
-    sessionStore.set(uid, { type: 'adm_flow', action: 'assign_wh', targetUserId, pendingWarehouses: [...current] });
+    sessionStore.set(uid, { type: 'adm_flow', action: 'assign_wh', targetUserId, pendingWarehouses: [...current], heldAtStart: [...current] });
     await bot.sendMessage(chatId, `🏭 Toggle warehouses for ${user ? user.name : targetUserId}:`, { reply_markup: { inline_keyboard: rows } });
 
   } else if (data.startsWith('adm_wt:')) {
@@ -12079,15 +12159,24 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     if (!session || session.type !== 'adm_flow') return;
 
     if (!session.pendingWarehouses) session.pendingWarehouses = [];
+    // WH-R1 — a removed store can be ticked back only by a person who held it.
+    const whReg = require('../services/warehouseRegistry');
+    const removedWh = await whReg.removedSet('lenient');
+    const heldWh = session.heldAtStart || session.pendingWarehouses;
+    if (whReg.isIn(removedWh, wh) && !heldWh.includes(wh) && !session.pendingWarehouses.includes(wh)) {
+      await bot.answerCallbackQuery(callbackQuery.id, { text: `${wh} was removed. It cannot be given to anyone.` });
+      return;
+    }
     const idx = session.pendingWarehouses.indexOf(wh);
     if (idx >= 0) { session.pendingWarehouses.splice(idx, 1); }
     else { session.pendingWarehouses.push(wh); }
     sessionStore.set(uid, session);
 
-    const warehouses = await inventoryRepository.getWarehouses();
+    const warehouses = whReg.pickableIn(removedWh, await inventoryRepository.getWarehouses());
+    for (const w of heldWh) if (whReg.isIn(removedWh, w) && !warehouses.includes(w)) warehouses.push(w);
     const rows = warehouses.map((w) => {
       const has = session.pendingWarehouses.includes(w);
-      return [{ text: `${has ? '✅' : '⬜'} ${w}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
+      return [{ text: `${has ? '✅' : '⬜'} ${w}${whReg.markIn(removedWh, w)}`, callback_data: `adm_wt:${targetUserId}|${w}` }];
     });
     rows.push([{ text: '💾 Save', callback_data: `adm_ws:${targetUserId}` }]);
     await bot.answerCallbackQuery(callbackQuery.id, { text: `${idx >= 0 ? 'Removed' : 'Added'} ${wh}` });
@@ -12101,11 +12190,30 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     if (!session || session.type !== 'adm_flow') return;
 
     await bot.answerCallbackQuery(callbackQuery.id, { text: 'Saving...' });
+    // WH-R1 — the check and the write run together under the removal's assign
+    // lock (services/storeAssign; no Telegram call inside it): a store ADDED
+    // here is checked strictly, a held one is kept, a list of removed stores
+    // only is refused.
+    const listWh = [...(session.pendingWarehouses || [])];
+    const savedWh = await require('../services/storeAssign').saveUserStores(targetUserId, listWh, { heldAtStart: session.heldAtStart || [] });
+    if (savedWh.why === 'unreadable') {
+      await bot.sendMessage(chatId, '⚠️ Nothing was saved: the warehouse list could not be checked just now. Tap 💾 Save again.');
+      return;
+    }
+    if (savedWh.why === 'all_removed') {
+      await bot.sendMessage(chatId, '⚠️ Nothing was saved: every store left on this list was removed. Tick a store that is in use, or untick the removed one as well.');
+      return;
+    }
     await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: callbackQuery.message.message_id }).catch(() => {});
+    if (savedWh.why === 'removed') {
+      await bot.sendMessage(chatId, `⚠️ Nothing was saved: ${savedWh.name} was removed. Open the list again.`);
+      sessionStore.clear(uid);
+      return;
+    }
 
-    const ok = await usersRepository.updateWarehouses(targetUserId, session.pendingWarehouses || []);
+    const ok = savedWh.found;
     if (ok) {
-      await bot.sendMessage(chatId, `✅ Warehouses for ${targetUserId} updated: ${(session.pendingWarehouses || []).join(', ') || 'none'}`, { parse_mode: 'Markdown' });
+      await bot.sendMessage(chatId, `✅ Warehouses for ${targetUserId} updated: ${listWh.join(', ') || 'none'}`, { parse_mode: 'Markdown' });
     } else {
       await bot.sendMessage(chatId, `⚠️ User ${targetUserId} not found.`);
     }

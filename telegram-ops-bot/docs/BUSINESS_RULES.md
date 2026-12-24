@@ -1598,6 +1598,8 @@ the file. Please go ahead with the recommendation."*
   Membership of the first two alone yields a single tap — the defect that
   shipped in PAY-1 and was repaired 16-Aug-2026. Tests assert the number of
   taps `requiredAdminApprovals()` returns, never list membership.
+- **A warehouse is removed the same way** (WH-R1, 20-Dec-2026): a mark,
+  two admins, reversible in the same door. See §28.
 
 ---
 
@@ -1619,6 +1621,8 @@ the file. Please go ahead with the recommendation."*
 - **No tap is silent.** Every callback is answered; a re-anchor says so.
 - **Menu order is fixed and semantic**, never sorted by usage. The surface
   people hit most often must be the one they can build muscle memory for.
+  (Amended 24-Dec-2026, MNU-2: one personal row under the fixed grid; see
+  below. The grid itself is still never sorted.)
 - **The menu is always one tap away** — a registered Menu button and `/menu`
   are infrastructure, not features. No flow may depend on scrolling history
   to find a live keyboard.
@@ -1650,6 +1654,32 @@ chart: *"Go with all your recommendations"*.
 - **Moves never change who may do what.** Only a tile's place changed — its
   code, name, icon and button did not — so department lists, old buttons in
   people's chats, audit history and usage counts all keep working.
+
+**Amended 24-Dec-2026 (MNU-2)** — owner, on a screenshot of the main menu:
+*"are you still rearranging the tiles on the basis of usage, personalised to
+that particular user?"*; on the layout shown: *"Go with your recommendation
+and deploy"*.
+
+- **The grid stays fixed.** Its order and its first screen are the same for
+  everyone who holds the same tiles, as locked on 17-Aug. More Options keeps
+  its name and sits directly under the row.
+- **One personal row, under the grid.** On the first screen of a person's own
+  chat, above More Options, up to two buttons `⭐ <tile name>` open the tiles
+  that person opened on the most different days of the last four complete
+  weeks. Under the grid, never above it: a row on top would move every grid
+  tile each time the row appears or goes.
+- **It never shows what the person may not open.** The row is picked at every
+  draw from the tiles the person can reach at that moment, and never repeats
+  an entry of their first screen. It is not drawn in a group chat, nor for a
+  marketer, a salesman or a linked customer.
+- **The counts change at most once a week** (the window moves on a Monday); a
+  tile needs at least five different days, and only taps count: typed lines
+  are not counted. The row follows the person's access at once and the
+  Settings cell within half a minute. It is absent until the counts have been
+  read once after a restart; if a new week's counts cannot be read, last
+  week's row stays.
+- **Settings `MENU_PERSONAL_TILES`**: 2 (default) · 1 · 0 = no row. A row that
+  was switched off stays off while the Settings sheet cannot be read.
 
 ### 15b · Customer money views live on the website, not in the bot
 
@@ -2361,6 +2391,77 @@ four changes proposed: *"Go with the recommendation."*
 
 Spec: `specs/APR-OLD_OLD_REQUESTS_AND_APPROVER_NAMES.md`.
 
+## 28 · Removing a warehouse hides it where goods would arrive; nothing is deleted
+
+**Locked 20-Dec-2026 (owner, WH-R1).**
+
+> "I can see only warehouse addition. Can you make an option to remove
+> warehouse, making sure that removing warehouse will not have any impact on
+> the goods getting deleted or something? Check all the corner cases. Also let
+> me know the layout soon."
+
+On the layout and its four points: *"Go with all your recommendations."*
+(Two old Add Warehouse requests, Cashmere and Chinos, had been approved by
+mistake the day before, and no screen could take a warehouse away.)
+
+- **Nothing is deleted or rewritten.** No Inventory, Transactions, ledger,
+  customer, user or catalogue row changes. The Settings list
+  `WAREHOUSE_LIST` and the Locations register stay as they are. A removed
+  warehouse is ONE mark: its name in Settings `WAREHOUSES_REMOVED`, compared
+  without regard to capitals, extra spaces or characters that cannot be seen.
+  Who removed it, when and why are on the request and in AuditLog. (§14:
+  removal is a status flip.)
+- **It disappears only where goods would ARRIVE or a store is ASSIGNED**:
+  receiving goods and containers, a transfer's destination, a new employee's
+  or customer's store, display units, the warehouse audit, the catalogue
+  places, Manage Users, the web pin. A request that would land goods at, or
+  assign, a removed store is refused when it is approved; a new transfer to
+  one is refused when it is raised and again when it is dispatched. A screen
+  that writes with no approval (Manage Users 💾 Save, Manage Catalog Stock
+  ➕ Add, 🏙 Change store) checks the list again at its write.
+- **It is never hidden where stock is chosen FROM.** A removed store that
+  holds goods again shows on the selling and transfer pickers marked
+  `· removed`, so the goods can be sold or moved out.
+- **History keeps the name.** Past sales, Store Sales, Customer Supplies,
+  Supply Details, Stock by shade, the movement ledger, statements, decided
+  requests and Sales Access read as before.
+- **Refused while the warehouse is in use**, checked when the card is drawn,
+  again at Send and again at approval, each time on fresh reads (a sheet
+  that cannot be read refuses): goods on the shelf or on the road there (any
+  row that is not sold), an open transfer from or to it, any other waiting
+  request that names it (or a waiting request that cannot be read),
+  catalogue books counted in the office there, or an active employee whose
+  ONLY store it is. Employees and customers who have it among several
+  stores are counted on the card; their records are not changed, and no
+  cell of theirs is ever cleaned (an empty store cell would widen what they
+  see). For the same reason Manage Users does not save a list in which
+  every store left is a removed one.
+- **Two admins**, for removing and for restoring (§14). Only an admin of the
+  Railway `ADMIN_IDS` list can ask; that admin is the first, one OTHER such
+  admin approves, and the approval refuses any other pair. One request per
+  name may wait at a time. A removal or a restore that is already in force
+  cannot be rejected: ✅ Approve closes it. **Add Warehouse needs two admins
+  as well from this day**: an employee's request two, an admin's own one
+  other admin.
+- **Restore is the same door** (↩️ Restore a removed warehouse). ➕ Add
+  Warehouse for a removed name says it was removed and points to ↩️ Restore,
+  at the door and again at approval, so an old waiting Add Warehouse request
+  cannot bring a name back.
+- **Goods that come back are accepted, never refused.** A return, a sale
+  revert, a restarted sale, a rejected transfer, a receipt or a than added
+  with ✏️ Edit Bale puts goods into the store they belong to, even a removed
+  one. Every admin is told at once, and 🩺 Data Health (check C16) names the
+  store every night until the goods are gone or the warehouse is restored.
+- **The cell is a safety valve.** Emptying `WAREHOUSES_REMOVED` by hand
+  undoes every removal at once. Like every Settings cell it bypasses the two
+  admins: protect it. A name that holds a comma, a semicolon or a line
+  break, that reads as a number, or that reads `0`, `off` or `none` is not
+  removed by the bot (in the cell those three words name nothing). Two names
+  that differ by punctuation (`Kano-office`, `Kano office`) are two
+  warehouses.
+
+Spec: `specs/WH-R1_REMOVE_WAREHOUSE.md`.
+
 ## Direction recorded (15-Dec-2026): each person sees what concerns their work
 
 Not a build yet. The owner, signing off the bale switch:
@@ -2466,5 +2567,11 @@ Not a build yet. The owner, signing off the bale switch:
 | 20-Dec-2026 | Found by the scenario tests of EDB-4: 🩺 Data Health C4 (one Current row per bale) read old sale rows through the sale side of the history reader. After a sale correction of bales whose old history rows carry no container (their Current flags are left up on purpose) it reported `NO Current row` for one bale and `2 Current rows` for the other, every night. | §6d (`salemove`): the Current flag belongs to the label; C4 reads each row under the number it was written for |
 | 20-Dec-2026 | Found by the independent review of EDB-4's own corrections, reproduced by a second reader, before anything was live: the approval of a sale correction whose numbers were ALREADY exchanged by hand in the sheet skipped the re-check of both bales and the rule, and recorded the history rows, the audit line and the two-admin mark. Seven other hand edits made at the same time (a paired than sold or moved since, another store, a design changed, the two bales swapped whole) and an open transfer were each approved. No stock cell is written on that path; the record would have been wrong. | §1 (20-Dec amendment): by hand, the same checks run on a copy of the stock with only the pair numbers put back; such a request cannot be rejected while the numbers stay exchanged |
 | 20-Dec-2026 | Found by the same review, older than EDB-4 (the legacy dispatcher's picker): a chip tap that arrives late, with the review screen already on display, ticked a bale by its POSITION in the list and, at the line's quantity, swapped the oldest tick out; the picker was redrawn while the step stayed "review". Reachable only as a race (a tap in flight, or a second device). After a bale switch or a sale correction the same position can be another bale. | §1 (20-Dec amendment): a chip ticks only on the screen it was drawn for, and carries the picker's revision once the picker was read again |
+| 20-Dec-2026 | Two warehouses, `Cashmere` and `Chinos`, had been added by mistake on 19-Dec (two old Add Warehouse requests approved in one pass), and no screen could take a warehouse away; the only way out was to edit the Settings list by hand, which hides the name from the store pickers and leaves every screen that reads the stock sheet showing it. | **§28 (WH-R1).** ➖ Remove Warehouse: one mark, two admins, nothing deleted, restorable in the same door; refused while the warehouse is in use. Add Warehouse needs two admins from this day. |
+| 20-Dec-2026 | Found while building WH-R1, read from the code and reproduced in a test (older than it): the approvals that rewrite a Settings list (Add Bank, Remove Bank, Add Warehouse, the rename's mirror, display units) read Settings with the reader that answers the built-in defaults when the read fails. A failed read at the moment of approval replaced the whole list with the one new entry. | **FIX-SETLIST.** Each such approval reads the sheet afresh under one lock per list and writes nothing when the read fails. A Settings list is never rebuilt from a read that could not be made. |
+| 20-Dec-2026 | Found by the final review of WH-R1, reproduced by a second reader, before anything was live: a removal whose mark was written while its request stayed open (the status write failed) could be neither approved nor rejected once its asker had left the admin list, and then blocked every restore of that name; and when the request's own stamp had failed as well, the next Approve closed it in silence. | **§28.** An Approve that finds the name already in the request's end state closes the request first, in the ordinary words, and the admins are told. The guard is not run again on that path: goods may be back by then, and a request that can be neither approved nor rejected must not exist. |
+| 20-Dec-2026 | Found while checking WH-R1, reproduced on the live code (older than it): the chips of 🗂 Manage Catalog Stock → ➕ Add acted on whatever session was open. An old quantity chip tapped while 📦 Supply Catalog was open added catalogue stock to that screen's design, or wrote a row with no design and no size, and closed that screen; an old size, place or ◀️ Back chip changed that screen's session and drew the Add over its card. | **FIX-CMSSTALE.** A chip of a guided screen acts only on that screen's own session, and only when the session holds the answers of the steps before it; the write itself refuses a session that is not complete. The fix refuses and does nothing else: a first version that started a new Add from an old design chip left cards with live buttons and was taken out. Rows with an empty design, size or place written before the fix are deleted by hand. |
+| 20-Dec-2026 | Found while closing WH-R1's last check, shown by a probe on the live code (older than it): the session store hands a screen the session object itself, and a chip handler writes onto that object before it saves. An ➕ Add Catalog Stock entry that was still being saved held that object, so one tap on a design, size or place chip of an older card changed the row that was then written: 5 tapped for one place went to another place or another design, and the result card named that other row. | **FIX-CMSSNAP.** A Submit that has to wait (for a lock, a sheet, an answer) works on a copy of its session taken at the tap: what the card showed is what is saved, and what is checked is what is written. |
+| 20-Dec-2026 | Found by the same review: two screens write a store with no approval (👥 Manage Users → 💾 Save, 🗂 Manage Catalog Stock → ➕ Add), so their write could land between a removal's check and its mark; and the door said "Nothing was sent" after a Send whose answer was lost, although the request could be waiting in 🛂 Approvals. | **§28.** A screen that assigns a store with no approval runs its check and its write under the removal's own lock, with no Telegram call inside it. A card never says "nothing was sent" or "nothing was changed" once a write was tried: it says what is known. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

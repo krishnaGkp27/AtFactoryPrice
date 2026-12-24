@@ -15,7 +15,7 @@
  *           updated-at stamp) of the eight paired rows changes.
  *   Step 4. 6147, now whole, goes Kano office → Lagos as ONE complete bale.
  *
- * After each step: the bale cards of 6147 and 6148 and the 15 Data Health
+ * After each step: the bale cards of 6147 and 6148 and the 16 Data Health
  * checks. Also: the Step 4 dispatch while the correction still waits (both
  * bales held, nothing loads).
  *
@@ -241,15 +241,16 @@ async function dataHealth(now = Date.now() + 60 * 60 * 1000) {
   ]);
   const pending = rows.filter((q) => String(q.status).toLowerCase() === 'pending');
   const resolved = rows.filter((q) => String(q.status).toLowerCase() !== 'pending');
-  const ctx = { inventory, movements, queueRows: rows, pending, resolved, now };
+  const ctx = { inventory, movements, queueRows: rows, pending, resolved, now, removed: new Set() };
   const i = sentinel._internals;
   const checks = {
     C1: i.checkSoldHaveSaleMovements, C2: i.checkReturnsAreApproved, C3: i.checkInTransit, C4: i.checkCurrentFlags,
     C5: i.checkSoldToResolves, C6: i.checkDuplicateLiveNumbers, C7: i.checkRequestIdUniqueness, C8: i.checkPendingSalesAlreadySold,
     C9: i.checkSoldDatesReadable, C10: i.checkUidsUnique, C11: i.checkShadeSpellings, C12: i.checkSwitchesSettled,
     C13: i.checkSwitchRowsOnce, C14: i.checkTransferNumbers, C15: i.checkUnfinishedDispatch,
+    C16: i.checkRemovedWarehouseStock, // WH-R1 — no warehouse is removed in this story
   };
-  assert.equal(Object.keys(checks).length, sentinel.CHECK_TOTAL, 'Data Health runs 15 checks');
+  assert.equal(Object.keys(checks).length, sentinel.CHECK_TOTAL, 'Data Health runs 16 checks');
   const out = {};
   for (const [id, run] of Object.entries(checks)) {
     const r = await run(ctx);
@@ -258,7 +259,7 @@ async function dataHealth(now = Date.now() + 60 * 60 * 1000) {
   }
   return out;
 }
-async function healthy(what) { assert.deepEqual(await dataHealth(), {}, `${what}: all 15 Data Health checks clean`); }
+async function healthy(what) { assert.deepEqual(await dataHealth(), {}, `${what}: all 16 Data Health checks clean`); }
 
 /* ── the Edit Bale door ──────────────────────────────────────────────── */
 

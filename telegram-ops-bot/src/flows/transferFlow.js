@@ -103,6 +103,8 @@ const LINES_MAX = 40;
 const PEEK_LINES_MAX = 8;
 
 const render = makeRenderer({ requireSession: true });
+// WH-R1 — the removed-warehouse mark (required at call time).
+const whReg = () => require('../services/warehouseRegistry');
 
 const { cancelRow, backAndCancelRow: navRow } = rowsFor('trf');
 
@@ -343,7 +345,9 @@ async function showSource(bot, chatId, userId) {
     return;
   }
   session._whs = whs; session.step = 'source'; sessionStore.set(userId, session);
-  const rows = chunk(whs.map((w, i) => ({ text: `📦 ${w}`, callback_data: `trf:wh:${i}` })), 2);
+  // WH-R1 — a removed store keeps its stock to send out: listed, marked.
+  const removedWh = await whReg().removedSet('lenient');
+  const rows = chunk(whs.map((w, i) => ({ text: `📦 ${w}${whReg().markIn(removedWh, w)}`, callback_data: `trf:wh:${i}` })), 2);
   rows.push(cancelRow());
   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
   await render(bot, chatId, userId, '🚚 *Transfer Stock*\n\nFrom which warehouse?', rows);
@@ -835,7 +839,7 @@ async function showQty(bot, chatId, userId) {
     `🚚 *${session.design} · ${shadeWord(session.shade)}*\n${avail} bale(s) available in ${session.from}.\n\nHow many bales to transfer?`, rows);
 }
 
-async function showDest(bot, chatId, userId) {
+async function showDest(bot, chatId, userId, { note = '' } = {}) {
   const session = sessionStore.get(userId);
   // Destinations = warehouses with stock ∪ warehouses users are assigned
   // to — so a freshly-opened (empty) warehouse can still receive goods.
@@ -843,9 +847,10 @@ async function showDest(bot, chatId, userId) {
   const users = await usersRepository.getAll();
   const set = new Set(inv.map((r) => r.warehouse).filter(Boolean));
   for (const u of users) for (const w of (u.warehouses || [])) if (w) set.add(w);
-  const dests = [...set].sort().filter((w) => w !== session.from);
+  // WH-R1 — a removed warehouse is never offered as a destination.
+  const dests = await whReg().pickable([...set].sort().filter((w) => w !== session.from));
   if (!dests.length) {
-    await render(bot, chatId, userId, '⚠️ No destination warehouse found. Assign users to the target warehouse first.',
+    await render(bot, chatId, userId, `${note}⚠️ No destination warehouse found. Assign users to the target warehouse first.`,
       [session.cartOrigin ? cancelRow() : navRow()]);
     return;
   }
@@ -869,7 +874,7 @@ async function showDest(bot, chatId, userId) {
     // One request stays one Telegram message: at the cap it says so.
     const full = lines.length >= LINES_MAX ? `\n_This request holds ${LINES_MAX} lines, the most one request takes. Send it, then raise another for the rest._` : '';
     await render(bot, chatId, userId,
-      `🚚 *Transfer from ${session.from}* · ${cartQtyText(session)}\n\n${linesBlock(lines)}${full}\n\nTo which warehouse?`, rows);
+      `${note}🚚 *Transfer from ${session.from}* · ${cartQtyText(session)}\n\n${linesBlock(lines)}${full}\n\nTo which warehouse?`, rows);
     return;
   }
   // Cart handoffs have no wizard steps to go back to — change the cart instead.
@@ -879,11 +884,11 @@ async function showDest(bot, chatId, userId) {
   // card, so they keep the inline line summary as their only reference.
   if (session.cartOrigin) {
     // TRF-26 — a cart line the store no longer holds was left out: named here.
-    const note = cartLeftOutNote(session);
-    await render(bot, chatId, userId, `${note}🚚 *${session.from}* → to which warehouse?`, rows);
+    const leftOut = cartLeftOutNote(session);
+    await render(bot, chatId, userId, `${note}${leftOut}🚚 *${session.from}* → to which warehouse?`, rows);
   } else {
     const summary = (session.lines || []).map((l) => `${l.qty}× ${l.design}/${shadeWord(l.shade)}`).join(' + ');
-    await render(bot, chatId, userId, `🚚 *${summary}*\nFrom *${session.from}*\n\nTo which warehouse?`, rows);
+    await render(bot, chatId, userId, `${note}🚚 *${summary}*\nFrom *${session.from}*\n\nTo which warehouse?`, rows);
   }
 }
 
@@ -1095,6 +1100,16 @@ async function submit(bot, chatId, userId, { force = false, second = false } = {
       session._submitting = false;
       sessionStore.set(userId, session);
       await showDuplicateBlock(bot, chatId, userId, created.duplicate, created);
+      return;
+    }
+    if (created.destinationRemoved) {
+      // WH-R1 — the destination was removed while the card was open. Nothing
+      // was sent; the next card is a new send.
+      session._submitting = false;
+      delete session.to;
+      delete session.idemKey;
+      sessionStore.set(userId, session);
+      await showDest(bot, chatId, userId, { note: `⚠️ Nothing was sent: ${whReg().mdName(created.destinationRemoved)} was removed. Pick another warehouse.\n\n` });
       return;
     }
     if (created.expectedInvalid) {
@@ -4838,7 +4853,8 @@ async function completeDispatch(bot, session, userId) {
   }
   const res = await transferService.dispatch(requestId, userId, manualPicks,
     { leftOn: session.leftOn || null });
-  if (!res.ok) return { ok: false, message: session.bt ? btRefusal(res) : res.message };
+  // WH-R1 — the removed-destination refusal names a store: escaped for this Markdown card.
+  if (!res.ok) return { ok: false, message: session.bt || res.destinationRemoved ? btRefusal(res) : res.message };
   const aj = res.aj;
   try {
     const card = receiverCard(requestId, aj, await pushStatus(requestId, aj));
@@ -6780,6 +6796,7 @@ async function startFromText(bot, chatId, userId, rawText) {
   // Trailing "to <word>" → pre-selected destination when it matches exactly
   // one warehouse (case-insensitive substring, e.g. "kano" → "Kano office").
   let dest = null;
+  let destGone = [];
   if (destHint) {
     const set = new Set(bales.filter((b) => b.avail > 0).map((b) => b.warehouse).filter(Boolean));
     try {
@@ -6788,7 +6805,21 @@ async function startFromText(bot, chatId, userId, rawText) {
     } catch (_) { /* stock-derived warehouses only */ }
     const q = destHint.toLowerCase();
     const cands = [...set].filter((w) => w !== source && String(w).toLowerCase().includes(q));
-    if (cands.length === 1) dest = cands[0];
+    // WH-R1 — removed names are taken out before counting: the one LIVE
+    // match is preselected; a hint that matched only removed stores says so,
+    // and so does a hint that IS a removed store's name (no other store is
+    // then preselected in its place). A removed store holds no goods, so it
+    // need not be among the candidates: the hint is held against the removed
+    // list itself.
+    const gone = await whReg().entries('lenient');
+    const goneSet = new Set(gone.map((e) => e.key));
+    const live = whReg().pickableIn(goneSet, cands);
+    const hintKey = whReg().key(destHint);
+    const named = cands.find((w) => whReg().isIn(goneSet, w) && whReg().key(w) === hintKey)
+      || (gone.find((e) => e.key === hintKey) || {}).name;
+    if (named) destGone = [named];
+    else if (live.length === 1) dest = live[0];
+    else if (!live.length) destGone = cands;
   }
 
   const fresh = {
@@ -6814,7 +6845,8 @@ async function startFromText(bot, chatId, userId, rawText) {
       : `  ℹ️ Whole bales move — the than part of ${wordedCuts} number(s) was ignored`);
   }
   if (btPlan) skipLines.push(...btPlan.notes);
-  const destNote = dest ? `\n📍 Destination: *${dest}* (from your message)` : '';
+  const destNote = dest ? `\n📍 Destination: *${dest}* (from your message)`
+    : (destGone.length ? `\n🔒 ${destGone.map((w) => whReg().mdName(w)).join(', ')} ${destGone.length > 1 ? 'were' : 'was'} removed. Pick another destination.` : '');
   await render(bot, chatId, userId,
     `🚚 *Transfer Stock — preloaded ${loaded.length} of ${typedTotal} typed bale(s)*\nFrom *${source}*\n\n`
     // Review B3 — with B + t only the COMPLETE bales are bales; an opened one is said in its ℹ️ line.
@@ -7246,6 +7278,11 @@ async function handleCallback(bot, query) {
   if (data.startsWith('trf:dest:')) {
     if (!at('dest')) return true;
     const w = pick(session._dests, parseInt(data.slice(9), 10));
+    // WH-R1 — a chip of a list drawn before the store was removed.
+    if (w && whReg().isIn(await whReg().removedSet('lenient'), w)) {
+      await showDest(bot, chatId, userId, { note: `🔒 ${whReg().mdName(w)} was removed. Pick another warehouse.\n\n` });
+      return true;
+    }
     if (w) { session.to = w; sessionStore.set(userId, session); await resolvePeople(bot, chatId, userId); }
     return true;
   }

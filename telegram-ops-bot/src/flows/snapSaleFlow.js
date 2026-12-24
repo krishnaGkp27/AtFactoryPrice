@@ -450,7 +450,7 @@ function buildTransferGroups(items, dest) {
   return { groups, stay };
 }
 
-async function showTransferDest(bot, chatId, userId) {
+async function showTransferDest(bot, chatId, userId, { note = '' } = {}) {
   const session = sessionStore.get(userId);
   // Same destination universe as the trf: wizard: warehouses with stock ∪
   // warehouses users are assigned to (an empty warehouse can still receive).
@@ -458,7 +458,8 @@ async function showTransferDest(bot, chatId, userId) {
   const users = await usersRepository.getAll().catch(() => []);
   const set = new Set(inv.map((r) => r.warehouse).filter(Boolean));
   for (const u of users) for (const w of (u.warehouses || [])) if (w) set.add(w);
-  const dests = [...set].sort();
+  // WH-R1 — a removed warehouse is never offered as a destination.
+  const dests = await require('../services/warehouseRegistry').pickable([...set].sort());
   session._dests = dests;
   session.step = 'transfer_dest';
   sessionStore.set(userId, session);
@@ -467,7 +468,7 @@ async function showTransferDest(bot, chatId, userId) {
   rows.push([{ text: '⬅ Back', callback_data: `${NS}bk` }]);
   rows.push(cancelRow());
   await render(bot, chatId, userId,
-    `🚚 *Transfer the PDF batch* — ${session.batch.items.length} bale(s) from *${sources.map(mdEscape).join('* + *')}*\n\nTo which warehouse?`,
+    `${note}🚚 *Transfer the PDF batch* — ${session.batch.items.length} bale(s) from *${sources.map(mdEscape).join('* + *')}*\n\nTo which warehouse?`,
     rows);
 }
 
@@ -561,6 +562,11 @@ async function submitTransferBatch(bot, chatId, userId, session) {
         from: g.from, to, lines: g.lines, requestedBy: userId,
         dispatcher: userId, receiver: receiver.user_id,
       });
+      if (made.destinationRemoved) {
+        // WH-R1 — nothing was raised; nothing is dispatched.
+        failed.push({ from: g.from, message: `${made.destinationRemoved} was removed — nothing was sent` });
+        continue;
+      }
       if (made.duplicate) {
         // TRF-20 — the same load is already open: this batch must not add a
         // twin. The open one is the order to dispatch, from 📋 Transfers.
@@ -755,6 +761,12 @@ async function handleCallback(bot, callbackQuery) {
   if (rest.startsWith('tdst:')) {
     const w = (session._dests || [])[Number(rest.slice(5))];
     if (!w || !session.batch) return true;
+    // WH-R1 — a chip of a list drawn before the store was removed: drawn again.
+    const whReg = require('../services/warehouseRegistry');
+    if (whReg.isIn(await whReg.removedSet('lenient'), w)) {
+      await showTransferDest(bot, chatId, userId, { note: `🔒 ${whReg.mdName(w)} was removed. Pick another warehouse.\n\n` });
+      return true;
+    }
     session.transferTo = w;
     sessionStore.set(userId, session);
     await showTransferReceiver(bot, chatId, userId);

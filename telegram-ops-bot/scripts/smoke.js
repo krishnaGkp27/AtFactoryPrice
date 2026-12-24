@@ -1755,6 +1755,7 @@ async function runS14c() {
   delete require.cache[require.resolve('../src/repositories/settingsRepository')];
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({}),
+    getAllStrict: async () => ({}), // WH-R1 — the arrival check reads the removed list strictly
     set: async () => {},
   });
   // Stub auth so we can flip admin status without env vars.
@@ -2821,6 +2822,8 @@ async function runS16() {
   });
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
+    getAllStrict: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
+    getAllFresh: async () => ({ WAREHOUSE_LIST: 'Lagos, Aba-North, Kano' }),
     set: async () => {},
   });
   delete require.cache[require.resolve('../src/flows/warehouseFlow')];
@@ -2832,12 +2835,15 @@ async function runS16() {
     pass('S16.6 listMergedWarehouses: Inventory ∪ WAREHOUSE_LIST deduped');
   } else fail('S16.6', JSON.stringify(merged));
 
-  // S16.7 — add_warehouse is in ALWAYS_APPROVAL_ACTIONS (dual-admin inherited)
+  // S16.7 — WH-ADD2: add_warehouse is two-admin (employee → 2, admin → 1 other)
   delete require.cache[require.resolve('../src/risk/evaluate')];
   const risk = require('../src/risk/evaluate');
   if (Array.isArray(risk.ALWAYS_APPROVAL_ACTIONS)
-      && risk.ALWAYS_APPROVAL_ACTIONS.includes('add_warehouse')) {
-    pass('S16.7 risk: add_warehouse in ALWAYS_APPROVAL_ACTIONS — dual-admin inherited');
+      && risk.ALWAYS_APPROVAL_ACTIONS.includes('add_warehouse')
+      && risk.DUAL_ADMIN_ACTIONS.includes('add_warehouse')
+      && risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: false, adminCount: 3 }) === 2
+      && risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: true, adminCount: 3 }) === 1) {
+    pass('S16.7 risk: add_warehouse is two-admin (employee → 2, admin → 1 other)');
   } else fail('S16.7', '');
 
   // S16.8 — activity registry: 🏭 Add Warehouse in admin hub, just before Manage Warehouses
@@ -2859,6 +2865,8 @@ async function runS16() {
   });
   stubModule(require.resolve('../src/repositories/settingsRepository'), {
     getAll: async () => ({ WAREHOUSE_LIST: '' }),
+    getAllStrict: async () => ({ WAREHOUSE_LIST: '' }),
+    getAllFresh: async () => ({ WAREHOUSE_LIST: '' }),
     set: async () => {},
   });
   stubModule(require.resolve('../src/repositories/approvalQueueRepository'), {
@@ -6918,6 +6926,7 @@ async function runS38() {
       'BRANCH_WAREHOUSES.Lagos': 'IDUMOTA,OKE-ARIN',
       'BRANCH_WAREHOUSES.Kano': 'Kano office',
     }),
+    getAllStrict: async () => ({}), // WH-R1 — the arrival check reads the removed list strictly
     set: async () => {},
   });
   delete require.cache[require.resolve('../src/services/branchService')];
@@ -8512,6 +8521,65 @@ function runS55() {
   }
 }
 
+function runS56() {
+  // ---- S56 WH-R1: remove / restore a warehouse (specs/WH-R1_REMOVE_WAREHOUSE.md) ----
+  const risk56 = require('../src/risk/evaluate');
+  const codes = ['remove_warehouse', 'restore_warehouse'];
+  const missing = codes.filter((c) => !risk56.WRITE_ACTIONS.includes(c) || !risk56.ALWAYS_APPROVAL_ACTIONS.includes(c)
+    || !risk56.DUAL_ADMIN_ACTIONS.includes(c));
+  if (!missing.length) pass('S56.1 evaluate: remove_warehouse + restore_warehouse are write, always-approval and two-admin');
+  else fail('S56.1', `not in every list: ${missing.join(', ')}`);
+
+  if (risk56.requiredAdminApprovals({ action: 'remove_warehouse', requesterIsAdmin: true, adminCount: 2 }) === 1
+    && risk56.requiredAdminApprovals({ action: 'restore_warehouse', requesterIsAdmin: false, adminCount: 3 }) === 2) {
+    pass('S56.2 evaluate: an admin\'s removal needs one other admin');
+  } else fail('S56.2', 'requiredAdminApprovals wrong for the warehouse codes');
+
+  const set56 = fs.readFileSync(path.join(__dirname, '../src/repositories/settingsRepository.js'), 'utf8');
+  if (/\bWAREHOUSES_REMOVED:\s*''/.test(set56)) pass('S56.3 settings: WAREHOUSES_REMOVED default is blank (nothing removed)');
+  else fail('S56.3', 'WAREHOUSES_REMOVED default missing from settingsRepository.DEFAULTS');
+
+  const ae56 = fs.readFileSync(path.join(__dirname, '../src/events/approvalEvents.js'), 'utf8');
+  if (!/remove_warehouse|restore_warehouse|warehouseRemoval/.test(ae56)) pass('S56.4 approvalEvents.js is not changed by WH-R1');
+  else fail('S56.4', 'approvalEvents.js names the WH-R1 codes: it must not be changed');
+
+  const ip56 = fs.readFileSync(path.join(__dirname, '../src/ai/intentParser.js'), 'utf8');
+  if (!/remove_warehouse|restore_warehouse/.test(ip56)) pass('S56.5 intentParser: the warehouse removal is tap only');
+  else fail('S56.5', 'intentParser names remove_warehouse / restore_warehouse');
+
+  const ctl56 = fs.readFileSync(path.join(__dirname, '../src/controllers/telegramController.js'), 'utf8');
+  if (/case 'remove_warehouse':/.test(ctl56) && /prefixes: \['whr:'\]/.test(ctl56)) pass('S56.6 controller: the ➖ Remove Warehouse tile and the whr: route');
+  else fail('S56.6', 'the controller lacks case \'remove_warehouse\' or the whr: route');
+
+  delete require.cache[require.resolve('../src/services/activityRegistry')];
+  const reg56 = require('../src/services/activityRegistry').getAll();
+  const iManage = reg56.findIndex((a) => a.code === 'manage_warehouses');
+  const tile56 = reg56[iManage + 1];
+  if (tile56 && tile56.code === 'remove_warehouse' && tile56.hub === 'warehouses' && tile56.adminOnly === true
+      && tile56.callback === 'act:remove_warehouse') pass('S56.7 activityRegistry: Remove Warehouse right after Manage Warehouses, admins only');
+  else fail('S56.7', JSON.stringify(tile56 || null));
+
+  // Every reader of a warehouse list is classified; where goods arrive or a
+  // store is assigned the file reads the registry (scripts/warehouse-readers-scan.js).
+  const readers56 = require('./warehouse-readers-scan');
+  const off56 = [...readers56.tableProblems(), ...readers56.scan(path.join(__dirname, '..', 'src'))];
+  if (!off56.length) pass(`S56.8 WH-R1: the ${Object.keys(readers56.TABLE).length} files that read a warehouse list are classified, and every ARRIVE / ASSIGN one reads warehouseRegistry`);
+  else fail('S56.8', `${off56.join(', ')}. Classify the reader in scripts/warehouse-readers-scan.js (filter it through services/warehouseRegistry where goods arrive or a store is assigned).`);
+
+  // Data Health reports live stock at a removed store; goods put back there
+  // are told to the admins (a return, a revert, a restart, a transfer).
+  const checks56 = require('../src/services/consistencySentinel')._internals;
+  const sen56 = fs.readFileSync(path.join(__dirname, '../src/services/consistencySentinel.js'), 'utf8');
+  if (typeof checks56.checkRemovedWarehouseStock === 'function' && /\{ id: 'C16', title: 'No stock at a removed warehouse', run: checkRemovedWarehouseStock \}/.test(sen56)) {
+    pass('S56.9 consistencySentinel: C16 No stock at a removed warehouse is in the one list of checks');
+  } else fail('S56.9', 'C16 missing from consistencySentinel CHECKS');
+  const inv56 = fs.readFileSync(path.join(__dirname, '../src/services/inventoryService.js'), 'utf8');
+  const trf56 = fs.readFileSync(path.join(__dirname, '../src/services/transferService.js'), 'utf8');
+  if (/tellGoodsBack\(/.test(inv56) && (trf56.match(/await tellGoodsBack\(/g) || []).length === 2) {
+    pass('S56.10 goods back at a removed store: the executor footer and the transfer reject + receipt tell the admins');
+  } else fail('S56.10', 'tellGoodsBack is not called from inventoryService and from transferService (reject and receipt)');
+}
+
 function runS51() {
   // ---- S51 ST-1 Part A: tappable Sell Bale flow (specs/ST-1_TAPPABLE_SALE.md) ----
   const sbSrc = fs.readFileSync(path.join(__dirname, '../src/flows/sellBaleFlow.js'), 'utf8');
@@ -8607,6 +8675,7 @@ function runS51() {
   try { runS53(); } catch (e) { fail('S53 unexpected error', e.message); }
   try { await runS54(); } catch (e) { fail('S54 unexpected error', e.message); }
   try { runS55(); } catch (e) { fail('S55 unexpected error', e.message); }
+  try { runS56(); } catch (e) { fail('S56 unexpected error', e.message); }
 
   const total  = results.length;
   const warned = results.filter((r) => r.warned).length;

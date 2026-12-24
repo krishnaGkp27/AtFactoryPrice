@@ -867,7 +867,13 @@ async function submit(bot, chatId, userId) {
   // per-row sanity, but the file-level invariants (one warehouse,
   // (PackageNo, ThanNo) unique, per-bale Design+Shade uniformity) need
   // a second pass.
-  const allowed = await listAllowedWarehouses();
+  // WH-R1 — a removed warehouse is not a place goods may be received into.
+  // The one-store default is taken from EVERY name, so removing one of two
+  // stores never sends the goods to the other one unasked.
+  const whReg = require('../services/warehouseRegistry');
+  const all = await listAllowedWarehouses();
+  const removedWh = await whReg.removedSet('lenient');
+  const allowed = whReg.pickableIn(removedWh, all);
   // Synthesize the structure bulkValidator.validate expects:
   // rows keyed by lowercased headers, with _rowNum for error addressing.
   const synthetic = {
@@ -885,11 +891,16 @@ async function submit(bot, chatId, userId) {
       // from the bot's currently-default warehouse / supplier choice.
       // For v1 we attach the *first* registered warehouse if there's
       // exactly one and let the validator catch missing/mismatched.
-      warehouse: r._warehouse || (allowed && allowed.length === 1 ? allowed[0] : ''),
+      warehouse: r._warehouse || (all && all.length === 1 ? all[0] : ''),
       supplier: r._supplier || '',
       notes: r.notes || '',
     })),
   };
+  const gone = whReg.firstIn(removedWh, synthetic.rows.map((r) => r.warehouse));
+  if (gone) {
+    await renderError(bot, chatId, userId, whReg.arrivedText(gone, { md: true }));
+    return;
+  }
   const verdict = bulkValidator.validate(synthetic, {
     allowedWarehouses: allowed,
     maxRows: bulkValidator.MAX_ROWS_DEFAULT,

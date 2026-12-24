@@ -182,9 +182,14 @@ async function setWarehouseMode(warehouse, mode) {
   if (mode !== 'thans' && mode !== 'bales') {
     throw new Error('unitDisplayService: mode must be "thans" or "bales"');
   }
-  const settings = await settingsRepository.getAll();
-  const next = computeWarehouseCsv(settings[SETTINGS_KEY], warehouse, mode);
-  await settingsRepository.set(SETTINGS_KEY, next);
+  // FIX-SETLIST — fresh strict read under the list's lock: a failed read
+  // throws and writes nothing (it used to write the default list).
+  const next = await require('../utils/asyncMutex').runExclusive(`settings:list:${SETTINGS_KEY}`, async () => {
+    const settings = await settingsRepository.getAllFresh();
+    const csv = computeWarehouseCsv(settings[SETTINGS_KEY], warehouse, mode);
+    await settingsRepository.set(SETTINGS_KEY, csv);
+    return csv;
+  });
   invalidateCache();
   return next;
 }

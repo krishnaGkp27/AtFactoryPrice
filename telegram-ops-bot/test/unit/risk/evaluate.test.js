@@ -223,3 +223,59 @@ test('RET-4 — return_thans is gated like the rest of the return family', async
     assert.equal(risk.requiredAdminApprovals({ action: 'return_thans', requesterIsAdmin: true, adminCount: 2 }), 1);
   });
 });
+
+test('WH-ADD2 — add_warehouse is dual', async (t) => {
+  await t.test('it is in ALWAYS and DUAL', () => {
+    assert.ok(risk.ALWAYS_APPROVAL_ACTIONS.includes('add_warehouse'));
+    assert.ok(risk.DUAL_ADMIN_ACTIONS.includes('add_warehouse'));
+    assert.equal(risk.needsTwoAdmins({ action: 'add_warehouse' }), true);
+  });
+
+  await t.test('an employee needs two admins, an admin one other', () => {
+    assert.equal(risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: false, adminCount: 3 }), 2);
+    assert.equal(risk.requiredAdminApprovals({ action: 'add_warehouse', requesterIsAdmin: true, adminCount: 3 }), 1);
+  });
+
+  await t.test('an employee request reads as two-admin, an admin as 2nd admin', async () => {
+    await asAdmin(false, async () => {
+      const r = await risk.evaluate({ action: 'add_warehouse', userId: '555' });
+      assert.match(r.reason, /warehouse creation operations require two-admin approval/);
+    });
+    await asAdmin(true, async () => {
+      const r = await risk.evaluate({ action: 'add_warehouse', userId: '777' });
+      assert.match(r.reason, /require 2nd admin approval/);
+    });
+  });
+});
+
+// ── WH-R1 (20-Dec-2026) — remove / restore a warehouse ─────────────────────
+
+test('WH-R1: remove_warehouse and restore_warehouse need two admins and are never typed', async (t) => {
+  for (const action of ['remove_warehouse', 'restore_warehouse']) {
+    await t.test(action, async () => {
+      assert.ok(risk.WRITE_ACTIONS.includes(action));
+      assert.ok(risk.ALWAYS_APPROVAL_ACTIONS.includes(action));
+      assert.ok(risk.DUAL_ADMIN_ACTIONS.includes(action));
+      assert.equal(risk.requiredAdminApprovals({ action, requesterIsAdmin: true, adminCount: 3 }), 1);
+      assert.equal(risk.requiredAdminApprovals({ action, requesterIsAdmin: false, adminCount: 3 }), 2);
+      await asAdmin(true, async () => {
+        const r = await risk.evaluate({ action, userId: '777' });
+        assert.match(r.reason, /2nd admin/);
+      });
+      await asAdmin(false, async () => {
+        const r = await risk.evaluate({ action, userId: '4242' });
+        assert.match(r.reason, /two-admin/);
+      });
+    });
+  }
+  await t.test('labels', async () => {
+    await asAdmin(true, async () => {
+      assert.equal((await risk.evaluate({ action: 'remove_warehouse', userId: '777' })).reason, 'All warehouse removal operations require 2nd admin approval.');
+      assert.equal((await risk.evaluate({ action: 'restore_warehouse', userId: '777' })).reason, 'All warehouse restore operations require 2nd admin approval.');
+    });
+  });
+  await t.test('the intent parser cannot produce them', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '../../../src/ai/intentParser.js'), 'utf8');
+    assert.ok(!/remove_warehouse|restore_warehouse/.test(src));
+  });
+});

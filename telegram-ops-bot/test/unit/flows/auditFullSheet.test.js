@@ -61,7 +61,10 @@ function bale(pkg, design, thans = 1, warehouse = WH) {
 let settingsRows = {};
 let settingsDown = false;
 settingsRepository.getAll = async () => {
-  if (settingsDown) throw new Error('Settings sheet unavailable');
+  // A sheet that cannot be read: the real plain read never throws, it answers
+  // its in-code defaults, which hold no AUDIT_UNIT row. (Other readers of the
+  // same batch lean on that: the removed-warehouse check of WH-R1.)
+  if (settingsDown) return {};
   return { ...settingsRows };
 };
 
