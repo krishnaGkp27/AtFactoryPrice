@@ -21,10 +21,16 @@
  *     access was removed leaves at once (BUSINESS_RULES 18);
  *   - the pick itself, a pure function.
  *
- * The menu never waits for the database, with one bounded exception: the very
- * first draw of a process, when nothing has been read yet, waits at most
- * COLD_WAIT_MS. A failed read is remembered for RETRY_AFTER_FAIL_MS, so a slow
- * database is asked again by nobody in between.
+ * The menu does not wait for the database. One exception, bounded: while
+ * nothing has been read yet, ONE draw per process waits at most COLD_WAIT_MS
+ * for the read; every other draw is drawn at once, without the row. A failed
+ * read is remembered for RETRY_AFTER_FAIL_MS, so a slow database is asked
+ * again by nobody in between.
+ *
+ * Settings (the switch MENU_PERSONAL_TILES) is read first, strictly, through
+ * the repository's 30 s cache, one read in flight for all draws; a draw waits
+ * for a slow sheet at most SETTINGS_WAIT_MS, and only one draw waits for the
+ * same slow read. A value that could not be read is the last value read.
  */
 
 const logger = require('../utils/logger');
@@ -66,6 +72,9 @@ let _failedAt = 0;
 let _loadTimeout = LOAD_TIMEOUT_MS;
 /** null = Settings not read yet in this process: no row until it has been read once. */
 let _lastTiles = null;
+/** The one strict Settings read in flight, and whether a draw already gave up waiting for it. */
+let _settingsRead = null;
+let _settingsSlow = false;
 /** The one wait a process may take for its first read has been taken. */
 let _coldWaited = false;
 /** Test seams: a reader in place of the database, and "recording is on". */
@@ -235,29 +244,41 @@ function pick(counts, candidates, n = DEFAULT_TILES) {
   return scored.slice(0, max).map((s) => s.a).sort((x, y) => regIndex(x) - regIndex(y));
 }
 
-const OFF_WORDS = new Set(['off', 'no', 'false', 'none']);
-
-/** A Settings cell as a number of tiles: 0, 1 or 2. An empty cell or other words are the default. */
+/** A Settings cell as a number of tiles: 0, 1 or 2. An empty cell, or words that say neither, are the default. */
 function tilesFrom(raw) {
   const t = String(raw ?? '').trim().toLowerCase();
-  if (OFF_WORDS.has(t)) return 0;
-  const v = Number(t);
-  if (t === '' || !Number.isFinite(v)) return DEFAULT_TILES;
-  return Math.max(0, Math.min(MAX_TILES, Math.floor(v)));
+  if (/^(off|no|none|false|zero|disabled?)(?![a-z])/.test(t)) return 0;
+  const m = t.match(/^[+-]?\d+(?:\.\d+)?/); // "0 tiles" is 0, "2 tiles" is 2
+  if (!m) return DEFAULT_TILES;
+  return Math.max(0, Math.min(MAX_TILES, Math.floor(Number(m[0]))));
 }
 
 /**
  * Settings MENU_PERSONAL_TILES: 0 = no row, 1 or 2 tiles. The STRICT read
  * (the plain one answers the defaults on a failed read, which would switch a
- * row back on that the owner switched off): a sheet that cannot be read, or
- * does not answer in time, keeps the last value read, and until the sheet
- * has been read once in this process there is no row.
+ * row back on that the owner switched off). ONE read in flight is shared by
+ * every draw, so two reads of the row never answer out of order. A sheet that
+ * cannot be read keeps the last value read; a sheet that does not answer is
+ * waited for SETTINGS_WAIT_MS by one draw, and by no other draw while that
+ * same read is still out. Until Settings has been read once in this process
+ * there is no row.
  */
 async function tilesSetting() {
-  try {
-    const s = await within(settingsRepository.getAllStrict(), SETTINGS_WAIT_MS, 'the Settings read');
-    _lastTiles = tilesFrom(s && s.MENU_PERSONAL_TILES);
-  } catch (_) { /* the last value read stands */ }
+  if (!_settingsRead) {
+    _settingsSlow = false;
+    const read = Promise.resolve()
+      .then(() => settingsRepository.getAllStrict())
+      .then((s) => { _lastTiles = tilesFrom(s && s.MENU_PERSONAL_TILES); }, () => { /* the last value read stands */ })
+      .finally(() => { if (_settingsRead === read) _settingsRead = null; });
+    _settingsRead = read;
+  }
+  if (!_settingsSlow) {
+    const read = _settingsRead;
+    let timer; let gaveUp = false;
+    await Promise.race([read, new Promise((r) => { timer = setTimeout(() => { gaveUp = true; r(); }, SETTINGS_WAIT_MS); })]);
+    clearTimeout(timer);
+    if (gaveUp && _settingsRead === read) _settingsSlow = true;
+  }
   return _lastTiles === null ? 0 : _lastTiles;
 }
 
@@ -273,12 +294,14 @@ function buttonFor(activity) {
  */
 async function rowFor(userId, entries, firstScreen) {
   try {
-    // Counts first: a person with nothing recorded costs no Settings read.
     if (!enabled()) return [];
-    const counts = await countsFor(userId);
-    if (!counts || !counts.size) return [];
+    // The switch first: with 0 in the cell nothing else is asked, the
+    // database included. The read is the repository's 30 s cache, already
+    // warm from the menu builder's own Settings reads.
     const n = await tilesSetting();
     if (!n) return [];
+    const counts = await countsFor(userId);
+    if (!counts || !counts.size) return [];
     return pick(counts, candidatesFrom(entries, firstScreen), n).map(buttonFor);
   } catch (e) {
     logger.warn(`menuFavourites.rowFor failed, the menu is drawn without the row (${e.message})`);
@@ -302,7 +325,9 @@ module.exports = {
     SQL, QUERY_TIMEOUT_MS, LOAD_TIMEOUT_MS, COLD_WAIT_MS, SETTINGS_WAIT_MS, RETRY_AFTER_FAIL_MS, index, buttonFor, tilesSetting, tilesFrom,
     /** Tests: a reader in place of the database (null = the database), and recording on / off (null = ask the tracker). */
     install({ reader = null, enabled: on = null } = {}) { _reader = reader; _enabled = on; },
-    reset() { _state = null; _inflight = null; _failedAt = 0; _lastTiles = null; _coldWaited = false; _loadTimeout = LOAD_TIMEOUT_MS; _reader = null; _enabled = null; },
+    reset() { _state = null; _inflight = null; _failedAt = 0; _lastTiles = null; _settingsRead = null; _settingsSlow = false; _coldWaited = false; _loadTimeout = LOAD_TIMEOUT_MS; _reader = null; _enabled = null; },
+    /** Tests: what a process starts from, and what reset() must give back. */
+    snapshot: () => ({ state: _state, inflight: _inflight, failedAt: _failedAt, lastTiles: _lastTiles, settingsRead: _settingsRead, settingsSlow: _settingsSlow, coldWaited: _coldWaited, loadTimeout: _loadTimeout, reader: _reader, enabled: _enabled }),
     /** Tests: the outer limit of one read, in ms. */
     setLoadTimeout(ms) { _loadTimeout = ms; },
     state: () => _state,

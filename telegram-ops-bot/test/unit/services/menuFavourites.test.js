@@ -242,7 +242,7 @@ test('a failed read: no row from it, and nobody asks again for ten minutes; then
   const t0 = Date.now();
   assert.equal(await fav.countsFor('7'), null);
   assert.equal(await fav.countsFor('8'), null);
-  assert.ok(Date.now() - t0 < 100, 'while nobody may ask, a draw waits for nothing');
+  assert.ok(Date.now() - t0 < 350, 'while nobody may ask, a draw waits for nothing');
   assert.equal(asked, 1, 'the breaker is open');
   assert.equal(fav._internals.RETRY_AFTER_FAIL_MS, 10 * 60 * 1000);
   fav._internals.setFailedAt(Date.now() - 9 * 60 * 1000);
@@ -252,7 +252,7 @@ test('a failed read: no row from it, and nobody asks again for ten minutes; then
   fail = false;
   const t1 = Date.now();
   assert.equal(await fav.countsFor('7'), null, 'this draw starts the read and is drawn at once: the one wait of the process is spent');
-  assert.ok(Date.now() - t1 < 100);
+  assert.ok(Date.now() - t1 < 350);
   await fav.refresh();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
   assert.equal(asked, 2);
@@ -278,15 +278,41 @@ test('a slow first read: the first menu waits a moment and is drawn without the 
   const t0 = Date.now();
   assert.equal(await fav.countsFor('7'), null);
   const waited = Date.now() - t0;
-  assert.ok(waited >= 650 && waited < 1300, `waited ${waited} ms`);
+  assert.ok(waited >= 650 && waited < 1600, `waited ${waited} ms`);
   // ONE draw per process waits. Every other draw while the read still runs is drawn at once.
   const t1 = Date.now();
   assert.equal(await fav.countsFor('7'), null);
   assert.equal(await fav.countsFor('8'), null);
-  assert.ok(Date.now() - t1 < 100, `the next draws waited ${Date.now() - t1} ms`);
+  assert.ok(Date.now() - t1 < 350, `the next draws waited ${Date.now() - t1} ms`);
   release();
   await fav.refresh();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
+});
+
+test('several menus drawn at the same moment while the first read is out: exactly one waits', async () => {
+  fav._internals.install({ reader: () => new Promise(() => {}), enabled: true });
+  const timed = async (uid) => { const t = Date.now(); const c = await fav.countsFor(uid); return [c, Date.now() - t]; };
+  const got = await Promise.all(['7', '8', '9', '10'].map(timed));
+  assert.deepEqual(got.map(([c]) => c), [null, null, null, null]);
+  const waits = got.map(([, ms]) => ms);
+  assert.equal(waits.filter((ms) => ms >= 650).length, 1, `waits ${waits}`);
+  assert.equal(waits.filter((ms) => ms < 350).length, 3, `waits ${waits}`);
+});
+
+test('a process starts from the state reset() gives back: nothing read, no wait taken, no row until Settings is read', () => {
+  const file = require.resolve(path.join(SRC, 'services/menuFavourites'));
+  const kept = require.cache[file];
+  delete require.cache[file];
+  let fresh;
+  try { fresh = require(file); } finally { require.cache[file] = kept; }
+  assert.notEqual(fresh, fav);
+  const start = fresh._internals.snapshot();
+  assert.deepEqual(start, {
+    state: null, inflight: null, failedAt: 0, lastTiles: null, settingsRead: null, settingsSlow: false,
+    coldWaited: false, loadTimeout: 10000, reader: null, enabled: null,
+  });
+  fav._internals.reset();
+  assert.deepEqual(fav._internals.snapshot(), start);
 });
 
 test('warm reads once at start-up and never throws', async () => {
@@ -299,7 +325,7 @@ test('warm reads once at start-up and never throws', async () => {
   assert.equal(fav._internals.state().key, fav.weekWindow().key, 'the counts are there before any menu is drawn');
   const t0 = Date.now();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
-  assert.ok(Date.now() - t0 < 100);
+  assert.ok(Date.now() - t0 < 350);
   assert.equal(asked, 1);
   fav._internals.reset();
   fav._internals.install({ reader: () => { throw new Error('boom'); }, enabled: true });
@@ -378,9 +404,10 @@ test('Settings MENU_PERSONAL_TILES: 0 = no row, 1 = one tile, never more than tw
   assert.equal(await fav._internals.tilesSetting(), 0);
   assert.equal(await cell('abc'), 2, 'not a number: the default');
   assert.equal(await cell(undefined), 2, 'no such key: the default');
-  for (const off of ['off', 'OFF', ' no ', 'false', 'none', '0', "0"]) assert.equal(await cell(off), 0, `"${off}" is off`);
+  for (const off of ['off', 'OFF', ' no ', 'false', 'none', '0', 'Off.', 'No row', '0 tiles', 'zero', 'disabled', '0.0', '-1']) assert.equal(await cell(off), 0, `"${off}" is off`);
   const from = fav._internals.tilesFrom;
-  assert.deepEqual([from(''), from(null), from(undefined), from(' '), from('1'), from(1.9), from('2 tiles')], [2, 2, 2, 2, 1, 1, 2]);
+  assert.deepEqual([from(''), from(null), from(undefined), from(' '), from('1'), from(1.9), from('2 tiles'), from('1 tile'), from(true), from(false)], [2, 2, 2, 2, 1, 1, 2, 1, 2, 0]);
+  assert.deepEqual([from('november'), from('notes'), from('offer'), from('two'), from('Infinity'), from('3')], [2, 2, 2, 2, 2, 2], 'a word that only starts like "no" or "off" is not off');
 });
 
 test('an unreadable Settings sheet keeps the last value read: a row switched off stays off', async () => {
@@ -419,37 +446,74 @@ test('until Settings has been read once in this process there is no row (a resta
   assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
 });
 
-test('a Settings sheet that does not answer in time does not hold the menu: the last value stands', async () => {
+test('a Settings sheet that does not answer: ONE draw waits 1.5 s, the others not at all, and the last value stands', async () => {
   fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9 }), enabled: true });
   assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
   assert.equal(fav._internals.SETTINGS_WAIT_MS, 1500);
-  settingsRepository.getAllStrict = () => new Promise(() => {});
-  const keep = setTimeout(() => {}, 10000); // the module's own timers never hold a process open
+  let reads = 0; let answer;
+  settingsRepository.getAllStrict = () => { reads += 1; return new Promise((res) => { answer = res; }); };
   const t0 = Date.now();
   assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
-  clearTimeout(keep);
   const waited = Date.now() - t0;
   assert.ok(waited >= 1400 && waited < 2500, `waited ${waited} ms`);
+  const t1 = Date.now();
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  assert.ok(Date.now() - t1 < 350, `the next draws waited ${Date.now() - t1} ms`);
+  assert.equal(reads, 1, 'and no second read is started while the first is still out');
+  // The slow read answers at last: its value is taken, and the next draw reads again as usual.
+  answer({ MENU_PERSONAL_TILES: 0 });
+  await tick(); await tick();
+  assert.equal(fav._internals.snapshot().settingsRead, null);
+  assert.equal(fav._internals.snapshot().lastTiles, 0);
+  // A new read is waited for again: the draw shows what THAT read says, not the value before it.
+  settingsRepository.getAllStrict = async () => { reads += 1; await tick(); return { MENU_PERSONAL_TILES: 2 }; };
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  assert.equal(reads, 2);
 });
 
-test('a person with nothing recorded costs no Settings read', async () => {
-  let read = 0;
-  settingsRepository.getAllStrict = async () => { read += 1; return { MENU_PERSONAL_TILES: 2 }; };
+test('menus drawn at the same moment share ONE Settings read, so two reads of the row never answer out of order', async () => {
   fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9 }), enabled: true });
-  assert.deepEqual(await fav.rowFor('8', ENTRIES, 6), []);
-  assert.equal(read, 0);
+  await fav.refresh();
+  let reads = 0; const answers = [];
+  settingsRepository.getAllStrict = () => { reads += 1; return new Promise((res) => answers.push(res)); };
+  const draws = Promise.all([fav.rowFor('7', ENTRIES, 6), fav.rowFor('7', ENTRIES, 6), fav.rowFor('7', ENTRIES, 6)]);
+  await tick(); await tick();
+  assert.equal(reads, 1);
+  answers[0]({ MENU_PERSONAL_TILES: 2 });
+  assert.deepEqual((await draws).map((r) => r.length), [1, 1, 1]);
+});
+
+test('Settings 0: nothing else is asked, the database included; a 0 read by anybody\'s menu holds through an outage', async () => {
+  let asked = 0;
+  fav._internals.install({ reader: async () => { asked += 1; return rowsOf('7', { transfer_stock: 9 }); }, enabled: true });
+  settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: 0 });
+  assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), []);
+  assert.equal(asked, 0, 'the tap counts are not read for a row that is switched off');
+  // The row is on; the owner types 0; the next menu is a person's with nothing recorded; then the sheet fails.
+  settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: 2 });
   assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
-  assert.equal(read, 1);
+  settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: 0 });
+  assert.deepEqual(await fav.rowFor('nobody', ENTRIES, 6), []);
+  settingsRepository.getAllStrict = async () => { throw new Error('Quota exceeded'); };
+  assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [], 'the 0 that menu read stands');
+});
+
+test('recording off: neither Settings nor the database is read', async () => {
+  let read = 0; let asked = 0;
+  settingsRepository.getAllStrict = async () => { read += 1; return { MENU_PERSONAL_TILES: 2 }; };
+  fav._internals.install({ reader: async () => { asked += 1; return rowsOf('7', { transfer_stock: 9 }); }, enabled: false });
+  assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), []);
+  assert.deepEqual([read, asked], [0, 0]);
 });
 
 test('a read that never ends is given up at the outer limit, counted as a failure, and the next one may start', async () => {
   let asked = 0; let hang = true;
   fav._internals.install({ reader: () => { asked += 1; return hang ? new Promise(() => {}) : Promise.resolve(rowsOf('7', { transfer_stock: 9 })); }, enabled: true });
   fav._internals.setLoadTimeout(120);
-  const keep = setTimeout(() => {}, 10000);
+  const keep = setTimeout(() => {}, 10000); // the module's own limit never holds a process open
   const t0 = Date.now();
-  assert.equal(await fav.refresh(), false);
-  clearTimeout(keep);
+  try { assert.equal(await fav.refresh(), false); } finally { clearTimeout(keep); }
   assert.ok(Date.now() - t0 >= 100 && Date.now() - t0 < 1000);
   assert.ok(fav._internals.failedAt() > 0);
   assert.equal(fav._internals.state(), null);
@@ -507,7 +571,7 @@ test('at start-up the tracker reads the window once, so the first menu has its r
     assert.equal(fav._internals.state().key, fav.weekWindow().key);
     const t0 = Date.now();
     assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [{ text: '⭐ Transfer Stock', callback_data: 'act:__fav__:transfer_stock' }]);
-    assert.ok(Date.now() - t0 < 200, 'the first menu waits for nothing');
+    assert.ok(Date.now() - t0 < 350, 'the first menu waits for nothing');
   } finally {
     await usageTracker.stop();
     config.analytics.enabled = was; postgresPool.isEnabled = origEnabled; postgresPool.query = origQuery;

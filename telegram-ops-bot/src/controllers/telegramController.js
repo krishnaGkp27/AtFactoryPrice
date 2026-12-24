@@ -5692,7 +5692,7 @@ async function buildGreetingMenuMarkup(userId, showAll = false, chatId = null) {
   const { hubs, standalone } = activityRegistry.groupByHub(allowed);
 
   // Build a unified list of entries (hub OR standalone activity),
-  // each with an aggregated usage count for sorting.
+  // in the menu register's order. `count` is always 0 and sorts nothing.
   const entries = [];
   for (const { hub, activities } of hubs) {
     if (hub.opens) { entries.push({ kind: 'door', hub, activity: activities[0], count: 0 }); continue; } // NAV-3

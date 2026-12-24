@@ -54,9 +54,9 @@ A button reads `⭐ <the tile's own name>` and opens the tile exactly as from it
    User).
 5. **When no row is drawn.** Fewer than two tiles qualify: one wide button; none: the menu is byte for
    byte as today. No row for a marketer, a salesman or a linked customer, in a group chat, with
-   recording off, or when the counts could not be read (the menu never waits for the database: counts
-   are read once for everyone in the background and kept in memory; what is kept is the COUNTS, never
-   the chosen row).
+   recording off, or when the counts have not been read yet (counts are read once for everyone in the
+   background and kept in memory; what is kept is the COUNTS, never the chosen row; how long a menu may
+   wait is in section 7).
 6. **Settings `MENU_PERSONAL_TILES`**: 2 (default) = one row of two, 1 = one tile, 0 = no row (the words
    off / no / false / none are read as 0). Live within the settings cache. The bot does not add the row
    to the sheet: it is added by hand.
@@ -68,7 +68,7 @@ A button reads `⭐ <the tile's own name>` and opens the tile exactly as from it
 - New `src/services/menuFavourites.js` (the pure pick, the one background read with a query time limit,
   the in-memory counts) with unit tests, and a characterization test over the real controller (the test
   harness has no database, so the counts reader is injected; every existing menu test stays unchanged).
-- `telegramController.js` (ask-first; the owner's go covered it): 26 lines added, 8 removed (two of the
+- `telegramController.js` (ask-first; the owner's go covered it): 27 lines added, 9 removed (three of the
   changes are comments that still said the menu is sorted by usage). The builder gets the chat so a group never gets a
   row; the row is added on the first screen; the starred tap ends a live flow.
 - `usageTracker.js`: the starred tap is counted as its tile.
@@ -118,11 +118,15 @@ front of the tile's name, on by default; the controller lines and the amendment 
   (`warm`), so the first menu normally has its row. If nothing has been read yet, ONE draw per process
   waits at most 700 ms; every other draw is drawn at once, without the row. On a Monday the old row
   stays while the new week is read.
-- **The off switch holds.** Settings is read with the STRICT read (the plain read answers the in-code
-  defaults when the sheet fails, which would switch a row back on that the owner had switched off). A
-  sheet that cannot be read, or does not answer within 1.5 s, keeps the last value read; until Settings
-  has been read once in a process there is no row. The counts are looked at first, so a person with
-  nothing recorded costs no Settings read.
+- **The off switch holds, and comes first.** Settings is read before anything else, with the STRICT
+  read (the plain read answers the in-code defaults when the sheet fails, which would switch a row back
+  on that the owner had switched off), through the repository's 30 s cache, which the menu builder's own
+  Settings reads have already filled: the row costs no extra sheet read in the ordinary case. With `0`
+  in the cell nothing else is asked, the database included. One read in flight is shared by every draw.
+  A sheet that cannot be read keeps the last value read; a sheet that does not answer is waited for
+  1.5 s by one draw, and by no other draw while that same read is out; until Settings has been read once
+  in a process there is no row. A cell that starts with a number is that number (`0 tiles` is 0); the
+  words off, no, none, false, zero, disabled are 0; any other text is the default 2.
 - The starred button's callback is `act:__fav__:<the tile's recorded name>`. The controller's `act:`
   handler ends a live flow (as a section tap does), remembers the tile's section for the Back footer,
   and opens the tile through the tile's own case. A button that names no tile draws the first screen
@@ -132,7 +136,7 @@ front of the tile's name, on by default; the controller lines and the amendment 
   (`String(chatId) === String(userId)`), never for a field role. The builder gained a third argument,
   the chat; both wrappers pass it.
 - Settings `MENU_PERSONAL_TILES` (default 2; 1; 0 = no row; never more than 2).
-- Tests: `test/unit/services/menuFavourites.test.js` (30), `test/characterization/menuPersonalRow.test.js`
+- Tests: `test/unit/services/menuFavourites.test.js` (33), `test/characterization/menuPersonalRow.test.js`
   (22). In every other test the row does not exist: the harness has no database, so recording is off.
 
 ### How the build was checked
@@ -151,8 +155,16 @@ front of the tile's name, on by default; the controller lines and the amendment 
   or the real on-switch; a test of the field-role guard could not fail; two controller comments still
   said the menu is sorted by usage. 41 of the 168 planted faults survived; the 21 that could change an
   outcome each have a test now.
-- The corrections were checked by their tests, the planted faults run again by hand on the lines they
-  touch, and the full gate; not by another reviewer.
+- The corrections were then checked by two more independent readers, each with a second reader, who
+  ran them through the real Settings repository and the real controller: the corrections do what they
+  say (the off switch through an outage and at a restart, one waiting draw among several drawn at the
+  same moment, no extra sheet read in the ordinary case). They raised two more small points, both
+  closed: with the counts looked at before Settings, a `0` no longer stopped the database from being
+  asked, and a `0` typed while the only menus drawn were those of people with nothing recorded was not
+  remembered through an outage (Settings is read first again, by every draw); and reads of the row could
+  answer out of order (one shared read now). They also asked for a test of several menus drawn at the
+  same moment and of the state a process really starts from: both added. That last round of changes was
+  checked by its tests, planted faults and the full gate, not by another reader.
 - The SQL was not run on a real Postgres server (none is reachable from the build machine): it was read
   against the driver and a stand-in server. A statement Postgres refuses fails safe: no row, one line in
   the log, asked again after ten minutes. Nothing has run on a phone.
@@ -177,12 +189,20 @@ front of the tile's name, on by default; the controller lines and the amendment 
   message still opens its tile after the person's access to it was removed, exactly as the tile's own
   button on an old section screen does today: the tile's own guards decide, the menu does not.
 - After a restart, if the database or the Settings sheet cannot be read, menus have no row until a read
-  succeeds (the database is asked again every ten minutes); the grid is not affected. If the Monday
-  read keeps failing, last week's row stays until it succeeds.
+  succeeds (the database is asked again at the first menu drawn ten minutes or more after a failure);
+  the grid is not affected. If the Monday read keeps failing, last week's row stays until it succeeds.
+- The longest one menu can wait for the row is about 2.2 s, once: 700 ms for the first read of the
+  counts and 1.5 s for a Settings sheet that does not answer. The menu builder's own Settings reads,
+  which are older and have no limit, come before either.
+- `0` hides the row and stops the weekly read; the one read at start-up is still made.
 - To take the row away, use Settings `0`, not a rollback of the code: with the code rolled back, a
   starred button left on an old menu message answers "Feature coming soon".
 
 ### Noticed, not changed (the owner's word)
+
+- The Settings cache itself (every reader, older than this build): two Settings reads that overlap and
+  answer out of order leave the older value in the 30 s cache. For the row this can matter only when a
+  read hangs across an edit of the cell and the sheet then fails before the next read.
 
 - A person who is asked to mark attendance and whose department also lists another Human Resources
   tile gets Human Resources as a section, and that section's screen does not list 📍 Mark Attendance

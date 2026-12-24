@@ -1674,8 +1674,10 @@ and deploy"*.
   marketer, a salesman or a linked customer.
 - **The counts change at most once a week** (the window moves on a Monday); a
   tile needs at least five different days, and only taps count: typed lines
-  are not counted. The row also follows the person's access and the Settings
-  cell at once, and is absent while the counts cannot be read.
+  are not counted. The row follows the person's access at once and the
+  Settings cell within half a minute. It is absent until the counts have been
+  read once after a restart; if a new week's counts cannot be read, last
+  week's row stays.
 - **Settings `MENU_PERSONAL_TILES`**: 2 (default) · 1 · 0 = no row. A row that
   was switched off stays off while the Settings sheet cannot be read.
 

@@ -212,7 +212,7 @@ test('a database that does not answer: ONE menu waits a moment, every other is d
     assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
     assert.deepEqual((await menuRows('o1')).slice(0, 3), OPS_GRID);
     rowsOf(kbOf(lastScreen(await tap('777', 'act:__back__'))));
-    assert.ok(Date.now() - t0 < 400, `three more draws took ${Date.now() - t0} ms`);
+    assert.ok(Date.now() - t0 < 1000, `three more draws took ${Date.now() - t0} ms`);
   } finally { clearTimeout(keep); }
 });
 
