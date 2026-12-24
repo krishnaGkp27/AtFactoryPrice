@@ -44,6 +44,7 @@ const STAR = '⭐';
 const QUERY_TIMEOUT_MS = 8000;
 const LOAD_TIMEOUT_MS = 10000;
 const COLD_WAIT_MS = 700;
+const SETTINGS_WAIT_MS = 1500;
 const RETRY_AFTER_FAIL_MS = 10 * 60 * 1000;
 
 /**
@@ -62,7 +63,11 @@ const SQL = `SELECT user_id, feature,
 let _state = null;
 let _inflight = null;
 let _failedAt = 0;
-let _lastTiles = DEFAULT_TILES;
+let _loadTimeout = LOAD_TIMEOUT_MS;
+/** null = Settings not read yet in this process: no row until it has been read once. */
+let _lastTiles = null;
+/** The one wait a process may take for its first read has been taken. */
+let _coldWaited = false;
 /** Test seams: a reader in place of the database, and "recording is on". */
 let _reader = null;
 let _enabled = null;
@@ -131,7 +136,7 @@ function index(rows) {
  */
 function refresh(win = weekWindow()) {
   if (_inflight) return _inflight;
-  _inflight = within(Promise.resolve().then(() => readRows(win)), LOAD_TIMEOUT_MS, 'the usage read')
+  _inflight = within(Promise.resolve().then(() => readRows(win)), _loadTimeout, 'the usage read')
     .then((rows) => {
       _state = { key: win.key, counts: index(rows) };
       _failedAt = 0;
@@ -164,6 +169,10 @@ async function countsFor(userId, now = Date.now()) {
   }
   if (!mayAsk) return null;
   const p = refresh(win);
+  // ONE draw per process may wait a moment for the first read; every other
+  // draw with nothing read yet is drawn at once, without the row.
+  if (_coldWaited) return null;
+  _coldWaited = true;
   let timer;
   await Promise.race([p, new Promise((r) => { timer = setTimeout(r, COLD_WAIT_MS); })]);
   clearTimeout(timer);
@@ -226,14 +235,30 @@ function pick(counts, candidates, n = DEFAULT_TILES) {
   return scored.slice(0, max).map((s) => s.a).sort((x, y) => regIndex(x) - regIndex(y));
 }
 
-/** Settings MENU_PERSONAL_TILES: 0 = no row, 1 or 2 tiles. An unreadable sheet keeps the last value read. */
+const OFF_WORDS = new Set(['off', 'no', 'false', 'none']);
+
+/** A Settings cell as a number of tiles: 0, 1 or 2. An empty cell or other words are the default. */
+function tilesFrom(raw) {
+  const t = String(raw ?? '').trim().toLowerCase();
+  if (OFF_WORDS.has(t)) return 0;
+  const v = Number(t);
+  if (t === '' || !Number.isFinite(v)) return DEFAULT_TILES;
+  return Math.max(0, Math.min(MAX_TILES, Math.floor(v)));
+}
+
+/**
+ * Settings MENU_PERSONAL_TILES: 0 = no row, 1 or 2 tiles. The STRICT read
+ * (the plain one answers the defaults on a failed read, which would switch a
+ * row back on that the owner switched off): a sheet that cannot be read, or
+ * does not answer in time, keeps the last value read, and until the sheet
+ * has been read once in this process there is no row.
+ */
 async function tilesSetting() {
   try {
-    const s = await settingsRepository.getAll();
-    const v = Number(s && s.MENU_PERSONAL_TILES);
-    _lastTiles = Number.isFinite(v) ? Math.max(0, Math.min(MAX_TILES, Math.floor(v))) : DEFAULT_TILES;
+    const s = await within(settingsRepository.getAllStrict(), SETTINGS_WAIT_MS, 'the Settings read');
+    _lastTiles = tilesFrom(s && s.MENU_PERSONAL_TILES);
   } catch (_) { /* the last value read stands */ }
-  return _lastTiles;
+  return _lastTiles === null ? 0 : _lastTiles;
 }
 
 function buttonFor(activity) {
@@ -248,10 +273,12 @@ function buttonFor(activity) {
  */
 async function rowFor(userId, entries, firstScreen) {
   try {
-    const n = await tilesSetting();
-    if (!n) return [];
+    // Counts first: a person with nothing recorded costs no Settings read.
+    if (!enabled()) return [];
     const counts = await countsFor(userId);
     if (!counts || !counts.size) return [];
+    const n = await tilesSetting();
+    if (!n) return [];
     return pick(counts, candidatesFrom(entries, firstScreen), n).map(buttonFor);
   } catch (e) {
     logger.warn(`menuFavourites.rowFor failed, the menu is drawn without the row (${e.message})`);
@@ -272,10 +299,12 @@ module.exports = {
   weekWindow, candidatesFrom, pick, featureOf, countsFor, refresh,
   FAV_PREFIX, MIN_DAYS, MAX_TILES, WINDOW_WEEKS,
   _internals: {
-    SQL, QUERY_TIMEOUT_MS, COLD_WAIT_MS, RETRY_AFTER_FAIL_MS, index, buttonFor, tilesSetting,
+    SQL, QUERY_TIMEOUT_MS, LOAD_TIMEOUT_MS, COLD_WAIT_MS, SETTINGS_WAIT_MS, RETRY_AFTER_FAIL_MS, index, buttonFor, tilesSetting, tilesFrom,
     /** Tests: a reader in place of the database (null = the database), and recording on / off (null = ask the tracker). */
     install({ reader = null, enabled: on = null } = {}) { _reader = reader; _enabled = on; },
-    reset() { _state = null; _inflight = null; _failedAt = 0; _lastTiles = DEFAULT_TILES; _reader = null; _enabled = null; },
+    reset() { _state = null; _inflight = null; _failedAt = 0; _lastTiles = null; _coldWaited = false; _loadTimeout = LOAD_TIMEOUT_MS; _reader = null; _enabled = null; },
+    /** Tests: the outer limit of one read, in ms. */
+    setLoadTimeout(ms) { _loadTimeout = ms; },
     state: () => _state,
     failedAt: () => _failedAt,
     setFailedAt(v) { _failedAt = v; },

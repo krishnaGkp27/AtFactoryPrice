@@ -36,7 +36,7 @@ Two placements were drawn:
 
 A button reads `⭐ <the tile's own name>` and opens the tile exactly as from its section.
 
-## 3. The rules proposed
+## 3. The rules (as built)
 
 1. **What counts.** A tile opened by a tap (Postgres `usage_events`, surface `tap`, event `tile_tapped`,
    recorded since ANL-1 while Railway `ANALYTICS_ENABLED=1`). Typed script lines do not count. A tap on
@@ -57,16 +57,19 @@ A button reads `⭐ <the tile's own name>` and opens the tile exactly as from it
    recording off, or when the counts could not be read (the menu never waits for the database: counts
    are read once for everyone in the background and kept in memory; what is kept is the COUNTS, never
    the chosen row).
-6. **Settings `MENU_PERSONAL_TILES`**: 2 = on (proposed default), 0 = off. Live within the settings cache.
+6. **Settings `MENU_PERSONAL_TILES`**: 2 (default) = one row of two, 1 = one tile, 0 = no row (the words
+   off / no / false / none are read as 0). Live within the settings cache. The bot does not add the row
+   to the sheet: it is added by hand.
 7. **A starred tap ends a live flow** the way a section tap does (the tile is otherwise reached only
    through its section, which does), and is recorded as a tap on that tile.
 
-## 4. What the build would touch
+## 4. What the build touches
 
 - New `src/services/menuFavourites.js` (the pure pick, the one background read with a query time limit,
   the in-memory counts) with unit tests, and a characterization test over the real controller (the test
   harness has no database, so the counts reader is injected; every existing menu test stays unchanged).
-- `telegramController.js` (ask-first): about 15 lines. The builder gets the chat so a group never gets a
+- `telegramController.js` (ask-first; the owner's go covered it): 26 lines added, 8 removed (two of the
+  changes are comments that still said the menu is sorted by usage). The builder gets the chat so a group never gets a
   row; the row is added on the first screen; the starred tap ends a live flow.
 - `usageTracker.js`: the starred tap is counted as its tile.
 - `settingsRepository.DEFAULTS`, the blank-cell test, the toggles table in the project note.
@@ -111,23 +114,48 @@ front of the tile's name, on by default; the controller lines and the amendment 
   of 10 s; one read in flight; a failure is remembered for ten minutes), the counts kept in memory,
   `candidatesFrom` (what the grid surfaces, minus first-screen entries; only plain `act:` tiles),
   `pick`, `rowFor` (never throws), `tileOf`, `warm`.
-- The menu never waits for the database, with one bounded exception: the first draw of a process, when
-  nothing has been read yet, waits at most 700 ms. `usageTracker.init()` reads the window at start-up
-  (`warm`), so that draw normally has its row already. On a Monday the old row stays while the new week
-  is read.
+- **The menu does not wait for the database.** `usageTracker.init()` reads the window at start-up
+  (`warm`), so the first menu normally has its row. If nothing has been read yet, ONE draw per process
+  waits at most 700 ms; every other draw is drawn at once, without the row. On a Monday the old row
+  stays while the new week is read.
+- **The off switch holds.** Settings is read with the STRICT read (the plain read answers the in-code
+  defaults when the sheet fails, which would switch a row back on that the owner had switched off). A
+  sheet that cannot be read, or does not answer within 1.5 s, keeps the last value read; until Settings
+  has been read once in a process there is no row. The counts are looked at first, so a person with
+  nothing recorded costs no Settings read.
 - The starred button's callback is `act:__fav__:<the tile's recorded name>`. The controller's `act:`
   handler ends a live flow (as a section tap does), remembers the tile's section for the Back footer,
-  and opens the tile through the tile's own case. A button that names no tile draws the menu again.
-  `usageTracker.classifyCallback` records the tap as the tile's own (`meta.via = 'fav'`).
+  and opens the tile through the tile's own case. A button that names no tile draws the first screen
+  again and ends nothing. `usageTracker.classifyCallback` records the tap as the tile's own
+  (`meta.via = 'fav'`).
 - The row is drawn only on the first screen, only when the chat is the person's own
   (`String(chatId) === String(userId)`), never for a field role. The builder gained a third argument,
   the chat; both wrappers pass it.
-- Settings `MENU_PERSONAL_TILES` (default 2; 1; 0 = no row; never more than 2; an unreadable sheet keeps
-  the last value read).
-- Controller: 22 lines added, 5 changed (one require, the builder's signature and row, the two
-  wrappers, the `__fav__` branch of the `act:` handler, one comment).
-- Tests: `test/unit/services/menuFavourites.test.js`, `test/characterization/menuPersonalRow.test.js`.
-  In every other test the row does not exist: the harness has no database, so recording is off.
+- Settings `MENU_PERSONAL_TILES` (default 2; 1; 0 = no row; never more than 2).
+- Tests: `test/unit/services/menuFavourites.test.js` (30), `test/characterization/menuPersonalRow.test.js`
+  (22). In every other test the row does not exist: the harness has no database, so recording is off.
+
+### How the build was checked
+
+- The full gate on the code that went live: tests, smoke, lint with 0 errors (figures in the project
+  note's row).
+- An independent review of the build before the deploy: three reviewers (the service; the controller
+  and every screen it could disturb; the rules, documents and tests), each finding attacked by a second
+  reader, and 168 faults planted in the new code to test the tests. No major fault: no way was found to
+  show or open a tile a person may not open, to move a grid tile, or to break an existing screen. The
+  reviewers compared a starred tap with the tile's own tap for all 94 tiles and two people (188 the
+  same, 0 different) and the grid with and without the row in 900 random draws (never different).
+- What the review found, all closed before the deploy: `MENU_PERSONAL_TILES = 0` did not hold while the
+  Settings sheet could not be read (the plain read answers the default 2); every menu draw waited
+  700 ms while the first read was still running, not one draw; no test covered the real start-up read
+  or the real on-switch; a test of the field-role guard could not fail; two controller comments still
+  said the menu is sorted by usage. 41 of the 168 planted faults survived; the 21 that could change an
+  outcome each have a test now.
+- The corrections were checked by their tests, the planted faults run again by hand on the lines they
+  touch, and the full gate; not by another reviewer.
+- The SQL was not run on a real Postgres server (none is reachable from the build machine): it was read
+  against the driver and a stand-in server. A statement Postgres refuses fails safe: no row, one line in
+  the log, asked again after ten minutes. Nothing has run on a phone.
 
 ### The owner's live check
 
@@ -136,7 +164,8 @@ front of the tile's name, on by default; the controller lines and the amendment 
 2. Tap a starred tile: it opens as from its section.
 3. `📋 More Options`: the full grid, no row. `⬅ Back`: the first screen with the row.
 4. An employee's phone: their own two tiles, only ones they may open.
-5. Settings row `MENU_PERSONAL_TILES` = `0`: within half a minute no menu has the row. Back to `2`.
+5. To switch it off: add a Settings row `MENU_PERSONAL_TILES` with the value `0` (the bot does not add
+   the row). Within half a minute no menu has the row. `2` or deleting the row brings it back.
 
 ### Limits
 
@@ -144,6 +173,19 @@ front of the tile's name, on by default; the controller lines and the amendment 
   counts (a reminder card too).
 - A shared phone gets one row for everyone who uses it.
 - A tile stays about four weeks after a person stops opening it.
-- An old menu message left in the chat keeps the buttons it was drawn with.
-- After a restart, if the database cannot be read, menus have no row until a read succeeds (asked again
-  every ten minutes); the grid is not affected.
+- An old menu message left in the chat keeps the buttons it was drawn with. A starred button on such a
+  message still opens its tile after the person's access to it was removed, exactly as the tile's own
+  button on an old section screen does today: the tile's own guards decide, the menu does not.
+- After a restart, if the database or the Settings sheet cannot be read, menus have no row until a read
+  succeeds (the database is asked again every ten minutes); the grid is not affected. If the Monday
+  read keeps failing, last week's row stays until it succeeds.
+- To take the row away, use Settings `0`, not a rollback of the code: with the code rolled back, a
+  starred button left on an old menu message answers "Feature coming soon".
+
+### Noticed, not changed (the owner's word)
+
+- A person who is asked to mark attendance and whose department also lists another Human Resources
+  tile gets Human Resources as a section, and that section's screen does not list 📍 Mark Attendance
+  (the menu builder adds the tile for the attendance audience; the section screen does not). Older than
+  this build. Such a person can now reach the tile from their row once it qualifies; the section screen
+  itself needs a change in the controller.

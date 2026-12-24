@@ -9,7 +9,7 @@
  * UNDER it, above More Options, on the first screen of their own chat.
  */
 process.env.ADMIN_IDS = '777';
-process.env.EMPLOYEE_IDS = 'o1,s1,m1,x1';
+process.env.EMPLOYEE_IDS = 'o1,s1,m1,x1,n1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -42,6 +42,7 @@ const USERS = [
   person('s1', 'Sani', 'employee', 'Sales', ['Lagos']),
   person('x1', 'Xavier', 'employee', 'Operations', ['Lagos']),
   person('m1', 'Mark', 'marketer', 'Sales', ['Lagos']),
+  person('n1', 'Nuhu', 'salesman', 'Sales', ['Lagos']),
 ];
 usersRepository.getAll = async () => USERS;
 usersRepository.findByUserId = async (id) => USERS.find((u) => u.user_id === String(id)) || null;
@@ -56,7 +57,10 @@ let TAPS = {};
 const rows = () => Object.entries(TAPS).flatMap(([uid, f]) => Object.entries(f).map(([feature, days]) => ({ user_id: uid, feature, days, taps: days * 3 })));
 let tilesCell = null;
 const origGetAll = settingsRepository.getAll;
-settingsRepository.getAll = async () => { const s = await origGetAll(); return tilesCell === null ? s : { ...s, MENU_PERSONAL_TILES: tilesCell }; };
+const origStrict = settingsRepository.getAllStrict;
+const withCell = (s) => (tilesCell === null ? s : { ...s, MENU_PERSONAL_TILES: tilesCell });
+settingsRepository.getAll = async () => withCell(await origGetAll());
+settingsRepository.getAllStrict = async () => withCell(await origStrict());
 
 const kbOf = (c) => ((c.args.opts && c.args.opts.reply_markup) || c.args.replyMarkup || {}).inline_keyboard;
 const rowsOf = (kb) => (kb || []).map((r) => r.map((b) => `${b.text} <${b.callback_data}>`).join(' | '));
@@ -193,7 +197,76 @@ test('a failed read of the taps: the menu is drawn at once, without the row', as
   menuFavourites._internals.reset();
   menuFavourites._internals.install({ reader: async () => { throw new Error('connection refused'); }, enabled: true });
   assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
+  const t0 = Date.now();
   assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
+  assert.ok(Date.now() - t0 < 300, `the second draw took ${Date.now() - t0} ms`);
+});
+
+test('a database that does not answer: ONE menu waits a moment, every other is drawn at once', async () => {
+  menuFavourites._internals.reset();
+  menuFavourites._internals.install({ reader: () => new Promise(() => {}), enabled: true });
+  const keep = setTimeout(() => {}, 10000);
+  try {
+    assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
+    const t0 = Date.now();
+    assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
+    assert.deepEqual((await menuRows('o1')).slice(0, 3), OPS_GRID);
+    rowsOf(kbOf(lastScreen(await tap('777', 'act:__back__'))));
+    assert.ok(Date.now() - t0 < 400, `three more draws took ${Date.now() - t0} ms`);
+  } finally { clearTimeout(keep); }
+});
+
+test('Settings 0 holds through a Settings sheet that cannot be read', async () => {
+  use({ 777: { bundle_sale: 20, approvals_inbox: 18 } });
+  tilesCell = 0;
+  assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
+  const saved = settingsRepository.getAllStrict;
+  settingsRepository.getAllStrict = async () => { throw new Error('Quota exceeded'); };
+  tilesCell = null; // the plain read now answers the default 2, as it does in an outage
+  try {
+    assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9], 'still no row');
+  } finally { settingsRepository.getAllStrict = saved; }
+});
+
+test('a tile that stands alone behind More Options can be starred; one on the first screen cannot', async () => {
+  const saved = DEPTS.Sales;
+  DEPTS.Sales = [...saved, 'snap_sale'];
+  try {
+    use({ s1: { snap_sale: 9, supply_request: 28 } });
+    const got = await menuRows('s1');
+    const star = got.findIndex((r) => r.startsWith('⭐'));
+    assert.equal(got[star], '⭐ Snap Sale <act:__fav__:snap_sale>');
+    assert.match(got[star + 1], /^📋 More Options \(\d+\) <act:__more__>$/, 'directly above More Options');
+    assert.ok(!got.slice(0, star).some((r) => r.includes('act:snap_sale')), 'Snap Sale itself is behind More Options');
+  } finally { DEPTS.Sales = saved; }
+});
+
+test('hidden tiles and tiles a person holds no grant for are never starred, whatever was recorded', async () => {
+  use({
+    777: { customer_history: 28, customer_pattern: 28, customer_notes: 28, customer_ranking: 28, bundle_sale: 6 },
+    o1: { store_sales: 28, customer_supplies: 28, drive_photos: 28, remove_warehouse: 28, agent_data: 28, transfer_stock: 6 },
+  });
+  assert.deepEqual((await menuRows('777')).filter((r) => r.includes('⭐')), ['⭐ Sell Bundles / Than <act:__fav__:bundle_sale>']);
+  assert.deepEqual((await menuRows('o1')).filter((r) => r.includes('⭐')), ['⭐ Transfer Stock <act:__fav__:transfer_stock>']);
+});
+
+test('a marketer and a salesman: the row is not even asked for', async () => {
+  use({ m1: { transfer_stock: 28 }, n1: { transfer_stock: 28 }, o1: { transfer_stock: 28 } });
+  const orig = menuFavourites.rowFor;
+  const asked = [];
+  menuFavourites.rowFor = async (uid) => { asked.push(String(uid)); return [{ text: '⭐ Forced', callback_data: 'act:__fav__:transfer_stock' }]; };
+  try {
+    for (const uid of ['m1', 'n1']) {
+      const got = await menuRows(uid);
+      assert.ok(!got.some((r) => r.includes('⭐')), `${uid}: ${JSON.stringify(got)}`);
+    }
+    assert.deepEqual(asked, []);
+    assert.ok((await menuRows('o1')).some((r) => r.includes('⭐ Forced')), 'an employee\'s menu does ask');
+    assert.deepEqual(asked, ['o1']);
+    await menu('o1', '-100123');
+    await tap('o1', 'act:__more__');
+    assert.deepEqual(asked, ['o1'], 'not asked in a group, nor for the full screen');
+  } finally { menuFavourites.rowFor = orig; }
 });
 
 test('a starred tap opens the tile exactly as its own button does', async () => {
@@ -225,14 +298,44 @@ test('a starred tap over a live flow ends that flow first: its card comes down, 
   assert.equal(plain.calls.filter((c) => c.method === 'deleteMessage').length, 0);
 });
 
-test('a starred button that names no tile draws the menu again and opens nothing', async () => {
+test('a starred button that names no tile draws the first screen again and opens nothing', async () => {
   use({ 777: { bundle_sale: 20 } });
   for (const bad of ['act:__fav__:no_such_tile', 'act:__fav__:', 'act:__fav__:__more__']) {
     const bot = await tap('777', bad, 5);
     const s = lastScreen(bot);
     assert.match(s.args.text, /What would you like to do\?/, bad);
+    assert.deepEqual(rowsOf(kbOf(s)), [...ADMIN_GRID, '⭐ Sell Bundles / Than <act:__fav__:bundle_sale>', MORE9], bad);
     assert.equal(sessionStore.get('777'), null, bad);
   }
+  // Over a live flow it ends nothing: the request and its cards stay.
+  sessionStore.set('777', { type: 'supply_req_flow', step: 'cart', flowMessageId: 1002, previewMessageId: 1001, cart: [] });
+  const bot = await tap('777', 'act:__fav__:no_such_tile', 1003);
+  assert.equal(bot.calls.filter((c) => c.method === 'deleteMessage').length, 0);
+  assert.equal(sessionStore.get('777').type, 'supply_req_flow');
+});
+
+test('a starred tile whose button name differs from its code opens that tile, with its own section for Back', async () => {
+  use({ 777: { mark_delivered: 9, manage_wh: 9 } });
+  const shape = (bot) => bot.calls.filter((c) => c.method !== 'answerCallbackQuery').map((c) => [c.method, c.args.text || '', rowsOf(kbOf(c) || [])]);
+  for (const [tail, hub, back] of [['mark_delivered', 'orders', '⬅ Back to Orders'], ['manage_wh', 'warehouses', '⬅ Back to Warehouses']]) {
+    navGuard.rememberHub('777', 'crm'); // the section the person was in before
+    const viaStar = await tap('777', `act:__fav__:${tail}`, 5);
+    assert.ok(!viaStar.calls.some((c) => /Feature coming soon/.test(String(c.args.text || ''))), tail);
+    assert.deepEqual(navGuard.footerFor('777')[0][0], { text: back, callback_data: `act:__hub__:${hub}` }, tail);
+    sessionStore.clear('777');
+    navGuard.rememberHub('777', hub);
+    const viaTile = await tap('777', `act:${tail}`, 5);
+    assert.deepEqual(shape(viaStar), shape(viaTile), tail);
+    sessionStore.clear('777');
+  }
+});
+
+test('a starred tap on the very message a live flow drew on keeps that message', async () => {
+  use({ 777: { check_stock: 9 } });
+  sessionStore.set('777', { type: 'supply_req_flow', step: 'cart', flowMessageId: 1003, previewMessageId: 1001, cart: [] });
+  const bot = await tap('777', 'act:__fav__:check_stock', 1003);
+  const deleted = bot.calls.filter((c) => c.method === 'deleteMessage').map((c) => Number(c.args.messageId ?? c.args.message_id ?? c.args[1]));
+  assert.deepEqual(deleted, [1001]);
 });
 
 test('every starred button fits Telegram\'s 64 bytes and the row never repeats a first-screen entry', async () => {

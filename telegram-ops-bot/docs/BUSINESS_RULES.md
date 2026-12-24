@@ -1660,8 +1660,9 @@ chart: *"Go with all your recommendations"*.
 that particular user?"*; on the layout shown: *"Go with your recommendation
 and deploy"*.
 
-- **The grid stays fixed.** Its order, its first screen and More Options are
-  the same for everyone who holds the same tiles, as locked on 17-Aug.
+- **The grid stays fixed.** Its order and its first screen are the same for
+  everyone who holds the same tiles, as locked on 17-Aug. More Options keeps
+  its name and sits directly under the row.
 - **One personal row, under the grid.** On the first screen of a person's own
   chat, above More Options, up to two buttons `⭐ <tile name>` open the tiles
   that person opened on the most different days of the last four complete
@@ -1671,10 +1672,12 @@ and deploy"*.
   draw from the tiles the person can reach at that moment, and never repeats
   an entry of their first screen. It is not drawn in a group chat, nor for a
   marketer, a salesman or a linked customer.
-- **It changes at most once a week** (the window moves on a Monday), needs at
-  least five different days for a tile, and counts taps only: typed lines are
-  not counted.
-- **Settings `MENU_PERSONAL_TILES`**: 2 (default) · 1 · 0 = no row.
+- **The counts change at most once a week** (the window moves on a Monday); a
+  tile needs at least five different days, and only taps count: typed lines
+  are not counted. The row also follows the person's access and the Settings
+  cell at once, and is absent while the counts cannot be read.
+- **Settings `MENU_PERSONAL_TILES`**: 2 (default) · 1 · 0 = no row. A row that
+  was switched off stays off while the Settings sheet cannot be read.
 
 ### 15b · Customer money views live on the website, not in the bot
 

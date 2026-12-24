@@ -20,15 +20,25 @@ const usageTracker = require(path.join(SRC, 'services/usageTracker'));
 
 const act = (code) => registry.getActivity(code);
 const counts = (obj) => new Map(Object.entries(obj).map(([k, v]) => [k, Array.isArray(v) ? { days: v[0], taps: v[1] } : { days: v, taps: v }]));
+const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+const origStrict = settingsRepository.getAllStrict;
 const origGetAll = settingsRepository.getAll;
 let tiles = 2;
+const tick = () => new Promise((r) => setImmediate(r));
 
 test.beforeEach(() => {
   fav._internals.reset();
   tiles = 2;
-  settingsRepository.getAll = async () => ({ MENU_PERSONAL_TILES: tiles });
+  settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: tiles });
+  // The plain read answers the DEFAULTS on a failed sheet read: the row must never lean on it.
+  settingsRepository.getAll = async () => { throw new Error('the row reads Settings strictly'); };
 });
-test.after(() => { settingsRepository.getAll = origGetAll; fav._internals.reset(); });
+test.after(() => { settingsRepository.getAllStrict = origStrict; settingsRepository.getAll = origGetAll; fav._internals.reset(); });
+
+// Days far from any run date, so no test can pass by reading "now": Thursday 06-Mar-2031.
+const THU = new Date('2031-03-06T09:00:00Z').getTime();
+const NEXT_MON = new Date('2031-03-10T07:00:00Z').getTime();
+const WIN = { key: '2031-03-03', from: '2031-02-03T00:00:00+01:00', to: '2031-03-03T00:00:00+01:00' };
 
 // ── the window ───────────────────────────────────────────────────────────
 
@@ -62,6 +72,8 @@ test('a tile\'s recorded name is its callback after act:, and only a plain act: 
   assert.equal(fav.featureOf(act('deactivate_user')), null);
   assert.equal(fav.featureOf({ code: 'x', callback: 'act:__more__' }), null);
   assert.equal(fav.featureOf({ code: 'x', callback: 'act:a:b' }), null);
+  assert.equal(fav.featureOf({ code: 'x', callback: 'contact:go' }), null);
+  assert.equal(fav.featureOf({ code: 'x', callback: 'xact:go' }), null);
   assert.equal(fav.featureOf(null), null);
   // Every plain act: tile maps back to itself, and no two tiles share a name.
   const seen = new Map();
@@ -91,6 +103,7 @@ test('candidates: every tile inside a section, and a top-level tile only when it
     'a top-level tile beyond the first screen is a candidate');
   assert.deepEqual(codes(0), ['supply_request', 'bundle_sale', 'transfer_stock', 'remove_warehouse', 'snap_sale', 'manage_users', 'approvals_inbox']);
   assert.deepEqual(fav.candidatesFrom(null, 6), []);
+  assert.deepEqual(fav.candidatesFrom([{ kind: 'activity' }, { kind: 'hub', activities: [null, act('bundle_sale')] }], 0).map((a) => a.code), ['bundle_sale']);
   assert.deepEqual(fav.candidatesFrom([null, { kind: 'hub' }], 6), []);
 });
 
@@ -109,6 +122,7 @@ test('pick: at least five different days, most days first, two at most, drawn in
   assert.deepEqual(picked({}), []);
   assert.deepEqual(picked({ transfer_stock: 20, bundle_sale: 12 }, 1), ['transfer_stock'], 'Settings 1: the single most opened');
   assert.deepEqual(picked({ transfer_stock: 20, bundle_sale: 12 }, 0), []);
+  assert.deepEqual(picked({ transfer_stock: 20, bundle_sale: 12 }, -1), []);
   assert.deepEqual(picked({ transfer_stock: 20, bundle_sale: 12, check_stock: 9 }, 4), ['bundle_sale', 'transfer_stock'], 'never more than one row');
   assert.deepEqual(picked({ transfer_stock: 20, bundle_sale: 12 }, 'x'), []);
   assert.deepEqual(fav.pick(null, CANDS, 2), []);
@@ -137,6 +151,22 @@ test('recording off: no counts and the database is never asked', async () => {
   assert.equal(await fav.countsFor('7'), null);
   assert.equal(asked, 0);
   fav.warm();
+  await tick();
+  assert.equal(asked, 0, 'warm asks nothing either');
+  assert.equal(fav._internals.state(), null);
+  const warned = [];
+  logger.warn = (m) => warned.push(m);
+  try { assert.deepEqual(await fav.rowFor('7', [{ kind: 'hub', activities: [act('transfer_stock')] }], 6), []); } finally { logger.warn = () => {}; }
+  assert.deepEqual(warned, [], 'no row, and nothing to warn about');
+  assert.equal(asked, 0);
+});
+
+test('a tracker that cannot say whether it is on counts as off', async () => {
+  let asked = 0;
+  fav._internals.install({ reader: async () => { asked += 1; return []; } });
+  const orig = usageTracker.isEnabled;
+  usageTracker.isEnabled = () => { throw new Error('boom'); };
+  try { assert.equal(await fav.countsFor('7'), null); } finally { usageTracker.isEnabled = orig; }
   assert.equal(asked, 0);
 });
 
@@ -152,13 +182,16 @@ test('one read for everyone: the second person and the second draw ask nothing',
     reader: async (win) => { asked.push(win); return [...rowsOf('7', { transfer_stock: 9 }), ...rowsOf('8', { sell_bale: 6 })]; },
     enabled: true,
   });
-  const now = new Date('2026-12-24T09:00:00Z').getTime();
+  const now = THU;
+  const t0 = Date.now();
   assert.deepEqual([...(await fav.countsFor('7', now))], [['transfer_stock', { days: 9, taps: 18 }]]);
+  assert.ok(Date.now() - t0 < 300, 'a database that answers at once is not waited for any longer');
   assert.deepEqual([...(await fav.countsFor(8, now))], [['sell_bale', { days: 6, taps: 12 }]]);
   assert.equal((await fav.countsFor('nobody', now)).size, 0, 'a person with no taps: an empty map, not "nothing read"');
   assert.equal(asked.length, 1);
-  assert.deepEqual(asked[0], { key: '2026-12-21', from: '2026-11-23T00:00:00+01:00', to: '2026-12-21T00:00:00+01:00' });
-  assert.equal(fav._internals.state().key, '2026-12-21');
+  assert.deepEqual(asked[0], WIN);
+  assert.equal(fav._internals.state().key, WIN.key);
+  assert.equal(await fav.refresh(fav.weekWindow(now)), true, 'a good read answers true');
 });
 
 test('rows that cannot be counts are left out', () => {
@@ -169,6 +202,9 @@ test('rows that cannot be counts are left out', () => {
   ]);
   assert.deepEqual([...idx.get('7')], [['a', { days: 3, taps: 9 }]]);
   assert.deepEqual([...idx.get('8')], [['a', { days: 4, taps: 6 }]]);
+  assert.equal(idx.size, 2);
+  assert.equal(idx.has(''), false);
+  assert.deepEqual([...fav._internals.index([{ user_id: '9', feature: 'a', days: 1, taps: 1 }]).get('9')], [['a', { days: 1, taps: 1 }]], 'one day is a count');
   assert.equal(fav._internals.index(null).size, 0);
 });
 
@@ -177,13 +213,13 @@ test('a new week: the old row stays while the new week is read, then the new cou
   fav._internals.install({
     reader: (win) => (week === 1
       ? Promise.resolve(rowsOf('7', { transfer_stock: 9 }))
-      : new Promise((res) => { release = () => res(rowsOf('7', { sell_bale: 8 })); assert.equal(win.key, '2026-12-28'); })),
+      : new Promise((res) => { release = () => res(rowsOf('7', { sell_bale: 8 })); assert.equal(win.key, '2031-03-10'); })),
     enabled: true,
   });
-  const thu = new Date('2026-12-24T09:00:00Z').getTime();
+  const thu = THU;
   assert.ok((await fav.countsFor('7', thu)).has('transfer_stock'));
   week = 2;
-  const mon = new Date('2026-12-28T07:00:00Z').getTime();
+  const mon = NEXT_MON;
   const first = await fav.countsFor('7', mon);
   assert.ok(first.has('transfer_stock'), 'last week\'s counts, at once, while the read runs');
   assert.ok((await fav.countsFor('7', mon)).has('transfer_stock'), 'and no second read is started');
@@ -191,7 +227,7 @@ test('a new week: the old row stays while the new week is read, then the new cou
   await fav.refresh();
   const after = await fav.countsFor('7', mon);
   assert.deepEqual([...after.keys()], ['sell_bale']);
-  assert.equal(fav._internals.state().key, '2026-12-28');
+  assert.equal(fav._internals.state().key, '2031-03-10');
 });
 
 test('a failed read: no row from it, and nobody asks again for ten minutes; then one more try', async () => {
@@ -203,11 +239,21 @@ test('a failed read: no row from it, and nobody asks again for ten minutes; then
   assert.equal(await fav.countsFor('7'), null);
   assert.equal(asked, 1);
   assert.ok(fav._internals.failedAt() > 0);
+  const t0 = Date.now();
   assert.equal(await fav.countsFor('7'), null);
   assert.equal(await fav.countsFor('8'), null);
+  assert.ok(Date.now() - t0 < 100, 'while nobody may ask, a draw waits for nothing');
   assert.equal(asked, 1, 'the breaker is open');
+  assert.equal(fav._internals.RETRY_AFTER_FAIL_MS, 10 * 60 * 1000);
+  fav._internals.setFailedAt(Date.now() - 9 * 60 * 1000);
+  assert.equal(await fav.countsFor('7'), null);
+  assert.equal(asked, 1, 'nine minutes later: still nobody asks');
   fav._internals.setFailedAt(Date.now() - fav._internals.RETRY_AFTER_FAIL_MS - 1);
   fail = false;
+  const t1 = Date.now();
+  assert.equal(await fav.countsFor('7'), null, 'this draw starts the read and is drawn at once: the one wait of the process is spent');
+  assert.ok(Date.now() - t1 < 100);
+  await fav.refresh();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
   assert.equal(asked, 2);
   assert.equal(fav._internals.failedAt(), 0);
@@ -216,22 +262,28 @@ test('a failed read: no row from it, and nobody asks again for ten minutes; then
 test('a failed read of a NEW week keeps last week\'s counts', async () => {
   let fail = false;
   fav._internals.install({ reader: async () => { if (fail) throw new Error('down'); return rowsOf('7', { transfer_stock: 9 }); }, enabled: true });
-  assert.ok((await fav.countsFor('7', new Date('2026-12-24T09:00:00Z').getTime())).has('transfer_stock'));
+  assert.ok((await fav.countsFor('7', THU)).has('transfer_stock'));
   fail = true;
-  const mon = new Date('2026-12-28T07:00:00Z').getTime();
+  const mon = NEXT_MON;
   assert.ok((await fav.countsFor('7', mon)).has('transfer_stock'));
-  await fav.refresh();
+  assert.equal(await fav.refresh(), false, 'a failed read answers false');
   assert.ok((await fav.countsFor('7', mon)).has('transfer_stock'), 'still last week\'s');
-  assert.equal(fav._internals.state().key, '2026-12-21');
+  assert.equal(fav._internals.state().key, WIN.key);
 });
 
 test('a slow first read: the first menu waits a moment and is drawn without the row; the next has it', async () => {
   let release;
   fav._internals.install({ reader: () => new Promise((res) => { release = () => res(rowsOf('7', { transfer_stock: 9 })); }), enabled: true });
+  assert.equal(fav._internals.COLD_WAIT_MS, 700);
   const t0 = Date.now();
   assert.equal(await fav.countsFor('7'), null);
   const waited = Date.now() - t0;
-  assert.ok(waited >= fav._internals.COLD_WAIT_MS - 50 && waited < fav._internals.COLD_WAIT_MS + 600, `waited ${waited} ms`);
+  assert.ok(waited >= 650 && waited < 1300, `waited ${waited} ms`);
+  // ONE draw per process waits. Every other draw while the read still runs is drawn at once.
+  const t1 = Date.now();
+  assert.equal(await fav.countsFor('7'), null);
+  assert.equal(await fav.countsFor('8'), null);
+  assert.ok(Date.now() - t1 < 100, `the next draws waited ${Date.now() - t1} ms`);
   release();
   await fav.refresh();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
@@ -242,9 +294,13 @@ test('warm reads once at start-up and never throws', async () => {
   fav._internals.install({ reader: async () => { asked += 1; return rowsOf('7', { transfer_stock: 9 }); }, enabled: true });
   fav.warm();
   fav.warm();
-  await fav.refresh();
-  assert.equal(asked, 1, 'one read in flight at a time');
+  await tick(); await tick();
+  assert.equal(asked, 1, 'warm itself starts the read, and one read is in flight at a time');
+  assert.equal(fav._internals.state().key, fav.weekWindow().key, 'the counts are there before any menu is drawn');
+  const t0 = Date.now();
   assert.ok((await fav.countsFor('7')).has('transfer_stock'));
+  assert.ok(Date.now() - t0 < 100);
+  assert.equal(asked, 1);
   fav._internals.reset();
   fav._internals.install({ reader: () => { throw new Error('boom'); }, enabled: true });
   assert.doesNotThrow(() => fav.warm());
@@ -257,13 +313,18 @@ test('the database read: bounds on the bare ts column, the values as the second 
   postgresPool.query = async (text, params) => { calls.push({ text, params }); return { rows: rowsOf('7', { transfer_stock: 9 }) }; };
   try {
     fav._internals.install({ enabled: true });
-    assert.ok((await fav.countsFor('7', new Date('2026-12-24T09:00:00Z').getTime())).has('transfer_stock'));
+    assert.ok((await fav.countsFor('7', THU)).has('transfer_stock'));
   } finally { postgresPool.query = orig; }
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].params, ['2026-11-23T00:00:00+01:00', '2026-12-21T00:00:00+01:00']);
-  assert.equal(calls[0].text.query_timeout, fav._internals.QUERY_TIMEOUT_MS);
+  assert.deepEqual(calls[0].params, [WIN.from, WIN.to]);
+  assert.equal(calls[0].text.query_timeout, 8000);
+  assert.equal(fav._internals.LOAD_TIMEOUT_MS, 10000, 'the outer limit is above the query\'s own');
   const sql = calls[0].text.text;
   assert.equal(sql, fav._internals.SQL);
+  assert.equal(sql.replace(/\s+/g, ' '), 'SELECT user_id, feature, '
+    + "COUNT(DISTINCT (ts AT TIME ZONE 'Africa/Lagos')::date)::int AS days, COUNT(*)::int AS taps "
+    + "FROM usage_events WHERE ts >= $1 AND ts < $2 AND surface = 'tap' AND event = 'tile_tapped' "
+    + 'GROUP BY user_id, feature');
   assert.match(sql, /WHERE ts >= \$1 AND ts < \$2 AND surface = 'tap' AND event = 'tile_tapped'/);
   assert.match(sql, /COUNT\(DISTINCT \(ts AT TIME ZONE 'Africa\/Lagos'\)::date\)::int AS days/);
   assert.match(sql, /GROUP BY user_id, feature/);
@@ -303,22 +364,98 @@ test('the row: a star and the tile\'s own name; the button names the tile by its
   }
 });
 
-test('Settings MENU_PERSONAL_TILES: 0 = no row (and nothing is read), 1 = one tile, an unreadable sheet keeps the last value', async () => {
-  let asked = 0;
-  fav._internals.install({ reader: async () => { asked += 1; return rowsOf('7', { transfer_stock: 9, sell_bale: 7 }); }, enabled: true });
-  tiles = 0;
-  assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), []);
-  assert.equal(asked, 0);
-  tiles = 1;
+test('Settings MENU_PERSONAL_TILES: 0 = no row, 1 = one tile, never more than two, words for "off" are off', async () => {
+  fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9, sell_bale: 7 }), enabled: true });
+  const cell = async (v) => { settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: v }); return (await fav.rowFor('7', ENTRIES, 6)).length; };
+  assert.equal(await cell(0), 0);
+  assert.equal(await fav._internals.tilesSetting(), 0);
+  assert.equal(await cell(1), 1);
   assert.deepEqual((await fav.rowFor('7', ENTRIES, 6)).map((b) => b.text), ['⭐ Transfer Stock']);
-  settingsRepository.getAll = async () => { throw new Error('quota'); };
-  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1, 'the last value read (1) stands');
-  settingsRepository.getAll = async () => ({ MENU_PERSONAL_TILES: 9 });
-  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 2, 'never more than two');
-  settingsRepository.getAll = async () => ({ MENU_PERSONAL_TILES: 'abc' });
-  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 2, 'not a number: the default');
-  settingsRepository.getAll = async () => ({ MENU_PERSONAL_TILES: -3 });
+  assert.equal(await cell(2), 2);
+  assert.equal(await cell(9), 2, 'never more than two');
+  assert.equal(await fav._internals.tilesSetting(), 2);
+  assert.equal(await cell(-3), 0);
+  assert.equal(await fav._internals.tilesSetting(), 0);
+  assert.equal(await cell('abc'), 2, 'not a number: the default');
+  assert.equal(await cell(undefined), 2, 'no such key: the default');
+  for (const off of ['off', 'OFF', ' no ', 'false', 'none', '0', "0"]) assert.equal(await cell(off), 0, `"${off}" is off`);
+  const from = fav._internals.tilesFrom;
+  assert.deepEqual([from(''), from(null), from(undefined), from(' '), from('1'), from(1.9), from('2 tiles')], [2, 2, 2, 2, 1, 1, 2]);
+});
+
+test('an unreadable Settings sheet keeps the last value read: a row switched off stays off', async () => {
+  fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9, sell_bale: 7 }), enabled: true });
+  // Through the REAL repository: its plain read answers the defaults (2) when the sheet fails.
+  settingsRepository.getAllStrict = origStrict;
+  settingsRepository.getAll = origGetAll;
+  const origRead = sheetsClient.readRange;
+  let cellValue = '0'; let fail = false;
+  sheetsClient.readRange = async (sheet) => {
+    if (sheet !== 'Settings') return [];
+    if (fail) throw new Error('Quota exceeded');
+    return [['MENU_PERSONAL_TILES', cellValue, '']];
+  };
+  try {
+    settingsRepository.invalidateCache();
+    assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [], 'the owner typed 0');
+    fail = true;
+    settingsRepository.invalidateCache();
+    assert.equal((await origGetAll()).MENU_PERSONAL_TILES, 2, 'the plain read answers the default during the outage');
+    assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [], 'and the row stays off all the same');
+    fail = false; cellValue = '1';
+    settingsRepository.invalidateCache();
+    assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+    fail = true;
+    settingsRepository.invalidateCache();
+    assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1, 'the last value read (1) stands');
+  } finally { sheetsClient.readRange = origRead; settingsRepository.invalidateCache(); }
+});
+
+test('until Settings has been read once in this process there is no row (a restart during an outage)', async () => {
+  fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9 }), enabled: true });
+  settingsRepository.getAllStrict = async () => { throw new Error('Quota exceeded'); };
   assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), []);
+  settingsRepository.getAllStrict = async () => ({ MENU_PERSONAL_TILES: 2 });
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+});
+
+test('a Settings sheet that does not answer in time does not hold the menu: the last value stands', async () => {
+  fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9 }), enabled: true });
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  assert.equal(fav._internals.SETTINGS_WAIT_MS, 1500);
+  settingsRepository.getAllStrict = () => new Promise(() => {});
+  const keep = setTimeout(() => {}, 10000); // the module's own timers never hold a process open
+  const t0 = Date.now();
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  clearTimeout(keep);
+  const waited = Date.now() - t0;
+  assert.ok(waited >= 1400 && waited < 2500, `waited ${waited} ms`);
+});
+
+test('a person with nothing recorded costs no Settings read', async () => {
+  let read = 0;
+  settingsRepository.getAllStrict = async () => { read += 1; return { MENU_PERSONAL_TILES: 2 }; };
+  fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9 }), enabled: true });
+  assert.deepEqual(await fav.rowFor('8', ENTRIES, 6), []);
+  assert.equal(read, 0);
+  assert.equal((await fav.rowFor('7', ENTRIES, 6)).length, 1);
+  assert.equal(read, 1);
+});
+
+test('a read that never ends is given up at the outer limit, counted as a failure, and the next one may start', async () => {
+  let asked = 0; let hang = true;
+  fav._internals.install({ reader: () => { asked += 1; return hang ? new Promise(() => {}) : Promise.resolve(rowsOf('7', { transfer_stock: 9 })); }, enabled: true });
+  fav._internals.setLoadTimeout(120);
+  const keep = setTimeout(() => {}, 10000);
+  const t0 = Date.now();
+  assert.equal(await fav.refresh(), false);
+  clearTimeout(keep);
+  assert.ok(Date.now() - t0 >= 100 && Date.now() - t0 < 1000);
+  assert.ok(fav._internals.failedAt() > 0);
+  assert.equal(fav._internals.state(), null);
+  hang = false;
+  assert.equal(await fav.refresh(), true, 'nothing is left in flight');
+  assert.equal(asked, 2);
 });
 
 test('rowFor never throws: a fault inside it is a menu without the row', async () => {
@@ -334,6 +471,7 @@ test('tileOf: only a starred button that names a real act: tile', () => {
   assert.equal(fav.tileOf('__fav__:__back__'), null);
   assert.equal(fav.tileOf('__fav__:'), null);
   assert.equal(fav.tileOf('transfer_stock'), null);
+  assert.equal(fav.tileOf('12345678transfer_stock'), null, 'only the starred form');
   assert.equal(fav.tileOf(null), null);
 });
 
@@ -345,4 +483,33 @@ test('a starred tap is recorded as a tap on its tile; More Options and the grid 
   assert.deepEqual(classify('act:__more__'), { surface: 'tap', feature: '__more__', event: 'tile_tapped' });
   assert.deepEqual(classify('act:__hub__:inventory'), { surface: 'tap', feature: 'inventory', event: 'hub_opened' });
   assert.deepEqual(classify('act:__back__'), { surface: 'tap', feature: 'menu', event: 'nav_back' });
+  assert.equal(classify('act:__fav__:a:b').feature, 'a');
+  assert.equal(classify('act:__fav__:').feature, 'menu');
+});
+
+test('at start-up the tracker reads the window once, so the first menu has its row (no seam)', async () => {
+  const config = require(path.join(SRC, 'config'));
+  const origEnabled = postgresPool.isEnabled; const origQuery = postgresPool.query; const was = config.analytics.enabled;
+  const queries = [];
+  postgresPool.isEnabled = () => true;
+  postgresPool.query = async (text, params) => {
+    const sql = typeof text === 'string' ? text : text.text;
+    queries.push(sql);
+    return /FROM usage_events/.test(sql) && /GROUP BY user_id, feature/.test(sql)
+      ? { rows: rowsOf('7', { transfer_stock: 9 }) } : { rows: [] };
+  };
+  config.analytics.enabled = true;
+  try {
+    assert.equal(usageTracker.isEnabled(), true);
+    assert.equal(usageTracker.init(), true);
+    await tick(); await tick(); await tick();
+    assert.equal(queries.filter((q) => q === fav._internals.SQL).length, 1, 'one read of the window, started by init itself');
+    assert.equal(fav._internals.state().key, fav.weekWindow().key);
+    const t0 = Date.now();
+    assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [{ text: '⭐ Transfer Stock', callback_data: 'act:__fav__:transfer_stock' }]);
+    assert.ok(Date.now() - t0 < 200, 'the first menu waits for nothing');
+  } finally {
+    await usageTracker.stop();
+    config.analytics.enabled = was; postgresPool.isEnabled = origEnabled; postgresPool.query = origQuery;
+  }
 });

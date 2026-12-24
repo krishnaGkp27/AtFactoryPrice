@@ -5570,8 +5570,9 @@ const GREETINGS = /^(hi|hello|hey|start|menu|home|main\s*menu)$/i;
  * Build the hub-based greeting menu.
  * Activities belonging to a hub are collapsed behind a single hub button;
  * only standalone activities (hub === null) remain at top level alongside
- * the hubs. Hubs are sorted by aggregated sub-activity usage; standalones
- * by their own usage. A hub containing only one allowed sub-activity is
+ * the hubs. The order is the menu register's, never usage (BUSINESS_RULES
+ * 15); the person's own row under the grid is drawn by menuFavourites
+ * (MNU-2). A hub containing only one allowed sub-activity is
  * auto-promoted to top level (no redundant single-item drilldown).
  */
 async function buildGreetingMenuMarkup(userId, showAll = false, chatId = null) {
@@ -5880,7 +5881,7 @@ async function buildGreetingMenu(bot, chatId, userId, showAll = false) {
 
 /**
  * Render a hub's sub-activities in place (editing the tapped message).
- * Sub-activities are ordered by the user's individual usage counts.
+ * Sub-activities stand in the menu register's order (BUSINESS_RULES 15).
  */
 async function renderHubSubmenu(bot, chatId, messageId, userId, hubId, callbackQuery = null) {
   const hub = activityRegistry.getHub(hubId);
