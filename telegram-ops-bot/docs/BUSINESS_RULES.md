@@ -1664,7 +1664,8 @@ and deploy"*.
   everyone who holds the same tiles, as locked on 17-Aug. More Options keeps
   its name and sits directly under the row.
 - **One personal row, under the grid.** On the first screen of a person's own
-  chat, above More Options, up to two buttons `⭐ <tile name>` open the tiles
+  chat, above More Options, up to two buttons, each with its tile's own icon and name (no star: owner,
+  25-Dec-2026), open the tiles
   that person opened on the most different days of the last four complete
   weeks. Under the grid, never above it: a row on top would move every grid
   tile each time the row appears or goes.

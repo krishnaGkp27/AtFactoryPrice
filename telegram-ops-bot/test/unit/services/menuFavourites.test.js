@@ -375,11 +375,11 @@ const ENTRIES = [
   { kind: 'hub', hub: { id: 'planning' }, activities: [act('mark_order_delivered'), act('my_orders')] },
 ];
 
-test('the row: a star and the tile\'s own name; the button names the tile by its recorded name', async () => {
+test('the row: the tile\'s own icon and name, no star; the button names the tile by its recorded name', async () => {
   fav._internals.install({ reader: async () => rowsOf('7', { transfer_stock: 9, mark_delivered: 7, sell_bale: 5 }), enabled: true });
   assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [
-    { text: '⭐ Mark Order Delivered', callback_data: 'act:__fav__:mark_delivered' },
-    { text: '⭐ Transfer Stock', callback_data: 'act:__fav__:transfer_stock' },
+    { text: '✅ Mark Order Delivered', callback_data: 'act:__fav__:mark_delivered' },
+    { text: '🚚 Transfer Stock', callback_data: 'act:__fav__:transfer_stock' },
   ]);
   assert.deepEqual(await fav.rowFor('8', ENTRIES, 6), [], 'another person: their own counts, here none');
   for (const a of registry.getAll()) {
@@ -396,7 +396,7 @@ test('Settings MENU_PERSONAL_TILES: 0 = no row, 1 = one tile, never more than tw
   assert.equal(await cell(0), 0);
   assert.equal(await fav._internals.tilesSetting(), 0);
   assert.equal(await cell(1), 1);
-  assert.deepEqual((await fav.rowFor('7', ENTRIES, 6)).map((b) => b.text), ['⭐ Transfer Stock']);
+  assert.deepEqual((await fav.rowFor('7', ENTRIES, 6)).map((b) => b.text), ['🚚 Transfer Stock']);
   assert.equal(await cell(2), 2);
   assert.equal(await cell(9), 2, 'never more than two');
   assert.equal(await fav._internals.tilesSetting(), 2);
@@ -570,7 +570,7 @@ test('at start-up the tracker reads the window once, so the first menu has its r
     assert.equal(queries.filter((q) => q === fav._internals.SQL).length, 1, 'one read of the window, started by init itself');
     assert.equal(fav._internals.state().key, fav.weekWindow().key);
     const t0 = Date.now();
-    assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [{ text: '⭐ Transfer Stock', callback_data: 'act:__fav__:transfer_stock' }]);
+    assert.deepEqual(await fav.rowFor('7', ENTRIES, 6), [{ text: '🚚 Transfer Stock', callback_data: 'act:__fav__:transfer_stock' }]);
     assert.ok(Date.now() - t0 < 350, 'the first menu waits for nothing');
   } finally {
     await usageTracker.stop();

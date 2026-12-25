@@ -46,7 +46,6 @@ const MIN_DAYS = 5; // different days a tile must have been opened on
 const MAX_TILES = 2; // one row
 const DEFAULT_TILES = 2;
 const FAV_PREFIX = 'act:__fav__:';
-const STAR = '⭐';
 const QUERY_TIMEOUT_MS = 8000;
 const LOAD_TIMEOUT_MS = 10000;
 const COLD_WAIT_MS = 700;
@@ -282,8 +281,13 @@ async function tilesSetting() {
   return _lastTiles === null ? 0 : _lastTiles;
 }
 
+/**
+ * A row button reads as the tile reads in its own section: the tile's icon and
+ * name (owner, 25-Dec-2026: no star). What tells it apart is its callback.
+ */
 function buttonFor(activity) {
-  return { text: `${STAR} ${activity.label}`, callback_data: `${FAV_PREFIX}${featureOf(activity)}` };
+  const text = activity.icon ? `${activity.icon} ${activity.label}` : String(activity.label);
+  return { text, callback_data: `${FAV_PREFIX}${featureOf(activity)}` };
 }
 
 /**
