@@ -118,7 +118,7 @@ test('admin: the row sits UNDER the grid and above More Options; no grid tile ha
   assert.equal(s.args.text, '👋 Hi *Krishna* (Admin)! What would you like to do?', 'the text is unchanged');
   assert.deepEqual(rowsOf(kbOf(s)), [
     ...ADMIN_GRID,
-    '⭐ Sell Bundles / Than <act:__fav__:bundle_sale> | ⭐ Approvals <act:__fav__:approvals_inbox>',
+    '🧵 Sell Bundles / Than <act:__fav__:bundle_sale> | 🛂 Approvals <act:__fav__:approvals_inbox>',
     MORE9,
   ]);
 });
@@ -127,10 +127,10 @@ test('after More Options the whole grid is drawn as before, without the row; Bac
   use({ 777: { bundle_sale: 20, approvals_inbox: 18 } });
   const all = rowsOf(kbOf(lastScreen(await tap('777', 'act:__more__'))));
   assert.equal(all.length, 8);
-  assert.ok(!all.some((r) => r.includes('⭐')), 'no starred row on the full screen');
+  assert.ok(!all.some((r) => r.includes('act:__fav__:')), 'no starred row on the full screen');
   assert.equal(all[6], '🛂 Approvals <act:approvals_inbox> | 📈 Business Glance <act:business_glance>', 'Approvals once, in its own place');
   const back = rowsOf(kbOf(lastScreen(await tap('777', 'act:__back__'))));
-  assert.deepEqual(back, [...ADMIN_GRID, '⭐ Sell Bundles / Than <act:__fav__:bundle_sale> | ⭐ Approvals <act:__fav__:approvals_inbox>', MORE9]);
+  assert.deepEqual(back, [...ADMIN_GRID, '🧵 Sell Bundles / Than <act:__fav__:bundle_sale> | 🛂 Approvals <act:__fav__:approvals_inbox>', MORE9]);
 });
 
 test('an employee: their own two, only from tiles they may open, never a tile already on their first screen', async () => {
@@ -140,21 +140,21 @@ test('an employee: their own two, only from tiles they may open, never a tile al
   });
   assert.deepEqual(await menuRows('o1'), [
     ...OPS_GRID,
-    '⭐ Sell Bundles / Than <act:__fav__:bundle_sale> | ⭐ Transfer Stock <act:__fav__:transfer_stock>',
+    '🧵 Sell Bundles / Than <act:__fav__:bundle_sale> | 🚚 Transfer Stock <act:__fav__:transfer_stock>',
     MORE1,
   ], 'Approvals and Stock Value are not theirs to open; the Supply Request is the first-screen door; More Options is no tile');
 });
 
 test('one qualifying tile is one wide button; fewer than five days is no row at all', async () => {
   use({ o1: { transfer_stock: 5, bundle_sale: 4 }, x1: { transfer_stock: 4, bundle_sale: 4 } });
-  assert.deepEqual(await menuRows('o1'), [...OPS_GRID, '⭐ Transfer Stock <act:__fav__:transfer_stock>', MORE1]);
+  assert.deepEqual(await menuRows('o1'), [...OPS_GRID, '🚚 Transfer Stock <act:__fav__:transfer_stock>', MORE1]);
   assert.deepEqual(await menuRows('x1'), [...OPS_GRID, MORE1], 'byte for byte the menu of before');
 });
 
 test('a person whose every tap is on first-screen entries gets no row', async () => {
   use({ s1: { supply_request: 28, payments: 20, upload_receipt: 12, mark_attendance: 24 } });
   const got = await menuRows('s1');
-  assert.ok(!got.some((r) => r.includes('⭐')), JSON.stringify(got));
+  assert.ok(!got.some((r) => r.includes('act:__fav__:')), JSON.stringify(got));
 });
 
 test('a tile whose access was removed leaves the row at the very next draw (the counts are kept, never the row)', async () => {
@@ -163,7 +163,7 @@ test('a tile whose access was removed leaves the row at the very next draw (the 
   const saved = DEPTS.Operations;
   DEPTS.Operations = saved.filter((c) => c !== 'transfer_stock');
   try {
-    assert.deepEqual(await menuRows('o1'), [...OPS_GRID, '⭐ Sell Bundles / Than <act:__fav__:bundle_sale>', MORE1]);
+    assert.deepEqual(await menuRows('o1'), [...OPS_GRID, '🧵 Sell Bundles / Than <act:__fav__:bundle_sale>', MORE1]);
   } finally { DEPTS.Operations = saved; }
   assert.match((await menuRows('o1'))[3], /Transfer Stock/, 'and back when it is theirs again');
 });
@@ -178,7 +178,7 @@ test('never in a group chat: the menu drawn there is the grid alone', async () =
 test('a marketer keeps the one-tile menu, whatever was recorded', async () => {
   use({ m1: { my_products: 28, transfer_stock: 20, bundle_sale: 20 } });
   const got = await menuRows('m1');
-  assert.ok(!got.some((r) => r.includes('⭐')), JSON.stringify(got));
+  assert.ok(!got.some((r) => r.includes('act:__fav__:')), JSON.stringify(got));
   assert.ok(got.some((r) => r.includes('act:my_products')));
 });
 
@@ -187,10 +187,10 @@ test('Settings MENU_PERSONAL_TILES: 0 switches the row off, 1 shows one tile, an
   tilesCell = 0;
   assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, MORE9]);
   tilesCell = 1;
-  assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, '⭐ Sell Bundles / Than <act:__fav__:bundle_sale>', MORE9]);
+  assert.deepEqual(await menuRows('777'), [...ADMIN_GRID, '🧵 Sell Bundles / Than <act:__fav__:bundle_sale>', MORE9]);
   tilesCell = null;
   assert.equal((await origGetAll()).MENU_PERSONAL_TILES, 2, 'the in-code default');
-  assert.equal((await menuRows('777'))[3], '⭐ Sell Bundles / Than <act:__fav__:bundle_sale> | ⭐ Approvals <act:__fav__:approvals_inbox>');
+  assert.equal((await menuRows('777'))[3], '🧵 Sell Bundles / Than <act:__fav__:bundle_sale> | 🛂 Approvals <act:__fav__:approvals_inbox>');
 });
 
 test('a failed read of the taps: the menu is drawn at once, without the row', async () => {
@@ -234,8 +234,8 @@ test('a tile that stands alone behind More Options can be starred; one on the fi
   try {
     use({ s1: { snap_sale: 9, supply_request: 28 } });
     const got = await menuRows('s1');
-    const star = got.findIndex((r) => r.startsWith('⭐'));
-    assert.equal(got[star], '⭐ Snap Sale <act:__fav__:snap_sale>');
+    const star = got.findIndex((r) => r.includes('act:__fav__:'));
+    assert.equal(got[star], '📸 Snap Sale <act:__fav__:snap_sale>');
     assert.match(got[star + 1], /^📋 More Options \(\d+\) <act:__more__>$/, 'directly above More Options');
     assert.ok(!got.slice(0, star).some((r) => r.includes('act:snap_sale')), 'Snap Sale itself is behind More Options');
   } finally { DEPTS.Sales = saved; }
@@ -246,22 +246,22 @@ test('hidden tiles and tiles a person holds no grant for are never starred, what
     777: { customer_history: 28, customer_pattern: 28, customer_notes: 28, customer_ranking: 28, bundle_sale: 6 },
     o1: { store_sales: 28, customer_supplies: 28, drive_photos: 28, remove_warehouse: 28, agent_data: 28, transfer_stock: 6 },
   });
-  assert.deepEqual((await menuRows('777')).filter((r) => r.includes('⭐')), ['⭐ Sell Bundles / Than <act:__fav__:bundle_sale>']);
-  assert.deepEqual((await menuRows('o1')).filter((r) => r.includes('⭐')), ['⭐ Transfer Stock <act:__fav__:transfer_stock>']);
+  assert.deepEqual((await menuRows('777')).filter((r) => r.includes('act:__fav__:')), ['🧵 Sell Bundles / Than <act:__fav__:bundle_sale>']);
+  assert.deepEqual((await menuRows('o1')).filter((r) => r.includes('act:__fav__:')), ['🚚 Transfer Stock <act:__fav__:transfer_stock>']);
 });
 
 test('a marketer and a salesman: the row is not even asked for', async () => {
   use({ m1: { transfer_stock: 28 }, n1: { transfer_stock: 28 }, o1: { transfer_stock: 28 } });
   const orig = menuFavourites.rowFor;
   const asked = [];
-  menuFavourites.rowFor = async (uid) => { asked.push(String(uid)); return [{ text: '⭐ Forced', callback_data: 'act:__fav__:transfer_stock' }]; };
+  menuFavourites.rowFor = async (uid) => { asked.push(String(uid)); return [{ text: '🚚 Forced', callback_data: 'act:__fav__:transfer_stock' }]; };
   try {
     for (const uid of ['m1', 'n1']) {
       const got = await menuRows(uid);
-      assert.ok(!got.some((r) => r.includes('⭐')), `${uid}: ${JSON.stringify(got)}`);
+      assert.ok(!got.some((r) => r.includes('act:__fav__:')), `${uid}: ${JSON.stringify(got)}`);
     }
     assert.deepEqual(asked, []);
-    assert.ok((await menuRows('o1')).some((r) => r.includes('⭐ Forced')), 'an employee\'s menu does ask');
+    assert.ok((await menuRows('o1')).some((r) => r.includes('🚚 Forced')), 'an employee\'s menu does ask');
     assert.deepEqual(asked, ['o1']);
     await menu('o1', '-100123');
     await tap('o1', 'act:__more__');
@@ -304,7 +304,7 @@ test('a starred button that names no tile draws the first screen again and opens
     const bot = await tap('777', bad, 5);
     const s = lastScreen(bot);
     assert.match(s.args.text, /What would you like to do\?/, bad);
-    assert.deepEqual(rowsOf(kbOf(s)), [...ADMIN_GRID, '⭐ Sell Bundles / Than <act:__fav__:bundle_sale>', MORE9], bad);
+    assert.deepEqual(rowsOf(kbOf(s)), [...ADMIN_GRID, '🧵 Sell Bundles / Than <act:__fav__:bundle_sale>', MORE9], bad);
     assert.equal(sessionStore.get('777'), null, bad);
   }
   // Over a live flow it ends nothing: the request and its cards stay.
@@ -346,11 +346,14 @@ test('every starred button fits Telegram\'s 64 bytes and the row never repeats a
   for (const uid of ['777', 'o1']) {
     const kb = kbOf(lastScreen(await menu(uid)));
     const flat = kb.flat();
-    const stars = flat.filter((b) => b.text.startsWith('⭐'));
+    const stars = flat.filter((b) => String(b.callback_data).startsWith('act:__fav__:'));
     assert.equal(stars.length, 2, uid);
     for (const b of stars) {
       assert.ok(Buffer.byteLength(b.callback_data) <= 64);
       const own = `act:${b.callback_data.slice('act:__fav__:'.length)}`;
+      const tile = registry.getByCallback(own);
+      assert.equal(b.text, `${tile.icon} ${tile.label}`, 'the button reads as the tile reads in its section: its own icon, no star');
+      assert.ok(!b.text.includes('⭐'), 'no star');
       assert.ok(!flat.some((x) => x.callback_data === own), `${own} is not also an entry of the first screen`);
     }
   }

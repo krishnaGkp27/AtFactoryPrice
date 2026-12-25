@@ -22,7 +22,7 @@ One row of up to two buttons is added on the FIRST screen of a person's own chat
 [🛒 Sales & Marketing] [📦 Inventory]
 [👥 CRM]               [💰 Finance]
 [📍 Mark Attendance]   [📋 Tasks & Planning]
-[⭐ Sell Bundles / Than] [⭐ Transfer Stock]      ← new
+[🧵 Sell Bundles / Than] [🚚 Transfer Stock]     ← new
 [📋 More Options (1)]
 ```
 
@@ -34,7 +34,9 @@ Two placements were drawn:
   only More Options sits one row lower. After More Options the full grid is drawn as today, without the
   row, so nothing shifts and no tile shows twice.
 
-A button reads `⭐ <the tile's own name>` and opens the tile exactly as from its section.
+A button reads as the tile reads in its own section, its own icon and name (`🚚 Transfer Stock`), and
+opens the tile exactly as from its section. As first deployed on 24-Dec-2026 the button carried a star
+in place of the icon (`⭐ Transfer Stock`); the owner had it removed the next day (section 8).
 
 ## 3. The rules (as built)
 
@@ -209,3 +211,20 @@ front of the tile's name, on by default; the controller lines and the amendment 
   (the menu builder adds the tile for the attendance audience; the section screen does not). Older than
   this build. Such a person can now reach the tile from their row once it qualifies; the section screen
   itself needs a change in the controller.
+
+## 8. The star removed (25-Dec-2026)
+
+Owner, on the live row: "Can you remove this star button, Let the original icon be placed there, All
+other arrangements looks good."; on the understanding sent back: "Please make quick changes so I can
+test live".
+
+- A row button now reads `<the tile's own icon> <its name>`, exactly as the tile's button in its
+  section (`menuFavourites.buttonFor`). Nothing else changed: the place of the row, how its tiles are
+  chosen, who gets it, the switch, the callback (`act:__fav__:<tile>`) and what a tap does.
+- The row is no longer marked as personal: it reads as two more tiles under the grid. Said to the
+  owner before the change.
+- A menu message drawn before the change keeps its starred buttons until the menu is drawn again;
+  both forms open the same tile.
+- One line of code in the row's own file; no change to the main controller, a sheet or a setting. The
+  tests tell the row by its callback, never by a sign in its text, and one test holds every row button
+  against its tile's own icon and name.
