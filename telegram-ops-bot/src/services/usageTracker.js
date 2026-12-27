@@ -214,6 +214,10 @@ function classifyCallback(data) {
   if (d === 'act:__back__') {
     return { surface: 'tap', feature: 'menu', event: 'nav_back' };
   }
+  // MNU-2 — a tile opened from the person's own row is a tap on that tile.
+  if (d.startsWith('act:__fav__:')) {
+    return { surface: 'tap', feature: d.slice('act:__fav__:'.length).split(':')[0] || 'menu', event: 'tile_tapped', meta: { via: 'fav' } };
+  }
   if (d.startsWith('act:')) {
     return { surface: 'tap', feature: d.slice(4).split(':')[0] || 'menu', event: 'tile_tapped' };
   }
@@ -530,6 +534,10 @@ function init() {
   }, config.analytics.flushMs);
   _timer.unref?.();
   logger.info(`usageTracker: started (flush every ${Math.round(config.analytics.flushMs / 1000)}s, buffer max ${config.analytics.bufferMax})`);
+  // MNU-2 — read the tile taps once at start-up, so the first menu of this
+  // process already has its personal row. Required here, not at the top: the
+  // row's service reads this module.
+  try { require('./menuFavourites').warm(); } catch (e) { logger.warn(`menuFavourites warm skipped: ${e.message}`); }
   return true;
 }
 
