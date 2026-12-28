@@ -736,9 +736,11 @@ sent and their stored details are not known.
     seller's one button had nothing behind it (4.8); old waiting sales would have held from the
     first minute (4.10); the draft said nothing about what to do today (2).
 - **The lead re-ran** after the attack: two waiting returns approved together by one admin (270,000
-  credited in 5 of 5), Reject on a half-applied sale (B1, B2, B3), the owner's case on the
-  prototype with every card, the same-moment raise (exactly one created in 20), the cancel against
-  the admin's last tap (20 rounds, none broken).
+  credited in 5 of 5), Reject on a half-applied sale (B1, B2, B3), a whole-bale sale after a than
+  came back into its bale (ledger 177,000 for 118 yd against an invoice of 132,000 for 88 yd; the
+  customer who paid in full reads as owing 45,000), the owner's case on the prototype with every
+  card, the same-moment raise (exactly one created in 20), the cancel against the admin's last tap
+  (20 rounds, none broken).
 - This version has not been attacked again. The repairs of section 5 and the transfer side of
   section 6 are designs on paper: none was prototyped except a 38-line dispatch-side probe.
 
