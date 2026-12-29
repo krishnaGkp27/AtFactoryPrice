@@ -306,7 +306,7 @@ async function draw(bot, chatId, uid, session, text, rows, { editId = null } = {
 
 async function lastPaidFor(gap) {
   try {
-    const rate = await require('../events/approvalEvents').getLastPaidRate(gap.customer, gap.design);
+    const rate = await require('../events/approvalEvents')._internals.getLastPaidRate(gap.customer, gap.design);
     return Number(rate) > 0 ? Number(rate) : 0;
   } catch (_) { return 0; }
 }

@@ -85,7 +85,7 @@ auditLogRepository.append = async (event, payload, by) => { AUDIT.push({ event, 
 accountingService.recordReturn = async (data) => { CREDITS.push(data); };
 accountingService.getCustomerLedger = async () => ({ outstandingAsOfToday: 500000 });
 let LAST_PAID = 1450;
-approvalEvents.getLastPaidRate = async () => LAST_PAID;
+approvalEvents._internals.getLastPaidRate = async () => LAST_PAID;
 const realUpdate = approvalQueueRepository.updateActionJSON;
 
 function reset() {
