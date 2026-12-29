@@ -31,9 +31,10 @@ async function refusing(obj, fn, when, work) {
   obj[fn] = async (...args) => { n += 1; if (when(n, args)) throw new Error('Google Sheets is rate-limiting writes right now'); return orig(...args); };
   try { return await work(); } finally { obj[fn] = orig; }
 }
+/** Each door, and how it names the thans that did not go back: the typed line as that line reads them, one entry a bale. */
 const DOORS = [
-  ['typed line', () => typedReturn('Return 8801'), (t) => `8801/${t}`, ', '],
-  ['tile', () => tileReturn('Buyer One', '8801'), (t) => t, ', '],
+  ['typed line', () => typedReturn('Return 8801'), (thans) => `8801/${thans.join('+')}`],
+  ['tile', () => tileReturn('Buyer One', '8801'), (thans) => `#${thans.join(', ')}`],
 ];
 
 test('a refused Transactions row: the credit is booked, the request closes, the reply names the row', async () => {
@@ -62,7 +63,7 @@ test('a refused Transactions row: the credit is booked, the request closes, the 
 });
 
 test('refused at the third than: the two that are back are credited, the rest are named and can be returned again', async () => {
-  for (const [name, raise, tok, sep] of DOORS) {
+  for (const [name, raise, named] of DOORS) {
     reset(bale('8801', 5));
     await sellThans([1, 2, 3, 4, 5].map((n) => `8801/${n}`), 1450);
     const r = await raise();
@@ -71,12 +72,64 @@ test('refused at the third than: the two that are back are credited, the rest ar
     assert.deepEqual([1, 2, 3, 4, 5].map((n) => statusOf(`8801/${n}`)), ['available', 'available', 'sold', 'sold', 'sold'], name);
     assert.equal(credited(), 87000, name);
     assert.equal(queueRow(r.id)[4], 'approved', name);
-    assert.ok(last.reply.includes(`${[3, 4, 5].map(tok).join(sep)} (not saved, send another return for them) — nothing flipped, nothing credited for them.`), `${name}: ${last.reply}`);
-    const again = await raise();
+    assert.ok(last.reply.includes(`Skipped: ${named([3, 4, 5])} (not saved, send another return for them) — nothing flipped, nothing credited for them.`), `${name}: ${last.reply}`);
+    const again = await (name === 'tile' ? raise() : typedReturn(`Return ${named([3, 4, 5])}`));
     await approve(again.id, '777');
     await approve(again.id, '888');
     assert.equal(credited(), 217500, `${name}: the other three, once`);
     assert.equal(statusOf('8801/5'), 'available', name);
+  }
+});
+
+test('refused in the second of three bales: each bale left is one entry of the line that returns it', async () => {
+  reset(['8801', '8802', '8803'].flatMap((p) => bale(p, 2)));
+  await sellThans(['8801/1', '8801/2', '8802/1', '8802/2', '8803/1', '8803/2'], 1450);
+  const r = await typedReturn('Return 8801, 8802, 8803');
+  await approve(r.id, '777');
+  const last = await refusing(inventory, 'markThanAvailable', (n) => n >= 4, () => approve(r.id, '888'));
+  assert.ok(last.reply.includes('Skipped: 8802/2, 8803/1+2 (not saved, send another return for them)'), last.reply);
+  const again = await typedReturn('Return 8802/2, 8803/1+2');
+  await approve(again.id, '777');
+  await approve(again.id, '888');
+  assert.equal(credited(), 6 * 43500);
+});
+
+/** Let every write of this kind to the stock sheet land and lose its answer (`landed` false: it never got there). */
+async function answerLost(fn, work, { landed = true, code } = {}) {
+  const sheets = w.req('repositories/sheetsClient');
+  const orig = sheets[fn];
+  sheets[fn] = async (sheet, ...rest) => {
+    if (sheet !== 'Inventory') return orig(sheet, ...rest);
+    if (landed) await orig(sheet, ...rest);
+    throw Object.assign(new Error('socket hang up'), code ? { code } : {});
+  };
+  try { return await work(); } finally { sheets[fn] = orig; }
+}
+
+test('a write that landed although its answer was lost: the goods are back, so they are credited, and the history has them', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    const last = await answerLost('updateRange', () => approve(r.id, '888'));
+    assert.deepEqual([statusOf('8801/3'), queueRow(r.id)[4], credited()], ['available', 'approved', 130500], name);
+    assert.doesNotMatch(last.reply, /not saved/, name);
+    assert.equal(w.fake._store.get('BaleMovements').filter((m) => m[9] === 'return').length, 3, name);
+  }
+  // A whole bale in one write: a sale undone.
+  const sale = await soldAsOne(['8801', '8802']);
+  const undone = await answerLost('batchUpdateRanges', () => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' }));
+  assert.equal(undone.res.ok, true);
+  assert.deepEqual([statusOf('8801/1'), statusOf('8802/2'), credited()], ['available', 'available', 4 * 43500]);
+  // One that never got there, or that Google refused, moved nothing: the request waits.
+  for (const how of [{ landed: false }, { landed: true, code: 400 }]) {
+    reset(bale('8801', 1));
+    await sellThans(['8801/1'], 1450);
+    const r = await typedReturn('Return 8801');
+    await approve(r.id, '777');
+    await answerLost('updateRange', () => approve(r.id, '888'), how);
+    assert.deepEqual([queueRow(r.id)[4], credited()], ['pending', 0]);
   }
 });
 

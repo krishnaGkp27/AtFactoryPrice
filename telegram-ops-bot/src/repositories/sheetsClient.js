@@ -13,6 +13,13 @@ let auth = null;
 
 const MAX_RETRIES = 5;
 const BASE_DELAY_MS = 2000;
+/**
+ * RET-9 — a call Google never answers ends in an error, as a dropped connection
+ * does. Without a limit it held its request, and whatever waits for the same
+ * lock (every sale and price change, `inventory-rates`), until a restart. Far
+ * above what the largest read or append takes.
+ */
+const CALL_TIMEOUT_MS = 2 * 60 * 1000;
 
 /** True for a quota / rate-limit refusal (gaxios reports the code as a NUMBER or a STRING). */
 function isQuotaError(err) {
@@ -179,7 +186,7 @@ async function getSheets() {
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
   });
   const authClient = await auth.getClient();
-  sheets = google.sheets({ version: 'v4', auth: authClient });
+  sheets = google.sheets({ version: 'v4', auth: authClient, timeout: CALL_TIMEOUT_MS });
   return sheets;
 }
 

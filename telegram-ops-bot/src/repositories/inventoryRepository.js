@@ -39,6 +39,7 @@ const sheets = require('./sheetsClient');
 const { todayInLagos } = require('../utils/dates');
 const idGenerator = require('../utils/idGenerator');
 const mutex = require('../utils/asyncMutex');
+const logger = require('../utils/logger');
 const { normalizeSalesDate } = require('../utils/dates');
 const { str, num } = require('../utils/text');
 
@@ -1036,10 +1037,30 @@ const shelfPrice = (than, all) => require('../services/pricingService').shelfPri
  * RET-9 — the writers that put a rate on a stock row take turns, each deciding
  * on the rows as the one before it left them. Two of them crossing (a price
  * change, or a second sale of a bale, worked out on a copy from before a sale)
- * wrote over the rate a customer had just been charged. A leaf lock: nothing
- * but the movement log is waited for inside it.
+ * wrote over the rate a customer had just been charged; a return crossing a
+ * price change went on the shelf at the old price. A leaf lock: nothing but the
+ * movement log is waited for inside it.
  */
 const inTurn = (fn) => (...args) => mutex.runExclusive('inventory-rates', () => fn(...args));
+
+/**
+ * FIX-RETURNBOOKS — send the write that puts sold rows back on the shelf. One
+ * whose answer was lost may have landed all the same: then the rows read
+ * available under a new time stamp, and the goods ARE back. Taken for a failure,
+ * they were on the shelf with nobody credited and no way to return them again.
+ */
+async function putBack(rows, send) {
+  try { await send(); } catch (e) {
+    if (sheets.wasRefused(e)) throw e;
+    const live = new Map((await getAll(true).catch(() => [])).map((r) => [r.rowIndex, r]));
+    const isBack = (was) => {
+      const now = live.get(was.rowIndex);
+      return !!now && now.packageNo === was.packageNo && now.thanNo === was.thanNo && now.status === 'available' && now.updatedAt !== was.updatedAt;
+    };
+    if (!rows.every(isBack)) throw e;
+    logger.warn(`inventory: a write that put ${rows.length} than(s) back landed, its answer was lost: ${e.message}`);
+  }
+}
 
 /**
  * Flip ONE sold than back to available.
@@ -1064,10 +1085,8 @@ async function markThanAvailable(packageNo, thanNo, opts = {}) {
   if (!than || than.status !== 'sold') return null;
   const now = new Date().toISOString();
   const movement = require('../services/baleMovementLog');
-  await sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [[
-    'available', than.warehouse, shelfPrice(than, await getAll()), than.dateReceived,
-    '', '', than.netMtrs, than.netWeight, now,
-  ]]);
+  const cells = ['available', than.warehouse, shelfPrice(than, await getAll()), than.dateReceived, '', '', than.netMtrs, than.netWeight, now];
+  await putBack([than], () => sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [cells]));
   invalidateCache();
   await movement.record([than], {
     to: 'available', on: opts.on, kind: opts.kind || 'return',
@@ -1101,7 +1120,7 @@ async function markPackageAvailable(packageNo, opts = {}) {
     range: `H${than.rowIndex}:P${than.rowIndex}`,
     values: [['available', than.warehouse, shelfPrice(than, all), than.dateReceived, '', '', than.netMtrs, than.netWeight, now]],
   }));
-  await sheets.batchUpdateRanges(SHEET, updates);
+  await putBack(sold, () => sheets.batchUpdateRanges(SHEET, updates));
   invalidateCache();
   // RET-2 — the buyer is per-BALE, not per-batch. Without a warehouse this
   // matches the printed number in every store, so stamping sold[0].soldTo on
@@ -1553,10 +1572,10 @@ module.exports = {
   markThanSold: inTurn(markThanSold),
   markPackageSold: inTurn(markPackageSold),
   markItemsSold: inTurn(markItemsSold),
-  markRowsAvailable,
+  markRowsAvailable: inTurn(markRowsAvailable),
   groupByWarehouse,
-  markThanAvailable,
-  markPackageAvailable,
+  markThanAvailable: inTurn(markThanAvailable),
+  markPackageAvailable: inTurn(markPackageAvailable),
   renameWarehouse,
   updatePrice: inTurn(updatePrice),
   updateDesignCategory,

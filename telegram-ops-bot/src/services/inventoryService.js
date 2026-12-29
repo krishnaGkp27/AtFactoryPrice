@@ -1449,7 +1449,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       } catch (e) {
         if (!flipped.length) throw e; // nothing is back yet: the request waits
         logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
-        skipped.push({ tok: items.slice(at).map((x) => `${x.packageNo}/${x.thanNo}`).join(', '), why: NOT_SAVED });
+        // `8801/3+4+5`: the return line reads one entry a bale.
+        const left = items.slice(at);
+        const bales = [...new Set(left.map((x) => String(x.packageNo)))];
+        skipped.push({ tok: bales.map((p) => `${p}/${left.filter((x) => String(x.packageNo) === p).map((x) => x.thanNo).join('+')}`).join(', '), why: NOT_SAVED });
         break;
       }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
