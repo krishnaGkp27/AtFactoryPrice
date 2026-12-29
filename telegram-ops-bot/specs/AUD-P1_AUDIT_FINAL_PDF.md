@@ -1,6 +1,6 @@
 # AUD-P1 · The audit's final step: a PDF of the store's pictures
 
-**Status: PROPOSAL ONLY (28-Dec-2026). Nothing is built. The layout was sent to the owner; build nothing before his word.**
+**Status: PROPOSAL ONLY (28-Dec-2026; refined 29-Dec-2026 with the owner's weekly rule). Nothing is built. The refined understanding was sent to the owner; build nothing before his word.**
 
 ## 1. The owner's words
 
@@ -14,6 +14,23 @@
 > 100% reconciliation of that particular warehouse is met, with the same person who did in the
 > reconciliation, with his data, must attach the PDFs. Show me the layout with your concise
 > understanding before implementation.
+
+29-Dec-2026, on the layout and its six decisions (his answer to decision 2, "how often"):
+
+> You may consider asking for the PDF after every 1 week, as soon as the next reconciliation of 100%
+> is met. Refine your understanding. Let me know your understanding before implementation again.
+
+Read as: a store is asked at most once a week. After the bot has asked, it opens no new request for
+that store until the same weekday of the next week, however often the store drops and returns to 100%;
+from that day it asks as soon as the store is at 100% again with a count made since the last PDF. His
+words are an offer he wants played back ("You may consider", "Let me know your understanding … again"):
+the refined rule waits for his yes. The other five decisions were not answered and stand as
+recommendations until he says so.
+
+**One question put to him with the refined understanding (29-Dec-2026):** a store where nothing was
+sold and nothing counted since its last PDF. Read from his words ("the next reconciliation of 100%"):
+no new count, no new PDF, however many weeks pass (recommended, and what 3.2 says). The other reading:
+a PDF every week even then. If he says "every week", see the variant at the end of 3.2.
 
 ## 2. What the code does today (live code `610d9ab8`)
 
@@ -42,16 +59,25 @@
 
 ## 3. The proposal
 
-### 3.1 Three words
+### 3.1 The words
 
 - **Complete.** The store's list is not empty, and for every design on it the newest count row of ANY
   kind is a `reconciled` row whose figures equal the stock now. (A later count that did not match, a
   flag, or a cleared flag leaves the design open until it is counted again. This is stricter than the
   N/N on the checklist: when the checklist reads N/N and the store is not complete, the checklist names
   the designs to count again.)
-- **Request.** A row that records "a PDF is asked for this store", with the person asked.
-- **Owed.** The store's newest request (opened, or sent back by an admin) has no submission and no
-  closing after it.
+- **PDF rows.** Four kinds, each for a store (3.6): `pdf_requested` (a request is opened, with the
+  person asked), `pdf_submitted`, `pdf_returned` (an admin asked for a new PDF: the same request asked
+  again, the person asked is the submitter) and `pdf_closed`.
+- **Owed.** The store's newest `pdf_requested` or `pdf_returned` row has no `pdf_submitted` and no
+  `pdf_closed` row after it.
+- **Which rule reads which rows.** The week (rule 6): the newest `pdf_requested` row ONLY. A new count
+  (rule 4): the newest PDF row of ANY kind. Who may attach: counts newer than the newest
+  `pdf_submitted` row that was not sent back.
+- **Days.** Every count of days (the week, the 14 days of rule 5, the 3 days of 3.7) is the difference
+  between two Lagos calendar days (`normDay` of the stored time against `todayInLagos()`, through
+  `dateRange.dayNo`): never the first ten characters of the stored time, which is a UTC instant, and
+  never a multiple of 24 hours. A PDF row whose time cannot be read counts as written today.
 
 ### 3.2 When a request is opened, and who is asked
 
@@ -62,8 +88,40 @@ A request is opened when ALL of this holds, checked under one lock per store on 
 3. the store is complete;
 4. at least one count the store stands on is newer than the store's newest PDF row of any kind
    (request, submission, return, closing), or the store has none;
-5. the newest count it stands on is at most `AUDIT_PDF_FRESH_DAYS` (14) days old;
-6. at least `AUDIT_PDF_GAP_DAYS` (0) days have passed since the store's last request.
+5. the newest count it stands on is at most F days old, F = the larger of `AUDIT_PDF_FRESH_DAYS` (14)
+   and `AUDIT_PDF_EVERY_DAYS` + 7 (so a longer period set by the owner is never blocked by this rule).
+   It holds on every day, not only the first: a store that became complete with no fresh count is not
+   asked until a design is counted again, and its checklist says so (`📎 Next PDF: count a design
+   again`);
+6. THE WEEK (owner, 29-Dec-2026): the store's last OPENED request (its newest `pdf_requested` row; a
+   send-back is never counted here) lies at least `AUDIT_PDF_EVERY_DAYS` (7) days back, or the store
+   has none. Asked on Thursday the 24th, the next request is possible from Thursday the 31st. An
+   admin's send-back is the same week's PDF asked again: it opens no new week and does not move it. A
+   request that was closed without a PDF still counts as that week's request.
+
+**The weekly rhythm that follows** (the same words go into rule 29 and the message to the owner):
+
+- The first time, a store is asked as soon as it is complete (rule 5 permitting).
+- Until the same weekday of the next week no new request is opened, however often the store drops and
+  returns to 100%.
+- A count made after the store's last PDF row counts for the next PDF. A count made BEFORE a PDF was
+  sent, sent again or closed without a PDF is covered by that row: a PDF sent late covers every count
+  made before it was sent (the submission stands on the store's counts at Submit, 3.5).
+- From that weekday the bot asks as soon as the store is complete with such a count: at the count that
+  completes it, or at the 09:00 check of a working day when the store already is complete, or became
+  complete without a count (the same day, or the next working day when that day is a day off).
+- One design counted again is a new reconciliation: the PDF is then asked for the whole store, from
+  the person who sent that count.
+- Nothing counted since the last PDF row: nothing is asked, however many weeks pass. There is no new
+  reconciliation and nobody to ask. (The tap pad cannot count a ticked design again; only the typed
+  sheet can.)
+- While a PDF is still owed no new request is opened; the reminders of 3.7 go on.
+- `AUDIT_PDF_EVERY_DAYS` = 0 asks at every return to 100% (the rule of the first layout).
+
+**Variant, only if the owner answers "every week" to the question of section 1:** rules 4 and 5 do not
+apply to a store that already has a PDF: from the weekday of rule 6 a complete store is asked whether
+or not anything was counted, and the person asked is the sender of its newest count, else the person
+who sent its last PDF. Not part of the proposal until he says so.
 
 It is checked in four places: after a matching count on the tap pad; ONCE after a typed sheet (never
 per line); when a person who may attach taps `📎 Attach the PDF` on the checklist; in the morning check.
@@ -80,11 +138,13 @@ admin counted. After a send-back the person asked is the person who submitted.
 
 ### 3.3 The screens (plain text, as the audit's cards are)
 
-The request, sent to the person's own chat (never a group), kept out of the session janitor:
+The request, sent to the person's own chat (never a group), kept out of the session janitor. Its
+date is the day the request was opened, and the line says "asked": under the weekly rule the morning
+check opens most requests, on a day nobody counted. The store was checked complete at that moment:
 
 ```
 📎 Kano office · final step
-All 12 designs were reconciled · 24-Dec-2026
+All 12 designs reconciled · asked 24-Dec-2026
 
 Send one PDF with the pictures of the goods in the store.
 
@@ -92,7 +152,8 @@ Send one PDF with the pictures of the goods in the store.
 [↩ Not now]
 ```
 
-The store's checklist while a PDF is owed, or could be asked: for a person who may attach, the line
+The store's checklist while a PDF is owed, or could be asked (rules 1 to 6 hold at this draw): for a
+person who may attach, the line
 `📎 Final step: send the PDF of the store's pictures` and the button `📎 Attach the PDF`; for everyone
 else (an admin who did not count included) the line `📎 Final PDF: waiting for <name> since 24-Dec`.
 
@@ -129,7 +190,7 @@ Every admin of Railway `ADMIN_IDS` except the submitter gets each PDF (caption
 ```
 📎 Audit final submission · Kano office (Kano)
 By <name> · 28-Dec-2026 16:42 · 1 PDF
-12 of 12 designs reconciled on 24-Dec-2026
+12 of 12 designs reconciled · asked 24-Dec-2026
 
  1. 9006 · 17t · 21-Dec
  2. 9018-B · 2B · 21-Dec
@@ -148,8 +209,13 @@ Further lines, each only when it has something to say: `Counted again since, did
 `🏬 Not the whole store` · `📄 Wrong file` · `⬅ Back`); nothing is typed. The person gets the request
 card again with the reason and the admin's name. The first submission stays on record.
 
-The checklist afterwards: `📎 Final PDF: 28-Dec-26 · <name> · 1 file`, and for admins and the
-submitter `[📎 Show the PDF]`, which sends the files again.
+The checklist afterwards: `📎 Final PDF: 24-Dec-26 · <name> · 1 file · no new request before 31-Dec`,
+and for admins and the submitter `[📎 Show the PDF]`, which sends the files again. The tail names the
+weekday of rule 6, counted from the day the request was opened (a late PDF or a send-back does not move
+it). It is a floor, not a promise (the store must also be complete with a new count), it is printed
+only while that day is ahead, and never when the period is 0. After a closing the line reads
+`📎 Final PDF: not sent · closed 01-Jan by <name>`. A request card left from before, tapped when
+nothing is owed, answers `Already sent by <name>` or `No new PDF is asked for this store before 31-Dec`.
 
 ### 3.4 Rules of the PDF step
 
@@ -175,6 +241,8 @@ submitter `[📎 Show the PDF]`, which sends the files again.
 
 - The submission is recorded (id minted before the write, never re-sent blindly, read back after an
   unclear answer), with the ids of the count rows it stands on: the person's data and the PDF together.
+  It stands on the store's latest matching counts AT SUBMIT (the fresh read), and the admins' card
+  lists those: a count made between the request and a late PDF is on that PDF's record.
 - The PDFs and the card go to the admins by a direct loop (not through the notifications feed: an admin
   who switched an event off would get no PDF). When no admin could be reached the person is told.
 - `↩️ Ask for a new PDF`: an admin of `ADMIN_IDS`, re-checked at the tap; never on one's own submission
@@ -200,37 +268,51 @@ Four new kinds of rows on the existing StockTakes tab, each for a store: `pdf_re
 
 ### 3.7 The morning check
 
-Once each working morning (the attendance working days; `AUDIT_PDF_REMINDER_HOUR` = 9, Lagos; remembered
-per day in Postgres `job_runs`; with no database it may repeat after a restart):
+Once a working day (the attendance working days, Settings `ATTENDANCE_WORKING_DAYS`, Monday to
+Saturday by default), at the first check at or after `AUDIT_PDF_REMINDER_HOUR` (9, Lagos): a bot that
+was down at 09:00 catches up the same day. Remembered per day in Postgres `job_runs`; with no database
+it may repeat after a restart:
 
 1. An owed PDF whose store has no goods on its list, is removed or no longer exists is closed
    (`pdf_closed`), and every admin is told once.
-2. A request is opened wherever the rule of 3.2 holds (this is how a store already at 100% on the first
-   day, and a store completed by a sale, are asked).
-3. For each owed PDF the request card is sent again to the person asked (one live card: the previous
-   one is taken down).
-4. A PDF owed for `AUDIT_PDF_TELL_ADMINS_DAYS` (3) days is told to every admin once:
+2. A request is opened wherever the rule of 3.2 holds. This is how a store already at 100% on the first
+   day is asked, and how the WEEKLY request is opened when the week ends on a store that is already
+   complete with a count made since the last PDF.
+3. For each owed PDF, except a request opened in this run, the request card is sent again to the person
+   asked (one live card: the previous one is taken down).
+4. A PDF owed for `AUDIT_PDF_TELL_ADMINS_DAYS` (3) days or more is told to every admin once, at the
+   first check on which that holds (after a send-back the days count from the send-back):
    `📎 Kano office · final PDF not sent` / `Asked: <name> · since 24-Dec-2026 (3 days)` /
    `[✖ Close without a PDF]` (reason chips; any admin of `ADMIN_IDS`; `pdf_closed`; the person told).
 
 ### 3.8 Settings (each with an in-code default; the bot adds no row)
 
 `AUDIT_FINAL_PDF` (1; 0 = the audit as before) · `AUDIT_PDF_REMINDER_HOUR` (9) ·
-`AUDIT_PDF_GAP_DAYS` (0) · `AUDIT_PDF_FRESH_DAYS` (14) · `AUDIT_PDF_TELL_ADMINS_DAYS` (3; 0 = never).
+`AUDIT_PDF_EVERY_DAYS` (7; 0 = at every return to 100%) · `AUDIT_PDF_FRESH_DAYS` (14) ·
+`AUDIT_PDF_TELL_ADMINS_DAYS` (3; 0 = never).
+
+`AUDIT_PDF_EVERY_DAYS`: a cell that starts with a whole number is that number; an empty cell, a
+negative number or any other text (`weekly`, `7 days` is read as 7) is 7, never 0. It is read at every
+check and nothing is stored on a request: a change applies to every store from the next check, within
+the 30 seconds of the Settings cache. To change it the owner adds the row by hand.
 
 ## 4. Decisions put to the owner (each with the recommendation)
 
 | # | Decision | Recommended |
 |---|---|---|
 | 1 | Several people counted: who is asked, who may send? | One PDF set for the whole store. The bot asks the person who sent the last count. Anyone who counted since the last PDF may send it; nobody else. |
-| 2 | How often? | Each time counts bring the store to 100%, a re-count of a store already at 100% included; never a second request while one is open. A Settings number of days can space the requests. |
+| 2 | How often? | **Proposed by the owner, 29-Dec-2026: once a week.** "You may consider asking for the PDF after every 1 week, as soon as the next reconciliation of 100% is met." The refined rule (3.2 rule 6 and the rhythm list) and its one question (section 1) wait for his yes. (First recommended: at every return to 100%.) |
 | 3 | Stock moved between 100% and the PDF | The PDF is accepted; the admins' card names what changed since. |
 | 4 | Must an admin accept the PDF? | No: it is filed at once and any admin can send it back with a reason. (Rule 3 ends with an admin's approval after an image; here the counts are matched and the PDF moves no stock. His answer is recorded in rule 29.) |
-| 5 | Reminder, and when it is not sent | Each working morning to the person; after 3 mornings every admin is told and can close it without a PDF. |
+| 5 | Reminder, and when it is not sent | Each working morning to the person; after 3 days every admin is told and can close it without a PDF. |
 | 6 | Where the PDF is kept | In Telegram (every admin gets a copy in their chat); the record on the StockTakes tab; no Drive copy; in no backup. |
 
-Decided by the agent, to be told to him: on the first day only stores whose last count is under 14 days
-old are asked; a PDF owed for a store that has no goods any more is closed by the bot.
+Decided by the agent, to be told to him: the week is counted from the day the bot last ASKED (not from
+the day the PDF was sent), so a late PDF does not move the rhythm; when the week ends on a store that is
+already at 100%, the person is asked that morning; a week with no count since the last PDF asks nothing;
+a PDF sent late covers every count made before it was sent; one design counted again is enough for a
+new request; on the first day only stores whose last count is at most 14 days old are asked; a PDF owed
+for a store that has no goods any more is closed by the bot.
 
 ## 5. What the build touches
 
@@ -283,7 +365,10 @@ old are asked; a PDF owed for a store that has no goods any more is closed by th
     speak of the sheet or of how records are kept.
 13. A card left from before a send-back answers and changes nothing. A card that names a store never
     goes dead: it acts on the store's newest request (point 2).
-14. It is built on the live code. The audit-unit change (AUD-D2), built and waiting, edits the same
+14. `handleFile` (the controller's one hook) never throws. In a group chat it returns false. When the
+    records it needs cannot be read it returns false for a person who has no step open, so the old
+    sentence is still sent, and answers a person who has the step open.
+15. It is built on the live code. The audit-unit change (AUD-D2), built and waiting, edits the same
     flow and the same store screen: AUD-D2 is put back on top afterwards and still goes live on its own
     word.
 
@@ -297,8 +382,12 @@ old are asked; a PDF owed for a store that has no goods any more is closed by th
 - A store that reads N/N with a later count that did not match is not asked until that design is
   counted again; the checklist names it.
 - Designs and stores that are not in the system yet (the old-stock lists) are outside the 100%.
-- Kano office is asked at the first morning check after this goes live only if it still reads 12/12
-  then and its last count is under 14 days old; otherwise at the next count that completes it.
+- The week is not a calendar week and nothing forces a weekly count: a store whose stock did not move,
+  and which nobody counted, is not asked again. A store that returns to 100% three times inside one
+  week is asked once.
+- Kano office is asked at the first working morning's check after this goes live only if it still
+  reads 12/12 then and its last count (24-Dec) is at most 14 days old, so until 7-Jan-2027; otherwise
+  at the next count that completes it.
 - The typed `AUDIT` sheet is accepted in a group chat (older than this proposal); the PDF step itself
   works in the person's own chat only.
 
@@ -311,5 +400,17 @@ against the code): 23 points, 7 major. The largest of round 2: a PDF sent withou
 would have been answered with the receipt sentence; nobody was defined to ask when no count completes
 the store (a sale, the first day); a later count by another person moved the request and killed the
 first person's card; after a send-back the rules could refuse the very person asked; nothing ended an
-owed PDF where none can be made. This version answers each (3.1, 3.2, 3.4, 3.7). It has not been
-attacked a third time.
+owed PDF where none can be made. This version answers each (3.1, 3.2, 3.4, 3.7).
+
+Round 3 (29-Dec-2026), on the owner's weekly rule and the refined understanding before it was sent:
+three reviewers (the readings of his sentence; the rule played through twelve sequences; every sentence
+of the reply against the proposal and the code): 32 points, 3 major. (1) The likeliest wrong reading, "a
+PDF every week", was not exposed: a store where nothing is sold or counted sends one PDF and then none;
+it is now put to him as the one question. (2) A PDF sent late swallowed a count made before it while the
+text said such counts "count for the next PDF": the rule is kept and said plainly, and the submission
+stands on the counts at Submit. (3) He answered only "how often": the reply now says the other five are
+still recommendations. Smaller points closed in this file: which rows each rule reads, how days are
+counted, the period's cell that is not a number, rule 5 against a longer period, the checklist tail as
+a floor, "3 days" not "3 mornings", the card's "asked" date, the hook that never throws. Several
+findings compared the reply with an older draft file, not with the message really sent on 28-Dec, and
+were false alarms. The corrected text has not been checked again.
