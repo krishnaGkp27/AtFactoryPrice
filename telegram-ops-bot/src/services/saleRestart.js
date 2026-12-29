@@ -199,6 +199,11 @@ function uidOf(v) {
 
 /** True when another request's item covers this ROW (bale + than, in that store). */
 function coversRow(other, oj, row) {
+  // One id is one row, whatever number it was corrected to and whatever its
+  // store is called since: a than another sale sold is not taken back and
+  // charged again because its label changed.
+  if (other.type === 'than' && uidOf(other.baleUid) && uidOf(other.baleUid) === uidOf(row.baleUid)
+    && num(other.thanNo) === num(row.thanNo)) return true;
   if (str(other.packageNo) !== str(row.packageNo)) return false;
   const wh = upper(other.warehouse || (oj && oj.warehouse));
   if (wh && upper(row.warehouse) !== wh) return false;
