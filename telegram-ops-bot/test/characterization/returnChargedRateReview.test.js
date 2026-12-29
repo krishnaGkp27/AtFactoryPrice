@@ -222,6 +222,26 @@ test('a sale undone after its goods were re-described or re-numbered is reversed
   assert.equal(res.ok, true, res.message);
   assert.equal(credited(), 43500);
 
+  // A than of the bale had left minutes before, under the design the bale was entered with.
+  reset([...bale('8801', 2), ...bale('8802', 1)]);
+  await sellThans(['8801/1'], 1000);
+  w.fake._store.get('Inventory').slice(1, 3).forEach((r) => { r[3] = '9006'; });
+  w.inventoryRepository.invalidateCache();
+  const rest = await bales(['8801', '8802'], 'Lagos', { 9006: 1200, 44200: 1500 }, { 9006: 30, 44200: 30 });
+  spoil();
+  await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
+  book.credits = [];
+  await revertOf(rest);
+  assert.deepEqual(book.credits.map((c) => [c.design, c.yards * c.pricePerYard]).sort(), [['44200', 45000], ['9006', 36000]]);
+
+  // A sale that left its rate on its rows: the cell is the answer here too, a figure put there by hand included.
+  reset(bale('8801', 2));
+  const marked = await bales(['8801'], 'Lagos', { 44200: 1450 }, { 44200: 60 });
+  cellsOf('8801/2')[9] = '1400';
+  w.inventoryRepository.invalidateCache();
+  await revertOf(marked);
+  assert.equal(credited(), 85500);
+
   reset(bale('8801', 1, { shade: '3' }));
   await revertOf(await bales(['8801'], 'Lagos', { 44200: 1450 }, { 44200: 30 }));
   assert.deepEqual(book.credits.map((c) => [c.packageNo, c.shade, c.yards * c.pricePerYard]), [['8801', '3', 43500]]);
