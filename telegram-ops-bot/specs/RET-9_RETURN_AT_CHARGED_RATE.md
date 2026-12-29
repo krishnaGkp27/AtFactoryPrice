@@ -31,11 +31,12 @@ over between the sale and the return. The live sheet was not read, so the cases 
 
 1. **Goods already sold keep the rate their customer was charged.** No later sale and no price
    update writes the rate cell of a sold than. Update Price changes goods on the shelf and on the
-   road only.
-2. **A return, and a whole-sale undo, credit what the sale charged**, read from the approved
-   sale's own record, which never changed.
+   road only, and says so when it finds none.
+2. **A return, and a whole-sale undo, credit what the sale charged.** For a sale approved from now
+   on that is the stock row's own cell, and the request says so (`chargedOnRows`). For an older
+   sale it is read from the approved sale's record, which never changed.
 3. **Today's price is read from goods that are not sold.** Only when nothing unsold has a price
-   does the last rate a design was sold at stand in.
+   does the rate of the design's latest sale stand in.
 
 Recorded in `docs/BUSINESS_RULES.md` §6d.
 
@@ -43,21 +44,37 @@ Recorded in `docs/BUSINESS_RULES.md` §6d.
 
 **The writers** (`inventoryRepository`): `markThanSold`, `markPackageSold` and `markItemsSold`
 write the charged rate in the write that sells the than, and the stamp on the rest of the bale
-skips rows already sold; `updatePrice` skips sold rows.
+skips rows already sold; `updatePrice` skips sold rows. The four take turns under one lock and
+decide on a fresh read: a price update, or a second sale of a bale, worked out on a copy from
+before a sale wrote over the rate that sale had just charged.
 
-**The look-up** (`services/chargedRate.js`). A stock row does not say which request sold it. The
-sale is found the way the row was sold: an approved sale that was not reverted, of the row's sale
-day, to the row's buyer (any registered spelling), that names this than, by the row's own
-`bale_uid`, else by store, bale number and than number. A bale number corrected since is followed
-through the bale history. The rate is then worked out by the same function that priced the
-ledger debit (`getPricePerYard`), for the design the goods were SOLD under.
+**Sales approved from now on.** When every row a sale took carries exactly the rate its ledger
+debit used, the executor saves `chargedOnRows: true` with the rates on the request. A return then
+reads the row and looks nothing up. (Not marked: a sale at a rate of 0; one bale number whose thans
+carry two designs, which is debited at the first one's rate.)
 
-- Several approved sales name one than at different rates (a sale sent twice): the first approval
-  sold it, unless the bale came back onto a shelf in between or the order cannot be read.
-- No sale found, no rates on it, or no telling between two: **the stock cell stands, as before.**
-- The queue, the bale history or the customer list cannot be read: nothing is guessed. The doors
-  say so and open nothing; the approval moves nothing and waits
-  (`Nothing was returned: the approved sales could not be read just now. Tap ✅ Approve again in a minute.`).
+**Older sales: the look-up** (`services/chargedRate.js`). A stock row does not say which request
+sold it.
+
+- *Which sale:* an approved sale that was not reverted, to the row's buyer (any registered
+  spelling), of the row's sale day, that names this than: by the row's own `bale_uid`, else by
+  store, bale number and than number. A bale number corrected since is followed through the bale
+  history. A rejected request that holds real rates had sold and booked its goods first, so it
+  counts too.
+- *Did it sell it:* a sale writes a line in the bale history (BaleMovements) for every bale it
+  sells, moments before its request is closed; a line belongs to the first sale closed after it.
+  Where the bale has lines for that buyer and day, a request with none of its own only NAMED the
+  than: another had sold it.
+- *Which rate:* the one of the design on that line, worked out by the function that priced the
+  ledger debit (`getPricePerYard`). The design on the row may have been corrected since.
+- *Several sales at several rates name one than* (a sale sent twice, a bale sold in two parts):
+  the last one that sold every than it named of the bale sold this one. A later one only named it,
+  unless goods of the bale came back in between. No such sale: nothing is guessed.
+- **No sale found, no rates on it, or no telling: the stock cell stands, as before.**
+- The queue, the bale history, the stock sheet or the customer list cannot be read: nothing is
+  guessed. The doors say so and open nothing; the approval moves nothing, gives the card its
+  buttons back and tells the requester nothing (`Nothing was returned: the approved sales or the
+  bale history could not be read just now. Tap ✅ Approve again in a minute.`).
 
 **Where it is used.** Both doors (the typed `Return …` line and ↩️ Return goods) price the review
 card, the confirm card and the request with it. All four return executors read it again before
@@ -72,8 +89,9 @@ The decided record in 🛂 Approvals says both figures: `43,500 credited (approv
 **Prices.** `pricingService.resolveSalePrice` (Check Stock, the typed `Stock …` line, Stock Value,
 My Collection) reads unsold rows first; `balePriceOf` gives the bale card and a than added by
 ✏️ Edit Bale the bale's price, never the rate an earlier than of it was sold at. **Goods that come
-back** go on the shelf at today's price (`inventoryRepository.shelfPrice`): the unsold thans of the
-bale decide, else the unsold goods of the same design and shade, else the rate they were sold at.
+back**, and a than added to a bale that is sold out, go on the shelf at today's price
+(`pricingService.shelfPriceOf`): the unsold thans of the bale decide, else the unsold goods of the same
+design and shade, else the rate they were sold at.
 Before the repair every price update had already rewritten them while they were sold; without this
 one old rate on the shelf would have been read as the design's price. The credit is worked out from
 the rate the goods were sold at, never from this one.
@@ -90,8 +108,11 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   be a later one for goods sold before this day. Nothing repairs those cells.
 - **Goods sold at no rate** (a sale approved with the rate left at 0). The return no longer picks
   up a list price for them: the admin who approves first is asked for the rate (RET-8).
-- **A renamed store, or a buyer spelled in a way no customer carries.** The sale is not found and
-  the cell stands.
+- **Two older sales that could both have sold a than**, to one buyer on one day at two rates, with
+  goods of the bale back in between: the cell stands.
+- **A renamed store, a buyer spelled in a way no customer carries, a bale whose design was corrected
+  on its own and its number after that.** The sale is not found and the cell stands; if an earlier
+  sale of the same than to the same buyer on the same day is found, that one answers.
 
 ## 5. The one line in the main controller (the owner's word needed)
 
@@ -105,7 +126,7 @@ prepared and tested outside the build (the two lines that take the last price be
 const currentPrice = pricingService.resolveSalePrice(matches, session.design).price; // RET-9 — goods not sold decide
 ```
 
-## 6. In the same deploy: three faults found on the way
+## 6. In the same deploy: faults found on the way
 
 Each is older than this repair and has its own commit and tests.
 
@@ -118,6 +139,17 @@ Each is older than this repair and has its own commit and tests.
   nothing has moved and the request waits, as before. The same for ↩️ Revert this sale, whose
   refused reversal was passed over in silence. (Putting the thans back in ONE write, as a sale
   does since QTA-1, is still owed.)
+- **FIX-REVERTGOODS — undoing a sale puts back only that sale's own goods.** A bale can leave in two
+  parts, one than to one customer and the rest to another. ↩️ Revert this sale on the second put the
+  first customer's than back too, credited to the wrong statement. A than sold to somebody else, or
+  on another day, now stays sold and is named (`8801/1 (sold by another sale)`); on a number that
+  sits on bales of two containers the item's own row goes back.
+- **FIX-HALFBOOKED — a sale finished by a second Approve is debited at its rates.** A bundle sale
+  waits with a placeholder rate of 0. When its first run stopped before the ledger, the second
+  Approve debited the customer at that 0.
+- **FIX-COVERSROW — a than is not sold twice because its label changed.** A sale approved again
+  takes back the thans its own stopped run had sold and leaves another sale's. After a corrected
+  bale number or a renamed store it took the other sale's than for its own, and charged it again.
 - **FIX-LASTPAID — the "last paid" chip.** RET-8 gave the admin who enters a missing rate a chip
   with the rate this customer last paid. It never appeared: the step asked a module for a function
   under the wrong name, and the tests had put their stand-in at that same wrong name.
@@ -129,17 +161,24 @@ Each is older than this repair and has its own commit and tests.
 
 ## 7. Checks
 
-- **Tests:** 6,356 pass on the build line, smoke 624, lint 0 errors, everything offline.
-  `test/helpers/saleWorld.js` runs the real controller, executors and repositories over in-memory
-  sheets: sales by all four doors, returns by both doors, two admins, the ledger's debits and
-  credits captured. Against the code that is live, 16 of the first 17 new tests fail; the 17th guards a
-  side effect of the repair itself.
-- **Random histories** (`test/characterization/returnRateHistories.test.js`; `RET9_HISTORIES=3000`
-  for the long run): sales, partial returns, resales, corrected bale numbers, reverts and price
-  updates in random order, each credit compared with what the ledger was debited for that than.
-  3,000 histories: 9,324 credits, none wrong. 3,000 more with the cells of sold goods written over at
-  random, as until this day: 9,342 credits, none wrong, 565 with no answer on record (the cell stood).
-- **Independent review:** in progress on 29-Dec-2026; the results are added here.
+- **Tests:** everything offline. `test/helpers/saleWorld.js` runs the real controller, executors and
+  repositories over in-memory sheets: sales by all four doors, returns by both doors, two admins,
+  the ledger's debits and credits captured. Each repair's tests were run against the code before it
+  and fail there.
+- **Random histories** (`test/characterization/returnRateHistories.test.js`; `RET9_HISTORIES=2000`
+  for a long run): sales, sales sent twice, partial returns, resales, corrected bale numbers and
+  designs, reverts and price updates in random order, each credit compared with what the ledger was
+  debited for that than. 16,000 histories: 22,400 credits as the bot works from now on, none wrong.
+  22,400 more with the cells of sold goods written over at random, as until this day: none wrong; for
+  about 3% no answer is on record and the cell stood.
+- **Independent review, 29-Dec-2026:** four readers with a second reader each on the first build
+  (36 points, all confirmed). The first look-up could credit a wrong rate where the live bot is
+  right: a design corrected since the sale, a sale that only named a than, one number on two bales.
+  It was rewritten; every point is closed with a test or listed in §9. One reader's own random
+  program, which the build does not hold, was then run on the new code: 8,000 histories written by
+  the new code, no credit worse than the cell; 8,000 written by the live code, 25,985 wrong cells
+  answered right and one right cell answered wrong (a store renamed after a sale from the old
+  single-than door).
 - **Not run:** a phone, live Telegram, the live sheet.
 
 ## 8. The owner's live check
@@ -162,8 +201,11 @@ Each is older than this repair and has its own commit and tests.
   since 14-Jul-2026, so a one-time script could; it writes to the sheet, so it needs his word).
 - `scripts/list-uncredited-returns.js` prices past returns from today's cells and does not know
   the typed return's ledger entries.
-- Older faults met and left: a sale that is found already booked prefers the door's placeholder
-  of zeros when a missing ledger row is written afterwards (`inventoryService`, the QTA-2
-  already-booked path); the invoice prints 0 for a design whose rate was typed in another letter
-  case (`invoiceService.rateFor`); a request that was applied but could not be marked approved
-  because its last write was refused stays waiting for a return (a sale has ✅ Mark as done).
+- Older faults met and left: the invoice prints 0 for a design whose rate was typed in another
+  letter case (`invoiceService.rateFor`); a request that was applied but could not be marked
+  approved because its last write was refused stays waiting for a return (a sale has ✅ Mark as
+  done); a sale's rate is also stamped on an unsold bale of another container with the same number;
+  a whole-bale sale approved twice after its bale's number was corrected is still matched by the old
+  number (it names no row).
+- The OTHER signer of a return whose booked credit differs from the card is not told; the approving
+  admin and the decided record are.
