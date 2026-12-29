@@ -21,6 +21,7 @@
  */
 
 const settingsRepository = require('../repositories/settingsRepository');
+const dailyRun = require('./dailyRun');
 const fmtDate = require('../utils/formatDate');
 const config = require('../config');
 const logger = require('../utils/logger');
@@ -54,6 +55,7 @@ function taskIsOverdue(t, todayIso, nowMs) {
 const LIST_CAP = 10;
 const MAX_BUTTONS = 5;
 
+const JOB = 'morning_digest';
 let _timer = null;
 let _lastSentDay = null;
 
@@ -460,11 +462,14 @@ async function tick(bot, now = new Date()) {
     // redeploy forgets it and the boot tick re-sent the "good morning"
     // digest all day long. Catch-up is only allowed within a grace window
     // after DIGEST_TIME; any later (re)start marks the day done silently.
+    // Inside the window dailyRun remembers the pass across a restart.
     const winMin = Number(settings.DIGEST_CATCHUP_MINUTES ?? 120);
     const minutesLate = (hmToMin(nowHm) - hmToMin(at));
     if (minutesLate > winMin) { _lastSentDay = day; return false; }
     _lastSentDay = day; // set BEFORE sending so a hung send can't double-fire
+    if (await dailyRun.isDone(JOB, day)) return false; // sent before a restart
     const sent = await sendDigest(bot, settings, now);
+    await dailyRun.markDone(JOB, day, { sent });
     if (sent) logger.info(`morningDigest: sent to ${sent} admin(s) for ${day}`);
     return sent > 0;
   } catch (e) {

@@ -24,12 +24,14 @@
 const settingsRepository = require('../repositories/settingsRepository');
 const branchOpsService = require('./branchOpsService');
 const usersRepository = require('../repositories/usersRepository');
+const dailyRun = require('./dailyRun');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { LAGOS_TZ } = require('../utils/dates');
 const { mdEscape } = require('../utils/flowKit');
 
 const CHECK_INTERVAL_MS = 60 * 1000;
+const JOB = 'evening_expense_report';
 let _timer = null;
 let _lastSentDay = null;
 
@@ -182,8 +184,10 @@ async function tick(bot, now = new Date()) {
     const winMin = Number(settings.EXPENSE_REPORT_CATCHUP_MINUTES ?? 120);
     if (hmToMin(nowHm) - hmToMin(at) > winMin) { _lastSentDay = day; return false; }
     _lastSentDay = day; // set BEFORE sending so a hung send can't double-fire
+    if (await dailyRun.isDone(JOB, day)) return false; // sent before a restart
     try {
       const { reports, reminders } = await sendReports(bot, now);
+      await dailyRun.markDone(JOB, day, { reports, reminders });
       if (reports || reminders) {
         logger.info(`eveningExpenseReport: ${reports} report(s), ${reminders} reminder(s) for ${day}`);
       }

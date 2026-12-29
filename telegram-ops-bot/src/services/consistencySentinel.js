@@ -73,6 +73,7 @@ const approvalQueueRepository = require('../repositories/approvalQueueRepository
 const settingsRepository = require('../repositories/settingsRepository');
 const auditLogRepository = require('../repositories/auditLogRepository');
 const inventoryAudit = require('./inventoryAudit');
+const dailyRun = require('./dailyRun');
 const { normDay } = require('../utils/dates');
 const fmtDate = require('../utils/formatDate');
 const config = require('../config');
@@ -976,6 +977,7 @@ function lagosNow() {
   return { day, hour };
 }
 
+const JOB = 'data_health';
 let _lastRunDay = '';
 
 /**
@@ -983,29 +985,31 @@ let _lastRunDay = '';
  * morningDigest/sheetBackup): fires on the first tick AT or AFTER the
  * sentinel hour, so a redeploy during the hour delays the run by minutes
  * instead of silently losing the night. The _lastRunDay latch keeps it to
- * once per Lagos day.
+ * once per Lagos day; dailyRun remembers the night across a restart.
  */
+async function schedulerTick(bot, now = lagosNow()) {
+  try {
+    const settings = await settingsRepository.getAll().catch(() => ({}));
+    const hour = Number(settings.SENTINEL_HOUR ?? settingsRepository.DEFAULTS.SENTINEL_HOUR);
+    if (now.hour < hour || _lastRunDay === now.day) return;
+    _lastRunDay = now.day;
+    if (await dailyRun.isDone(JOB, now.day)) return; // ran before a restart
+    const run = await sweep(bot);
+    if (run.ok && !run.skipped) await dailyRun.markDone(JOB, now.day, { findings: run.totalFindings });
+  } catch (e) {
+    logger.warn(`sentinel: tick failed: ${e.message}`);
+  }
+}
+
 function startScheduler(bot) {
-  const tick = async () => {
-    try {
-      const settings = await settingsRepository.getAll().catch(() => ({}));
-      const hour = Number(settings.SENTINEL_HOUR ?? settingsRepository.DEFAULTS.SENTINEL_HOUR);
-      const now = lagosNow();
-      if (now.hour < hour || _lastRunDay === now.day) return;
-      _lastRunDay = now.day;
-      await sweep(bot);
-    } catch (e) {
-      logger.warn(`sentinel: tick failed: ${e.message}`);
-    }
-  };
-  setInterval(tick, 5 * 60 * 1000);
+  setInterval(() => schedulerTick(bot), 5 * 60 * 1000);
   logger.info('consistencySentinel: daily scheduler armed (5-min catch-up tick)');
 }
 
 module.exports = {
   runAll, sweep, buildReport, reportKeyboard, getLastResult, startScheduler, checkCount, CHECK_TOTAL,
   _internals: {
-    TELEGRAM_TEXT_MAX, _setLastResultForTests,
+    TELEGRAM_TEXT_MAX, _setLastResultForTests, schedulerTick, _forgetRunDay: () => { _lastRunDay = ''; },
     checkSoldHaveSaleMovements, checkReturnsAreApproved, checkInTransit,
     checkCurrentFlags, checkSoldToResolves, checkDuplicateLiveNumbers,
     checkRequestIdUniqueness, checkPendingSalesAlreadySold, baleKey, isIsoDay, isRecent,

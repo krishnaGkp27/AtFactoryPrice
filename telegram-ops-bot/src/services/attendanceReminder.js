@@ -6,9 +6,9 @@
  * Scheduler = morningDigest pattern: minute tick, catch-up semantics
  * (fires on the first tick at/after the configured time, so a redeploy
  * that overlaps the send time still fires), in-memory once-per-day guard
- * set BEFORE sending so a hung send can't double-fire. State sheets are
- * banned (storage rule 5b) — a mid-morning redeploy may re-remind, which
- * is acceptable for a nudge.
+ * set BEFORE sending so a hung send can't double-fire. The finished pass is
+ * also recorded in Postgres (dailyRun), so a restart later in the day does
+ * not remind twice.
  *
  * At ATTENDANCE_REMINDER_TIME (default 09:00, admin-editable in the 🗓
  * Attendance hub) on working days, every audience member (see
@@ -26,9 +26,11 @@
 
 const attendanceService = require('./attendanceService');
 const settingsRepository = require('../repositories/settingsRepository');
+const dailyRun = require('./dailyRun');
 const logger = require('../utils/logger');
 
 const CHECK_INTERVAL_MS = 60 * 1000;
+const JOB = 'attendance_reminder';
 
 let _timer = null;
 let _lastSentDay = null;
@@ -68,6 +70,7 @@ async function tick(bot, now = new Date()) {
     const weekday = weekdayInTz(now, cfg.timezone);
     if (!cfg.workingDays.some((d) => d.toLowerCase() === weekday.toLowerCase())) { _lastSentDay = day; return 0; }
     _lastSentDay = day; // before sending — a hung send must not double-fire
+    if (await dailyRun.isDone(JOB, day)) return 0; // sent before a restart
 
     const audience = await attendanceService.getAudience();
     if (!audience.length) return 0;
@@ -89,6 +92,7 @@ async function tick(bot, now = new Date()) {
         logger.warn(`attendanceReminder: DM to ${person.user_id} failed: ${e.message}`);
       }
     }
+    await dailyRun.markDone(JOB, day, { sent });
     if (sent) logger.info(`attendanceReminder: nudged ${sent}/${pendingUsers.length} unmarked of ${audience.length} required`);
     return sent;
   } catch (e) {
