@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * SDG-2 / SDD-2 (owner-approved, 02-Aug-2026):
+ * SDG-2 (owner-approved, 02-Aug-2026):
  *
  *   • CONTAINER BIFURCATION — the Design-wise drill opens on a container
  *     picker; every level below is scoped to it, including the "total"
@@ -11,7 +11,10 @@
  *     flat "Bale numbers (N)" list is gone, and 📄 / 🧮 chips deliver +
  *     reconcile the day's sale doc with 🟢 dots in place. These cards are
  *     NARROWER than a sale document, so doc-only numbers are not listed.
- *   • Warehouse-wise (SDD-2) gains the bale numbers it never had.
+ *
+ * SDD-2 (the same chips on the Warehouse-wise list) went with that list on
+ * 29-Dec-2026 (SFS-2: designs, dates and a date picker instead); see
+ * supplyDetailsFlow.test.js.
  */
 
 process.env.ADMIN_IDS = '777';
@@ -25,7 +28,6 @@ const { createFakeBot } = require('../helpers/fakeBot');
 
 const SRC = path.join(__dirname, '..', '..', 'src');
 const sdg = require(path.join(SRC, 'flows/supplyDetailsDesignFlow'));
-const sdd = require(path.join(SRC, 'flows/supplyDetailsFlow'));
 const sessionStore = require(path.join(SRC, 'utils/sessionStore'));
 const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQueueRepository'));
@@ -192,41 +194,5 @@ test('SDG-2 reading state carries ✖ Stop check', async () => {
     release();
     await running;
     assert.ok(!/Doc check|🟢/.test(lastText(bot)), 'orphaned read discarded');
-  } finally { vision.extractBales = orig; }
-});
-
-test('SDD-2 warehouse card gains bale numbers + doc chips', async () => {
-  seed();
-  sessionStore.clear('777');
-  const bot = createFakeBot();
-  await sdd.start(bot, '777', '777', null);
-  await sdd.handleCallback(bot, q('sdd:w:0'));  // Kano office
-  await sdd.handleCallback(bot, q('sdd:d:0'));  // 27 Jul
-  await sdd.handleCallback(bot, q('sdd:c:0'));  // customer
-  const text = lastText(bot);
-  assert.match(text, /🧵 44200: 3B \(487, 521, 900\)/, `numbers per design row, got: ${text}`);
-  assert.match(text, /🧵 77008: 1B \(1057\)/);
-  const kb = lastKb(bot);
-  assert.ok(kb.some((b) => b === '📄 Sale doc|sdd:doc'));
-  assert.ok(kb.some((b) => b === '🧮 Reconcile sale doc|sdd:rec'));
-});
-
-test('SDD-2 🧮 dots the design rows in place', async () => {
-  seed();
-  telegramFiles.downloadTelegramFile = async () => ({ buffer: Buffer.from('img'), mimeType: 'image/jpeg' });
-  const orig = vision.extractBales;
-  vision.extractBales = async () => ({ ok: true, bales: [{ packageNo: '487' }, { packageNo: '1057' }] });
-  try {
-    sessionStore.clear('777');
-    const bot = createFakeBot();
-    await sdd.start(bot, '777', '777', null);
-    await sdd.handleCallback(bot, q('sdd:w:0'));
-    await sdd.handleCallback(bot, q('sdd:d:0'));
-    await sdd.handleCallback(bot, q('sdd:c:0'));
-    await sdd.handleCallback(bot, q('sdd:rec'));
-    const text = lastText(bot);
-    assert.match(text, /🧵 44200: 3B \(🟢487, 521, 900\)/);
-    assert.match(text, /🧵 77008: 1B \(🟢1057\)/);
-    assert.match(text, /📑 Doc check: \*2\/4\* matched/);
   } finally { vision.extractBales = orig; }
 });
