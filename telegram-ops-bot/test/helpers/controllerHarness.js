@@ -28,7 +28,8 @@ const path = require('path');
 // stall on a 10s connection timeout. Scrub it before src/config is loaded
 // (config caches the value at require time). PG-backed services all have
 // in-memory fallbacks, which is exactly what the tests exercise.
-delete process.env.DATABASE_URL;
+// Blank, not removed: a script's dotenv would put a removed name back.
+process.env.DATABASE_URL = '';
 
 const SRC = path.join(__dirname, '..', '..', 'src');
 const src = (rel) => require(path.join(SRC, rel));

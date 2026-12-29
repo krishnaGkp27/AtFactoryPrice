@@ -7,6 +7,7 @@
 
 process.env.ADMIN_IDS = '777,888';
 
+require('../../helpers/noLiveDatabase');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
