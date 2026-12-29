@@ -941,6 +941,9 @@ inventory sheet. but you can add in different sheet."*
   than; 💲 Update Price changes goods on the shelf and on the road only. A
   screen that shows TODAY'S price reads goods that are not sold; the last
   rate a design was sold at stands in only when nothing unsold has a price.
+  Goods that come back go on the shelf at today's price (their bale's, else
+  their design and shade's), never at the rate they were sold at while
+  another is known.
   When the credit booked is not the credit on the card (a return raised
   before RET-9), the admins' reply and the decided record name both figures.
   No rate on record → the stock still comes back and the missing credit is

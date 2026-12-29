@@ -64,7 +64,7 @@ req('repositories/auditLogRepository').append = async (event, payload, by) => { 
 /** A stock row; `o` overrides any of design, shade, yards, status, wh, rate, to, on, uid, batch, added. */
 function than(pkg, no, o = {}) {
   const sold = (o.status || 'available') === 'sold';
-  return [String(pkg), '', '', o.design || '44200', o.shade || '1', String(no), String(o.yards || 30),
+  return [String(pkg), '', '', o.design || '44200', o.shade == null ? '1' : o.shade, String(no), String(o.yards || 30),
     o.status || 'available', o.wh || 'Lagos', String(o.rate == null ? 1000 : o.rate), '2026-07-01',
     sold ? (o.to || 'Buyer One') : '', sold ? (o.on || '2026-12-01') : '', '', '', '', 'fabric',
     o.uid == null ? `UID-${pkg}-${no}` : o.uid, o.added || '2026-07-01T08:00:00.000Z', '', '', o.batch || 'Jul26', ''];

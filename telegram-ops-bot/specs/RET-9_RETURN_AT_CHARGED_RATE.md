@@ -71,7 +71,12 @@ The decided record in 🛂 Approvals says both figures: `43,500 credited (approv
 
 **Prices.** `pricingService.resolveSalePrice` (Check Stock, the typed `Stock …` line, Stock Value,
 My Collection) reads unsold rows first; `balePriceOf` gives the bale card and a than added by
-✏️ Edit Bale the bale's price, never the rate an earlier than of it was sold at.
+✏️ Edit Bale the bale's price, never the rate an earlier than of it was sold at. **Goods that come
+back** go on the shelf at today's price (`inventoryRepository.shelfPrice`): the unsold thans of the
+bale decide, else the unsold goods of the same design and shade, else the rate they were sold at.
+Before the repair every price update had already rewritten them while they were sold; without this
+one old rate on the shelf would have been read as the design's price. The credit is worked out from
+the rate the goods were sold at, never from this one.
 
 No sheet, column, Settings key, action code or approval rule changes. `approvalEvents.js` and
 `risk/evaluate.js` are not touched.
@@ -87,8 +92,6 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   up a list price for them: the admin who approves first is asked for the rate (RET-8).
 - **A renamed store, or a buyer spelled in a way no customer carries.** The sale is not found and
   the cell stands.
-- **A than that comes back** goes on the shelf at the rate it was sold at, until the next price
-  update, as before.
 
 ## 5. The one line in the main controller (the owner's word needed)
 

@@ -1023,6 +1023,22 @@ async function getArrivalBatches(opts = {}) {
 }
 
 /**
+ * RET-9 — the price a than goes back on the shelf at. While it was sold it kept
+ * the rate its customer was charged, which says nothing about today: the unsold
+ * thans of its bale decide, else the unsold goods of its design and shade. With
+ * none of them priced, the rate it was sold at stays. The row handed back to the
+ * caller keeps the sold rate: a credit is never read from this price.
+ */
+function shelfPrice(than, all) {
+  const { sameShade } = require('../utils/shadeWords');
+  const priced = all.filter((r) => r.status !== 'sold' && r.pricePerYard > 0
+    && upper(r.design) === upper(than.design) && sameShade(r.shade, than.shade));
+  const mates = priced.filter((r) => r.packageNo === than.packageNo && upper(r.warehouse) === upper(than.warehouse));
+  const from = mates.length ? mates : priced;
+  return from.length ? from[from.length - 1].pricePerYard : than.pricePerYard;
+}
+
+/**
  * Flip ONE sold than back to available.
  *
  * @param {string} packageNo printed bale number.
@@ -1046,7 +1062,7 @@ async function markThanAvailable(packageNo, thanNo, opts = {}) {
   const now = new Date().toISOString();
   const movement = require('../services/baleMovementLog');
   await sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [[
-    'available', than.warehouse, than.pricePerYard, than.dateReceived,
+    'available', than.warehouse, shelfPrice(than, await getAll()), than.dateReceived,
     '', '', than.netMtrs, than.netWeight, now,
   ]]);
   invalidateCache();
@@ -1077,9 +1093,10 @@ async function markPackageAvailable(packageNo, opts = {}) {
   if (!sold.length) return [];
   const now = new Date().toISOString();
   const movement = require('../services/baleMovementLog');
+  const all = await getAll();
   const updates = sold.map((than) => ({
     range: `H${than.rowIndex}:P${than.rowIndex}`,
-    values: [['available', than.warehouse, than.pricePerYard, than.dateReceived, '', '', than.netMtrs, than.netWeight, now]],
+    values: [['available', than.warehouse, shelfPrice(than, all), than.dateReceived, '', '', than.netMtrs, than.netWeight, now]],
   }));
   await sheets.batchUpdateRanges(SHEET, updates);
   invalidateCache();

@@ -114,3 +114,40 @@ test('a than added with Edit Bale takes the bale\'s price, not the rate of a tha
   assert.equal(rateCell('8801/6'), 1700);
   assert.equal(statusOf('8801/6'), 'available');
 });
+
+test('goods that come back take today\'s price on the shelf; the credit stays the sale\'s own', async () => {
+  const back = async (...tokens) => { for (const t of tokens) { const [p, n] = t.split('/'); await w.run({ action: 'return_than', packageNo: p, thanNo: Number(n), warehouse: 'Lagos' }); } };
+  // The rest of its bale decides…
+  reset([than('8801', 1), than('8801', 2), than('8809', 1, { rate: 1200 })]);
+  await sellThans(['8801/1'], 1450);
+  await newPrice('44200', 1700);
+  w.cellsOf('8809/1')[9] = '1200';
+  w.inventoryRepository.invalidateCache();
+  await back('8801/1');
+  assert.deepEqual([rateCell('8801/1'), w.credited()], [1700, 43500]);
+  // …else the unsold goods of the same design and shade, in any store; never another shade's.
+  reset([than('8801', 1), than('8801', 2), than('8802', 1, { wh: 'Kano office', rate: 1700 }), than('8803', 1, { shade: '2', rate: 1900 }), than('8804', 1, { shade: '', rate: 1950 })]);
+  await sellBales(['8801'], { 44200: 1450 });
+  const whole = await w.run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos' });
+  assert.equal(whole.res.ok, true);
+  assert.deepEqual([rateCell('8801/1'), rateCell('8801/2'), w.credited()], [1700, 1700, 87000]);
+  // …and with nothing unsold priced, the rate it was sold at.
+  reset([than('8801', 1), than('8803', 1, { shade: '2', rate: 1900 }), than('8804', 1, { rate: 0 })]);
+  await sellThans(['8801/1'], 1450);
+  await back('8801/1');
+  assert.deepEqual([rateCell('8801/1'), w.credited()], [1450, 43500]);
+  // A bale with no shade follows the no-shade goods only.
+  reset([than('8801', 1, { shade: '' }), than('8802', 1, { shade: 'DEFAULT', rate: 1700 }), than('8803', 1, { rate: 1900 })]);
+  await sellThans(['8801/1'], 1450);
+  await back('8801/1');
+  assert.equal(rateCell('8801/1'), 1700);
+});
+
+test('…also when a whole sale is undone from cells: the reversal reads what was charged, not the shelf price', async () => {
+  reset([than('8801', 1), than('8801', 2), than('8802', 1, { rate: 1700 })]);
+  const sale = await sellBales(['8801'], { 44200: 1450 });
+  const row = w.queueRow(sale.id); // a sale from before its rates were kept
+  row[2] = JSON.stringify({ ...JSON.parse(row[2]), enrichment: undefined });
+  await w.run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+  assert.deepEqual([rateCell('8801/1'), rateCell('8801/2'), w.credited()], [1700, 1700, 87000]);
+});
