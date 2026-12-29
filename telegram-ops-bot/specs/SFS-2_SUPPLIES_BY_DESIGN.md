@@ -140,7 +140,8 @@ Most supplied first
   warehouse, until `All dates` or until the tile is opened again. Every chip, header and total counts
   that duration only. The calendar reaches back to the warehouse's first supply, never into the future.
   The start day rides the end grid's buttons, so a double tap on it does not end the duration there.
-  A sale whose date cell nobody can read belongs to no duration; it is listed under All dates only.
+  A sale whose date cell nobody can read belongs to no duration: it is listed under All dates, and
+  the header of a duration says how much it leaves out (`5t with no readable date, not counted here`).
 
 - **Thans first, in every warehouse** (his "with suffix T", and the sketch's first chip is Lagos):
   one sold row = 1t. This departs from rule 6c's bales for a bale store and from this button's
@@ -239,7 +240,9 @@ this file (commit `a1fc575e`).
 action code or approval change; the `sd:warehouse` button and the `sdd:` route were there. Buttons say
 where they lead (`sdd:to:<step>`, `sdd:u:<b|t>`, pages by number), so a double tap does nothing twice.
 Each tap takes a turn: a slow stock read that comes back after a later tap, or after Close, draws
-nothing. A read that fails is `⚠️ The supplies could not be read just now.` with `🔄 Try again`.
+nothing. A read that fails is `⚠️ The supplies could not be read just now.` with `🔄 Try again`. A card
+left from before a restart becomes the warehouse list (`That card had expired.`); ❌ Close and an empty
+calendar cell on such a card touch nothing else that is open.
 SDD-1's date, customer and detail screens and SDD-2's document buttons on them were deleted with their
 tests; `services/saleDocReconcile` stays (Customer Supplies, Design wise, transfers).
 
@@ -248,6 +251,18 @@ repository over an in-memory sheet, a bot that refuses what Telegram refuses): h
 word, the switch, whole bales, colours, containers, names with Markdown marks, pages, two years, the
 date picker and its limits, a failed read, overtaken reads, returned goods, old buttons, and random
 stock against a count of its own in both views, with and without a duration.
+
+Reviewed the same day by two independent readers (the taps and the calendar; the figures and the
+words): no major point. One counted 10,700 screens and 3,700 date cards on its own from the raw rows,
+in both views, with and without a duration: no figure differed. Closed with tests: what a duration
+leaves out is said; ⬅ Back on the end grid stays in the month that was reached; the year is on the
+chips when a duration runs over a year's end; one store spelled in two letter cases is one store;
+❌ Close and empty cells of old cards. **Known, older than this and not changed here:** the colour name
+of a shade on a design's SECOND catalogue page is not found (`approvalCards.shadeNamesFor` reads one
+page; the sale and return cards share it); a card picked up again 15 to 30 minutes after it was left
+can be deleted by the janitor while in use (`sessionJanitor.tick`). **To tell the owner:** an employee
+who has Supply Details but no place ticked in 🔐 Sales Access has no list by date any more (Store Sales
+and Customer Supplies are hidden from them).
 
 **Owner's live check:** 📊 Reporting → 📦 Supply Details → 🏭 Warehouse wise → Kano office (designs,
 most supplied first) → a design (dates, oldest first) → a date (customer, shades, bale numbers) →

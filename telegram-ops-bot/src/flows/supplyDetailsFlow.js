@@ -251,8 +251,10 @@ async function warehousesScreen(session, { every }) {
   if (!session._whs.length) {
     return { text: '📦 *Supply Details*\n\n_No supplies recorded yet._', rows: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] };
   }
+  const { reopened } = session;
+  session.reopened = false;
   return {
-    text: '📦 *Supply Details*\n\n_Pick a warehouse to see its designs._',
+    text: `📦 *Supply Details*\n\n_${reopened ? 'That card had expired. ' : ''}Pick a warehouse to see its designs._`,
     rows: [
       ...session._whs.map((w, i) => [{ text: `🏭 ${w}`, callback_data: `sdd:w:${i}` }]),
       closeRow(),
@@ -391,7 +393,8 @@ function gridScreen(session, ym, from) {
   const head = session.gridOf === 'design_dates' ? designHead(session) : warehouseHead(session);
   const rows = dateRange.rangeGridRows(from ? `sdd:ke:${from}` : 'sdd:ks', ym || (from || today).slice(0, 7), from, {
     maxDaysBack: Math.max(1, dateRange.dayNo(today) - dateRange.dayNo(session._first || today)),
-    tail: [{ text: '⬅ Back', callback_data: from ? 'sdd:ks' : 'sdd:kx' }, { text: '🏠 Menu', callback_data: 'act:__back__' }],
+    // Back from the end day: the start grid again, in the month that was reached.
+    tail: [{ text: '⬅ Back', callback_data: from ? `sdd:ks:dm:${from.slice(0, 7)}` : 'sdd:kx' }, { text: '🏠 Menu', callback_data: 'act:__back__' }],
   });
   return { text: `${head}\n${from ? `From ${dayText(from, 'full')} — to which date? Tap a day.` : 'From which date? Tap a day.'}`, rows };
 }
@@ -477,7 +480,7 @@ async function onGrid(bot, chatId, userId, session, data) {
     if (!from) from = value;
   }
   // The screen it was opened from is the one it returns to.
-  if (session.step !== 'pick_dates') session.gridOf = session.step === 'design_dates' ? 'design_dates' : 'pick_design';
+  if (session.step !== 'pick_dates') session.gridOf = ['design_dates', 'design_day'].includes(session.step) ? 'design_dates' : 'pick_design';
   session.step = 'pick_dates';
   takeTurn(userId, session);
   sessionStore.set(userId, session);
@@ -492,8 +495,21 @@ async function handleCallback(bot, query) {
   const chatId = query.message.chat.id;
   try { await bot.answerCallbackQuery(query.id); } catch (_) { /* stale tap */ }
   const go = (step) => draw(bot, chatId, userId, step);
+  const closeCard = async () => {
+    try {
+      await bot.editMessageText('📦 Closed.', {
+        chat_id: chatId, message_id: query.message.message_id,
+        reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] },
+      });
+    } catch (_) { /* the card is gone */ }
+  };
   if ((sessionStore.get(userId) || {}).type !== SESSION_TYPE) {
-    sessionStore.set(userId, newSession(query.message.message_id));
+    // A card with nothing behind it any more. Close closes it and an empty
+    // calendar cell does nothing: neither touches what is open now. Any
+    // other button makes it the warehouse list, and says why.
+    if (data === 'sdd:close') { await closeCard(); return true; }
+    if (data.endsWith(':noop')) return true;
+    sessionStore.set(userId, { ...newSession(query.message.message_id), reopened: true });
     await go('pick_warehouse');
     return true;
   }
@@ -504,12 +520,7 @@ async function handleCallback(bot, query) {
 
   if (data === 'sdd:close') {
     sessionStore.clear(userId, 'completed');
-    try {
-      await bot.editMessageText('📦 Closed.', {
-        chat_id: chatId, message_id: query.message.message_id,
-        reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] },
-      });
-    } catch (_) { /* the card is gone */ }
+    await closeCard();
     return true;
   }
 
