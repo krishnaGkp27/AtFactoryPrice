@@ -291,7 +291,7 @@ test('sold, returned and sold again to the same buyer on one day: the second sal
   await sellBales(['8801'], { 44200: 1500 });
   assert.deepEqual(await charged('8801/1', '8801/2'), [1500, 1500]);
   overwriteRate(['8801/1', '8801/2'], WRONG);
-  assert.deepEqual(await charged('8801/1', '8801/2'), [WRONG, 1500], 'two sales could have sold than 1: kept, not guessed');
+  assert.deepEqual(await charged('8801/1', '8801/2'), [1500, 1500], 'the return names than 1: the first sale did not sell it this time');
   // Sold again on another day, or to another buyer, there is only one sale to find.
   reset(bale('8801', 2));
   await sellThans(['8801/1'], 1450);
@@ -334,6 +334,7 @@ test('a twin rejected while the sale was running does not take the sale\'s line'
   const T = Date.parse('2026-12-01T10:00:00.000Z');
   const iso = (seconds) => new Date(T + seconds * 1000).toISOString();
   w.fake._store.get('BaleMovements')[1][0] = iso(0);
+  w.cellsOf('8801/1')[15] = iso(0);
   w.queueRow(sale.id)[6] = iso(20);
   request({ ...requestOf(sale.id), enrichment: { ratePerUnitByDesign: { 44200: 0 } } }, { status: 'rejected', at: iso(5) });
   // Nor does a return of the same buyer and day that names the bale.

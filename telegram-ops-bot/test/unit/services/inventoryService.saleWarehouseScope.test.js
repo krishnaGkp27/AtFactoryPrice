@@ -44,6 +44,8 @@ function harness(item) {
   // unreadable history refuses the revert). No correction on record here.
   require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
   approvalQueueRepository.getResolved = async () => [];
+  // RET-9 — …and the customers, whose spellings say which goods are the buyer's.
+  require('../../../src/repositories/customersRepository').getAll = async () => [];
   inventoryRepository.markPackageSold = async (packageNo, customer, salesDate, opts) => {
     calls.markPackageSold.push({ packageNo, opts: opts || {} });
     return [{ packageNo, thanNo: 1, yards: 30, design: 'D', shade: '1', warehouse: (opts && opts.warehouse) || '' }];

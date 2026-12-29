@@ -149,12 +149,19 @@ const cellsOf = (token, wh = 'Lagos') => {
 };
 const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Number(r[9]) : undefined; };
 const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
-/** Every sale approved so far becomes one from before RET-9: its request does not say that its rows carry the rate it charged. */
-const asOlderSales = () => queue().slice(1).forEach((r) => {
-  const aj = JSON.parse(r[2]);
-  delete aj.chargedOnRows;
-  r[2] = JSON.stringify(aj);
-});
+/**
+ * Every sale approved so far becomes one from before RET-9: its request does
+ * not say that its rows carry the rate it charged, and a price update is on
+ * record since, which wrote over them.
+ */
+const asOlderSales = ({ priced = true } = {}) => {
+  queue().slice(1).forEach((r) => {
+    const aj = JSON.parse(r[2]);
+    delete aj.chargedOnRows;
+    r[2] = JSON.stringify(aj);
+  });
+  if (priced) request({ action: 'update_price', filters: {}, price: 1 }, { status: 'approved' });
+};
 /** Write over the rate cell of sold thans, as a later sale or a price update did until RET-9. */
 const overwriteRate = (tokens, rate, wh) => {
   asOlderSales();

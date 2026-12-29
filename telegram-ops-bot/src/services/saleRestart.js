@@ -35,13 +35,16 @@
  *     carries the books, or that the two are twins);
  *   - a row an APPROVED one covers — or a REJECTED one whose sale books
  *     exist — is that sale's: left sold, the item refused as a duplicate;
- *   - a sale undone by an approved `revert_sale_bundle` claims nothing;
+ *   - a sale undone by an approved `revert_sale_bundle` claims nothing its
+ *     undo put back, and one whose than an approved return brought back does
+ *     not claim that than;
  *   - rows of the request's items sold on its date to SOMEONE ELSE that no
  *     request explains are STRANDED (the customer was changed on a re-run):
  *     refused, never left sold and unbooked behind an approved request.
  */
 
 const { normalizeSalesDate } = require('../utils/dates');
+const { instantOf } = require('./baleRenumber')._internals;
 
 const str = (v) => (v == null ? '' : v).toString().trim();
 const upper = (v) => str(v).toUpperCase();
@@ -183,18 +186,50 @@ const statusOf = (r) => lower(r && r.status);
 /**
  * The sales undone by an APPROVED `revert_sale_bundle` (the original row
  * keeps status=approved — RATE-1 reads them the same way).
- * @returns {Set<string>} the reverted requests' ids
+ * @returns {Map<string, number>} the reverted requests' ids → when the undo was closed
  */
-function revertedSaleIds(resolved) {
-  return new Set((resolved || [])
+function undoneSales(resolved) {
+  return new Map((resolved || [])
     .filter((r) => statusOf(r) === 'approved' && (r.actionJSON || {}).action === 'revert_sale_bundle' && (r.actionJSON || {}).saleRefId)
-    .map((r) => String(r.actionJSON.saleRefId)));
+    .map((r) => [String(r.actionJSON.saleRefId), instantOf(r.resolvedAt || r.createdAt)]));
 }
 
 /** A stock row's own id, or ''. `BAL-LEGACY-<row>` is the sheet position of a row that has none. */
 function uidOf(v) {
   const u = str(v);
   return u.startsWith('BAL-LEGACY-') ? '' : u;
+}
+
+/**
+ * Every than an approved return names, with the moment that request was closed
+ * (`thanNo` 0 = the whole bale).
+ * @returns {Array<{packageNo:string, thanNo:number, warehouse:string, baleUid?:string, at:number}>}
+ */
+function returnedThans(resolved) {
+  const out = [];
+  for (const r of resolved || []) {
+    const aj = r.actionJSON || {};
+    if (statusOf(r) !== 'approved' || !/^return_(than|package|thans|bundle)$/.test(aj.action)) continue;
+    const thans = aj.action === 'return_thans' ? aj.thanNos || [] : [aj.action === 'return_than' ? aj.thanNo : 0];
+    const named = aj.action === 'return_bundle' ? aj.items || [] : thans.map((thanNo) => ({ packageNo: aj.packageNo, thanNo, warehouse: aj.warehouse }));
+    const at = instantOf(r.resolvedAt || r.createdAt);
+    for (const x of named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: x.baleUid, at });
+  }
+  return out;
+}
+
+/**
+ * Did one of those returns bring this than back after `since`? Then the sale
+ * that sold it before is not the one that sold it now. A return can also name a
+ * than it left where it was: that row was not written again since.
+ * @param {Array<string>} numbers the numbers the bale went by
+ */
+function cameBackAfter(since, row, numbers, returned) {
+  const uid = uidOf(row.baleUid);
+  return (returned || []).some((x) => x.at > since && instantOf(row.updatedAt) > x.at
+    && (!x.thanNo || x.thanNo === num(row.thanNo))
+    && (uid && uidOf(x.baleUid) ? uid === uidOf(x.baleUid)
+      : numbers.map(str).includes(x.packageNo) && (!x.warehouse || upper(x.warehouse) === upper(row.warehouse))));
 }
 
 /** True when another request's item covers this ROW (bale + than, in that store). */
@@ -216,10 +251,11 @@ function coversRow(other, oj, row) {
  *
  * `ctx.kind`:
  *   - 'pending'  a PENDING sale of the same customer;
- *   - 'booked'   an APPROVED sale of the same customer (not reverted), or a
- *                REJECTED one whose sale books exist (it sold and booked
- *                the row before it was rejected — BUSINESS_RULES §11: a
- *                booked sale is never re-sold under another request);
+ *   - 'booked'   an APPROVED sale of the same customer (not reverted, the row
+ *                not returned since; a revert that stopped before the row left
+ *                it sold), or a REJECTED one whose sale books exist (it sold
+ *                and booked the row before it was rejected — BUSINESS_RULES
+ *                §11: a booked sale is never re-sold under another request);
  *   - 'any'      any sale request, any customer, any status but a plain
  *                rejected one — used only to explain a foreign row.
  * The same (or an unreadable) sale day is required: only a readable,
@@ -227,14 +263,15 @@ function coversRow(other, oj, row) {
  *
  * @param {object} r        queue row {requestId, status, actionJSON}
  * @param {object} row      the Inventory row
- * @param {object} ctx      {requestId, day, names:Set, reverted:Set, hasSaleBooks:(id)=>boolean, kind}
+ * @param {object} ctx      {requestId, day, names:Set, undone:Map, returned:Array, hasSaleBooks:(id)=>boolean, kind}
  */
 function claimsRow(r, row, ctx) {
   if (!r || String(r.requestId) === String(ctx.requestId)) return false;
   const oj = r.actionJSON || {};
   if (!SALE_ACTIONS.includes(oj.action)) return false;
   const st = statusOf(r);
-  const booked = (st === 'approved' && !ctx.reverted.has(String(r.requestId)))
+  const undone = ctx.undone.has(String(r.requestId)) && !(instantOf(row.updatedAt) <= ctx.undone.get(String(r.requestId)));
+  const booked = (st === 'approved' && !undone)
     || (st === 'rejected' && ctx.hasSaleBooks(String(r.requestId)));
   if (ctx.kind === 'pending' && st !== 'pending') return false;
   if (ctx.kind === 'booked' && !booked) return false;
@@ -242,7 +279,8 @@ function claimsRow(r, row, ctx) {
   if (ctx.kind !== 'any' && !ctx.names.has(lower(oj.customer))) return false;
   const od = dayOf(oj.salesDate);
   if (od && od !== ctx.day) return false;
-  return itemsOf(oj).some((o) => coversRow(o, oj, row));
+  const closed = st === 'approved' ? instantOf(r.resolvedAt || r.createdAt) : NaN;
+  return itemsOf(oj).some((o) => coversRow(o, oj, row) && !cameBackAfter(closed, row, [row.packageNo, o.packageNo], ctx.returned));
 }
 
 /**
@@ -267,7 +305,7 @@ function claimsRow(r, row, ctx) {
 function planRestart({ aj, requestId, own, foreign, resolved, pending, names, hasSaleBooks = () => false }) {
   const ctx = {
     requestId, day: dayOf(aj.salesDate), names: namesOf(aj, names),
-    reverted: revertedSaleIds(resolved), hasSaleBooks,
+    undone: undoneSales(resolved), returned: returnedThans(resolved), hasSaleBooks,
   };
   const queue = [...(pending || []), ...(resolved || [])];
   const find = (row, kind) => queue.find((r) => claimsRow(r, row, { ...ctx, kind }));
@@ -329,7 +367,9 @@ module.exports = {
   hasOwnRows,
   ownRowsByItem,
   foreignSameDayRows,
-  revertedSaleIds,
+  undoneSales,
+  returnedThans,
+  cameBackAfter,
   uidOf,
   coversRow,
   claimsRow,

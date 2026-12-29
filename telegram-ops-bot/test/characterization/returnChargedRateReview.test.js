@@ -98,7 +98,7 @@ test('a sale sent twice: only goods of THIS bale that came back BETWEEN the two 
   assert.deepEqual(await twins({ from: 'in_transit @ Kano', kind: 'transfer' }), told, 'a transfer is no comeback');
   assert.deepEqual(await twins({ kind: 'renumber' }), told, 'nor is a correction of the label');
   assert.deepEqual(await twins({ kind: 'restart' }), [CELL, CELL, 1500], 'a restarted sale puts goods back too');
-  assert.deepEqual(await twins({ kind: 'correction' }), [CELL, CELL, 1500], 'and so does an undone one');
+  assert.deepEqual(await twins({ kind: 'correction' }), [1500, 1500, 1500], 'an admin\'s typed un-sell takes back every than: what is sold now, the later sale sold');
 });
 
 test('…and a comeback is seen under the number the bale carried then', async () => {
@@ -147,6 +147,7 @@ test('a bale number with a letter; a sale dated "today" just after midnight in L
   // 23:10 UTC on the 1st is the 2nd in Lagos (a sale from before the bale history: no line).
   reset(bale('8801', 1, { status: 'sold', on: '2026-12-02', rate: CELL }));
   request({ ...head, salesDate: 'today', items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }], enrichment: rates({ 44200: 1450 }) }, { status: 'approved', at: '2026-12-01T23:10:00.000Z' });
+  request({ action: 'update_price', filters: { design: '44200' }, price: CELL }, { status: 'approved', at: '2026-12-02T09:00:00.000Z' });
   assert.deepEqual(await charged(), ['Lagos 8801/1 1450']);
   reset(bale('8801', 1));
   await run({ ...head, salesDate: 'Yesterday', items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }] }, rates({ 44200: 1450 }));

@@ -77,6 +77,17 @@ async function chargedRatesFor(rows) {
 const notReturned = (what) => ({ ok: false, code: 'APPROVAL_NOT_RECORDED', message: `Nothing was returned: ${what} could not be read just now. Tap ✅ Approve again in a minute.` });
 const SALES_UNREAD = 'the approved sales or the bale history';
 
+/** Bales and thans as the typed return line reads them, one entry a bale: `8801/3+4+5, 8802`. */
+function perBale(items) {
+  const bales = new Map();
+  for (const it of items) {
+    const p = String(it.packageNo);
+    if (!bales.has(p)) bales.set(p, []);
+    if (it.thanNo) bales.get(p).push(it.thanNo);
+  }
+  return [...bales].map(([p, thans]) => (thans.length ? `${p}/${thans.join('+')}` : p)).join(', ');
+}
+
 /**
  * RET-8 — the admins' line naming the rate entered for a return's gaps:
  * `✏️ solder madam · 44200 at 1,450/yd, entered by Musa` (one line per
@@ -1449,10 +1460,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       } catch (e) {
         if (!flipped.length) throw e; // nothing is back yet: the request waits
         logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
-        // `8801/3+4+5`: the return line reads one entry a bale.
-        const left = items.slice(at);
-        const bales = [...new Set(left.map((x) => String(x.packageNo)))];
-        skipped.push({ tok: bales.map((p) => `${p}/${left.filter((x) => String(x.packageNo) === p).map((x) => x.thanNo).join('+')}`).join(', '), why: NOT_SAVED });
+        skipped.push({ tok: perBale(items.slice(at)), why: NOT_SAVED });
         break;
       }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
@@ -2969,7 +2977,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // was booked with stay on the row; the re-entered ones are not the record.
     if (enrichment && !saleAlreadyBooked) {
       try {
-        await approvalQueueRepository.updateActionJSON(requestId, { ...aj, enrichment, ...(chargedOnRows ? { chargedOnRows } : {}) });
+        await approvalQueueRepository.updateActionJSON(requestId, { ...aj, enrichment, chargedOnRows: chargedOnRows || undefined }); // an earlier run's mark goes too
       } catch (e) { await recordErpFailure('enrichment persist', e); }
     }
     try {
@@ -3294,34 +3302,45 @@ async function revertSaleBundle(requestId, userId) {
     logger.warn(`revertSaleBundle ${requestId}: bale history unreadable — nothing reverted: ${e.message}`);
     return { ok: false, message: 'Could not read the bale history just now. Nothing was reverted. Tap again in a minute.' };
   }
-  const { norm: normName } = require('./customerEntity')._internals;
-  let names = null; // every registered spelling of the customer, read once when needed
-  const spellings = async () => {
-    if (names) return names;
-    names = new Set([normName(customer)].filter(Boolean));
-    try {
-      const ent = require('./customerEntity');
-      const c = await ent.resolve({ name: customer });
-      if (c) ent.namesFor(c).forEach((n) => names.add(normName(n)));
-    } catch (_) { /* the spelling on the sale still matches */ }
-    return names;
-  };
+  const customerEntity = require('./customerEntity');
+  const { norm: normName } = customerEntity._internals;
+  let names = null; // every registered spelling of the customer
   const idCache = new Map();
   const isCustomers = async (soldTo) => {
     const s = String(soldTo || '').trim();
     if (!s) return false;
-    if ((await spellings()).has(normName(s))) return true;
+    if (names.has(normName(s))) return true;
     if (!aj.customerId) return false;
     if (!idCache.has(s)) {
-      try {
-        const c = await require('./customerEntity').resolve({ name: s });
-        idCache.set(s, c ? String(c.customer_id || '') : '');
-      } catch (_) { idCache.set(s, ''); }
+      const c = await customerEntity.resolve({ name: s });
+      idCache.set(s, c ? String(c.customer_id || '') : '');
     }
     return idCache.get(s) === String(aj.customerId);
   };
+  // RET-9 — which sale sold each than this customer has, and at what rate, on
+  // the records as they stand before anything goes back. Unreadable, nothing does.
+  let sellers;
+  try {
+    const c = await customerEntity.resolve({ name: customer });
+    names = new Set([customer, ...(c ? customerEntity.namesFor(c) : [])].map(normName).filter(Boolean));
+    const has = [];
+    for (const t of await inventoryRepository.getAll()) if (t.status === 'sold' && await isCustomers(t.soldTo)) has.push(t);
+    sellers = await require('./chargedRate').sellersOf(has);
+  } catch (e) {
+    logger.warn(`revertSaleBundle ${requestId}: the stock, the approved sales or the customers unreadable — nothing reverted: ${e.message}`);
+    return { ok: false, message: 'Could not read the approved sales or the customer list just now. Nothing was reverted. Tap again in a minute.' };
+  }
+  // Only this sale's own goods go back. A than another sale on record sold to
+  // this customer is not its to undo, and when two sales of the day name it and
+  // the records do not say which sold it, nothing is guessed.
+  const BY_ANOTHER = 'sold by another sale';
+  const notOurs = (t) => {
+    const s = sellers.get(t.rowIndex);
+    if (!s || s.id === String(requestId)) return '';
+    return s.id ? BY_ANOTHER : 'the records do not say which sale sold them, use ↩️ Return goods';
+  };
   const auth = { event: 'return', approvalId: requestId, adminId: userId };
-  const { normDay, normalizeSalesDate } = require('../utils/dates');
+  const { normalizeSalesDate } = require('../utils/dates');
   // EDB-2 review 4, finding B — the sale's day is the TEST for a number a
   // correction touched: every sale door stamps SoldDate =
   // normalizeSalesDate(aj.salesDate) (markThanSold / markPackageSold /
@@ -3335,22 +3354,24 @@ async function revertSaleBundle(requestId, userId) {
     if (!raw || /^(today|yesterday)$/i.test(raw)) return '';
     return normalizeSalesDate(raw) || '';
   })();
-  const soldDayOf = (t) => {
-    const d = normDay(t && t.soldDate);
-    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
-  };
+  const soldDayOf = (t) => require('./saleRestart').dayOf(t && t.soldDate); // a date typed without a year names no day
   const offDay = (t, day = saleDay) => !!day && !!soldDayOf(t) && soldDayOf(t) !== day;
-  // RET-9 — a than put back is reversed at what THIS sale charged for it (its
-  // own request is in hand); the stock cell where that is the rate charged.
-  const rateOf = require('./chargedRate').ratesOfSale(aj, approvalRow.resolvedAt || approvalRow.createdAt, moves);
-  const asSold = (t, si) => { const rate = rateOf(si, t); return rate === null ? t : { ...t, pricePerYard: rate }; };
-  // Only this sale's own goods go back: a than of the same bale that another
-  // sale sold (to somebody else, or on another day) is not its to undo. A row
-  // with no buyer on it goes back, as before.
-  const thisSales = async (t) => !String(t.soldTo || '').trim() || (!offDay(t) && await isCustomers(t.soldTo));
+  // A than no sale on record names, sold on another day, left before the bot
+  // kept requests. A sold date is also corrected by hand: a row written since
+  // this sale was raised is its own whatever its date says now (nothing but its
+  // sale writes a sold row since RET-9).
+  const { instantOf } = baleRenumber._internals;
+  const olderSale = (t) => !sellers.has(t.rowIndex) && offDay(t)
+    && !(aj.chargedOnRows && instantOf(t.updatedAt) >= instantOf(approvalRow.createdAt));
+  // RET-9 — a than put back is reversed at what its sale charged for it, else at its stock cell.
+  const asSold = (t) => {
+    const s = sellers.get(t.rowIndex);
+    return s && s.rate !== null ? { ...t, pricePerYard: s.rate } : t;
+  };
   // EDB-2 — the items left as they are, each with its reason:
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
-  const skipped = [];
+  const left = new Map(); // reason → the goods
+  const leave = (why, goods) => left.set(why, [...(left.get(why) || []), ...goods]);
   const who = customer || 'the customer';
   const labelOf = (si) => (si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo));
   const COUNT = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
@@ -3359,7 +3380,7 @@ async function revertSaleBundle(requestId, userId) {
     // can never resurrect a same-numbered bale somewhere else.
     const siWh = si.warehouse || aj.warehouse;
     const loc = await baleRenumber.currentNumberFor(si, {
-      moves, warehouse: siWh, customer, customerNames: [...(await spellings())], salesDate: aj.salesDate,
+      moves, warehouse: siWh, customer, customerNames: [...names], salesDate: aj.salesDate,
       at: approvalRow.resolvedAt || approvalRow.createdAt,
     });
     if (!loc.touched) {
@@ -3373,23 +3394,35 @@ async function revertSaleBundle(requestId, userId) {
         const own = uid ? await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh, baleUid: uid }) : null;
         rows = [own || await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh })].filter(Boolean);
       }
+      const sold = rows.filter((t) => t.status === 'sold');
       const mine = [];
-      const others = [];
-      for (const t of rows) if (t.status === 'sold') (await thisSales(t) ? mine : others).push(t);
-      if (others.length) skipped.push(`${others.map((t) => `${t.packageNo}/${t.thanNo}`).join(', ')} (sold by another sale)`);
-      if (si.type === 'package' && mine.length && !others.length) {
+      for (const t of sold) {
+        // A row with no buyer on it goes back, as before.
+        const why = !String(t.soldTo || '').trim() || await isCustomers(t.soldTo)
+          ? notOurs(t) || (olderSale(t) ? 'sold on another day' : '') : BY_ANOTHER;
+        if (why) leave(why, [t]); else mine.push(t);
+      }
+      if (!sold.length) leave(`not found sold to ${who}`, [si]);
+      if (si.type === 'package' && mine.length && mine.length === sold.length) {
         const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
-        returnedThans.push(...undone.map((t) => asSold(t, si)));
+        returnedThans.push(...undone.map(asSold));
         return;
       }
       for (const t of mine) {
         const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: siWh || t.warehouse, baleUid: t.baleUid || undefined }, auth);
-        if (undone) returnedThans.push(asSold(undone, si));
+        if (undone) returnedThans.push(asSold(undone));
       }
       return;
     }
     if (si.type !== 'package' && si.type !== 'than') return;
     const label = labelOf(si);
+    const others = [];
+    /** Of these sold thans, the ones this sale can have sold; another sale's are kept to be named. */
+    const oursAmong = async (rows) => {
+      const ours = [];
+      for (const t of rows) if (await isCustomers(t.soldTo)) (notOurs(t) ? others : ours).push(t);
+      return ours;
+    };
     // EDB-2 review 2 — an item that carries its own bale_uid (a bundle item)
     // is found by it: ✏️ Edit Bale keeps the uid through a renumber, so the
     // uid is the exact row whatever number it carries now or the sale names.
@@ -3418,8 +3451,7 @@ async function revertSaleBundle(requestId, userId) {
             && (!idn.container || up(t.arrivalBatch) === up(idn.container))
             && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo))
             && !offDay(t, day));
-        const own = [];
-        for (const t of rows) if (await isCustomers(t.soldTo)) own.push(t);
+        const own = await oursAmong(rows);
         if (si.type === 'package' && own.length !== (Number(idn.thans) || 0)) exact = false;
         mine.push(...own);
       }
@@ -3432,7 +3464,7 @@ async function revertSaleBundle(requestId, userId) {
       // its own (rows of different runs inside the window, or no window):
       // neither is un-sold.
       const n = Number(loc.bales) || 2;
-      skipped.push(`${label} (which of ${COUNT[n] || n} bales of this number sold to ${who} that day was this sale's could not be told)`);
+      leave(`which of ${COUNT[n] || n} bales of this number sold to ${who} that day was this sale's could not be told`, [si]);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} — ${n} bales of this number sold to ${customer || '—'} that day, none singled out — left as it is`);
       return;
     }
@@ -3452,12 +3484,9 @@ async function revertSaleBundle(requestId, userId) {
         hits = all.filter((t) => t.packageNo === h.packageNo && up(t.design) === up(h.design)
           && up(t.arrivalBatch) === up(h.arrivalBatch) && up(t.warehouse) === up(h.warehouse));
       }
-      for (const t of hits) {
-        if (t.status !== 'sold') continue;
-        if (si.type === 'than' && Number(t.thanNo) !== Number(si.thanNo)) continue;
-        if (offDay(t)) continue; // sold on another day: not this sale's goods
-        if (await isCustomers(t.soldTo)) mine.push(t);
-      }
+      mine = await oursAmong(hits.filter((t) => t.status === 'sold'
+        && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo))
+        && !offDay(t))); // sold on another day: not this sale's goods
     } else {
       // The number the bale carries now, the number the sale names, and —
       // when the history could not single the bale out — every number a
@@ -3480,8 +3509,7 @@ async function revertSaleBundle(requestId, userId) {
       for (const n of candidates) {
         const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
           .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)) && !offDay(t));
-        const ours = [];
-        for (const t of rows) if (await isCustomers(t.soldTo)) ours.push(t);
+        const ours = await oursAmong(rows);
         if (!ours.length) continue;
         const sameDay = saleDay ? ours.filter((t) => soldDayOf(t) === saleDay) : [];
         if (sameDay.length) { mine = sameDay; fallback = null; break; }
@@ -3489,14 +3517,15 @@ async function revertSaleBundle(requestId, userId) {
       }
       if (!mine.length && fallback) mine = fallback;
     }
+    for (const t of others) leave(notOurs(t), [t]);
     if (!mine.length) {
-      skipped.push(`${label} (not found sold to ${who})`);
+      if (!others.length) leave(`not found sold to ${who}`, [si]);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${tried} — left as it is`);
       return;
     }
     for (const t of mine) {
       const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: t.warehouse, baleUid: t.baleUid || undefined }, auth);
-      if (undone) returnedThans.push(asSold(undone, si));
+      if (undone) returnedThans.push(asSold(undone));
     }
   };
   // FIX-RETURNBOOKS — the goods go back item by item. When Google refuses one
@@ -3507,10 +3536,11 @@ async function revertSaleBundle(requestId, userId) {
     try { await undoItem(si); } catch (e) {
       if (!returnedThans.length) throw e;
       logger.error(`revertSaleBundle ${requestId}: stopped at ${labelOf(si)}, ${returnedThans.length} than(s) back: ${e.message}`);
-      skipped.push(`${aj.items.slice(at).map(labelOf).join(', ')} (not saved, use ↩️ Return goods for them)`);
+      leave('not saved, use ↩️ Return goods for them', aj.items.slice(at));
       break;
     }
   }
+  const skipped = [...left].map(([why, goods]) => `${perBale(goods)} (${why})`);
   if (!returnedThans.length) {
     return { ok: false, message: skipped.length ? `Nothing was reverted: ${skipped.join('; ')}.` : 'No sold items found to revert.' };
   }

@@ -83,7 +83,7 @@ test('ownRows is judged per ROW: a bale carrying a than sold to someone else mon
 test('claimsRow: pending / booked / any — another request, same customer (any spelling) unless "any", same or unreadable day, covering that row in that store', () => {
   const rowK = mine('771', 3);
   const names = R.nameSet(['Ayubal Ansari', 'Ayubal']);
-  const ctx = (kind, extra = {}) => ({ requestId: 'me', day: '2026-09-25', names, reverted: new Set(), hasSaleBooks: () => false, kind, ...extra });
+  const ctx = (kind, extra = {}) => ({ requestId: 'me', day: '2026-09-25', names, undone: new Map(), hasSaleBooks: () => false, kind, ...extra });
   const base = { requestId: 'o', status: 'approved', actionJSON: { action: 'sale_bundle', customer: 'AYUBAL ANSARI', salesDate: '25-09-2026', items: [{ type: 'package', packageNo: '771' }] } };
   assert.equal(R.claimsRow(base, rowK, ctx('booked')), true);
   assert.equal(R.claimsRow({ ...base, requestId: 'me' }, rowK, ctx('booked')), false, 'never this request');
@@ -92,7 +92,9 @@ test('claimsRow: pending / booked / any — another request, same customer (any 
   assert.equal(R.claimsRow(base, rowK, ctx('pending')), false);
   assert.equal(R.claimsRow({ ...base, status: 'rejected' }, rowK, ctx('booked')), false, 'a plain rejected request claims nothing');
   assert.equal(R.claimsRow({ ...base, status: 'rejected' }, rowK, ctx('booked', { hasSaleBooks: (id) => id === 'o' })), true, 'a rejected request that BOOKED the sale still owns it');
-  assert.equal(R.claimsRow(base, rowK, ctx('booked', { reverted: new Set(['o']) })), false, 'a reverted sale claims nothing');
+  assert.equal(R.claimsRow(base, rowK, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, 'a reverted sale claims nothing');
+  assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-25T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), true, '…but a than its undo never reached');
+  assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-27T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, '…nor one sold again after it');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Ayubal' } }, rowK, ctx('booked')), true, 'an alias of the same customer claims');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('booked')), false, 'another customer does not');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('any')), true, '…except to explain a foreign row');
@@ -125,7 +127,7 @@ test('planRestart splits own rows into put-back, duplicate (approved cover) and 
   // The reverted bale sale claims nothing → 775 is put back.
   const plan2 = R.planRestart({ aj, requestId: 'me', own, resolved: [approvedThan, approvedBale, revertOfBale], pending: [me] });
   assert.deepEqual(plan2.revert.map((r) => [r.packageNo, r.thanNo]), [['771', 2], ['775', 1], ['779', 1]]);
-  assert.deepEqual([...R.revertedSaleIds([approvedBale, revertOfBale, { ...revertOfBale, status: 'pending', requestId: 'rv-2', actionJSON: { action: 'revert_sale_bundle', saleRefId: 'aaaa-1' } }])], ['bbbb-2']);
+  assert.deepEqual([...R.undoneSales([approvedBale, revertOfBale, { ...revertOfBale, status: 'pending', requestId: 'rv-2', actionJSON: { action: 'revert_sale_bundle', saleRefId: 'aaaa-1' } }]).keys()], ['bbbb-2']);
   // No other requests at all → everything is put back.
   const plan3 = R.planRestart({ aj, requestId: 'me', own, resolved: [], pending: [me] });
   assert.equal(plan3.revert.length, 4);

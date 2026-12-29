@@ -256,7 +256,9 @@ test('(iii-d) review 2, finding 9: a bundle item\'s own bale_uid decides, not th
   assert.equal(row(fake2, '7100', 3)[7], 'sold', 'CJE\'s than stays');
 
   // A uid that finds nothing leaves the item alone — the numbers are not tried.
-  const fake3 = sheetsWith(init());
+  const alone = init();
+  alone.ApprovalQueue = alone.ApprovalQueue.filter((r) => r[0] !== 'R-S3'); // 7100/1 is R-S4's own here
+  const fake3 = sheetsWith(alone);
   const out3 = await inventoryService.revertSaleBundle('R-S4', '888');
   assert.deepEqual(out3, { ok: true, revertedThans: 1, stores: ['IDUMOTA'], skipped: ['6061/3 (not found sold to ABBA)'], customer: 'ABBA' });
   assert.equal(row(fake3, '6061', 3)[7], 'sold');
@@ -408,16 +410,17 @@ test('(iii-h) review 4, finding C: ONE run sold both bales of the number — the
   assert.ok(inv(fake2).every((r) => r[7] === 'sold'));
 });
 
-test('(iii-i) one run sold both bales, but ANOTHER sale of the same day sold a than of one of them: nothing is guessed, nothing un-sold', async () => {
+test('(iii-i) one run sold both bales, but ANOTHER sale of the same day sold a than of one of them: that than stays, and without that sale on record nothing is guessed', async () => {
   // Sale B (08:00) sold Jul26 6061/1 to ABBA. Sale A's ONE run (09:00) sold
   // package 6061: both Mar26 thans and Jul26 than 2. Mar26 was then corrected
   // to 6016. Reverting A: the Jul26 bale has TWO thans sold to ABBA that day
-  // while A's run sold ONE of them — which one is not on record. The revert
-  // takes a bale only when the count is exact, so it leaves the item alone.
+  // while A's run sold ONE of them. B's own request says which one is B's
+  // (RET-9). With no such request the revert takes a bale only when the count
+  // is exact, so it leaves the item alone.
   const queue = (id, items, at) => [id, '4242', JSON.stringify({
     action: 'sale_bundle', customer: 'ABBA', warehouse: 'IDUMOTA', salesDate: '2026-11-20', items,
   }), 'sale', 'approved', at, at];
-  const fake = sheetsWith({
+  const world = (withB) => sheetsWith({
     Inventory: [HEADER,
       than('6016', 1, { soldTo: 'ABBA', soldDate: '2026-11-20' }), than('6016', 2, { soldTo: 'ABBA', soldDate: '2026-11-20' }),
       than('6061', 1, { design: '44200', batch: 'Jul26', soldTo: 'ABBA', soldDate: '2026-11-20' }),
@@ -428,9 +431,16 @@ test('(iii-i) one run sold both bales, but ANOTHER sale of the same day sold a t
       mv('2026-11-20T09:00:00.000Z', '6061', 'sale', 'ABBA', { design: '44200', batch: 'Jul26', thans: '1', current: 'YES' }),
       mv('2026-12-01T09:00:00.000Z', '6016', 'renumber', 'was 6061', { current: 'YES' })],
     ApprovalQueue: [QUEUE_HEADER,
-      queue('B', [{ type: 'than', packageNo: '6061', thanNo: 1, warehouse: 'IDUMOTA' }], '2026-11-20T08:00:05.000Z'),
+      ...(withB ? [queue('B', [{ type: 'than', packageNo: '6061', thanNo: 1, warehouse: 'IDUMOTA' }], '2026-11-20T08:00:05.000Z')] : []),
       queue('A', [{ type: 'package', packageNo: '6061', warehouse: 'IDUMOTA' }], '2026-11-20T09:00:05.000Z')],
   });
+  const both = world(true);
+  assert.deepEqual(await inventoryService.revertSaleBundle('A', '888'),
+    { ok: true, revertedThans: 3, stores: ['IDUMOTA'], skipped: ['6061/1 (sold by another sale)'], customer: 'ABBA' });
+  assert.deepEqual([row(both, '6016', 1)[7], row(both, '6016', 2)[7], row(both, '6061', 1)[7], row(both, '6061', 2)[7]],
+    ['available', 'available', 'sold', 'available'], 'A\'s three are back, B\'s one is not');
+
+  const fake = world(false);
   const out = await inventoryService.revertSaleBundle('A', '888');
   assert.equal(out.ok, false, `nothing is guessed, got ${JSON.stringify(out)}`);
   assert.match(out.message, /Nothing was reverted: 6061 \(which of two bales of this number sold to ABBA that day was this sale's could not be told\)\./);

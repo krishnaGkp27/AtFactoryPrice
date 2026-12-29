@@ -5,7 +5,8 @@
  * price updates, corrected bale numbers and designs, returns and whole-sale
  * reverts, in a random order, through the real executors. The truth is kept
  * apart: for each than, the rate the LEDGER was debited at when it was sold.
- * Every credit a return or a revert posts must be that.
+ * Every credit a return or a revert posts must be that, and a revert puts back
+ * nothing another sale sold.
  *
  * Two worlds. In today's nothing writes over a sold than's rate cell, so every
  * credit is exact. In the one before 29-Dec-2026 no sale said that its rows
@@ -54,7 +55,7 @@ async function live(seed, { overwritten }) {
   const told = {}; // uid -> [{ key: buyer and day, rate, at, soldAll, id }, …] every sale that named it and sold goods of its bale
   const backs = {}; // a bale as it came in -> the moments goods of it came back, or its design was corrected
   let moment = 0;
-  const tally = { sales: 0, twins: 0, returns: 0, reverts: 0, renumbers: 0, designs: 0, credits: 0, noAnswer: 0 };
+  const tally = { sales: 0, twins: 0, returns: 0, reverts: 0, shared: 0, left: 0, renumbers: 0, designs: 0, credits: 0, noAnswer: 0 };
   const wrong = [];
   reset(Object.keys(numbers).flatMap((p) => [1, 2, 3].map((t) => than(p, t, { design: numbers[p], rate: 1400 }))));
   const rowsNow = () => w.inventoryRepository.getAll(true);
@@ -165,18 +166,28 @@ async function live(seed, { overwritten }) {
       numbers[p] = numbers[p] === '9037' ? '44200' : '9037';
       w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === p).forEach((r) => { r[3] = numbers[p]; });
       w.inventoryRepository.invalidateCache();
-    } else if (x < 0.74) { // a whole sale undone, while its goods are all still that sale's
+    } else if (x < 0.74) { // a whole sale undone, whatever else was sold of its bales, to the same buyer on the same day too
       const id = sales.length ? pick(sales) : '';
       const mine = rows.filter((r) => r.status === 'sold' && uids[r.baleUid].sale === id);
       const aj = id ? w.requestOf(id) : {};
-      const named = (aj.items || []).map((i) => rows.filter((r) => (i.baleUid ? r.baleUid === i.baleUid : mine.some((m) => m.packageNo === r.packageNo)))).flat();
-      if (!mine.length || aj.action !== 'sale_bundle' || named.some((r) => r.status === 'sold' && !mine.includes(r))) continue;
+      if (!mine.length || aj.action !== 'sale_bundle') continue;
+      sales.splice(sales.indexOf(id), 1);
+      const named = rows.filter((r) => r.status === 'sold' && !mine.includes(r)
+        && aj.items.some((i) => (i.baleUid ? r.baleUid === i.baleUid : mine.some((m) => m.packageNo === r.packageNo))));
       book.credits = [];
-      const { res } = await run({ action: 'revert_sale_bundle', saleRefId: id, customer: aj.customer });
-      if (!res.ok) continue;
-      tally.reverts += 1;
+      const { id: undo, res } = await run({ action: 'revert_sale_bundle', saleRefId: id, customer: aj.customer });
+      if (!res.ok) w.queueRow(undo)[4] = 'rejected';
       const back = new Set((await rowsNow()).filter((r) => r.status === 'available').map((r) => r.baleUid));
-      const undone = mine.filter((r) => back.has(r.baleUid));
+      const undone = rows.filter((r) => r.status === 'sold' && back.has(r.baleUid));
+      const others = undone.filter((r) => !mine.includes(r));
+      if (others.length) wrong.push(`seed ${seed} revert: put back ${others.map((r) => `${r.packageNo}/${r.thanNo}`)}, sold by another sale`);
+      const left = mine.filter((r) => !undone.includes(r));
+      const said = `${res.creditNote || ''} ${res.message || ''}`;
+      if (left.length && !/Left as they are|Nothing was reverted/.test(said)) wrong.push(`seed ${seed} revert: left ${left.length} without a word`);
+      tally.reverts += 1;
+      if (named.length) tally.shared += 1;
+      tally.left += left.length;
+      if (!undone.length) continue;
       check(undone, w.credited(), 'revert');
       cameBack(undone);
     } else { // a typed return
@@ -215,7 +226,8 @@ for (const [name, overwritten] of [['today: no cell of sold goods is written ove
       for (const [k, v] of Object.entries(r.tally)) total[k] = (total[k] || 0) + v;
     }
     assert.deepEqual(wrong.slice(0, 5), [], `${wrong.length} wrong of ${total.credits}`);
-    assert.ok(total.returns > HISTORIES && total.reverts > 2 && total.twins > 2 && total.renumbers > 2 && total.designs > 2, JSON.stringify(total));
+    assert.ok(total.left <= 3 + total.reverts / 10, JSON.stringify(total)); // two sales of one day name it and the records do not say which sold it
+    assert.ok(total.returns > HISTORIES && total.reverts > 2 && total.shared > 2 && total.twins > 2 && total.renumbers > 2 && total.designs > 2, JSON.stringify(total));
     if (!overwritten) assert.equal(total.noAnswer, 0);
     else assert.ok(total.noAnswer < total.credits / 5, JSON.stringify(total));
     if (process.env.RET9_HISTORIES) console.log(name, JSON.stringify(total));
