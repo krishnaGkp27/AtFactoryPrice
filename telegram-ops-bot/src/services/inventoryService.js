@@ -2419,7 +2419,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           failedItems.push(shape(it, 'not part of the sale already booked under this request — raise a fresh request if it is still to be sold'));
         }
       }
-      const bookEnrich = aj.enrichment || enrichment;
+      // The rates that run saved, else the ones typed now. Never the door's
+      // placeholder (a rate of 0), which debited the missing book rows at nothing.
+      const bookEnrich = require('./chargedRate').chargedWith(aj) || enrichment || aj.enrichment;
       const wrote = [];
       if (!booked.transactions.length) {
         try {
