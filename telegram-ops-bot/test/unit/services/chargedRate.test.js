@@ -334,6 +334,8 @@ test('a twin rejected while the sale was running does not take the sale\'s line'
   w.fake._store.get('BaleMovements')[1][0] = iso(0);
   w.queueRow(sale.id)[6] = iso(20);
   request({ ...requestOf(sale.id), enrichment: { ratePerUnitByDesign: { 44200: 0 } } }, { status: 'rejected', at: iso(5) });
+  // Nor does a return of the same buyer and day that names the bale.
+  request({ ...requestOf(sale.id), action: 'return_bundle', enrichment: undefined }, { status: 'approved', at: iso(6) });
   spoil();
   assert.deepEqual(await charged('8801/1'), [1450]);
 });
@@ -361,6 +363,35 @@ test('a sale from before the history was kept, whose goods were moved to the bal
   [a[0], b[0]] = ['6148', '6147'];
   spoil();
   assert.deepEqual(await charged('6148/1'), [1500]);
+});
+
+test('goods of a design with no price, sold at 0: said to be sold at 0, not "no rate on record"', async () => {
+  reset(bale('8801', 1, { rate: 0 }));
+  await sellThans(['8801/1'], 0);
+  const [row] = await atChargedRates(await w.inventoryRepository.getAll(true));
+  assert.deepEqual([row.pricePerYard, row.chargedNothing], [0, true]);
+});
+
+test('one sale of bales in two stores, each item with its own store', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 1, { wh: 'Kano office' })]);
+  const row = (p, store) => ({ type: 'package', packageNo: p, warehouse: store });
+  await run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos',
+    items: [row('8801', 'Lagos'), row('8802', 'Kano office')], yardsByDesign: { 44200: 60 } }, rates({ 44200: 1450 }));
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8802/1'), [1450, 1450]);
+});
+
+test('a whole bale of two designs, the number of one part corrected since: both parts at what the ledger was debited', async () => {
+  reset([than('8801', 1), than('8801', 2, { design: '9006' })]);
+  await sellBales(['8801'], { 44200: 1450, 9006: 1200 });
+  assert.deepEqual(w.book.debits.map((d) => [d.design, d.yards, d.pricePerYard]), [['44200', 60, 1450]]);
+  await movesRepo.append([{
+    movedOn: '2026-12-05', baleNo: '8810', design: '9006', shade: '1', container: 'Jul26', thans: 1,
+    fromState: 'sold @ Lagos', toState: 'sold @ Lagos', kind: 'renumber', ref: 'was 8801', user: 'admin:777',
+  }]);
+  w.cellsOf('8801/2')[0] = '8810';
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8810/2'), [1450, 1450]);
 });
 
 test('a sale at no rate charged nothing: 0, so the approving admin is asked', async () => {

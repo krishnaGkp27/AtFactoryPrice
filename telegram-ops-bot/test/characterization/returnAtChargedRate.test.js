@@ -17,6 +17,7 @@ process.env.EMPLOYEE_IDS = '555';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const w = require('../helpers/saleWorld');
+const { lastKb } = require('../helpers/charFixture');
 
 const { than, reset, sellThans, sellBales, overwriteRate, newPrice, typedReturn, tileReturn, approve, credited, book, requestOf, queueRow, statusOf, run } = w;
 const approvalCards = w.req('services/approvalCards');
@@ -150,6 +151,23 @@ test('goods sold at 0: both doors and the approving admin are told so, and the a
     assert.match(tap.reply, /Tap ⏭ No credit for these, or type a rate per yard to credit\./);
     assert.doesNotMatch(tap.reply, /was charged, for example|no rate on the sale record/);
     assert.equal(requestOf(r.id).approvals, undefined, 'nothing is signed before the admin has decided');
+  }
+});
+
+test('…and a rate the admin types for them is what is credited, once the other admin has checked it', async () => {
+  for (const [raise, listPrice] of [[() => typedReturn('Return 8801'), 1000], [() => tileReturn('Buyer One', '8801'), 1000], [() => typedReturn('Return 8801'), 0]]) {
+    reset(bale('8801', 1, { rate: listPrice }));
+    await sellThans(['8801/1'], 0);
+    const r = await raise();
+    const tapOn = (bot, uid, re) => w.controller.handleCallbackQuery(bot, w.cb(lastKb(bot).map((b) => b.callback_data).find((d) => re.test(d)), uid, 51));
+    const first = await approve(r.id, '777');
+    await w.controller.handleMessage(first.bot, w.message('1200', '777'));
+    await tapOn(first.bot, '777', /^rb:ry:/);
+    assert.equal(credited(), 0);
+    const second = await approve(r.id, '888');
+    await tapOn(second.bot, '888', /^rb:rk:/);
+    assert.equal(queueRow(r.id)[4], 'approved');
+    assert.equal(credited(), 36000);
   }
 });
 

@@ -66,6 +66,10 @@ test('Snap Sale and the single-than sale write the charged rate in the write tha
   await snapSale('8801', '44200', 0);
   assert.equal(rateCell('8801/1'), 1000);
   assert.equal(statusOf('8801/1'), 'sold');
+  assert.equal(w.cellsOf('8801/1')[11], 'Buyer One');
+  reset(bale());
+  await sellOneThan('8801/1', '44200', 0);
+  assert.deepEqual([rateCell('8801/1'), statusOf('8801/1')], [1000, 'sold']);
 });
 
 test('a whole-bale sale of two bales: each keeps its rate through later sales and price updates', async () => {
@@ -121,6 +125,10 @@ test('a than added with Edit Bale takes the bale\'s price, not the rate of a tha
   assert.equal(res.ok, true, res.message);
   assert.equal(rateCell('8801/6'), 1700);
   assert.equal(statusOf('8801/6'), 'available');
+  // What is left of the bale has no price yet: the price of its design.
+  reset([than('8801', 1, { rate: 0 }), than('8802', 1, { rate: 1600 })]);
+  assert.equal((await edit.apply(await addThan(), '777')).ok, true);
+  assert.equal(rateCell('8801/2'), 1600);
 });
 
 /** ✏️ Edit Bale adds one than to bale 8801; `o`: a new number, a new design. */

@@ -144,3 +144,28 @@ test('Data Health: a clean night is on record too; a failed or switched-off run 
   assert.equal(read, 0);
   inventoryRepository.getAll = orig;
 });
+
+test('Data Health: a clean night runs once, at its hour or after it, and is recorded', async () => {
+  const { schedulerTick, _forgetRunDay } = sentinel._internals;
+  settings = { SENTINEL_HOUR: 20 };
+  const sheets = req('repositories/sheetsClient');
+  const orig = sheets.readRange;
+  let read = 0;
+  sheets.readRange = async () => { read += 1; return []; };
+  req('repositories/inventoryRepository').invalidateCache();
+  try {
+    database();
+    _forgetRunDay();
+    const bot = createFakeBot();
+    await schedulerTick(bot, { day: MONDAY, hour: 19 });
+    assert.deepEqual([read, table.length], [0, 0], 'before its hour');
+    await schedulerTick(bot, { day: MONDAY, hour: 20 });
+    assert.ok(read > 0);
+    assert.deepEqual(table.map((r) => [r.job, r.day, r.status]), [['data_health', MONDAY, 'ok']]);
+    table = []; // as without a database: the memory holds the day
+    await schedulerTick(bot, { day: MONDAY, hour: 21 });
+    assert.equal(table.length, 0);
+    await schedulerTick(bot, { day: '2026-12-29', hour: 23 });
+    assert.deepEqual(table.map((r) => r.day), ['2026-12-29'], 'the next night, also when its hour was missed');
+  } finally { sheets.readRange = orig; }
+});

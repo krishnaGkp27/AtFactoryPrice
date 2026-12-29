@@ -221,5 +221,5 @@ module.exports = {
   fake, req, controller, inventoryRepository, inventoryService, sessionStore, book, INV, MOVES, createFakeBot, cb,
   than, reset, request, run, rates, queueRow, requestOf, tick, newId,
   sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, asOlderSales, overwriteRate, credited,
-  typedReturn, tileReturn, approve, textsTo, plain,
+  typedReturn, tileReturn, approve, message, textsTo, plain,
 };
