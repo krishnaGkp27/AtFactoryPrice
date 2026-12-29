@@ -105,13 +105,18 @@ which of the two applies.
   incident waiting: RET-4 `return_thans` flips per than (2 writes each, the credit
   only after the loop — a mid-loop refusal under-credits the customer on the
   re-approve) and `revertSaleBundle` undoes per item. Batch both the way
-  `markItemsSold` does. Ranked first among the owed loops.
+  `markItemsSold` does. Ranked first among the owed loops. **The money part is closed
+  since 29-Dec-2026 (FIX-RETURNBOOKS, `RET-9_RETURN_AT_CHARGED_RATE.md` §6): what came
+  back before the refusal is credited, the rest is named. One write for the lot is
+  still owed.**
 - **Other large loops** (a 43-bale dispatch, a 64-than return): batch them the same
   way. Ranked by realistic size in the review (spec §7).
-- `updatePrice` on a sale stamps the negotiated rate on every row of the bale in that
+- ~~`updatePrice` on a sale stamps the negotiated rate on every row of the bale in that
   warehouse, **including thans sold earlier to someone else at another rate** —
   carried over unchanged from the old per-item path; it rewrites history on those
-  rows and needs your ruling.
+  rows and needs your ruling.~~ **Ruled and built 29-Dec-2026 (RET-9):** goods already
+  sold keep the rate their customer was charged; a sale's stamp and Update Price reach
+  unsold rows only.
 
 ## 7. Adversarial review, 26-Sep-2026 (before shipping)
 

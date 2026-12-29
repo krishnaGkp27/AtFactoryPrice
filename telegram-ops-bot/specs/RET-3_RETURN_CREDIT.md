@@ -19,7 +19,9 @@ zero. Stock came back; the customer's debt stayed. (Audit theme 1,
 2. The sold Inventory row's own price. The sale executor stamps the enriched
    sale rate onto the row, so this is the booked rate unless a price edit
    followed the sale. Transactions could not be the source: it has no bale
-   column to look up by.
+   column to look up by. **Since RET-9 (29-Dec-2026) the rate is read from the
+   approved sale's own record first; the row's price stands in only when that
+   sale cannot be found or names no rate — `RET-9_RETURN_AT_CHARGED_RATE.md`.**
 3. Nothing → the stock still flips, and the missing credit is reported as a
    book failure on the approve reply (🛑 line) and in AuditLog
    (`erp_hook_failed`), never a silent ₦0.

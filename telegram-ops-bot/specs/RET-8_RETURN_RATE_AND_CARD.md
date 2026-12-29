@@ -1,6 +1,8 @@
 # RET-8 — the return's missing rate, and a shorter approval card (CARD-8, CARD-9)
 
-Shipped 20-Nov-2026. Three changes, one owner decision. Builds on RET-3
+Shipped 20-Nov-2026. (Since RET-9, 29-Dec-2026, "a rate on the sale record" is the rate the
+approved sale charged, not the stock row's cell; the "last paid" chip of §5 appears since then
+too: it asked for its function under a wrong name.) Three changes, one owner decision. Builds on RET-3
 (credit at the booked rate), RET-5 / RET-7 (the typed return line) and the
 PRC-2 amount step (`specs/PRC-2_ASK_AN_ADMIN.md`), whose guards it copies.
 
