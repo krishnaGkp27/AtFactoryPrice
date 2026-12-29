@@ -325,6 +325,33 @@ test('SFS-2: the year is on the dates once a design was supplied in two; a cell 
   assert.match(p.text, /📅 after Sallah · 🚢 Mar26/);
 });
 
+test('SFS-2: a duration over a year\'s end puts the year on the dates; one store spelled two ways is one store', async () => {
+  bale(1, '9006', 1); bale(2, '9006', 1, { wh: 'KANO OFFICE' }); bale(3, '9006', 1);
+  sell('Customer A', '2025-01-20', 1, [1]); sell('Customer A', '2025-12-20', 2); sell('Customer A', '2026-02-01', 3, [1]);
+  const p = new Phone();
+  await p.tap('sd:warehouse');
+  assert.deepEqual(p.rows, [['🏭 Kano office'], ['❌ Close'], ['🏠 Back to menu']]);
+  await p.press('🏭 Kano office');
+  assert.deepEqual(p.rows[0], ['9006 (7t)']);
+  await p.press(/^9006/);
+  await p.tap('sdd:ks:dd:2025-02-01'); await p.tap('sdd:ke:2025-02-01:dd:2026-01-31');
+  assert.match(p.text, /📆 01 Feb 2025 – 31 Jan 2026\n5t on 1 date/);
+  assert.deepEqual(p.rows[0], ['20 Dec 25 · 5t']);
+});
+
+test('SFS-2: hundreds of bales of one shade on one date still reach the phone, and what does not fit is counted', async () => {
+  for (let i = 0; i < 400; i += 1) bale(`LONG-NUMBER-${1000 + i}`, '9006', 1, { thans: 1 });
+  for (const r of sheet().slice(1)) { r[7] = 'sold'; r[11] = 'Customer A'; r[12] = '2026-05-01'; }
+  inventoryRepository.invalidateCache();
+  const p = new Phone();
+  await p.open(KANO); await p.press(/^9006/); await p.press(/^01 May/);
+  assert.match(p.text, /LONG-NUMBER-1000, .* …\+\d+ more\)/);
+  const named = p.text.match(/LONG-NUMBER-\d+/g).length;
+  assert.equal(named + Number(/…\+(\d+) more/.exec(p.text)[1]), 400);
+  assert.match(p.text, /Total: 400t · 12,000 yds$/);
+  assert.deepEqual(p.refused, []);
+});
+
 test('SFS-2: a long chip takes a row of its own, the others stay in pairs', async () => {
   const long = 'WHITE SOLID 90266-H PRINTED';
   [['9006', 4], [long, 3], ['9031-A', 2], ['9031-C', 1]].forEach(([d, n], i) => { bale(100 + i, d, 1, { thans: n }); sell('Customer A', '2026-05-01', 100 + i); });
@@ -455,10 +482,10 @@ test('SFS-2: goods that came back drop off, and an emptied screen says so', asyn
 test('SFS-2: a button left from an older card opens the nearest screen, never another person\'s or an error', async () => {
   owner();
   const p = new Phone();
-  await p.tap('sdd:g:0'); // no session: the warehouse list
-  assert.match(p.text, /Pick a warehouse/);
+  await p.tap('sdd:g:0'); // no session: the warehouse list, and why
+  assert.equal(p.text, '📦 Supply Details\n\nThat card had expired. Pick a warehouse to see its designs.');
   await p.tap('sdd:e:0'); // no warehouse picked yet
-  assert.match(p.text, /Pick a warehouse/);
+  assert.equal(p.text, '📦 Supply Details\n\nPick a warehouse to see its designs.');
   await p.press('🏭 Kano office');
   for (const [data, want] of [['sdd:g:99', /Most supplied first$/], ['sdd:e:0', /Most supplied first$/], ['sdd:cp:3', /Most supplied first$/], ['sdd:gp:99', /Most supplied first$/], ['sdd:gp:x', /Most supplied first$/]]) {
     await p.tap(data);
@@ -479,6 +506,44 @@ async function pickDay(p, iso) {
   await p.tap(cell.callback_data);
   return cell.callback_data;
 }
+
+test('SFS-2: ❌ Close and an empty calendar cell on an old card touch nothing else that is open', async () => {
+  owner();
+  const p = new Phone();
+  await p.open(KANO);
+  const close = p.button('❌ Close');
+  await p.tap(close); await p.tap(close); // a double tap stays closed
+  assert.equal(p.text, '📦 Closed.');
+  assert.equal(sessionStore.get('777'), null);
+  sessionStore.set('777', { type: 'supply_req_flow', step: 'cart', cart: [{ design: '9006' }] });
+  await p.tap(close);
+  assert.equal(p.text, '📦 Closed.');
+  await p.tap('sdd:ks:noop');
+  assert.equal(p.drawn, 0);
+  assert.equal(sessionStore.get('777').cart.length, 1, 'the cart is still there');
+});
+
+test('SFS-2: 📆 Pick dates tapped while a date card is on its way belongs to the design', async () => {
+  owner();
+  const p = new Phone();
+  await p.open(KANO); await p.press(/^9043-A/);
+  const [date, pick] = [p.button('07 Feb · 2t'), p.button('📆 Pick dates')];
+  const real = inventoryRepository.getSoldRows;
+  let release;
+  inventoryRepository.getSoldRows = async () => { const rows = await real(); await new Promise((r) => { release = r; }); return rows; };
+  try {
+    const slow = p.tap(date);
+    for (let i = 0; i < 50 && !release; i += 1) await new Promise(setImmediate);
+    const q = new Phone();
+    await q.tap(pick);
+    assert.match(q.text, /^🧵 9043-A · Kano office\n\nFrom which date/);
+    release(); await slow;
+    assert.equal(p.drawn, 0);
+    inventoryRepository.getSoldRows = real;
+    await q.press('⬅ Back');
+    assert.match(q.text, /13t on 2 dates/);
+  } finally { inventoryRepository.getSoldRows = real; }
+});
 
 test('SFS-2: 📆 Pick dates — the start day, the end day; designs, dates and totals then count that duration only', async () => {
   owner();
@@ -530,8 +595,9 @@ test('SFS-2: 📆 Pick dates from a design keeps the design; Back leaves the cal
   const start = await pickDay(p, '2026-02-07');
   await p.tap(start); // a double tap on the start day does not end the duration there
   assert.match(p.text, /From 07 Feb 2026 — to which date\? Tap a day\.$/);
-  await p.press('⬅ Back'); // from the end day: the start day again
+  await p.press('⬅ Back'); // from the end day: the start day again, in the month that was reached
   assert.match(p.text, /From which date\? Tap a day\.$/);
+  assert.equal(p.rows[0][1], 'February 2026');
   await pickDay(p, '2026-02-07');
   const noop = p.kb.flat().find((b) => /:noop$/.test(b.callback_data)).callback_data;
   await p.tap(noop);
@@ -569,16 +635,23 @@ test('SFS-2: a duration with nothing in it says so; it is kept for the next ware
   const p = new Phone();
   await p.open(KANO); await p.press('📆 Pick dates');
   await pickDay(p, '2026-04-01'); await pickDay(p, '2026-04-30');
-  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Apr – 30 Apr 2026\n\nNothing was supplied from here on these dates.');
+  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Apr – 30 Apr 2026\n1t with no readable date, not counted here\n\nNothing was supplied from here on these dates.');
   assert.deepEqual(p.rows, [['📆 Pick dates', 'All dates'], ['⬅ Warehouses', '❌ Close']]);
   await p.press('All dates');
   assert.match(p.text, /2 designs · 15t/);
   await p.press(/^9043-A/); await p.press('📆 Pick dates');
   await pickDay(p, '2026-03-01'); await pickDay(p, '2026-03-31');
-  assert.equal(p.text, '🧵 9043-A · Kano office\n📆 01 Mar – 31 Mar 2026\n\nNothing of this design was supplied from here on these dates.');
+  assert.equal(p.text, '🧵 9043-A · Kano office\n📆 01 Mar – 31 Mar 2026\n1t with no readable date, not counted here\n\nNothing of this design was supplied from here on these dates.');
   assert.deepEqual(p.rows, [['📆 Pick dates', 'All dates'], ['⬅ Designs', '❌ Close']]);
   await p.press('⬅ Designs');
-  assert.match(p.text, /📆 01 Mar – 31 Mar 2026\n1 design · 1t/);
+  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Mar – 31 Mar 2026\n1 design · 1t · all containers\n1t with no readable date, not counted here\n\nMost supplied first');
+  // A design with every date readable says nothing about it; one empty day is "this date".
+  await p.press(/^9006/);
+  assert.equal(p.text, '🧵 9006 · Kano office\n📆 01 Mar – 31 Mar 2026\n1t on 1 date\n\nOldest first');
+  await p.press('📆 Pick dates'); await pickDay(p, '2026-03-05'); await pickDay(p, '2026-03-05');
+  assert.match(p.text, /📆 05 Mar 2026\n\nNothing of this design was supplied from here on this date\.$/);
+  await p.press('📆 Pick dates'); await pickDay(p, '2026-03-01'); await pickDay(p, '2026-03-31');
+  await p.press('⬅ Designs');
   await p.press('⬅ Warehouses'); await p.press('🏭 Lagos');
   assert.match(p.text, /Lagos\n📆 01 Mar – 31 Mar 2026\n1 design · 5t/);
   await p.open(KANO);

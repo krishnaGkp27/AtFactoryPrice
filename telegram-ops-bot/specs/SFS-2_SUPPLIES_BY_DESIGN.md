@@ -1,6 +1,6 @@
 # SFS-2 — Supplies of one warehouse by design (📦 Supply Details → 🏭 Warehouse wise)
 
-**Status: PROPOSAL, 29-Dec-2026, second layout. Nothing is built. Do not build before the owner's answer.**
+**Status: BUILT 29-Dec-2026, the day it was signed off (§11). The return-credit repair of §7 is a commit of its own.**
 
 ## 1. The ask (owner, 29-Dec-2026)
 
@@ -30,7 +30,17 @@ first); a chip is a **date and its thans**, not date · bale · rate · customer
 unit, bales + thans a **switch**; the warehouse leads **straight to the designs**, with no date
 screen in between; the last card lists the shades.
 
-## 2. What exists today (walked on the live code `610d9ab8`, made-up data)
+**The answer to the layout (owner, the same day):** "Deploy so that I can test immediately". Then:
+"Before you deploy let me know if the date is like the filter to select the duration?" He was told: no,
+each date chip is one day, and `📅 By date, all designs` is the list of dates there is today, not a
+filter; a duration can be added with the Sales Report's two taps (drawn with `📆 Pick dates` and
+`All dates`). His ruling: "So what is the purpose of it than, I am already been shown the design
+followed by supplies made on all dates? Instead of this let us use date picker."
+
+**Read as:** the button `📅 By date, all designs` goes, and the older list behind it with it;
+`📆 Pick dates` stands in its place. The date chips of a design stay as he sketched them.
+
+## 2. What existed before (walked on the live code `610d9ab8`, made-up data)
 
 | Screen (all under 📊 Reporting) | Shows | Missing |
 |---|---|---|
@@ -48,18 +58,17 @@ with each customer (no thans per shade; admins and managers).
 - His first message names it ("the supply details for my particular warehouse"), it already
   starts with the warehouse, and `sdd:` is already routed: **no main-controller change**, no new
   tile, no sheet, Settings key, action code or approval change.
-- After the warehouse the **designs** open. Today's second screen, the date list he sketched on
-  24-Jul-2026 (SDD-1), stays as it is behind one button on the design screen,
-  `📅 By date, all designs`, with its own units (Kano office in thans, the others in bales) and
-  its sale-document buttons. It gets the shared `◀ Back` / `Next ▶` row at the same time: today it
-  draws every date on one card.
+- After the warehouse the **designs** open. The date list of 24-Jul-2026 (SDD-1: date → customer →
+  designs, with the 02-Aug sale-document buttons) is gone by his ruling above. What it showed is in
+  📒 Customer Supplies (customer → date, with `📄 Sale doc` and `🧮 Reconcile sale doc`) and, per
+  store and day, in 🏬 Store Sales.
 - Six taps from the main menu to the details, as on this button today.
 - Not chosen: a button of its own in Reporting (five taps, but the twelfth there; it can be done
   without the controller through a registry callback, as `rmc:start` is); inside 🏬 Store Sales
   (the first layout: his sketch has no date screen between warehouse and design, and he closed that
   tile to additions on 22-Sep); inside Stock by shade (seven taps, admins + Dispatch only).
 
-## 4. The layout (drawn through the real controller on a private copy; made-up figures)
+## 4. The screens (as the bot draws them; made-up figures)
 
 ```
 📦 Supply Details — Kano office
@@ -71,7 +80,7 @@ Most supplied first · page 1 of 2
 [9006 (13t)] [9031-A (13t)]
    … 12 chips
 [Show in bales + thans] [Next ▶]
-[📅 By date, all designs]
+[📆 Pick dates]
 [⬅ Warehouses] [❌ Close]
 ```
 
@@ -86,6 +95,7 @@ Oldest first · page 1 of 2
 [19 Feb · 1t] [02 Mar · 2t]
    … 12 chips
 [Show in bales + thans] [Next ▶]
+[📆 Pick dates]
 [⬅ Designs] [❌ Close]
 ```
 
@@ -107,23 +117,47 @@ Total: 11t · 330 yds
 After `Show in bales + thans` the same card reads ` 2 - Off White · 1B (6102)` and
 `Total: 1B + 6t · 330 yds`, and the button reads `Show in thans`.
 
+`📆 Pick dates` draws the Sales Report's month grid twice, `From which date? Tap a day.` and
+`From 01 Nov 2026 — to which date? Tap a day.`, and then the screen it was opened from:
+
+```
+📦 Supply Details — Kano office
+📆 01 Nov – 30 Nov 2026
+2 designs · 13t · all containers
+
+Most supplied first
+
+[9043-A (11t)] [9031-C (2t)]
+[Show in bales + thans]
+[📆 Pick dates] [All dates]
+[⬅ Warehouses] [❌ Close]
+```
+
 ## 5. Rules of the view
+
+- **The duration** (his "date picker"): start day, then end day, both counted; the same day twice is a
+  one-day duration. It is on the designs and on a design's dates, holds for both, and for the next
+  warehouse, until `All dates` or until the tile is opened again. Every chip, header and total counts
+  that duration only. The calendar reaches back to the warehouse's first supply, never into the future.
+  The start day rides the end grid's buttons, so a double tap on it does not end the duration there.
+  A sale whose date cell nobody can read belongs to no duration: it is listed under All dates, and
+  the header of a duration says how much it leaves out (`5t with no readable date, not counted here`).
 
 - **Thans first, in every warehouse** (his "with suffix T", and the sketch's first chip is Lagos):
   one sold row = 1t. This departs from rule 6c's bales for a bale store and from this button's
-  owner-locked unit of July; the sketch is the ruling, to be recorded in 6c when it is built.
+  owner-locked unit of July; the sketch is the ruling, recorded in 6c.
 - **Bales + thans:** counted per supply, one customer on one date: a bale is `1B` when every than
   of it went to that customer on that date from that warehouse, else its thans (rule 6c as amended
   31-Aug-2026: packaging wins, Kano included). `countQty(rows, { received: true })` per customer and
-  date, then added up, so chips, headers and cards always agree. Store Sales, Customer Supplies and
-  the July date list still print a whole Kano bale in thans (the follow-up owed in rule 6c).
+  date, then added up, so chips, headers and cards always agree. Store Sales and Customer Supplies
+  still print a whole Kano bale in thans (the follow-up owed in rule 6c).
 - **A whole bale of several colours** (usual in Kano) is one line in that view,
   `Multi-colour · 1B (6120)`: its colours are in the thans view. Printing `1t` under each colour
   over `Total: 1B` did not add up. Never `Mixed`, which means no shade on record (rule 1f).
 - **The switch** is the button he drew, in his words, without an icon so that it fits half the
   width beside `Next ▶` (433 px of about 480 on his phone, measured on his screenshots). Alone it has
   a full row; with `◀ Back` and `Next ▶` both on screen it takes the row below. It is on all three
-  screens, not on the warehouse list or the July list, and keeps its state inside the session.
+  screens, not on the warehouse list, and keeps its state inside the session.
 - **Designs:** most supplied first, by thans (the order was left to the agent; he chose "most
   supplied first" for Design wise on 25-Jul, which counts bales), figure in brackets (his wording of
   09-Oct-2026). **Dates:** oldest first; a date cell that is not a date goes last, as typed, and
@@ -137,8 +171,8 @@ After `Show in bales + thans` the same card reads ` 2 - Off White · 1B (6102)` 
   (`Shade 3` when it has none, `Mixed` for no shade) and the bale numbers in brackets; the total with
   yards (his ruling of 25-Jul: yards only on the last level). Goods of two containers on one date
   are separate lines, each with its container, because colour lists and bale numbers differ between
-  containers. A card that would pass Telegram's limit shortens the bale numbers (`… and 48 more`),
-  never the quantities.
+  containers. A long date continues on further pages (20 lines a page), nothing cut; a customer whose
+  lines run over is named again at the top, `(continued)`.
 - **Containers:** no container step (his sketch has none, and Warehouse wise never had one); rule 6b
   is departed from and the header says `all containers`, the card names the container.
 - **Rate:** not shown. His first message asked for it, the sketch does not show it. On his word: one
@@ -150,19 +184,11 @@ After `Show in bales + thans` the same card reads ` 2 - Off White · 1B (6102)` 
 - A than returned drops off (it is no longer sold); an emptied list says so. A failed stock read is a
   message with a retry, never zeros.
 
-## 6. Checked before it was shown (private copy; nothing ran on a phone, live Telegram or the live sheet)
+## 6. Checked before the layout was shown
 
-Drawn through the real controller with a stand-in that refuses what Telegram refuses. Three
-independent reviewers (the sketch and his words; the counting on awkward data; the rules and the
-place); their findings are in §3 to §5. The final drawing on random made-up stock, four seeds:
-7,444 date cards, 1,826 designs, both views: every chip, header, line, customer total, card total
-and yards figure agreed with an independent count. `specs/SFS-2_prototype.patch` is the drawing
-aid (against `610d9ab8`): a REFERENCE for the build, not reviewed as code and without tests.
-
-For the build: rewrite the two tests that pin warehouse → dates
-(`test/characterization/supplyDetailsFlow.test.js`, `supplyDetailsContainer.test.js`), new tests on
-the strict bot, smoke S52.2 wants a menu exit in a new flow file (or keep the screens inside
-`supplyDetailsFlow.js`), the warehouse screen reads `Pick a warehouse to see its designs.`
+Drawn through the real controller with a stand-in that refuses what Telegram refuses, on a private
+prototype. Three independent reviewers (the sketch and his words; the counting on awkward data; the
+rules and the place); their findings are in §3 to §5.
 
 ## 7. Live fault found on the way (older than this; NOT fixed; asked again 29-Dec)
 
@@ -201,8 +227,45 @@ One button `🧵 By design` on the date screen of 🏬 Store Sales → designs �
 (`02 Sep · 8804 2t · 1,450 · Bello F…`), newest first, → a card with the rate. In the history of
 this file (commit `a1fc575e`).
 
-## 10. Asked of the owner, 29-Dec-2026 (second time)
+## 10. Still open, the owner's word
 
-1. His go for the three screens in 📦 Supply Details → 🏭 Warehouse wise.
-2. The repair of §7 first (recommended: yes).
-Offered, no answer needed: the rate line for admins; the Sales Access ticks on this button.
+- The rate on the card (left out: his sketch does not show it): one line per customer, admins only,
+  read as §8 says, never from the stock cell.
+- Whether the 🔐 Sales Access ticks should cover this button (rule 18 says not yet; they do not).
+
+## 11. The build (29-Dec-2026)
+
+`src/flows/supplyDetailsFlow.js`, rewritten: five steps (`pick_warehouse`, `pick_design`,
+`design_dates`, `design_day`, `pick_dates`), read-only. No controller, sheet, column, Settings key,
+action code or approval change; the `sd:warehouse` button and the `sdd:` route were there. Buttons say
+where they lead (`sdd:to:<step>`, `sdd:u:<b|t>`, pages by number), so a double tap does nothing twice.
+Each tap takes a turn: a slow stock read that comes back after a later tap, or after Close, draws
+nothing. A read that fails is `⚠️ The supplies could not be read just now.` with `🔄 Try again`. A card
+left from before a restart becomes the warehouse list (`That card had expired.`); ❌ Close and an empty
+calendar cell on such a card touch nothing else that is open.
+SDD-1's date, customer and detail screens and SDD-2's document buttons on them were deleted with their
+tests; `services/saleDocReconcile` stays (Customer Supplies, Design wise, transfers).
+
+Full gate on the code that went live: 6,304 tests, smoke 624, lint 0 errors. Tests: `test/characterization/supplyDetailsFlow.test.js` (the real controller, the real stock
+repository over an in-memory sheet, a bot that refuses what Telegram refuses): his sketch word for
+word, the switch, whole bales, colours, containers, names with Markdown marks, pages, two years, the
+date picker and its limits, a failed read, overtaken reads, returned goods, old buttons, and random
+stock against a count of its own in both views, with and without a duration.
+
+Reviewed the same day by two independent readers (the taps and the calendar; the figures and the
+words): no major point. One counted 10,700 screens and 3,700 date cards on its own from the raw rows,
+in both views, with and without a duration: no figure differed. Closed with tests: what a duration
+leaves out is said; ⬅ Back on the end grid stays in the month that was reached; the year is on the
+chips when a duration runs over a year's end; one store spelled in two letter cases is one store;
+❌ Close and empty cells of old cards. **Known, older than this and not changed here:** the colour name
+of a shade on a design's SECOND catalogue page is not found (`approvalCards.shadeNamesFor` reads one
+page; the sale and return cards share it); a card picked up again 15 to 30 minutes after it was left
+can be deleted by the janitor while in use (`sessionJanitor.tick`). **To tell the owner:** an employee
+who has Supply Details but no place ticked in 🔐 Sales Access has no list of ONE warehouse by date any
+more (Store Sales and Customer Supplies are hidden from them); Design / Product wise → 📅 Date-wise
+still gives them the dates of all warehouses, with the sale documents.
+
+**Owner's live check:** 📊 Reporting → 📦 Supply Details → 🏭 Warehouse wise → Kano office (designs,
+most supplied first) → a design (dates, oldest first) → a date (customer, shades, bale numbers) →
+`Show in bales + thans` → ⬅ Dates → ⬅ Designs → `📆 Pick dates` → a start day, an end day (the header
+shows the duration, the figures shrink to it) → `All dates` → Lagos.

@@ -59,6 +59,7 @@ const { lagosISO } = require('../utils/dateCalendar');
 const dateRange = require('../utils/dateRange');
 const pager = require('../utils/listPager');
 const shadeWords = require('../utils/shadeWords');
+const { joinWithin } = require('../utils/textBudget');
 const auth = require('../middlewares/auth');
 const logger = require('../utils/logger');
 
@@ -71,7 +72,7 @@ const CHIP_ROWS = 7;        // rows of chips a page may take
 const HALF_WIDTH = 21;      // characters a half-width button shows on the owner's phone
 const CARD_LINES = 20;      // shade lines on one page of a date card
 const CARD_ROOM = 3300;     // characters those lines may take (a message holds 4,096)
-const MOST_NUMBERS = 300;   // bale numbers printed on one line
+const NUMBERS_ROOM = 2800;  // characters of bale numbers on one line
 
 /* ───────────────────────────── words ───────────────────────────── */
 
@@ -142,14 +143,15 @@ function qty(rows, session, roster) {
   return unitDisplayService.formatCounts({ ...countPackages(rows, roster), empty: '0t' });
 }
 
-const warehouseOf = (r) => r.warehouse || '—';
+const warehouseOf = (r) => str(r.warehouse) || '—';
 const designKey = (r) => upper(r.design) || '—';
 
 /**
  * The stock behind a screen, one read: `every` sold row (each with its `day`),
  * `sold` = what the chosen warehouse supplied inside the chosen duration, and
  * every bale's number of thans. A date cell nobody could read belongs to no
- * duration: it is listed, as typed, under All dates only.
+ * duration: it is listed, as typed, under All dates; `undated` is what a
+ * duration leaves out, and the screen says so.
  */
 async function load(session) {
   const roster = unitDisplayService.buildBaleRoster(await inventoryRepository.getAll());
@@ -157,11 +159,12 @@ async function load(session) {
     const iso = normalizeSalesDate(r.soldDate);
     return { ...r, day: iso || str(r.soldDate), dated: !!iso };
   });
-  const mine = every.filter((r) => warehouseOf(r) === session.warehouse);
+  const mine = every.filter((r) => upper(warehouseOf(r)) === upper(session.warehouse));
   // The calendar reaches back to this warehouse's first supply.
   session._first = mine.reduce((a, r) => (r.dated && (!a || r.day < a) ? r.day : a), '');
   const { range } = session;
-  return { every, roster, sold: range ? mine.filter((r) => r.dated && r.day >= range.from && r.day <= range.to) : mine };
+  if (!range) return { every, roster, sold: mine, undated: [] };
+  return { every, roster, sold: mine.filter((r) => r.dated && r.day >= range.from && r.day <= range.to), undated: mine.filter((r) => !r.dated) };
 }
 
 /* ───────────────────────────── buttons ───────────────────────────── */
@@ -229,24 +232,29 @@ function rangeLine(session) {
   return `📆 ${range.from === range.to ? dayText(range.from, 'full') : dateRange.rangeLabel(range.from, range.to)}\n`;
 }
 
+/** What a duration cannot count, said in the header; nothing when every date can be read. */
+const undatedLine = (rows, session, roster) => (rows.length ? `_${qty(rows, session, roster)} with no readable date, not counted here_\n` : '');
+
+/** `on this date` for a one-day duration, else `on these dates`. */
+const onDates = ({ range }) => (range.from === range.to ? 'on this date' : 'on these dates');
+
 const exitRow = (label, step) => [{ text: label, callback_data: `sdd:to:${step}` }, { text: '❌ Close', callback_data: 'sdd:close' }];
 
 /* ───────────────────────────── the screens ───────────────────────────── */
 
 /** The warehouses that have supplied, the most recent supplier first. */
 async function warehousesScreen(session, { every }) {
-  const last = new Map();
-  for (const r of every) {
-    const wh = warehouseOf(r);
-    if (!last.has(wh)) last.set(wh, '');
-    if (r.dated && r.day > last.get(wh)) last.set(wh, r.day);
-  }
-  session._whs = [...last.keys()].sort((a, b) => last.get(b).localeCompare(last.get(a)) || a.localeCompare(b));
-  if (!last.size) {
+  session._whs = [...groupBy(every, (r) => upper(warehouseOf(r))).values()]
+    .map((rows) => ({ name: warehouseOf(rows[0]), last: rows.reduce((a, r) => (r.dated && r.day > a ? r.day : a), '') }))
+    .sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name))
+    .map((w) => w.name);
+  if (!session._whs.length) {
     return { text: '📦 *Supply Details*\n\n_No supplies recorded yet._', rows: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] };
   }
+  const { reopened } = session;
+  session.reopened = false;
   return {
-    text: '📦 *Supply Details*\n\n_Pick a warehouse to see its designs._',
+    text: `📦 *Supply Details*\n\n_${reopened ? 'That card had expired. ' : ''}Pick a warehouse to see its designs._`,
     rows: [
       ...session._whs.map((w, i) => [{ text: `🏭 ${w}`, callback_data: `sdd:w:${i}` }]),
       closeRow(),
@@ -259,11 +267,12 @@ const warehouseHead = (session) => `📦 *Supply Details* — ${bold(session.war
 const designHead = (session) => `🧵 ${bold(session.design.name)} · ${bold(session.warehouse)}\n`;
 
 /** The designs this warehouse has supplied, most supplied first. */
-async function designsScreen(session, { sold, roster }) {
+async function designsScreen(session, { sold, undated, roster }) {
   const head = warehouseHead(session) + rangeLine(session);
+  const left = undatedLine(undated, session, roster);
   if (!sold.length) {
     return session.range
-      ? { text: `${head}\n_Nothing was supplied from here on these dates._`, rows: [datesRow(session), exitRow('⬅ Warehouses', 'pick_warehouse')] }
+      ? { text: `${head}${left}\n_Nothing was supplied from here ${onDates(session)}._`, rows: [datesRow(session), exitRow('⬅ Warehouses', 'pick_warehouse')] }
       : { text: `${head}\n_Nothing is recorded as supplied from here any more._`, rows: [exitRow('⬅ Warehouses', 'pick_warehouse')] };
   }
   const list = [...groupBy(sold, designKey)]
@@ -273,7 +282,7 @@ async function designsScreen(session, { sold, roster }) {
   const pg = chipPage(list.map((d, i) => ({ text: `${d.name} (${qty(d.rows, session, roster)})`, callback_data: `sdd:g:${i}` })), session.designPage);
   session.designPage = pg.page;
   return {
-    text: `${head}${plural(list.length, 'design')} · ${qty(sold, session, roster)} · all containers\n\n`
+    text: `${head}${plural(list.length, 'design')} · ${qty(sold, session, roster)} · all containers\n${left}\n`
       + `_Most supplied first${pager.pageSuffix(pg)}_`,
     rows: [
       ...pg.rows,
@@ -285,26 +294,29 @@ async function designsScreen(session, { sold, roster }) {
 }
 
 /** The dates one design went out on, oldest first. */
-async function datesScreen(session, { sold, roster }) {
+async function datesScreen(session, { sold, undated, roster }) {
   const mine = sold.filter((r) => designKey(r) === session.design.key);
   const head = designHead(session) + rangeLine(session);
   const by = groupBy(mine, (r) => r.day);
   const days = [...by.keys()].sort(byDay);
   session._ddays = days;
+  const left = undatedLine(undated.filter((r) => designKey(r) === session.design.key), session, roster);
   if (!days.length) {
     return session.range
-      ? { text: `${head}\n_Nothing of this design was supplied from here on these dates._`, rows: [datesRow(session), exitRow('⬅ Designs', 'pick_design')] }
+      ? { text: `${head}${left}\n_Nothing of this design was supplied from here ${onDates(session)}._`, rows: [datesRow(session), exitRow('⬅ Designs', 'pick_design')] }
       : { text: `${head}\n_Nothing here any more — it may have been returned._`, rows: [exitRow('⬅ Designs', 'pick_design')] };
   }
   const real = days.filter(isDay);
-  const year = new Set(real.map((d) => d.slice(0, 4))).size > 1 ? 'short' : '';
+  // The year is on the chips as soon as the header, or the dates, hold two.
+  const ends = session.range ? [session.range.from, session.range.to] : [];
+  const year = new Set([...real, ...ends].map((d) => d.slice(0, 4))).size > 1 ? 'short' : '';
   let span = ''; // the chosen duration is already in the header
   if (!session.range && real.length === 1) span = `\n${dayText(real[0], 'full')}`;
   if (!session.range && real.length > 1) span = `\n${dateRange.rangeLabel(real[0], real[real.length - 1])}`;
   const pg = chipPage(days.map((d, i) => ({ text: `${dayText(d, year)} · ${qty(by.get(d), session, roster)}`, callback_data: `sdd:e:${i}` })), session.datePage);
   session.datePage = pg.page;
   return {
-    text: `${head}${qty(mine, session, roster)} on ${plural(days.length, 'date')}${span}\n\n_Oldest first${pager.pageSuffix(pg)}_`,
+    text: `${head}${qty(mine, session, roster)} on ${plural(days.length, 'date')}${span}\n${left}\n_Oldest first${pager.pageSuffix(pg)}_`,
     rows: [...pg.rows, ...controlRows(session, pg, (n) => `sdd:ep:${n}`), datesRow(session), exitRow('⬅ Designs', 'pick_design')],
   };
 }
@@ -313,9 +325,7 @@ async function datesScreen(session, { sold, roster }) {
 function baleNumbers(rows) {
   const by = new Map();
   for (const r of rows) by.set(str(r.packageNo) ? baleGroupKey(r) : '', str(r.packageNo) || '?');
-  const nos = [...by.values()].sort(cmpNumericAware).map(mdEsc);
-  if (nos.length <= MOST_NUMBERS) return nos.join(', ');
-  return `${nos.slice(0, MOST_NUMBERS).join(', ')} … and ${nos.length - MOST_NUMBERS} more`;
+  return joinWithin([...by.values()].sort(cmpNumericAware).map(mdEsc), NUMBERS_ROOM);
 }
 
 /**
@@ -383,7 +393,8 @@ function gridScreen(session, ym, from) {
   const head = session.gridOf === 'design_dates' ? designHead(session) : warehouseHead(session);
   const rows = dateRange.rangeGridRows(from ? `sdd:ke:${from}` : 'sdd:ks', ym || (from || today).slice(0, 7), from, {
     maxDaysBack: Math.max(1, dateRange.dayNo(today) - dateRange.dayNo(session._first || today)),
-    tail: [{ text: '⬅ Back', callback_data: from ? 'sdd:ks' : 'sdd:kx' }, { text: '🏠 Menu', callback_data: 'act:__back__' }],
+    // Back from the end day: the start grid again, in the month that was reached.
+    tail: [{ text: '⬅ Back', callback_data: from ? `sdd:ks:dm:${from.slice(0, 7)}` : 'sdd:kx' }, { text: '🏠 Menu', callback_data: 'act:__back__' }],
   });
   return { text: `${head}\n${from ? `From ${dayText(from, 'full')} — to which date? Tap a day.` : 'From which date? Tap a day.'}`, rows };
 }
@@ -469,7 +480,7 @@ async function onGrid(bot, chatId, userId, session, data) {
     if (!from) from = value;
   }
   // The screen it was opened from is the one it returns to.
-  if (session.step !== 'pick_dates') session.gridOf = session.step === 'design_dates' ? 'design_dates' : 'pick_design';
+  if (session.step !== 'pick_dates') session.gridOf = ['design_dates', 'design_day'].includes(session.step) ? 'design_dates' : 'pick_design';
   session.step = 'pick_dates';
   takeTurn(userId, session);
   sessionStore.set(userId, session);
@@ -484,8 +495,21 @@ async function handleCallback(bot, query) {
   const chatId = query.message.chat.id;
   try { await bot.answerCallbackQuery(query.id); } catch (_) { /* stale tap */ }
   const go = (step) => draw(bot, chatId, userId, step);
+  const closeCard = async () => {
+    try {
+      await bot.editMessageText('📦 Closed.', {
+        chat_id: chatId, message_id: query.message.message_id,
+        reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] },
+      });
+    } catch (_) { /* the card is gone */ }
+  };
   if ((sessionStore.get(userId) || {}).type !== SESSION_TYPE) {
-    sessionStore.set(userId, newSession(query.message.message_id));
+    // A card with nothing behind it any more. Close closes it and an empty
+    // calendar cell does nothing: neither touches what is open now. Any
+    // other button makes it the warehouse list, and says why.
+    if (data === 'sdd:close') { await closeCard(); return true; }
+    if (data.endsWith(':noop')) return true;
+    sessionStore.set(userId, { ...newSession(query.message.message_id), reopened: true });
     await go('pick_warehouse');
     return true;
   }
@@ -496,12 +520,7 @@ async function handleCallback(bot, query) {
 
   if (data === 'sdd:close') {
     sessionStore.clear(userId, 'completed');
-    try {
-      await bot.editMessageText('📦 Closed.', {
-        chat_id: chatId, message_id: query.message.message_id,
-        reply_markup: { inline_keyboard: [[{ text: '🏠 Menu', callback_data: 'act:__back__' }]] },
-      });
-    } catch (_) { /* the card is gone */ }
+    await closeCard();
     return true;
   }
 

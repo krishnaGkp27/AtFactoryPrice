@@ -673,6 +673,11 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
   "🌍 All containers" stays available for the deliberate cross-arrival view.
 - Container labels match case-insensitively; unlabelled rows bucket under
   `(unlabelled)` rather than disappearing.
+- **Exception (SFS-2, the owner's sketch, 29-Dec-2026):** 📦 Supply Details →
+  🏭 Warehouse wise asks for no container. The sketch goes from the warehouse
+  straight to its designs, then their dates. The design screen says
+  `all containers`; the date card names the container, and goods of two
+  containers on one date are separate lines.
 
 ## 6b · The words: than, bale, bundle, container
 
@@ -806,6 +811,17 @@ unchanged.
   describes two named bales than by than, not a quantity of stock, so the
   `B` / `t` letters are not used on it; the layout is the owner's, signed
   off word for word.
+- **SFS-2 (the owner's sketch, 29-Dec-2026):** 📦 Supply Details →
+  🏭 Warehouse wise counts **thans first in every warehouse**, Lagos and the
+  other bale stores included (`07 Feb · 2t`; his words: "with suffix T, how
+  many units of than were supplied from there"). Bales are a switch on the
+  same screens, `Show in bales + thans`: there a bale is `1B` when ONE
+  customer took every than of it on ONE date from that warehouse, Kano
+  included (packaging wins, 31-Aug-2026), counted supply by supply and added
+  up, so chips, headers, lines and totals always agree. A whole bale of
+  several colours is one line, `Multi-colour · 1B (6120)`; its colours are in
+  the thans view. 🏬 Store Sales and 📒 Customer Supplies still print a whole
+  Kano bale in thans (the pending follow-up above).
 
 ## 6d · Bale movement history lives in its own sheet
 
@@ -2571,5 +2587,6 @@ Not a build yet. The owner, signing off the bale switch:
 | 20-Dec-2026 | Found while checking WH-R1, reproduced on the live code (older than it): the chips of 🗂 Manage Catalog Stock → ➕ Add acted on whatever session was open. An old quantity chip tapped while 📦 Supply Catalog was open added catalogue stock to that screen's design, or wrote a row with no design and no size, and closed that screen; an old size, place or ◀️ Back chip changed that screen's session and drew the Add over its card. | **FIX-CMSSTALE.** A chip of a guided screen acts only on that screen's own session, and only when the session holds the answers of the steps before it; the write itself refuses a session that is not complete. The fix refuses and does nothing else: a first version that started a new Add from an old design chip left cards with live buttons and was taken out. Rows with an empty design, size or place written before the fix are deleted by hand. |
 | 20-Dec-2026 | Found while closing WH-R1's last check, shown by a probe on the live code (older than it): the session store hands a screen the session object itself, and a chip handler writes onto that object before it saves. An ➕ Add Catalog Stock entry that was still being saved held that object, so one tap on a design, size or place chip of an older card changed the row that was then written: 5 tapped for one place went to another place or another design, and the result card named that other row. | **FIX-CMSSNAP.** A Submit that has to wait (for a lock, a sheet, an answer) works on a copy of its session taken at the tap: what the card showed is what is saved, and what is checked is what is written. |
 | 20-Dec-2026 | Found by the same review: two screens write a store with no approval (👥 Manage Users → 💾 Save, 🗂 Manage Catalog Stock → ➕ Add), so their write could land between a removal's check and its mark; and the door said "Nothing was sent" after a Send whose answer was lost, although the request could be waiting in 🛂 Approvals. | **§28.** A screen that assigns a store with no approval runs its check and its write under the removal's own lock, with no Telegram call inside it. A card never says "nothing was sent" or "nothing was changed" once a write was tried: it says what is known. |
+| 29-Dec-2026 | Owner, on the layout of the supplies of one warehouse by design (SFS-2), of a button that led to the older list of every date: *"So what is the purpose of it than, I am already been shown the design followed by supplies made on all dates? Instead of this let us use date picker."* | **A long list of dates is narrowed with the date picker, never with a second list of the same facts.** `📆 Pick dates` is the Sales Report's two taps (start day, end day) wherever a report offers a duration (Sales Report, Attendance Report, Supply Details by warehouse); every chip, header and total on the screen then counts that duration, the header names it, and one tap (`All dates`) clears it. A screen that repeats what the drill already shows is removed, not kept beside it. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

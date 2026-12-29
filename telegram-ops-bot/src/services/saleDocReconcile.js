@@ -3,7 +3,7 @@
 /**
  * saleDocReconcile — one engine for "what does the sale document say?"
  * shared by every supply/sale card that shows bale numbers (SBL-2 Customer
- * Supplies, SDG-2 Design-wise, SDD-2 Warehouse-wise).
+ * Supplies, SDG-2 Design-wise; SDD-2 Warehouse-wise until SFS-2, 29-Dec-2026).
  *
  * Two jobs:
  *   1. docsFor(customer, day)  — the bill photo/PDF(s) filed against that
