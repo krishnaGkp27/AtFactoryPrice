@@ -104,6 +104,8 @@ test('the bale card reads the price of what is left of the bale, not the rate a 
   // Another bale under the same number is not the one the card's heading names.
   reset([than('8801', 1, { batch: 'Mar26', uid: 'A', rate: 1500 }), than('8801', 1, { uid: 'B', rate: 1900 })]);
   await sellThans(['8801/1'], 1450);
+  w.fake._store.get('Inventory')[2][9] = '1900'; // the sale stamps every unsold row of that number in the store
+  w.inventoryRepository.invalidateCache();
   const card = await w.inventoryService.getPackageSummary('8801');
   assert.deepEqual([card.thans.length, card.pricePerYard], [2, 1450]);
   assert.equal(pricing.balePriceOf([undefined, { status: 'sold', pricePerYard: 5 }]), 5);

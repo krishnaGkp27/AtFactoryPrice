@@ -383,7 +383,8 @@ test('one sale of bales in two stores, each item with its own store', async () =
 
 test('a whole bale of two designs, the number of one part corrected since: both parts at what the ledger was debited', async () => {
   reset([than('8801', 1), than('8801', 2, { design: '9006' })]);
-  await sellBales(['8801'], { 44200: 1450, 9006: 1200 });
+  await run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos',
+    items: [{ type: 'package', packageNo: '8801', design: '44200' }], yardsByDesign: { 44200: 60 } }, rates({ 44200: 1450, 9006: 1200 }));
   assert.deepEqual(w.book.debits.map((d) => [d.design, d.yards, d.pricePerYard]), [['44200', 60, 1450]]);
   await movesRepo.append([{
     movedOn: '2026-12-05', baleNo: '8810', design: '9006', shade: '1', container: 'Jul26', thans: 1,

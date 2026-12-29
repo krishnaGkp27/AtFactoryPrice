@@ -123,6 +123,20 @@ test('a than that is no longer sold is skipped as before, and the record says wh
   assert.match(last.reply, /Skipped: 8801\/2 \(not sold/);
   assert.doesNotMatch(last.reply, /the approvals were given for/, 'the Skipped line says it');
   assert.match(await approvalCards.buildCardFromActionJSON(requestOf(r.id), { decided: true }), /💰 Buyer One 43,500 credited \(approved for 87,000\)/);
+  // One of two buyers, none of whose goods are sold any more.
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  await sellThans(['8801/1'], 1450);
+  await sellThans(['8802/1'], 1500, { to: 'Buyer Two' });
+  const two = await typedReturn('Return 8801, 8802');
+  w.cellsOf('8802/1')[7] = 'available';
+  w.inventoryRepository.invalidateCache();
+  await approve(two.id, '777');
+  const reply = (await approve(two.id, '888')).reply;
+  assert.deepEqual(book.credits.map((c) => [c.customer, c.yards * c.pricePerYard]), [['Buyer One', 43500]]);
+  assert.match(reply, /Skipped: 8802\/1 \(not sold/);
+  const record = await approvalCards.buildCardFromActionJSON(requestOf(two.id), { decided: true });
+  assert.match(record, /💰 Buyer One 43,500(\n|$)/);
+  assert.match(record, /💰 Buyer Two 0 credited \(approved for 45,000\)/);
 });
 
 test('the two older return requests, when one is still waiting', async () => {

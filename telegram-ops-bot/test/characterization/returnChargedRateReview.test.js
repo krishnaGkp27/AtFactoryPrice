@@ -382,6 +382,42 @@ test('goods sold at 0 on a card that priced them: nothing is credited, and it is
   }
 });
 
+test('a card that priced a than sold at 0 beside one it had no rate for: the rate the admin types is for that one alone', async () => {
+  for (const raise of [() => typedReturn('Return 8801'), () => tileReturn('Buyer One', '8801')]) {
+    reset(bale('8801', 2));
+    await sellThans(['8801/1', '8801/2'], 0);
+    cellsOf('8801/2')[9] = '0';
+    w.inventoryRepository.invalidateCache();
+    const r = await raisedBefore(raise); // the card: than 1 at its list price of 1,000, than 2 with no rate
+    const tapOn = (bot, uid, re) => w.controller.handleCallbackQuery(bot, w.cb(lastKb(bot).map((b) => b.callback_data).find((d) => re.test(d)), uid, 51));
+    const first = await approve(r.id, '777');
+    assert.match(first.reply, /1 than · 30 yd/);
+    await w.controller.handleMessage(first.bot, w.message('1200', '777'));
+    await tapOn(first.bot, '777', /^rb:ry:/);
+    const second = await approve(r.id, '888');
+    await tapOn(second.bot, '888', /^rb:rk:/);
+    assert.equal(credited(), 36000);
+    assert.match(w.textsTo(second.bot, '888').join('\n'), /⚠️ Buyer One: credited 36,000, not the 66,000 the approvals were given for — the sale charged nothing\./);
+  }
+});
+
+test('goods come back on the day the return names', async () => {
+  for (const aj of [
+    { action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' },
+    { action: 'return_package', packageNo: '8801', warehouse: 'Lagos' },
+    { action: 'return_thans', packageNo: '8801', warehouse: 'Lagos', thanNos: [1], customer: 'Buyer One', customerId: 'CUS-1' },
+    { action: 'return_bundle', items: [{ packageNo: '8801', thanNo: 1, warehouse: 'Lagos', customer: 'Buyer One', customerId: 'CUS-1', pricePerYard: 1450 }] },
+  ]) {
+    reset(bale('8801', 1));
+    await sellThans(['8801/1'], 1450);
+    const { res } = await run({ ...aj, returnedOn: '2026-12-03' });
+    assert.equal(res.ok, true, aj.action);
+    const back = w.fake._store.get('BaleMovements').slice(1).filter((m) => m[9] === 'return');
+    assert.deepEqual(back.map((m) => m[1]), ['2026-12-03'], aj.action);
+    assert.equal(credited(), 43500, aj.action);
+  }
+});
+
 test('one return, one than sold at 0 and one with no rate on record: the question says how many of each', async () => {
   reset(bale('8801', 3));
   await sellThans(['8801/1'], 0);
