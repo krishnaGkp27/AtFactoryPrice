@@ -1,0 +1,105 @@
+'use strict';
+
+/**
+ * FIX-RETURNBOOKS — a write Google refuses in the middle of a return no longer
+ * costs the customer the credit.
+ *
+ * The goods go back one than at a time, then the books are written. A refusal
+ * on the way used to throw the executor away: the thans already back stayed on
+ * the shelf, the request stayed open, and the next Approve skipped them as
+ * "not sold", so nobody was ever credited. Real doors, real executors; one
+ * write is made to fail.
+ */
+
+process.env.ADMIN_IDS = '777,888';
+process.env.EMPLOYEE_IDS = '555';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const w = require('../helpers/saleWorld');
+
+const { than, reset, sellThans, sellBales, typedReturn, tileReturn, approve, credited, book, queueRow, statusOf, run } = w;
+const transactions = w.req('repositories/transactionsRepository');
+const audit = w.req('repositories/auditLogRepository');
+const inventory = w.inventoryRepository;
+const bale = (pkg, n) => Array.from({ length: n }, (_, i) => than(pkg, i + 1));
+
+/** Let `obj[fn]` fail on the calls `when(n, args)` names, while `work` runs. */
+async function refusing(obj, fn, when, work) {
+  const orig = obj[fn];
+  let n = 0;
+  obj[fn] = async (...args) => { n += 1; if (when(n, args)) throw new Error('Google Sheets is rate-limiting writes right now'); return orig(...args); };
+  try { return await work(); } finally { obj[fn] = orig; }
+}
+const DOORS = [
+  ['typed line', () => typedReturn('Return 8801'), (t) => `8801/${t}`, ', '],
+  ['tile', () => tileReturn('Buyer One', '8801'), (t) => t, ', '],
+];
+
+test('a refused Transactions row: the credit is booked, the request closes, the reply names the row', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    const last = await refusing(transactions, 'append', () => true, () => approve(r.id, '888'));
+    assert.equal(credited(), 130500, name);
+    assert.equal(queueRow(r.id)[4], 'approved', name);
+    assert.match(last.reply, /Transactions row \(return_(bundle|thans)\)/, name);
+    assert.match(last.reply, /Credited/, name);
+  }
+  // The two older request types, straight through their executors.
+  reset([...bale('8801', 1), ...bale('8802', 2)]);
+  await sellThans(['8801/1'], 1450);
+  await sellBales(['8802'], { 44200: 1500 });
+  await refusing(transactions, 'append', () => true, async () => {
+    const one = await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
+    const two = await run({ action: 'return_package', packageNo: '8802', warehouse: 'Lagos' });
+    assert.deepEqual([one, two].map((x) => [x.res.ok, queueRow(x.id)[4], x.res.erpFailures.map((f) => f.stage)]),
+      [[true, 'approved', ['Transactions row (return_than)']], [true, 'approved', ['Transactions row (return_package)']]]);
+  });
+  assert.deepEqual(book.credits.map((c) => c.yards * c.pricePerYard), [43500, 90000]);
+});
+
+test('refused at the third than: the two that are back are credited, the rest are named and can be returned again', async () => {
+  for (const [name, raise, tok, sep] of DOORS) {
+    reset(bale('8801', 5));
+    await sellThans([1, 2, 3, 4, 5].map((n) => `8801/${n}`), 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    const last = await refusing(inventory, 'markThanAvailable', (n) => n >= 3, () => approve(r.id, '888'));
+    assert.deepEqual([1, 2, 3, 4, 5].map((n) => statusOf(`8801/${n}`)), ['available', 'available', 'sold', 'sold', 'sold'], name);
+    assert.equal(credited(), 87000, name);
+    assert.equal(queueRow(r.id)[4], 'approved', name);
+    assert.ok(last.reply.includes(`${[3, 4, 5].map(tok).join(sep)} (not saved, send another return for them) — nothing flipped, nothing credited for them.`), `${name}: ${last.reply}`);
+    const again = await raise();
+    await approve(again.id, '777');
+    await approve(again.id, '888');
+    assert.equal(credited(), 217500, `${name}: the other three, once`);
+    assert.equal(statusOf('8801/5'), 'available', name);
+  }
+});
+
+test('refused at the first than: nothing moved, the request waits, the next Approve does it all', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    await refusing(inventory, 'markThanAvailable', () => true, () => approve(r.id, '888'));
+    assert.deepEqual([statusOf('8801/1'), queueRow(r.id)[4], credited()], ['sold', 'pending', 0], name);
+    await approve(r.id, '888');
+    assert.deepEqual([statusOf('8801/3'), queueRow(r.id)[4], credited()], ['available', 'approved', 130500], name);
+  }
+});
+
+test('a refused audit line does not leave a booked return waiting', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 2));
+    await sellThans(['8801/1', '8801/2'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    await refusing(audit, 'append', (n, [event]) => /^return_/.test(event), () => approve(r.id, '888'));
+    assert.deepEqual([queueRow(r.id)[4], credited()], ['approved', 87000], name);
+  }
+});

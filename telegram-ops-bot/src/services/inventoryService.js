@@ -1032,6 +1032,20 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       await auditLogRepository.append('erp_hook_failed', { requestId, stage, error: e.message }, approvedBy);
     } catch { /* audit is best-effort here */ }
   };
+  // FIX-RETURNBOOKS — once goods are back on the shelf nothing may stop the
+  // customer's credit: a refused Transactions row or audit line used to throw
+  // the executor away before the ledger entry (or before the request was
+  // closed), and the next Approve found nothing left to return. A refused
+  // Transactions row is named on the reply, as the sale doors name theirs.
+  const bookReturn = async (row) => {
+    try { await transactionsRepository.append(row); } catch (e) { await recordErpFailure(`Transactions row (${row.action})`, e); }
+  };
+  const auditReturn = async (event, payload) => {
+    try { await auditLogRepository.append(event, payload, approvedBy); } catch (e) { logger.warn(`${event} ${requestId}: audit line not written: ${e.message}`); }
+  };
+  // Thans go back one write at a time. When Google refuses one, the ones
+  // before it are credited and the rest are named: they are still the customer's.
+  const NOT_SAVED = 'not saved, send another return for them';
 
   if (aj.action === 'sell_than') {
     // TRF-INT4 — sell only in the warehouse the request was made from, so a
@@ -1124,7 +1138,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const result = charged(flipped);
     backTo.push(result.warehouse || aj.warehouse);
     const credit = returnCreditFor(aj, result);
-    await transactionsRepository.append({
+    await bookReturn({
       user: item.user, action: 'return_than', design: result.design, color: result.shade,
       qty: result.yards, before: 'sold', after: 'available', status: 'approved',
       warehouse: aj.warehouse || result.warehouse || '', customerName: returnCust.name, customerId: returnCust.id,
@@ -1152,7 +1166,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
     const totalYards = results.reduce((s, t) => s + t.yards, 0);
     const credit = returnCreditFor(aj, results);
-    await transactionsRepository.append({
+    await bookReturn({
       user: item.user, action: 'return_package', design: results[0]?.design, color: results[0]?.shade,
       qty: totalYards, before: 'sold', after: 'available', status: 'approved',
       warehouse: aj.warehouse || results[0]?.warehouse || '', customerName: returnCust.name, customerId: returnCust.id,
@@ -1247,13 +1261,21 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const charged = await chargedRatesFor(mine); // RET-9 — read before the first flip
     if (!charged) return { ...RATES_UNREADABLE };
     const results = [];
-    for (const row of mine) {
+    for (const [at, row] of mine.entries()) {
       // RET-3 — `on` carries the day the goods actually came back. `baleUid`
       // pins the exact physical row so findThan cannot pick a same-numbered
       // live duplicate (§5); it is optional and ignored when absent.
-      const r = await stockEngine.returnThan(aj.packageNo, row.thanNo,
-        { warehouse: aj.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
-        { event: 'return', approvalId: requestId, adminId: approvedBy });
+      let r;
+      try {
+        r = await stockEngine.returnThan(aj.packageNo, row.thanNo,
+          { warehouse: aj.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
+          { event: 'return', approvalId: requestId, adminId: approvedBy });
+      } catch (e) {
+        if (!results.length) throw e; // nothing is back yet: the request waits
+        logger.error(`return_thans ${requestId}: stopped at than ${row.thanNo}, ${results.length} back: ${e.message}`);
+        skipped.push({ thanNo: mine.slice(at).map((m) => m.thanNo).join(', '), why: NOT_SAVED });
+        break;
+      }
       // markThanAvailable hands back soldToPrior per than. Assert it still
       // matches before this than's yards enter the credit — a mismatch means
       // the row moved between the read and the flip.
@@ -1302,7 +1324,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // named by the FAILED list, never as a credit.
       thansDrift = () => retRate.driftNote(aj, { customer: aj.customer, customerId: aj.customerId }, credit.amount, ownRate, soldAt);
     }
-    await transactionsRepository.append({
+    await bookReturn({
       user: item.user, action: 'return_thans', design: results[0]?.design, color: results[0]?.shade,
       qty: totalYards, before: 'sold', after: 'available', status: 'approved',
       warehouse: aj.warehouse || results[0]?.warehouse || '', customerName: returnCust.name, customerId: returnCust.id,
@@ -1341,14 +1363,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       creditNote = `${creditNote ? `${creditNote}\n` : ''}⚠️ Skipped: `
         + `${skipped.map((sk) => `#${sk.thanNo} (${sk.why})`).join(', ')} — nothing flipped, nothing credited for them.`;
     }
-    await auditLogRepository.append('return_thans', {
+    await auditReturn('return_thans', {
       requestId, packageNo: aj.packageNo, warehouse: aj.warehouse, thanNos,
       arrivalBatch: aj.arrivalBatch || '',
       returned: results.map((r) => r.thanNo), skipped, yards: totalYards,
       rate: credit.rate, condition: aj.condition || '', conditionNote: aj.conditionNote || '',
       returnedOn: aj.returnedOn || '', photo: !!aj.return_photo_file_id,
       customer: returnCust.name, customerId: returnCust.id,
-    }, approvedBy);
+    });
   } else if (aj.action === 'return_bundle') {
     // RET-5 — the typed multi-bale return: every than on the request is
     // re-checked against the LIVE sheet (still sold, still to the buyer the
@@ -1384,7 +1406,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (!charged) return { ...RATES_UNREADABLE };
     const skipped = []; // [{ tok, why }]
     const flipped = []; // [{ it, r }]
-    for (const it of items) {
+    for (const [at, it] of items.entries()) {
       const tok = `${it.packageNo}/${it.thanNo}`;
       const cands = (byKey.get(keyOf(it.packageNo, it.thanNo, it.warehouse)) || [])
         .filter((r) => !it.baleUid || !r.baleUid || String(r.baleUid) === String(it.baleUid));
@@ -1396,9 +1418,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       let mine = normName(row.soldTo || '') === wantName;
       if (!mine && it.customerId) mine = (await idOf(row.soldTo)) === String(it.customerId);
       if (!mine) { skipped.push({ tok, why: `now sold to ${row.soldTo || 'someone else'}` }); continue; }
-      const r = await stockEngine.returnThan(row.packageNo, row.thanNo,
-        { warehouse: row.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
-        { event: 'return', approvalId: requestId, adminId: approvedBy });
+      let r;
+      try {
+        r = await stockEngine.returnThan(row.packageNo, row.thanNo,
+          { warehouse: row.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
+          { event: 'return', approvalId: requestId, adminId: approvedBy });
+      } catch (e) {
+        if (!flipped.length) throw e; // nothing is back yet: the request waits
+        logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
+        skipped.push({ tok: items.slice(at).map((x) => `${x.packageNo}/${x.thanNo}`).join(', '), why: NOT_SAVED });
+        break;
+      }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
       else skipped.push({ tok, why: r ? 'buyer changed mid-flight' : 'not sold — nothing flipped' });
     }
@@ -1443,7 +1473,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       const totalYards = g.rows.reduce((sum, t) => sum + (Number(t.yards) || 0), 0);
       const credit = returnCreditFor({}, g.rows);
       const pkgs = [...new Set(g.rows.map((t) => String(t.packageNo)))];
-      await transactionsRepository.append({
+      await bookReturn({
         user: item.user, action: 'return_bundle', design: g.rows[0]?.design, color: g.rows[0]?.shade,
         qty: totalYards, before: 'sold', after: 'available', status: 'approved',
         warehouse: g.rows[0]?.warehouse || '', customerName: returnCust.name, customerId: returnCust.id,
@@ -1494,12 +1524,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // thans are still named — on their own, never after a blank "null".
       creditNote = `${creditNote ? `${creditNote}\n` : ''}⚠️ Skipped: ${skipped.map((sk) => `${sk.tok} (${sk.why})`).join(', ')} — nothing flipped, nothing credited for them.`;
     }
-    await auditLogRepository.append('return_bundle', {
+    await auditReturn('return_bundle', {
       requestId, returned: flipped.map((f) => `${f.it.packageNo}/${f.it.thanNo}`), skipped,
       yards: flipped.reduce((s, f) => s + (Number(f.r.yards) || 0), 0), byCustomer: booked,
       condition: aj.condition || '', conditionNote: aj.conditionNote || '',
       returnedOn: aj.returnedOn || '', photo: !!aj.return_photo_file_id,
-    }, approvedBy);
+    });
   } else if (aj.action === 'revert_sale_bundle') {
     // Two-admin-approved revert of a previously-approved sale_bundle.
     // Marks every Bale/than in the original sale available again and
