@@ -166,6 +166,21 @@ test('a sold date put right by hand does not make goods another sale\'s; a than 
   assert.equal(credited(), 43500);
 });
 
+test('a customer renamed since the sale: the id on the request finds the goods', async () => {
+  reset(bale('8801', 2));
+  const sale = await sellBales(['8801'], { 44200: 1450 }, { to: 'Buyer Three' });
+  const rename = (name) => { w.fake._store.get('Customers').find((r) => r[0] === 'CUS-3')[1] = name; w.req('repositories/customersRepository').invalidateCache(); };
+  rename('Buyer Drei'); // no old spelling kept
+  ['8801/1', '8801/2'].forEach((t) => { cellsOf(t)[11] = 'Buyer Drei'; });
+  redraw();
+  try {
+    const { res } = await revert(sale, 'Buyer Three');
+    assert.equal(res.ok, true, res.message);
+    assert.deepEqual(states('8801/1', '8801/2'), ['8801/1 available', '8801/2 available']);
+    assert.equal(credited(), 87000);
+  } finally { rename('Buyer Three'); }
+});
+
 test('goods it cannot find sold are named, never passed over in silence', async () => {
   reset([...bale('8801', 1), ...bale('8802', 2)]);
   const sale = await sellBales(['8801', '8802'], { 44200: 1450 });

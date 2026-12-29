@@ -95,6 +95,12 @@ test('claimsRow: pending / booked / any — another request, same customer (any 
   assert.equal(R.claimsRow(base, rowK, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, 'a reverted sale claims nothing');
   assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-25T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), true, '…but a than its undo never reached');
   assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-27T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, '…nor one sold again after it');
+  // A than that came back: before that sale was approved it says nothing, after it the sale claims it no more.
+  const back = (at) => ctx('booked', { returned: [{ packageNo: '771', thanNo: 3, warehouse: '', at: Date.parse(at) }] });
+  const written = { ...rowK, updatedAt: '2026-09-25T18:00:00Z' };
+  const closed = { ...base, createdAt: '2026-09-25T08:00:00Z', resolvedAt: '2026-09-25T12:00:00Z' };
+  assert.equal(R.claimsRow(closed, written, back('2026-09-25T10:00:00Z')), true);
+  assert.equal(R.claimsRow(closed, written, back('2026-09-25T15:00:00Z')), false);
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Ayubal' } }, rowK, ctx('booked')), true, 'an alias of the same customer claims');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('booked')), false, 'another customer does not');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('any')), true, '…except to explain a foreign row');
@@ -176,4 +182,47 @@ test('readBooks: one read of each book sheet, indexed per request; sale books vs
   } finally {
     transactionsRepository.getAll = orig.t; ledgerRepository.getAll = orig.l; invoicesRepository.getAll = orig.i;
   }
+});
+
+test('returnedThans: every than an approved return names, by the moment it was closed; whole bales as than 0', () => {
+  const at = '2026-12-05T10:00:00.000Z';
+  const r = (actionJSON, o = {}) => ({ requestId: 'x', status: 'approved', createdAt: '2026-12-01T10:00:00.000Z', resolvedAt: at, actionJSON, ...o });
+  const T = Date.parse(at);
+  const got = R.returnedThans([
+    r({ action: 'return_than', packageNo: '771', thanNo: '2', warehouse: 'Lagos' }),
+    r({ action: 'return_package', packageNo: 772, warehouse: 'Lagos' }),
+    r({ action: 'return_thans', packageNo: '773', thanNos: [1, 3], warehouse: 'Lagos' }),
+    r({ action: 'return_bundle', items: [{ packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', baleUid: 'U1' }, null] }),
+    r({ action: 'return_thans', packageNo: '775' }), r({ action: 'return_bundle' }), // nothing named
+    r({ action: 'return_than', packageNo: '776', thanNo: 1 }, { status: 'rejected' }),
+    r({ action: 'sell_than', packageNo: '777', thanNo: 1 }), r({ action: 'return_thans_note', packageNo: '778' }),
+  ]);
+  assert.deepEqual(got, [
+    { packageNo: '771', thanNo: 2, warehouse: 'Lagos', baleUid: undefined, at: T },
+    { packageNo: '772', thanNo: 0, warehouse: 'Lagos', baleUid: undefined, at: T },
+    { packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: undefined, at: T },
+    { packageNo: '773', thanNo: 3, warehouse: 'Lagos', baleUid: undefined, at: T },
+    { packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', baleUid: 'U1', at: T },
+  ]);
+  assert.deepEqual([...R.undoneSales([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })])], [['S1', T]], 'an undo by the moment it was closed too');
+});
+
+test('cameBackAfter: this than, in this store, after the sale, and written again since', () => {
+  const day = (n) => Date.parse(`2026-12-0${n}T10:00:00.000Z`);
+  const r = { packageNo: '801', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1', updatedAt: '2026-12-08T10:00:00.000Z' };
+  const back = { packageNo: '771', thanNo: 1, warehouse: 'lagos', at: day(5) };
+  const ask = (x, o = {}, since = day(3)) => R.cameBackAfter(since, { ...r, ...o }, ['801', '771'], [{ ...back, ...x }]);
+  assert.equal(ask({}), true, 'under a number the bale went by then');
+  assert.equal(ask({ thanNo: 0 }), true, 'the whole bale');
+  assert.equal(ask({ warehouse: '' }), true, 'a request that names no store');
+  assert.equal(ask({ thanNo: 2 }), false, 'another than');
+  assert.equal(ask({ packageNo: '900' }), false, 'another bale');
+  assert.equal(ask({ packageNo: '900', warehouse: '' }), false);
+  assert.equal(ask({ warehouse: 'IDUMOTA' }), false, 'the same number in another store');
+  assert.equal(ask({}, {}, day(6)), false, 'before the sale');
+  assert.equal(ask({}, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'named, and left where it was');
+  assert.equal(ask({ baleUid: 'U1', packageNo: '900' }), true, 'one id is one row, whatever its number');
+  assert.equal(ask({ baleUid: 'U2' }), false, 'and two ids are two');
+  assert.equal(ask({ baleUid: 'U2' }, { baleUid: 'BAL-LEGACY-7' }), true, 'a sheet position is no id');
+  assert.equal(R.cameBackAfter(day(3), r, ['801'], undefined), false);
 });

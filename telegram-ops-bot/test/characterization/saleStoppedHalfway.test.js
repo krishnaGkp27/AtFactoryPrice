@@ -167,6 +167,24 @@ test('a missing book entry is written at the rates the first run stamped on its 
   assert.deepEqual(debits(), [['44200', 60, 1450], ['9006', 60, 1200]]);
 });
 
+test('…but the stamp is not the rate charged when the first run charged nothing, or the rows of a design carry two rates', async () => {
+  const again = async (first, map) => {
+    const id = await stopped({ ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 });
+    Object.entries(first).forEach(([t, rate]) => { cellsOf(t)[9] = String(rate); });
+    inventoryRepo.invalidateCache();
+    const res = await w.inventoryService.executeApprovedAction(id, '888', rates(map));
+    await tick();
+    assert.equal(res.ok, true, res.message);
+    return debits().map(([design, , rate]) => [design, rate]);
+  };
+  // Approved at 0 both times: the cells still read the list price, and nobody is charged it.
+  assert.deepEqual(await again({ '8801/1': 1000, '8801/2': 1000 }, { 44200: 0, 9006: 1200 }), [['44200', 0], ['9006', 1200]]);
+  // No price on the rows: the rate typed now.
+  assert.deepEqual(await again({ '8801/1': 0, '8801/2': 0 }, { 44200: 1500, 9006: 1200 }), [['44200', 1500], ['9006', 1200]]);
+  // Two rates on one design's rows: neither is taken for the design's.
+  assert.deepEqual(await again({ '8801/1': 1450, '8801/2': 1300 }, { 44200: 1500, 9006: 1200 }), [['44200', 1500], ['9006', 1200]]);
+});
+
 test('sold, brought back and sold again on one day, and the second sale stopped before its books: the next Approve books it', async () => {
   const back = {
     'an approved return': () => run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos' }),

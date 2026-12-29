@@ -23,6 +23,7 @@ const w = require('../helpers/saleWorld');
 const { than, reset, sellThans, sellBales, run, request, queueRow, requestOf, cellsOf, credited, book, typedReturn, approve, asOlderSales, tick } = w;
 const { atChargedRates } = w.req('services/chargedRate');
 const stockEngine = w.req('services/stockEngine');
+const baleRenumber = w.req('services/baleRenumber');
 
 const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
 const history = () => w.fake._store.get('BaleMovements');
@@ -41,6 +42,7 @@ const write = (token, rate) => { cellsOf(token)[9] = String(rate); w.inventoryRe
 
 const CAME_BACK = {
   'an approved return': () => run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' }),
+  'the typed return line': async () => { const r = await typedReturn('Return 8801/1'); await approve(r.id, '777'); await approve(r.id, '888'); },
   'an admin\'s typed un-sell, which leaves no request': async () => { await stockEngine.returnPackage('8801', { warehouse: 'Lagos' }, { event: 'correction', adminId: '777' }); await tick(); },
   'the whole sale undone': (first) => run({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' }),
 };
@@ -77,6 +79,42 @@ test('…and so does a whole bale, when the RETURN\'s own history line was refus
   await sellBales(['8801'], { 44200: 1300 });
   asOlderSales({ priced: false });
   assert.deepEqual(await chargedAt('8801/1', '8801/2', '8801/3'), [1300, 1300, 1300]);
+});
+
+test('…only the than that came back: its neighbour is still the first sale\'s, although the second one stamped the whole bale', async () => {
+  reset(bale('8801', 3));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
+  await sellThans(['8801/1'], 1300);
+  asOlderSales({ priced: false });
+  write('8801/2', 1300); // as every sale of the bale did before the repair
+  cellsOf('8801/2')[15] = new Date().toISOString();
+  w.inventoryRepository.invalidateCache();
+  assert.deepEqual(await chargedAt('8801/1', '8801/2'), [1300, 1450]);
+});
+
+test('a request that only NAMED a than does not answer for the one that sold it, while that one still waits', async () => {
+  reset([...bale('8801', 1), ...bale('8820', 1)]);
+  const a = await sellThans(['8801/1'], 1450);
+  const b = await sellThans(['8801/1', '8820/1'], 1600); // the list sent again an hour later: 8820/1 alone was left
+  history()[1][0] = '2026-12-01T10:00:03.000Z';
+  history()[2][0] = '2026-12-01T11:00:12.000Z';
+  queueRow(b.id)[6] = '2026-12-01T11:00:15.000Z';
+  SECOND_SALE['left waiting: Google refused the write that closes it'](a.id);
+  asOlderSales();
+  write('8801/1', 1900);
+  assert.deepEqual(await chargedAt('8801/1', '8820/1'), [1900, 1600], 'no answer on record: the cell stands');
+});
+
+test('a bale re-described between a sale and the same list sent again: the than that names itself by its id at its own rate', async () => {
+  reset(bale('8801', 3));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  w.fake._store.get('Inventory').slice(1).forEach((r) => { r[3] = '9037'; });
+  w.inventoryRepository.invalidateCache();
+  await sellThans(['8801/1', '8801/3'], 1700);
+  asOlderSales();
+  ['8801/1', '8801/2', '8801/3'].forEach((t) => write(t, 1900));
+  assert.deepEqual(await chargedAt('8801/1', '8801/2', '8801/3'), [1450, 1450, 1700]);
 });
 
 test('through the doors: the card, the ledger and the reply all say the second sale\'s 39,000', async () => {
@@ -144,15 +182,67 @@ test('a rate put right by hand on the sheet stands; a later sale of the bale, or
     write('8801/1', 1450); // put right on the sheet, as the ledger was
     return (await chargedAt('8801/1'))[0];
   };
-  const price = (filters) => async () => { request({ action: 'update_price', filters, price: 1600 }, { status: 'approved' }); };
+  const price = (filters, o) => async () => { request({ action: 'update_price', filters, price: 1600 }, { status: 'approved', ...o }); };
   assert.equal(await world(async () => {}), 1450, 'nothing on record since');
   assert.equal(await world(() => sellThans(['8802/1'], 1300)), 1450, 'a sale of another bale');
   assert.equal(await world(price({ design: '9006' })), 1450, 'a price update of another design');
   assert.equal(await world(price({ design: '44200', shade: '7' })), 1450, '…of another shade');
   assert.equal(await world(price({ packageNo: '8802' })), 1450, '…of another bale');
+  assert.equal(await world(price({ design: '44200' }, { status: 'rejected' })), 1450, 'a price update that was turned down');
+  assert.equal(await world(async () => {
+    await run({ action: 'return_than', packageNo: '8801', thanNo: 2, warehouse: 'Lagos' }).catch(() => {});
+    history().push([new Date().toISOString(), '2026-12-30', '8801', '44200', '1', 'Jul26', '2', 'available @ Lagos', 'in_transit @ Kano', 'transfer', 'T', 'x', '']);
+  }), 1450, 'the rest of the bale moved: no sale, no price');
   assert.equal(await world(() => sellThans(['8801/2'], 1300)), 14500, 'a later sale of the bale wrote its rate on every than of it');
   assert.equal(await world(price({ design: '44200' })), 14500, 'a price update of the design wrote on sold goods too');
   assert.equal(await world(price({ packageNo: '8801' })), 14500);
+  assert.equal(await world(async () => {
+    await price({ design: '44200' })();
+    const last = w.fake._store.get('ApprovalQueue').at(-1);
+    last[5] = '2026-11-01T08:00:00.000Z';
+  }), 14500, 'raised before the sale, approved after it: the approval wrote');
+  assert.equal(await world(async () => {
+    await sellThans(['8801/2'], 1300);
+    const h = history();
+    h.push(...h.splice(1).reverse());
+  }), 14500, 'whatever the order of the history\'s rows');
+  assert.equal(await world(async () => {
+    await baleRenumber.record({ from: '8801', to: '8811', design: '44200', container: 'Jul26', shade: '1', thans: 3, state: 'sold @ Lagos', user: 'admin:777', stores: ['Lagos'] });
+    w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === '8801').forEach((r) => { r[0] = '8811'; });
+    w.inventoryRepository.invalidateCache();
+    await tick();
+    await sellThans(['8811/2'], 1300);
+    w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === '8811').forEach((r) => { r[0] = '8801'; });
+    w.fake._store.get('BaleMovements').splice(w.fake._store.get('BaleMovements').findIndex((r) => r[9] === 'renumber'), 1);
+  }), 1450, 'a later sale under a number this bale never had, as far as anyone can tell');
+});
+
+test('…a sale from before the bale history was kept: its own request is no reason, a later sale\'s is', async () => {
+  const world = async (later) => {
+    reset(bale('8801', 2));
+    await sellThans(['8801/1'], 14500);
+    if (later) await sellThans(['8801/2'], 1300);
+    w.fake._store.set('BaleMovements', [w.MOVES]);
+    asOlderSales({ priced: false });
+    write('8801/1', 1450);
+    return (await chargedAt('8801/1'))[0];
+  };
+  assert.equal(await world(false), 1450, 'put right by hand, and nothing since');
+  assert.equal(await world(true), 14500);
+});
+
+test('…and a later sale under the bale\'s corrected number', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1'], 1450);
+  await tick();
+  await baleRenumber.record({ from: '8801', to: '8811', design: '44200', container: 'Jul26', shade: '1', thans: 2, state: 'available @ Lagos', user: 'admin:777', stores: ['Lagos'] });
+  w.fake._store.get('Inventory').slice(1).forEach((r) => { r[0] = '8811'; });
+  w.inventoryRepository.invalidateCache();
+  await tick();
+  await sellThans(['8811/2'], 1300);
+  asOlderSales({ priced: false });
+  write('8811/1', 1300);
+  assert.deepEqual(await chargedAt('8811/1', '8811/2'), [1450, 1300]);
 });
 
 test('two approvals at once: a request closed while another ran does not lend its rate to a than the other one sold', async () => {

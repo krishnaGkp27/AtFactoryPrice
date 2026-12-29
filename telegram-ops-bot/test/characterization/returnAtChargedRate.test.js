@@ -210,6 +210,17 @@ test('a bale sold partly at 0: the employee reads which part, at both doors', as
     w.inventoryRepository.invalidateCache();
     const other = (await raise()).confirm.replace(/\*/g, '');
     assert.match(other, /(Buyer One 87,000 \(1 without a rate\)[\s\S]*⚠️ Thans without a rate|⚠️ No rate on record for #3): the approving admin is asked for the rate\./);
+    // One of each: the rate is asked for, and nothing is said to be sold at 0.
+    reset(bale('8801', 3));
+    await sellThans(['8801/1'], 1450);
+    await sellThans(['8801/2'], 0);
+    await sellThans(['8801/3'], 0);
+    w.fake._store.get('ApprovalQueue').splice(3, 1);
+    ['8801/2', '8801/3'].forEach((t) => { w.cellsOf(t)[9] = '0'; });
+    w.inventoryRepository.invalidateCache();
+    const mixed = (await raise()).confirm.replace(/\*/g, '');
+    assert.match(mixed, /⚠️ (Thans without a rate|No rate on record for #2, #3): the approving admin is asked for the rate\./);
+    assert.doesNotMatch(mixed, /⚠️ (Thans s|S)old at 0/);
   }
 });
 

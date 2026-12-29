@@ -32,6 +32,20 @@ async function append(it, { lands, error, unreadable = false }) {
   } finally { sheets.appendRows = orig.append; sheets.readRange = orig.read; }
 }
 
+test('the row an entry is written as, column by column', async () => {
+  const orig = sheets.appendRows;
+  const rows = [];
+  sheets.appendRows = async (sheet, list) => { rows.push([sheet, ...list]); };
+  try {
+    await ledger.append({ ...entry, bank_account: 'Bank A', created_by: '777', created_at: '2026-12-29T10:00:00.000Z' });
+    await ledger.append({ entry_id: 'E-2', txn_id: 'T-2', date: '2026-12-29', account_code: '1002', ledger_name: 'Bank', debit: 500 });
+  } finally { sheets.appendRows = orig; }
+  assert.deepEqual(rows[0], [ledger.SHEET, ['E-1', 'T-1', '2026-12-29', '1200', 'Accounts Receivable', 0, 43500, 'Return', '777', '2026-12-29T10:00:00.000Z', 'CUS-1', 'Bank A']]);
+  assert.match(rows[1][1][9], /^\d{4}-\d\d-\d\dT/, 'stamped now when it brings no time');
+  rows[1][1][9] = 'now';
+  assert.deepEqual(rows[1], [ledger.SHEET, ['E-2', 'T-2', '2026-12-29', '1002', 'Bank', 500, 0, '', '', 'now', '', '']]);
+});
+
 test('an entry that landed although its answer was lost counts as saved', async () => {
   assert.deepEqual(await append(entry, { lands: true, error: lost() }), ['saved', 1, 1]);
 });

@@ -111,6 +111,21 @@ test('the bale card reads the price of what is left of the bale, not the rate a 
   assert.equal(pricing.balePriceOf([undefined, { status: 'sold', pricePerYard: 5 }]), 5);
   assert.equal(pricing.balePriceOf([{ status: 'sold', pricePerYard: 1450 }, { status: 'available', pricePerYard: 0 }, { status: 'available', pricePerYard: 1700 }]), 1700, 'the first unsold than has no price');
   assert.equal(pricing.balePriceOf([]), 0);
+  const row = (status, pricePerYard, shade) => ({ status, pricePerYard, shade });
+  assert.equal(pricing.balePriceOf([row('sold', 1450, '3'), row('available', 1400, '5'), row('available', 1600, '3')]), 1600, 'the first than\'s own shade before another\'s');
+  assert.equal(pricing.balePriceOf([row('sold', 1450, '3'), row('available', 1400, '5'), row('available', 1300, '6')]), 1400, 'else the first unsold than');
+});
+
+test('the shelf price of a than, as a table', () => {
+  const at = (packageNo, pricePerYard, o = {}) => ({ packageNo, pricePerYard, design: '44200', shade: '1', warehouse: 'Lagos', arrivalBatch: 'Jul26', status: 'available', ...o });
+  const back = at('8801', 1450, { status: 'sold' });
+  const shelf = (...rows) => pricing.shelfPriceOf(back, rows);
+  assert.equal(shelf(at('8802', 1000), at('8803', 1700), at('8804', 1700), at('8805', 1200)), 1700, 'the price most of them carry, wherever it stands');
+  assert.equal(shelf(at('8802', 1000), at('8803', 1700)), 1700, 'two that are level: the one lower in the sheet');
+  assert.equal(shelf(at('8802', 1900, { shade: '2' })), 1900, 'one than left of the whole design, in another shade');
+  assert.equal(shelf(at('8802', 1900, { shade: '2' }), at('8803', 1700, { shade: '3' })), 1450, 'two shades priced apart say nothing about this one');
+  assert.equal(shelf(at('8801', 1500), at('8802', 1700), at('8803', 1700)), 1500, 'the rest of its bale first');
+  assert.equal(shelf(at('8802', 1700, { status: 'sold' }), at('8803', 0), at('8804', 1700, { design: '9006' })), 1450, 'sold goods, goods with no price, another design: no answer');
 });
 
 test('a than added with Edit Bale takes the bale\'s price, not the rate of a than sold earlier', async () => {

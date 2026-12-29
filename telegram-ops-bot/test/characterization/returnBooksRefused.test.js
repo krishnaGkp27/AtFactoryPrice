@@ -131,6 +131,22 @@ test('a write that landed although its answer was lost: the goods are back, so t
     await answerLost('updateRange', () => approve(r.id, '888'), how);
     assert.deepEqual([queueRow(r.id)[4], credited()], ['pending', 0]);
   }
+  // Nor is a row that somebody else wrote in that moment, or another bale's row in its place, a proof that it landed.
+  for (const meanwhile of [(row) => { row[15] = '2026-12-29T23:59:59.000Z'; }, (row) => { row[0] = '8899'; row[7] = 'available'; row[15] = '2026-12-29T23:59:59.000Z'; }]) {
+    reset(bale('8801', 1));
+    await sellThans(['8801/1'], 1450);
+    const r = await typedReturn('Return 8801');
+    await approve(r.id, '777');
+    const sheets = w.req('repositories/sheetsClient');
+    const orig = sheets.updateRange;
+    sheets.updateRange = async (sheet, ...rest) => {
+      if (sheet !== 'Inventory') return orig(sheet, ...rest);
+      meanwhile(w.fake._store.get('Inventory')[1]);
+      throw new Error('socket hang up');
+    };
+    try { await approve(r.id, '888'); } finally { sheets.updateRange = orig; }
+    assert.deepEqual([queueRow(r.id)[4], credited()], ['pending', 0]);
+  }
 });
 
 test('refused at the first than: nothing moved, the request waits, the next Approve does it all', async () => {
