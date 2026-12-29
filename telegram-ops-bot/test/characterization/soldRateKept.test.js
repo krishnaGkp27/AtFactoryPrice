@@ -259,16 +259,105 @@ test('goods that come back take today\'s price on the shelf; the credit stays th
   const whole = await w.run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos' });
   assert.equal(whole.res.ok, true);
   assert.deepEqual([rateCell('8801/1'), rateCell('8801/2'), w.credited()], [1700, 1700, 87000]);
-  // …and with nothing unsold priced, the rate it was sold at.
-  reset([than('8801', 1), than('8803', 1, { shade: '2', rate: 1900 }), than('8804', 1, { rate: 0 })]);
+  // …else, the shade sold out, the design's price when all that is left of it reads one.
+  reset([than('8801', 1), than('8803', 1, { shade: '2' }), than('8804', 1, { shade: '3' }), than('8805', 1, { rate: 0 })]);
   await sellThans(['8801/1'], 1450);
+  await newPrice('44200', 1700);
+  w.cellsOf('8805/1')[9] = '0';
+  w.inventoryRepository.invalidateCache();
   await back('8801/1');
-  assert.deepEqual([rateCell('8801/1'), w.credited()], [1450, 43500]);
+  assert.deepEqual([rateCell('8801/1'), w.credited()], [1700, 43500]);
+  // …and with the other shades priced apart, or nothing priced, the rate it was sold at.
+  for (const rest of [[than('8803', 1, { shade: '2', rate: 1900 }), than('8804', 1, { shade: '3', rate: 1700 })], [than('8804', 1, { rate: 0 })], []]) {
+    reset([than('8801', 1), ...rest]);
+    await sellThans(['8801/1'], 1450);
+    await back('8801/1');
+    assert.deepEqual([rateCell('8801/1'), w.credited()], [1450, 43500]);
+  }
+  // The rest of a bale sold at a special price says nothing about another bale: most of the goods decide.
+  reset([than('8801', 1, { rate: 1700 }), than('8802', 1, { rate: 1700 }), than('8803', 1, { rate: 1700 }), than('8805', 1, { rate: 1700 }), than('8805', 2, { rate: 1700 })]);
+  await sellThans(['8801/1'], 1700);
+  await sellThans(['8805/1'], 1000, { to: 'Buyer Two' });
+  assert.equal(rateCell('8805/2'), 1000);
+  await back('8801/1');
+  assert.equal(rateCell('8801/1'), 1700);
+  // The same number at another store is not the rest of its bale.
+  reset([than('8801', 1), than('8801', 2, { rate: 1700 }), than('8801', 3, { wh: 'Kano office', rate: 1500 })]);
+  await sellThans(['8801/1'], 1450);
+  w.cellsOf('8801/2')[9] = '1700';
+  w.inventoryRepository.invalidateCache();
+  await back('8801/1');
+  assert.equal(rateCell('8801/1'), 1700);
   // A bale with no shade follows the no-shade goods only.
   reset([than('8801', 1, { shade: '' }), than('8802', 1, { shade: 'DEFAULT', rate: 1700 }), than('8803', 1, { rate: 1900 })]);
   await sellThans(['8801/1'], 1450);
   await back('8801/1');
   assert.equal(rateCell('8801/1'), 1700);
+});
+
+test('a bale of two shades priced apart: what comes back or is added takes the price of its own shade', async () => {
+  const edit = w.req('services/baleEditService');
+  const setUp = async () => {
+    reset([than('8801', 1, { shade: '3' }), than('8801', 2, { shade: '5' }), than('8802', 1, { shade: '3' })]);
+    await sellThans(['8801/1'], 1500);
+    await newPrice('44200', 1600, '3');
+    await newPrice('44200', 1400, '5');
+  };
+  await setUp();
+  await w.run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
+  assert.deepEqual([rateCell('8801/1'), w.credited()], [1600, 45000]);
+  assert.equal((await w.inventoryService.getPackageSummary('8801')).pricePerYard, 1600, 'the card names the first than\'s shade');
+  await setUp();
+  assert.equal((await edit.apply(await addThan(), '777')).ok, true);
+  assert.deepEqual([w.cellsOf('8801/3')[4], rateCell('8801/3')], ['3', 1600]);
+  // A corrected shade is the whole bale's: its own unsold thans decide.
+  await setUp();
+  const aj = await addThan();
+  aj.edits.header.shade = '5';
+  assert.equal((await edit.apply(aj, '777')).ok, true);
+  assert.deepEqual([w.cellsOf('8801/3')[4], rateCell('8801/3')], ['5', 1400]);
+});
+
+test('a price change that crosses a sale or a return: the sold goods keep their rate, the returned ones take the new price', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  const base = { customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', packageNo: '8801', design: '44200', shade: '1' };
+  /** The price change has read the sheet; its write waits until the other one has written, or 100 ms when that one waits its turn. */
+  const cross = async (other, enrichment) => {
+    const raw = { batchUpdateRanges: sheets.batchUpdateRanges, updateRange: sheets.updateRange };
+    let landed;
+    const written = new Promise((r) => { landed = r; });
+    let held = false;
+    for (const fn of Object.keys(raw)) {
+      sheets[fn] = async (sheet, ...a) => {
+        const isPrice = sheet === 'Inventory' && !held && JSON.stringify(a[0]).includes('[[1700]]');
+        if (isPrice) { held = true; await Promise.race([written, wait(100)]); }
+        const x = await raw[fn](sheet, ...a);
+        if (sheet === 'Inventory' && !isPrice) landed();
+        return x;
+      };
+    }
+    try {
+      const price = w.inventoryService.executeApprovedAction(w.request({ action: 'update_price', filters: { design: '44200' }, price: 1700 }), '777', {});
+      await wait(5);
+      const done = await Promise.all([price, w.inventoryService.executeApprovedAction(w.request(other), '888', enrichment)]);
+      assert.deepEqual(done.map((d) => d.ok), [true, true]);
+      assert.equal(held, true);
+    } finally { Object.assign(sheets, raw); }
+  };
+  const goods = () => reset([than('8801', 1), than('8801', 2), than('8802', 1)]);
+  goods();
+  await cross({ action: 'sell_than', ...base, thanNo: 1, yards: 30 }, w.rates({ 44200: 1450 }));
+  assert.deepEqual([statusOf('8801/1'), rateCell('8801/1')], ['sold', 1450]);
+  goods();
+  await cross({ action: 'sell_package', ...base, thans: 2, yards: 60 }, w.rates({ 44200: 1450 }));
+  assert.deepEqual(['8801/1', '8801/2'].map((t) => rateCell(t)), [1450, 1450]);
+  for (const back of [{ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' }, { action: 'return_package', packageNo: '8801', warehouse: 'Lagos' }]) {
+    goods();
+    await sellThans(['8801/1'], 1450);
+    await cross(back, {});
+    assert.deepEqual([statusOf('8801/1'), rateCell('8801/1'), w.credited()], ['available', 1700, 43500], back.action);
+  }
 });
 
 test('…also when a whole sale is undone from cells: the reversal reads what was charged, not the shelf price', async () => {

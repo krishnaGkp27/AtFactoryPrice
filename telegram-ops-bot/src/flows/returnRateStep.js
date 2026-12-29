@@ -139,7 +139,7 @@ async function creditBlocks(aj, fills) {
     if (!b.gaps.length) continue;
     const lines = [];
     for (const { gap, fill } of b.gaps) {
-      lines.push(`${gap.customer || 'the buyer'} · ${gap.design || '—'} · ${plural(gap.thans, 'than')} · ${fmtQty(gap.yards)} yd`);
+      lines.push(`${gap.customer || 'the buyer'} · ${gap.design || '—'} · ${plural(gap.thans, 'than')} · ${fmtQty(gap.yards)} yd${returnRate.atNothing(gap)}`);
       const r = returnRate.fillRate(fill);
       lines.push(r > 0 ? `${rateText(r)} → credit ${returnRate.amountText(gap.yards * r)}` : 'no credit');
     }
@@ -312,7 +312,10 @@ async function draw(bot, chatId, uid, session, text, rows, { editId = null } = {
 }
 
 async function lastPaidFor(gap) {
+  if (gap.soldAtNothing >= gap.thans) return 0; // RET-9 — sold at 0: an older rate is not the first thing to offer
   try {
+    // Without the approvals the look-up falls back to a list that knows few sales: then no chip.
+    await require('../repositories/approvalQueueRepository').getResolved();
     const rate = await require('../events/approvalEvents')._internals.getLastPaidRate(gap.customer, gap.design);
     return Number(rate) > 0 ? Number(rate) : 0;
   } catch (_) { return 0; }

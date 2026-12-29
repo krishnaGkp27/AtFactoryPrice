@@ -299,11 +299,15 @@ function buildActionJSON(session, label) {
   };
 }
 
+/** RET-9 — were all thans without a rate sold at 0 (of one buyer's share, or of the whole return)? */
+const soldAtNothing = (aj, g) => aj.items.every((it) => Number(it.pricePerYard) > 0 || it.chargedNothing
+  || (g && (it.customer !== g.customer || it.customerId !== g.customerId)));
+
 function creditLine(aj) {
   if (!aj.groups.length) return '';
   const bits = aj.groups.map((g) => (g.amount > 0
-    ? `${mdEscape(g.customer || 'the buyer')} ${money.sale(g.amount)}${g.noRateThans ? ` (${g.noRateThans} without a rate)` : ''}`
-    : `${mdEscape(g.customer || 'the buyer')} — no rate on record`));
+    ? `${mdEscape(g.customer || 'the buyer')} ${money.sale(g.amount)}${g.noRateThans ? ` (${g.noRateThans} ${soldAtNothing(aj, g) ? 'sold at 0' : 'without a rate'})` : ''}`
+    : `${mdEscape(g.customer || 'the buyer')} — ${soldAtNothing(aj, g) ? 'sold at 0' : 'no rate on record'}`));
   return `💰 Credits: ${bits.join(' · ')} _(at the rates charged)_`;
 }
 
@@ -516,7 +520,7 @@ async function showConfirm(bot, chatId, userId, opts = {}) {
   ];
   if (aj.groups.some((g) => g.amount <= 0 || g.noRateThans)) {
     // RET-8 — the approving admin is asked for the missing rate.
-    parts.push('⚠️ Thans without a rate: the approving admin is asked for the rate.');
+    parts.push(soldAtNothing(aj) ? '⚠️ Thans sold at 0: the approving admin decides the credit.' : '⚠️ Thans without a rate: the approving admin is asked for the rate.');
   }
   parts.push('');
   if (opts.note) { parts.push(opts.note); parts.push(''); }

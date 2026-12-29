@@ -29,6 +29,7 @@
  */
 
 const { CAP, can } = require('../access/capabilities');
+const { sameShade } = require('../utils/shadeWords');
 
 function canSeeSalePrice(userId /* , ctx */) {
   // CAP-1: admin-only today; widening later = edit the ROLE_GRANTS table.
@@ -81,33 +82,42 @@ function resolveSalePrice(rows, design, shade /* optional — when omitted match
 
 /**
  * RET-9 — the price of ONE bale: its first than that is not sold and has a
- * price, else its first than as it reads (a bale sold out keeps the rate it
- * was sold at; a bale with no price has none).
+ * price (of the first than's shade before another's), else its first than as
+ * it reads (a bale sold out keeps the rate it was sold at; a bale with no
+ * price has none).
  * @param {Array<object>} thans the bale's rows, in the caller's order
  */
 function balePriceOf(thans) {
   const rows = (Array.isArray(thans) ? thans : []).filter(Boolean);
-  const live = rows.find((r) => !isSold(r) && Number(r.pricePerYard) > 0);
-  const row = live || rows[0];
+  const live = rows.filter((r) => !isSold(r) && Number(r.pricePerYard) > 0);
+  const row = live.find((r) => sameShade(r.shade, rows[0].shade)) || live[0] || rows[0];
   return row ? row.pricePerYard : 0;
+}
+
+/** The price most of these goods carry; of two that are level, the one lower in the sheet. */
+function usualPrice(rows) {
+  const count = new Map();
+  for (const r of rows) count.set(r.pricePerYard, (count.get(r.pricePerYard) || 0) + 1);
+  return rows.map((r) => r.pricePerYard).reduce((a, b) => (count.get(b) >= count.get(a) ? b : a));
 }
 
 /**
  * RET-9 — the price a than goes on the shelf at when it comes back, or is added
- * to a bale: the unsold thans of its bale decide, else the unsold goods of its
- * design and shade. The rate on the row given (what a customer was charged) says
- * nothing about today, and stands only when none of them has a price.
+ * to a bale: the unsold thans of its shade in its bale decide, else the unsold
+ * goods of its design and shade, else the whole design when all that is left of
+ * it reads one price. The rate on the row given (what a customer was charged)
+ * says nothing about today, and stands only when none of them answers.
  * @param {object} than the row (its bale number, store, design, shade and rate)
  * @param {Array<object>} all every Inventory row
  */
 function shelfPriceOf(than, all) {
   const up = (v) => String(v == null ? '' : v).trim().toUpperCase();
-  const { sameShade } = require('../utils/shadeWords');
   const { baleKey } = require('./baleIdentity');
   const priced = (all || []).filter((r) => !isSold(r) && Number(r.pricePerYard) > 0 && up(r.design) === up(than.design));
-  const mates = priced.filter((r) => baleKey(r) === baleKey(than) && up(r.warehouse) === up(than.warehouse));
-  const from = mates.length ? mates : priced.filter((r) => sameShade(r.shade, than.shade));
-  return from.length ? from[from.length - 1].pricePerYard : than.pricePerYard;
+  const alike = priced.filter((r) => sameShade(r.shade, than.shade));
+  const mates = alike.filter((r) => baleKey(r) === baleKey(than) && up(r.warehouse) === up(than.warehouse));
+  if (alike.length) return usualPrice(mates.length ? mates : alike);
+  return new Set(priced.map((r) => r.pricePerYard)).size === 1 ? priced[0].pricePerYard : than.pricePerYard;
 }
 
 /**

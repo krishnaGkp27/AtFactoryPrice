@@ -116,6 +116,12 @@ function whyNoRate(gap) {
   return gap.soldAtNothing >= gap.thans ? 'Sold at 0' : `No rate on the sale record (${gap.soldAtNothing} sold at 0)`;
 }
 
+/** What a gap's own line adds when its goods were sold at 0: every admin who signs reads it. */
+function atNothing(gap) {
+  if (!gap.soldAtNothing) return '';
+  return gap.soldAtNothing >= gap.thans ? ' · sold at 0' : ` (${gap.soldAtNothing} sold at 0)`;
+}
+
 /** The fills saved on the request (frozen), or []. */
 function fillsOf(aj) {
   return Array.isArray(aj && aj.rateFill) ? aj.rateFill.filter((f) => f && f.key) : [];
@@ -375,6 +381,7 @@ module.exports = {
   thansOf,
   gapsOf,
   whyNoRate,
+  atNothing,
   fillsOf,
   fillFor,
   fillRate,

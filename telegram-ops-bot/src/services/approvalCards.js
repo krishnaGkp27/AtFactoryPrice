@@ -1014,9 +1014,9 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
     if (!filled) {
       text += `\n⚠️ ${rr.whyNoRate(g)}: ${who} · ${g.design || '—'} · ${thansWord(g.thans)}.${decided ? '' : ` The admin who approves first ${g.soldAtNothing >= g.thans ? 'decides the credit' : 'is asked for it'}.`}`;
     } else if (r > 0) {
-      text += `\n   ${g.design || '—'} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}`;
+      text += `\n   ${g.design || '—'} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}${rr.atNothing(g)}`;
     } else {
-      text += `\n⚠️ ${who} · ${g.design || '—'} · ${thansWord(g.thans)}: no credit — chosen by ${by}`;
+      text += `\n⚠️ ${who} · ${g.design || '—'} · ${thansWord(g.thans)}${rr.atNothing(g)}: no credit — chosen by ${by}`;
     }
   }
   return text;

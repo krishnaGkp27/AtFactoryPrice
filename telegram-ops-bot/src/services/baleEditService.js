@@ -36,6 +36,7 @@ const { upper } = require('../utils/text');
 const mutex = require('../utils/asyncMutex');
 const stockImport = require('./stockImportService');
 const { shelfPriceOf } = require('./pricingService');
+const { sameShade } = require('../utils/shadeWords');
 
 const EDITABLE_HEADER = ['design', 'shade', 'indent'];
 const MAX_YARDS = 2000;
@@ -551,12 +552,13 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
 
 /**
  * RET-9 — the price of a than an edit adds to the shelf: what the bale's unsold
- * thans carry, else the unsold goods of its design and shade. The rate an
- * earlier than of the bale was sold at only when neither has a price.
+ * thans of its shade carry, else what a than that comes back would take
+ * (pricingService.shelfPriceOf), never the rate an earlier than was sold at.
  */
 async function priceOfAdded(tpl, plan, mates) {
   if (!plan.adds.length) return 0;
-  const live = mates.find((r) => str(r.status).toLowerCase() !== 'sold' && Number(r.pricePerYard) > 0);
+  const live = mates.find((r) => str(r.status).toLowerCase() !== 'sold' && Number(r.pricePerYard) > 0
+    && (plan.header.shade || sameShade(r.shade, tpl.shade))); // a corrected shade is the whole bale's
   if (live) return live.pricePerYard;
   const as = { ...tpl, design: plan.header.design || tpl.design, shade: plan.header.shade || tpl.shade };
   return shelfPriceOf(as, await inventoryRepository.getAll());

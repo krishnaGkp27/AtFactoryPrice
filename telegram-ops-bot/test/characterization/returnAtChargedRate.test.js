@@ -158,7 +158,8 @@ test('goods sold at 0: both doors and the approving admin are told so, and the a
     const r = await raise();
     assert.doesNotMatch(creditLines(r.adminCard), /30,000/);
     assert.match(r.adminCard, /⚠️ Sold at 0: Buyer One · 44200 · 1 than\. The admin who approves first decides the credit\./);
-    assert.match(r.confirm, /⚠️ .*the approving admin is asked for the rate\./);
+    assert.match(r.confirm, /⚠️ (Thans sold at 0|Sold at 0 \(these thans\)): the approving admin decides the credit\./);
+    assert.doesNotMatch(r.confirm, /no rate on record/i);
     const tap = await approve(r.id, '777');
     assert.match(tap.reply, /rate needed/);
     assert.match(tap.reply, /1 than · 30 yd was sold at 0: the approved sale charged nothing\./);
@@ -178,10 +179,37 @@ test('…and a rate the admin types for them is what is credited, once the other
     await w.controller.handleMessage(first.bot, w.message('1200', '777'));
     await tapOn(first.bot, '777', /^rb:ry:/);
     assert.equal(credited(), 0);
+    // The admin who checks the rate reads that the sale charged nothing: on his card, and on the check.
+    assert.match(w.textsTo(first.bot, '888').pop(), /44200 at 1,200\/yd — entered by .* · sold at 0/);
     const second = await approve(r.id, '888');
+    assert.match(second.reply, /Buyer One · 44200 · 1 than · 30 yd · sold at 0\n1,200\/yd → credit 36,000/);
     await tapOn(second.bot, '888', /^rb:rk:/);
     assert.equal(queueRow(r.id)[4], 'approved');
     assert.equal(credited(), 36000);
+    assert.match(await approvalCards.buildCardFromActionJSON(requestOf(r.id), { decided: true }), /44200 at 1,200\/yd — entered by .* · sold at 0/);
+  }
+});
+
+test('a bale sold partly at 0: the employee reads which part, at both doors', async () => {
+  for (const [raise, words] of [
+    [() => typedReturn('Return 8801'), [/Buyer One 87,000 \(1 sold at 0\)/, /⚠️ Thans sold at 0: the approving admin decides the credit\./]],
+    [() => tileReturn('Buyer One', '8801'), [/Credits Buyer One 87,000/, /⚠️ Sold at 0 \(#3\): the approving admin decides the credit\./]],
+  ]) {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2'], 1450);
+    await sellThans(['8801/3'], 0);
+    const r = await raise();
+    const confirm = r.confirm.replace(/\*/g, '');
+    for (const re of words) assert.match(confirm, re);
+    // A than with no sale on record beside it: the older words, for both.
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2'], 1450);
+    await sellThans(['8801/3'], 0);
+    w.fake._store.get('ApprovalQueue').splice(2, 1);
+    w.cellsOf('8801/3')[9] = '0';
+    w.inventoryRepository.invalidateCache();
+    const other = (await raise()).confirm.replace(/\*/g, '');
+    assert.match(other, /(Buyer One 87,000 \(1 without a rate\)[\s\S]*⚠️ Thans without a rate|⚠️ No rate on record for #3): the approving admin is asked for the rate\./);
   }
 });
 

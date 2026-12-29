@@ -75,6 +75,8 @@ test('the mark is only given when every row carries exactly what the ledger was 
   assert.deepEqual([w.rateCell('746/1'), w.rateCell('746/2')], [1450, 1200]);
   assert.equal(requestOf(mixed.id).chargedOnRows, undefined);
   assert.deepEqual(await charged('746/1', '746/2'), [1450, 1450], 'the credit is what the ledger was debited');
+  reset([than('8801', 1), than('746', 1), than('746', 2, { design: '9006' })]);
+  assert.equal(requestOf((await sellBales(['8801', '746'], { 44200: 1450, 9006: 1200 })).id).chargedOnRows, undefined);
   // A row with no design is debited nothing by name.
   reset([than('8801', 1, { design: ' ' })]);
   assert.equal(requestOf((await sellBales(['8801'], { 44200: 1450 })).id).chargedOnRows, undefined);

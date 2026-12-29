@@ -546,9 +546,15 @@ async function showConfirm(bot, chatId, userId, opts = {}) {
   if (credit.rate > 0 && credit.yards > 0) {
     lines.push(`💰 Credits ${mdEscape(session.customer)} *${money.sale(credit.amount)}* `
       + `(${fmtQty(credit.yards)} yds × ${money.saleRate(credit.rate)})`);
-  } else {
-    // RET-8 — the approving admin is asked for the missing rate.
-    lines.push('⚠️ No rate on record for these thans: the approving admin is asked for the rate.');
+  }
+  // RET-8 — the approving admin is asked for a missing rate. RET-9 — goods the
+  // sale charged nothing for are said to be that.
+  const bare = rows.filter((t) => !(Number(t.pricePerYard) > 0));
+  if (bare.length) {
+    const which = bare.length === rows.length ? 'these thans' : bare.map((t) => `#${t.thanNo}`).join(', ');
+    lines.push(bare.every((t) => t.chargedNothing)
+      ? `⚠️ Sold at 0 (${which}): the approving admin decides the credit.`
+      : `⚠️ No rate on record for ${which}: the approving admin is asked for the rate.`);
   }
   lines.push('');
   if (opts.note) { lines.push(opts.note); lines.push(''); }
