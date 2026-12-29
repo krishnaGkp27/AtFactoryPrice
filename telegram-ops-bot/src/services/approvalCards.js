@@ -795,8 +795,8 @@ async function buildReturnThansCard(aj, opts = {}) {
   } else if (rate > 0 && yards > 0) {
     const amount = Math.round(rate * yards);
     // CUR-1 C3 — a sale reversed at the booked Inventory rate: side B, bare.
-    text += `\n💰 Credits ${aj.customer || 'the buyer'} ${money.sale(amount)}`
-      + ` (${fmtQty(yards)} yd × ${money.saleRate(Math.round(rate))})`;
+    const credit = `${money.sale(amount)} (${fmtQty(yards)} yd × ${money.saleRate(Math.round(rate))})`;
+    text += `\n💰 Credits ${aj.customer || 'the buyer'} ${(opts.decided && creditBookedInstead(aj, aj)) || credit}`;
     // Final review — a decided record never projects the live balance: the
     // ledger already holds the credit, so the arrow would subtract it twice.
     if (!opts.decided) try {
@@ -1021,6 +1021,22 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
   return text;
 }
 
+/**
+ * RET-9 — on a DECIDED return: the credit that posted for one buyer, when it
+ * is not the one the card named (goods re-priced at their sale's rate, a than
+ * skipped, a ledger entry refused). The words are returnRateLines' own. ''
+ * when the two agree, or nothing was stored.
+ */
+function creditBookedInstead(aj, buyer) {
+  const rr = require('./returnRate');
+  const key = rr.buyerKey(buyer);
+  const booked = rr.bookedFor(aj, key);
+  if (booked === null) return '';
+  const signed = (rr.creditByBuyer(aj).find((b) => b.key === key) || {}).total || 0;
+  if (rr.bookFailedFor(aj, key)) return `credit not posted — the ledger entry failed (approved for ${rr.amountText(signed)})`;
+  return Math.abs(booked - signed) >= 0.011 ? `${rr.amountText(booked)} credited (approved for ${rr.amountText(signed)})` : '';
+}
+
 const RETURN_COND_SHORT = { good: '✅ Good', damaged: '⚠️ Damaged', cut: '⚠️ Cut / short', other: '⚠️ Condition noted' };
 
 /**
@@ -1062,7 +1078,7 @@ async function buildReturnBundleCard(aj, opts = {}) {
       continue;
     }
     if (amount > 0) {
-      let line = `\n💰 ${who} ${money.sale(amount)}`;
+      let line = `\n💰 ${who} ${(opts.decided && creditBookedInstead(aj, g)) || money.sale(amount)}`;
       // Final review — no live-balance projection on a decided record (the
       // ledger already holds the credit; returnRateLines does the same).
       if (!opts.decided) try {

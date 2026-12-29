@@ -30,9 +30,9 @@ const money = require('../utils/money');
  * RET-3 — the rate an approved return is credited at.
  *
  * Order: an explicit `pricePerYard` on the request (the slot the return
- * card fills once it asks for one) → the sold Inventory row's own price
- * (the sale executor stamps the enriched sale rate onto the row, so this
- * IS the booked rate unless a price edit followed the sale) → 0.
+ * card fills once it asks for one) → the row's own rate → 0. RET-9 — the
+ * rows come in at the rate their own sale charged (`chargedRatesFor`); the
+ * stock cell is what is left when that sale is not on record.
  * Transactions cannot be the source: it has no bale column to look up by.
  *
  * Returns the total credit and the weighted rate that reproduces it, so a
@@ -45,6 +45,31 @@ function returnCreditFor(aj, rows) {
   const amount = list.reduce((s, t) => s + (Number(t.yards) || 0) * (override || Number(t.pricePerYard) || 0), 0);
   return { yards, amount, rate: yards > 0 && amount > 0 ? amount / yards : 0 };
 }
+
+/**
+ * RET-9 — the rates the goods of a return were charged at, read from their
+ * approved sales while the rows are still sold: the flip blanks the buyer and
+ * the day the sale is found by. Answers a function that puts a row's charged
+ * rate on the row the flip hands back, or null when the sales cannot be read
+ * just now: the executor then returns nothing, and the request waits.
+ * @param {Array<object>} rows the sold rows about to be flipped
+ */
+async function chargedRatesFor(rows) {
+  let priced;
+  try {
+    priced = await require('./chargedRate').atChargedRates((rows || []).filter(Boolean));
+  } catch (e) {
+    logger.warn(`return: the charged rates could not be read — nothing flipped: ${e.message}`);
+    return null;
+  }
+  const byRow = new Map(priced.map((r) => [r.rowIndex, r]));
+  return (flipped) => {
+    const r = byRow.get(flipped && flipped.rowIndex);
+    if (!r || String(r.packageNo) !== String(flipped.packageNo) || Number(r.thanNo) !== Number(flipped.thanNo)) return flipped;
+    return { ...flipped, pricePerYard: r.pricePerYard };
+  };
+}
+const RATES_UNREADABLE = { ok: false, message: 'Nothing was returned: the approved sales could not be read just now. Tap ✅ Approve again in a minute.' };
 
 /**
  * RET-8 — the admins' line naming the rate entered for a return's gaps:
@@ -68,12 +93,14 @@ function rateNoteFor(aj, used) {
 /**
  * Review 2 (R2-4) — the credit an approved return BOOKED per buyer, kept on
  * the request's own row (`actionJSON.creditBooked`, no column) so a decided
- * record states what posted, not only what was signed for. Written only for
- * a request that carries entered rates (RET-8): there the two can differ.
- * Best-effort: a refused write is logged and never undoes the return.
+ * record states what posted, not only what was signed for. Written for a
+ * request that carries entered rates (RET-8) and, since RET-9, for any whose
+ * posted credit is not the one its card named. Best-effort: a refused write
+ * is logged and never undoes the return.
  */
 async function storeBookedCredit(requestId, aj, list) {
-  if (!requestId || !Array.isArray(aj && aj.rateFill) || !aj.rateFill.length) return;
+  const retRate = require('./returnRate');
+  if (!requestId || (!retRate.fillsOf(aj).length && !retRate.bookedDiffers(aj, list))) return;
   try {
     await approvalQueueRepository.updateActionJSON(requestId, { creditBooked: list });
     aj.creditBooked = list;
@@ -1090,8 +1117,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // TRF-INT4 — return only in the request's warehouse (see sell_than note).
     // RET-3 — `on` lets a request carry the day the goods actually came
     // back (the return card's date step); absent, the movement is dated today.
-    const result = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
-    if (!result) return { ok: false, message: 'Than not found or already available.' };
+    const charged = await chargedRatesFor([soldRow]); // RET-9 — read before the flip
+    if (!charged) return { ...RATES_UNREADABLE };
+    const flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
+    if (!flipped) return { ok: false, message: 'Than not found or already available.' };
+    const result = charged(flipped);
     backTo.push(result.warehouse || aj.warehouse);
     const credit = returnCreditFor(aj, result);
     await transactionsRepository.append({
@@ -1115,7 +1145,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const soldToPrior = (soldRows.find((t) => t.status === 'sold' && t.soldTo) || {}).soldTo || '';
     const returnCust = await resolveReturnCustomer(soldToPrior);
     // TRF-INT4 — return only in the request's warehouse (see sell_than note).
-    const results = await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
+    const charged = await chargedRatesFor(soldRows); // RET-9 — read before the flip
+    if (!charged) return { ...RATES_UNREADABLE };
+    const results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
     if (!results.length) return { ok: false, message: 'No sold thans to return.' };
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
     const totalYards = results.reduce((s, t) => s + t.yards, 0);
@@ -1212,6 +1244,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // flip blanks soldTo. `mine[0]` is safe here: every row in `mine` carries
     // the same buyer by construction.
     const returnCust = await resolveReturnCustomer((mine[0] && mine[0].soldTo) || aj.customer || '');
+    const charged = await chargedRatesFor(mine); // RET-9 — read before the first flip
+    if (!charged) return { ...RATES_UNREADABLE };
     const results = [];
     for (const row of mine) {
       // RET-3 — `on` carries the day the goods actually came back. `baleUid`
@@ -1223,7 +1257,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // markThanAvailable hands back soldToPrior per than. Assert it still
       // matches before this than's yards enter the credit — a mismatch means
       // the row moved between the read and the flip.
-      if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) results.push(r);
+      if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) results.push(charged(r));
       else skipped.push({ thanNo: String(row.thanNo), why: r ? 'buyer changed mid-flight' : 'not sold — nothing flipped' });
     }
     if (!results.length) {
@@ -1260,10 +1294,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       const ownRate = results
         .filter((r) => storedRate.has(String(r.thanNo)) && !(storedRate.get(String(r.thanNo)) > 0) && Number(r.pricePerYard) > 0)
         .map((r) => ({ tok: `${aj.packageNo}/${r.thanNo}`, rate: Number(r.pricePerYard) }));
+      // RET-9 — thans the card priced at another rate than their sale charged.
+      const onCard = (r) => (storedRate.size ? storedRate.get(String(r.thanNo)) : Number(aj.pricePerYard)) || 0;
+      const soldAt = results.filter((r) => onCard(r) > 0 && onCard(r) !== Number(r.pricePerYard)).map((r) => Number(r.pricePerYard) || 0);
       // Final review — the drift line ("credited X, not Y") is said only
       // once the ledger entry went through (below); a refused entry is
       // named by the FAILED list, never as a credit.
-      thansDrift = () => retRate.driftNote(aj, { customer: aj.customer, customerId: aj.customerId }, credit.amount, ownRate);
+      thansDrift = () => retRate.driftNote(aj, { customer: aj.customer, customerId: aj.customerId }, credit.amount, ownRate, soldAt);
     }
     await transactionsRepository.append({
       user: item.user, action: 'return_thans', design: results[0]?.design, color: results[0]?.shade,
@@ -1342,6 +1379,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
       return idCache.get(s);
     };
+    // RET-9 — what the named thans were charged at, read before the first flip.
+    const charged = await chargedRatesFor(items.flatMap((it) => byKey.get(keyOf(it.packageNo, it.thanNo, it.warehouse)) || []));
+    if (!charged) return { ...RATES_UNREADABLE };
     const skipped = []; // [{ tok, why }]
     const flipped = []; // [{ it, r }]
     for (const it of items) {
@@ -1359,7 +1399,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       const r = await stockEngine.returnThan(row.packageNo, row.thanNo,
         { warehouse: row.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
         { event: 'return', approvalId: requestId, adminId: approvedBy });
-      if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r });
+      if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
       else skipped.push({ tok, why: r ? 'buyer changed mid-flight' : 'not sold — nothing flipped' });
     }
     if (!flipped.length) {
@@ -1378,7 +1418,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const byBuyer = new Map();
     for (const f of flipped) {
       const k = String(f.it.customerId || '') || normName(f.it.customer || f.r.soldToPrior || '');
-      if (!byBuyer.has(k)) byBuyer.set(k, { name: f.it.customer || f.r.soldToPrior || '', buyer: f.it, rows: [], ownRate: [], parts: [] });
+      if (!byBuyer.has(k)) byBuyer.set(k, { name: f.it.customer || f.r.soldToPrior || '', buyer: f.it, rows: [], ownRate: [], soldAt: [], parts: [] });
       const priced = retRate.priceRows(aj, [f.r], f.it);
       for (const u of priced.used) usedFills.set(u.key, u);
       byBuyer.get(k).rows.push(priced.rows[0]);
@@ -1388,6 +1428,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       if (!(Number(f.it.pricePerYard) > 0) && Number(f.r.pricePerYard) > 0) {
         byBuyer.get(k).ownRate.push({ tok: `${f.it.packageNo}/${f.it.thanNo}`, rate: Number(f.r.pricePerYard) });
       }
+      // RET-9 — a than the card priced at another rate than its sale charged.
+      if (Number(f.it.pricePerYard) > 0 && Number(f.it.pricePerYard) !== Number(f.r.pricePerYard)) byBuyer.get(k).soldAt.push(Number(f.r.pricePerYard) || 0);
     }
     rateNote = rateNoteFor(aj, [...usedFills.values()]);
     const drifts = [];
@@ -1427,7 +1469,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // Final review — the drift line only for a credit that posted; a
       // refused entry is named by the FAILED list, never as "credited".
       if (posted) {
-        const drift = retRate.driftNote(aj, g.buyer, credit.amount, g.ownRate);
+        const drift = retRate.driftNote(aj, g.buyer, credit.amount, g.ownRate, g.soldAt);
         if (drift) drifts.push(drift);
       }
       booked.push({ customer: returnCust.name, customerId: returnCust.id, thans: g.rows.length, yards: totalYards, amount: posted ? credit.amount : 0, rate: credit.rate, key: retRate.buyerKey(g.buyer), ...(posted ? {} : { failed: true }) });
@@ -3229,6 +3271,10 @@ async function revertSaleBundle(requestId, userId) {
     return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
   };
   const offDay = (t, day = saleDay) => !!day && !!soldDayOf(t) && soldDayOf(t) !== day;
+  // RET-9 — a than put back is reversed at what THIS sale charged for it (its
+  // own request is in hand); the stock cell only when the request names no rate.
+  const { rateOnSale } = require('./chargedRate');
+  const asSold = (t, si) => { const rate = rateOnSale(aj, si, t); return rate === null ? t : { ...t, pricePerYard: rate }; };
   // EDB-2 — the items left as they are, each with its reason:
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const skipped = [];
@@ -3249,13 +3295,13 @@ async function revertSaleBundle(requestId, userId) {
         const soldThans = sold.filter((t) => t.status === 'sold');
         if (soldThans.length) {
           const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
-          returnedThans.push(...undone);
+          returnedThans.push(...undone.map((t) => asSold(t, si)));
         }
       } else if (si.type === 'than') {
         const than = await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh });
         if (than && than.status === 'sold') {
           const undone = await stockEngine.returnThan(pkgNo, si.thanNo, { warehouse: siWh }, auth);
-          if (undone) returnedThans.push(undone);
+          if (undone) returnedThans.push(asSold(undone, si));
         }
       }
       continue;
@@ -3368,7 +3414,7 @@ async function revertSaleBundle(requestId, userId) {
     }
     for (const t of mine) {
       const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: t.warehouse, baleUid: t.baleUid || undefined }, auth);
-      if (undone) returnedThans.push(undone);
+      if (undone) returnedThans.push(asSold(undone, si));
     }
   }
   if (!returnedThans.length) {
@@ -3377,17 +3423,18 @@ async function revertSaleBundle(requestId, userId) {
   const byDesign = {};
   for (const t of returnedThans) {
     const key = (t.design || '').trim() || 'unknown';
-    if (!byDesign[key]) byDesign[key] = { yards: 0, pricePerYard: t.pricePerYard || 0, packageNo: t.packageNo, shade: t.shade || '' };
-    byDesign[key].yards += t.yards || 0;
+    if (!byDesign[key]) byDesign[key] = [];
+    byDesign[key].push(t);
   }
   const accountingService = require('./accountingService');
   // CUS-2 — the original sale's customer (admin-assigned at approval) rides
   // on the reversal so the credit lands on their statement, not anonymously.
   const revCust = await resolveReturnCustomer(customer);
-  for (const [design, g] of Object.entries(byDesign)) {
+  for (const [design, rows] of Object.entries(byDesign)) {
+    const g = returnCreditFor({}, rows); // RET-9 — each than at its own rate, not the first one's for all
     if (g.yards > 0) {
       try {
-        await accountingService.recordReturn({ yards: g.yards, pricePerYard: g.pricePerYard, packageNo: g.packageNo, design, shade: g.shade, userId, txnId: `REVERT-${requestId}-${design}`, customer: revCust.name, customerId: aj.customerId || revCust.id });
+        await accountingService.recordReturn({ yards: g.yards, pricePerYard: g.rate, packageNo: rows[0].packageNo, design, shade: rows[0].shade || '', userId, txnId: `REVERT-${requestId}-${design}`, customer: revCust.name, customerId: aj.customerId || revCust.id });
       } catch (e) {
         // continue with other designs
       }
@@ -3401,7 +3448,7 @@ async function getWarehouses() {
 }
 
 module.exports = {
-  _internals: { returnCreditFor, paymentApproverPair }, // RET-3 — pure helper, pinned by smoke S54.15; APR-NAME — the payment pair
+  _internals: { returnCreditFor, paymentApproverPair, getPricePerYard }, // RET-3 — pure helper, pinned by smoke S54.15; APR-NAME — the payment pair; RET-9 — the debit's own pricing
   checkStock,
   getPackageSummary,
   listPackages,

@@ -302,25 +302,45 @@ function bookFailedFor(aj, key) {
  * recorded rate (§6d), so a gap than whose sale row has GAINED a rate
  * since the raise is credited at that rate; a than skipped by the
  * executor posts nothing. Either way the signed figure and the booked
- * figure differ, and the admins are told by name. '' when they agree, or
- * when the request carries no fills (nothing was signed for a figure).
+ * figure differ, and the admins are told by name. RET-9 — so is the card of
+ * a return raised before that day, priced from a stock cell that a later sale
+ * or a price update had written over. '' when they agree, or when the request
+ * carries no fills and no such than (a skipped than has its own line).
  * @param {object} aj the request
  * @param {{customer?:string, customerId?:string}} buyer
  * @param {number} posted the credit the executor booked for this buyer
  * @param {Array<{tok:string, rate:number}>} [ownRate] gap thans credited at
  *   a rate their sale row carries now
+ * @param {Array<number>} [soldAt] the rates the sale charged for the thans the
+ *   card priced at another one
  */
-function driftNote(aj, buyer, posted, ownRate = []) {
-  if (!fillsOf(aj).length) return '';
+function driftNote(aj, buyer, posted, ownRate = [], soldAt = []) {
+  if (!fillsOf(aj).length && !soldAt.length) return '';
   const b = creditByBuyer(aj).find((x) => x.key === buyerKey(buyer || {}));
   if (!b) return '';
   // Final review — float sums in another order may round a kobo apart.
   if (Math.abs(round2(posted) - b.total) <= 0.01 + 1e-9) return '';
   const who = (buyer && (buyer.customer || buyer.soldTo)) || b.customer || 'the buyer';
-  const why = (ownRate || []).length
-    ? ` — ${ownRate.map((o) => `${o.tok} now carries its own rate on the sale record (${money.saleRate(o.rate, { fraction: Number.isInteger(Number(o.rate)) ? 0 : 2 })})`).join(', ')}, and a recorded rate is always used`
-    : '';
+  const rateText = (n) => money.saleRate(n, { fraction: Number.isInteger(Number(n)) ? 0 : 2 });
+  const reasons = [];
+  if ((ownRate || []).length) reasons.push(`${ownRate.map((o) => `${o.tok} now carries its own rate on the sale record (${rateText(o.rate)})`).join(', ')}, and a recorded rate is always used`);
+  if (soldAt.length) reasons.push(`the sale charged ${[...new Set(soldAt)].map((n) => (n > 0 ? rateText(n) : 'nothing')).join(' and ')}`);
+  const why = reasons.length ? ` — ${reasons.join('; ')}` : '';
   return `⚠️ ${who}: credited ${amountText(posted)}, not the ${amountText(b.total)} the approvals were given for${why}.`;
+}
+
+/**
+ * RET-9 — did the executor post something else than the card named, for any
+ * buyer? (A refused ledger entry did.)
+ * @param {object} aj the request
+ * @param {Array<{key:string, amount:number, failed?:boolean}>} list as stored in `creditBooked`
+ */
+function bookedDiffers(aj, list) {
+  const byKey = new Map((list || []).map((b) => [String(b.key), b]));
+  return creditByBuyer(aj).some((b) => {
+    const hit = byKey.get(String(b.key));
+    return !hit || !!hit.failed || Math.abs(round2(hit.amount) - b.total) > 0.01 + 1e-9;
+  });
 }
 
 /** What the next tap on a pending return does about its rate. */
@@ -350,6 +370,7 @@ module.exports = {
   noCreditChosen,
   bookedFor,
   bookFailedFor,
+  bookedDiffers,
   stepState,
   amountText,
   round2,

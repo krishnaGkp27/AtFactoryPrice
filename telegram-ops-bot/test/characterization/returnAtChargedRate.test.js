@@ -1,0 +1,212 @@
+'use strict';
+
+/**
+ * RET-9, second half (owner, 29-Dec-2026): a return is credited at the rate
+ * its own sale charged — on the cards, at both approvals and in the ledger.
+ *
+ * The story he was told: a customer charged 43,500 for one than was credited
+ * 48,000 after a later sale of the same bale, and 54,000 after a price update.
+ * Every test here sells through the real executors, writes another figure over
+ * the rate cell of the sold goods (what the bot itself did until that day),
+ * and walks a return through the real controller: door, two admins, ledger.
+ */
+
+process.env.ADMIN_IDS = '777,888';
+process.env.EMPLOYEE_IDS = '555';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const w = require('../helpers/saleWorld');
+
+const { than, reset, sellThans, sellBales, overwriteRate, newPrice, typedReturn, tileReturn, approve, credited, book, requestOf, queueRow, statusOf, run } = w;
+const approvalCards = w.req('services/approvalCards');
+const queueRepo = w.req('repositories/approvalQueueRepository');
+const movesRepo = w.req('repositories/baleMovementsRepository');
+
+const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
+const creditLines = (text) => String(text).split('\n').filter((l) => /💰|Credit|credit/.test(l)).join('\n');
+/** Raise a return as the bot did before RET-9: from the stock cells alone. */
+async function raisedBefore(raise) {
+  const orig = queueRepo.getResolved;
+  queueRepo.getResolved = async () => [];
+  try { return await raise(); } finally { queueRepo.getResolved = orig; }
+}
+
+test('the typed return line: 43,500 on every card and in the ledger, not the 54,000 the stock sheet reads', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1'], 1450);
+  await sellThans(['8801/2'], 1600, { to: 'Buyer Two', on: '2026-12-05' });
+  overwriteRate(['8801/1'], 1800);
+  const r = await typedReturn('Return 8801/1');
+  assert.match(r.review, /43,500/);
+  assert.match(r.confirm, /43,500/);
+  assert.match(creditLines(r.adminCard), /💰 Buyer One 43,500 · outstanding 1,000,000 → 956,500/);
+  assert.doesNotMatch(`${r.review}\n${r.confirm}\n${r.adminCard}`, /54,000|48,000|1,800/);
+  assert.equal(requestOf(r.id).items[0].pricePerYard, 1450);
+  const first = await approve(r.id, '777');
+  assert.equal(statusOf('8801/1'), 'sold', 'one signature is not enough');
+  const last = await approve(r.id, '888');
+  assert.equal(statusOf('8801/1'), 'available');
+  assert.equal(credited(), 43500);
+  assert.deepEqual(book.credits.map((c) => [c.customer, c.pricePerYard]), [['Buyer One', 1450]]);
+  assert.match(last.reply, /Credited Buyer One 43,500 \(1 than, 30 yd\)/);
+  assert.doesNotMatch(first.reply + last.reply, /not the .* the approvals were given for/);
+  assert.equal(requestOf(r.id).creditBooked, undefined, 'booked as signed: nothing more to store');
+  assert.equal(statusOf('8801/2'), 'sold', 'the other customer\'s than is not touched');
+});
+
+test('the ↩️ Return goods tile: the same, for a whole bale whose thans were sold at two rates', async () => {
+  reset(bale('8801', 3));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  await sellThans(['8801/3'], 1500);
+  overwriteRate(['8801/1', '8801/2', '8801/3'], 1800);
+  const r = await tileReturn('Buyer One', '8801');
+  assert.match(r.confirm, /132,000/);
+  assert.match(creditLines(r.adminCard), /Credits Buyer One 132,000/);
+  assert.deepEqual(requestOf(r.id).thanRates.map((t) => t.rate), [1450, 1450, 1500]);
+  await approve(r.id, '777');
+  const last = await approve(r.id, '888');
+  assert.equal(Math.round(credited()), 132000);
+  assert.match(last.reply, /Credited 132,000 to Buyer One/);
+  assert.doesNotMatch(last.reply, /the approvals were given for/);
+});
+
+test('a new price between the raise and the approvals changes nothing', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1'], 1450);
+  const r = await typedReturn('Return 8801/1');
+  await newPrice('44200', 1800);
+  await approve(r.id, '777');
+  await approve(r.id, '888');
+  assert.equal(credited(), 43500);
+});
+
+test('a return raised before the repair: the sale\'s rate is booked, the admins are told why, and the record says both', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  await sellThans(['8801/1'], 1450);
+  await sellThans(['8802/1'], 1500, { to: 'Buyer Two' });
+  overwriteRate(['8801/1'], 1600);
+  const r = await raisedBefore(() => typedReturn('Return 8801, 8802'));
+  assert.match(creditLines(r.adminCard), /Buyer One 48,000/);
+  await approve(r.id, '777');
+  const last = await approve(r.id, '888');
+  assert.deepEqual(book.credits.map((c) => [c.customer, c.yards * c.pricePerYard]), [['Buyer One', 43500], ['Buyer Two', 45000]]);
+  assert.match(last.reply, /⚠️ Buyer One: credited 43,500, not the 48,000 the approvals were given for — the sale charged 1,450\/yd\./);
+  assert.equal((last.reply.match(/the approvals were given for/g) || []).length, 1, 'Buyer Two\'s credit is the one on the card');
+  const aj = requestOf(r.id);
+  const record = await approvalCards.buildCardFromActionJSON(aj, { decided: true });
+  assert.match(record, /💰 Buyer One 43,500 credited \(approved for 48,000\)/);
+  assert.match(record, /💰 Buyer Two 45,000(\n|$)/);
+  // The tile's request the same way.
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  overwriteRate(['8801/2'], 1600);
+  const t = await raisedBefore(() => tileReturn('Buyer One', '8801'));
+  assert.match(creditLines(t.adminCard), /Credits Buyer One 91,500/);
+  await approve(t.id, '777');
+  const done = await approve(t.id, '888');
+  assert.equal(credited(), 87000);
+  assert.match(done.reply, /⚠️ Buyer One: credited 87,000, not the 91,500 the approvals were given for — the sale charged 1,450\/yd\./);
+  assert.match(await approvalCards.buildCardFromActionJSON(requestOf(t.id), { decided: true }), /💰 Credits Buyer One 87,000 credited \(approved for 91,500\)/);
+});
+
+test('a than that is no longer sold is skipped as before, and the record says what was really credited', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  const r = await typedReturn('Return 8801/1+2');
+  w.cellsOf('8801/2')[7] = 'available';
+  w.inventoryRepository.invalidateCache();
+  await approve(r.id, '777');
+  const last = await approve(r.id, '888');
+  assert.equal(credited(), 43500);
+  assert.match(last.reply, /Skipped: 8801\/2 \(not sold/);
+  assert.doesNotMatch(last.reply, /the approvals were given for/, 'the Skipped line says it');
+  assert.match(await approvalCards.buildCardFromActionJSON(requestOf(r.id), { decided: true }), /💰 Buyer One 43,500 credited \(approved for 87,000\)/);
+});
+
+test('the two older return requests, when one is still waiting', async () => {
+  reset([...bale('8801', 2), ...bale('8802', 2)]);
+  await sellThans(['8801/1'], 1450);
+  await sellBales(['8802'], { 44200: 1500 }, { to: 'Buyer Two' });
+  overwriteRate(['8801/1', '8802/1', '8802/2'], 1800);
+  const one = await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
+  assert.equal(one.res.ok, true);
+  const two = await run({ action: 'return_package', packageNo: '8802', warehouse: 'Lagos' });
+  assert.equal(two.res.ok, true);
+  assert.deepEqual(book.credits.map((c) => [c.customer, c.yards, c.pricePerYard]), [['Buyer One', 30, 1450], ['Buyer Two', 60, 1500]]);
+});
+
+test('goods sold at no rate: the door says so and the approving admin is asked, as for any gap', async () => {
+  reset(bale('8801', 1));
+  await sellThans(['8801/1'], 0); // the row keeps its list price of 1,000
+  const r = await typedReturn('Return 8801');
+  assert.doesNotMatch(creditLines(r.adminCard), /30,000/);
+  assert.match(r.adminCard, /No rate on the sale record: Buyer One · 44200 · 1 than/);
+  const tap = await approve(r.id, '777');
+  assert.match(tap.reply, /rate needed/);
+  assert.equal(requestOf(r.id).approvals, undefined, 'nothing is signed before the rate is entered');
+});
+
+test('approved sales that cannot be read: nothing moves, and a second Approve finishes it', async () => {
+  for (const [repo, fn] of [[queueRepo, 'getResolved'], [movesRepo, 'getAllStrict']]) {
+    for (const raise of [() => typedReturn('Return 8801/1'), () => tileReturn('Buyer One', '8801')]) {
+      reset(bale('8801', 1));
+      await sellThans(['8801/1'], 1450);
+      overwriteRate(['8801/1'], 1800);
+      const r = await raise();
+      await approve(r.id, '777');
+      const orig = repo[fn];
+      repo[fn] = async () => { throw new Error('quota'); };
+      let refused;
+      try { refused = await approve(r.id, '888'); } finally { repo[fn] = orig; }
+      assert.match(refused.reply, /Nothing was returned: the approved sales could not be read just now\. Tap ✅ Approve again in a minute\./);
+      assert.equal(statusOf('8801/1'), 'sold');
+      assert.equal(queueRow(r.id)[4], 'pending');
+      assert.equal(credited(), 0);
+      await approve(r.id, '888');
+      assert.equal(queueRow(r.id)[4], 'approved');
+      assert.equal(credited(), 43500);
+    }
+  }
+});
+
+test('…and at the raise: both doors say so and leave nothing open', async () => {
+  reset(bale('8801', 1));
+  await sellThans(['8801/1'], 1450);
+  const orig = queueRepo.getResolved;
+  queueRepo.getResolved = async () => { throw new Error('quota'); };
+  try {
+    const typed = await typedReturn('Return 8801/1');
+    assert.match(typed.review, /Could not read the stock sheet just now — send the line again in a moment\./);
+    const bot = w.createFakeBot();
+    await w.req('flows/returnFlow').start(bot, '555', '555', null);
+    assert.match(w.textsTo(bot, '555').pop(), /Could not read the stock sheet just now\. Open ↩️ Return goods again in a moment\./);
+    assert.equal(w.sessionStore.get('555'), null);
+  } finally { queueRepo.getResolved = orig; }
+});
+
+test('a whole sale undone is reversed at what that sale charged, than by than', async () => {
+  reset([...bale('8801', 2), ...bale('8802', 1, { design: '9006', yards: 40 }), ...bale('8803', 2)]);
+  const sale = await run({
+    action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos',
+    items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }, { type: 'package', packageNo: '8802', warehouse: 'Lagos' }],
+    yardsByDesign: { 44200: 60, 9006: 40 },
+  }, w.rates({ 44200: 1450, 9006: 1200 }));
+  const debits = book.debits.map((d) => [d.design, d.yards * d.pricePerYard]);
+  assert.deepEqual(debits, [['9006', 48000], ['44200', 87000]].sort((a, b) => debits.findIndex((d) => d[0] === a[0]) - debits.findIndex((d) => d[0] === b[0])));
+  overwriteRate(['8801/1'], 1800);
+  overwriteRate(['8801/2'], 1700);
+  overwriteRate(['8802/1'], 1900);
+  const undone = await run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+  assert.equal(undone.res.ok, true, undone.res.message);
+  assert.deepEqual(book.credits.map((c) => [c.design, c.yards * c.pricePerYard]).sort(), debits.slice().sort());
+  // A sale from before its rates were kept: each than at its own cell, never the first one's for all.
+  reset(bale('8803', 2));
+  const old = await sellBales(['8803'], { 44200: 1450 });
+  const row = queueRow(old.id);
+  row[2] = JSON.stringify({ ...JSON.parse(row[2]), enrichment: undefined });
+  overwriteRate(['8803/1'], 1000);
+  overwriteRate(['8803/2'], 1100);
+  await run({ action: 'revert_sale_bundle', saleRefId: old.id, customer: 'Buyer One' });
+  assert.deepEqual(book.credits.map((c) => c.yards * c.pricePerYard), [63000]);
+});

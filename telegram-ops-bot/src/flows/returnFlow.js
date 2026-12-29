@@ -32,6 +32,7 @@ const menuNav = require('../utils/menuNav');
 const dateCalendar = require('../utils/dateCalendar');
 const inventoryRepository = require('../repositories/inventoryRepository');
 const unitDisplayService = require('../services/unitDisplayService');
+const { atChargedRates } = require('../services/chargedRate');
 const customerEntity = require('../services/customerEntity');
 const auditLogRepository = require('../repositories/auditLogRepository');
 const idGenerator = require('../utils/idGenerator');
@@ -73,7 +74,8 @@ async function snapshotFor(userId, { fresh = false } = {}) {
   const hit = _snapshots.get(key);
   if (!fresh && hit && (Date.now() - hit.at) < SNAPSHOT_TTL_MS) return hit;
   // TRF-INT1 — this is a status-mutating path: the picker reads fresh.
-  const rows = await inventoryRepository.getAll(true);
+  // RET-9 — every sold than at the rate its own sale charged.
+  const rows = await atChargedRates(await inventoryRepository.getAll(true));
   const label = await unitDisplayService.createQtyLabeller(rows);
   const entry = { rows, label, at: Date.now() };
   _snapshots.set(key, entry);
@@ -596,7 +598,15 @@ async function start(bot, chatId, userId, messageId) {
     design: '', shade: '', arrivalBatch: '',
     returnedOn: '', condition: '', conditionNote: '', photoFileId: '', photoKind: '',
   });
-  await snapshotFor(userId, { fresh: true });
+  try {
+    await snapshotFor(userId, { fresh: true });
+  } catch (e) {
+    logger.warn(`[returnFlow] the stock or the approved sales could not be read: ${e.message}`);
+    await render(bot, chatId, String(userId),
+      '↩️ *Return goods*\n\n⚠️ Could not read the stock sheet just now. Open ↩️ Return goods again in a moment.', [menuRow()]);
+    sessionStore.clear(String(userId));
+    return;
+  }
   await showCustomers(bot, chatId, String(userId));
 }
 

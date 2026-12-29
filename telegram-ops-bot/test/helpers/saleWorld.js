@@ -142,16 +142,17 @@ async function sellOneThan(token, design, rate, o = {}) {
 /** 💲 Update Price, approved. */
 const newPrice = (design, price, shade) => run({ action: 'update_price', filters: { design, ...(shade ? { shade } : {}) }, price });
 
-/** The rate cell of a than, as the sheet holds it. */
-const rateCell = (token, wh = 'Lagos') => {
+/** A than's row, as the sheet holds it. */
+const cellsOf = (token, wh = 'Lagos') => {
   const [p, no] = token.split('/');
-  const r = fake._store.get('Inventory').slice(1).find((x) => String(x[0]) === p && String(x[5]) === no && x[8] === wh);
-  return r ? Number(r[9]) : undefined;
+  return fake._store.get('Inventory').slice(1).find((x) => String(x[0]) === p && String(x[5]) === no && x[8] === wh);
 };
-const statusOf = (token, wh = 'Lagos') => {
-  const [p, no] = token.split('/');
-  const r = fake._store.get('Inventory').slice(1).find((x) => String(x[0]) === p && String(x[5]) === no && x[8] === wh);
-  return r ? r[7] : undefined;
+const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Number(r[9]) : undefined; };
+const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
+/** Write over the rate cell of sold thans, as a later sale or a price update did until RET-9. */
+const overwriteRate = (tokens, rate, wh) => {
+  tokens.forEach((t) => { cellsOf(t, wh)[9] = String(rate); });
+  inventoryRepository.invalidateCache();
 };
 const credited = () => book.credits.reduce((s, c) => s + c.yards * c.pricePerYard, 0);
 
@@ -210,6 +211,6 @@ async function approve(id, uid) {
 module.exports = {
   fake, req, controller, inventoryRepository, inventoryService, sessionStore, book, INV, MOVES, createFakeBot, cb,
   than, reset, request, run, rates, queueRow, requestOf, tick, newId,
-  sellThans, sellBales, snapSale, sellOneThan, newPrice, rateCell, statusOf, credited,
+  sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, overwriteRate, credited,
   typedReturn, tileReturn, approve, textsTo, plain,
 };

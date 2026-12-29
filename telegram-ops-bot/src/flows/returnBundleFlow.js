@@ -41,6 +41,7 @@ const menuNav = require('../utils/menuNav');
 const dateCalendar = require('../utils/dateCalendar');
 const inventoryRepository = require('../repositories/inventoryRepository');
 const unitDisplayService = require('../services/unitDisplayService');
+const { atChargedRates } = require('../services/chargedRate');
 const customerEntity = require('../services/customerEntity');
 const auditLogRepository = require('../repositories/auditLogRepository');
 const idGenerator = require('../utils/idGenerator');
@@ -85,7 +86,9 @@ async function snapshotFor(userId, { fresh = false } = {}) {
   const key = String(userId);
   const hit = _snapshots.get(key);
   if (!fresh && hit && (Date.now() - hit.at) < FLOW_TTL_MS) return hit;
-  const rows = await inventoryRepository.getAll(true);   // status-mutating path: read fresh
+  // Status-mutating path: read fresh. RET-9 — every sold than at the rate its
+  // own sale charged: the card, both signatures and the credit follow from it.
+  const rows = await atChargedRates(await inventoryRepository.getAll(true));
   const label = await unitDisplayService.createQtyLabeller(rows);
   const entry = { rows, label, at: Date.now() };
   _snapshots.set(key, entry);

@@ -80,6 +80,10 @@ const forwarded = [];
 const cardsBuilt = [];
 approvalQueueRepository.append = async (rec) => { queued.push(rec); return rec; };
 approvalQueueRepository.updateActionJSON = async () => true;
+// RET-9 — the door reads the approved sales for the charged rates; none is on
+// record here, so every than keeps the rate of its stock row.
+approvalQueueRepository.getResolved = async () => [];
+require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
 auditLogRepository.append = async (eventType, payload, user) => { audits.push({ eventType, payload, user }); };
 approvalEvents.notifyAdminsApprovalRequest = async (bot, requestId, label, summary, reason, excludeId) => {
   notified.push({ requestId, label, summary, reason, excludeId });
