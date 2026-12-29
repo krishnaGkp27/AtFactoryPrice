@@ -187,8 +187,8 @@ async function tick(bot, now = new Date()) {
     if (await dailyRun.isDone(JOB, day)) return false; // sent before a restart
     try {
       const { reports, reminders } = await sendReports(bot, now);
-      await dailyRun.markDone(JOB, day, { reports, reminders });
       if (reports || reminders) {
+        await dailyRun.markDone(JOB, day, { reports, reminders });
         logger.info(`eveningExpenseReport: ${reports} report(s), ${reminders} reminder(s) for ${day}`);
       }
       return reports > 0 || reminders > 0;

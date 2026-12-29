@@ -469,7 +469,7 @@ async function tick(bot, now = new Date()) {
     _lastSentDay = day; // set BEFORE sending so a hung send can't double-fire
     if (await dailyRun.isDone(JOB, day)) return false; // sent before a restart
     const sent = await sendDigest(bot, settings, now);
-    await dailyRun.markDone(JOB, day, { sent });
+    if (sent) await dailyRun.markDone(JOB, day, { sent });
     if (sent) logger.info(`morningDigest: sent to ${sent} admin(s) for ${day}`);
     return sent > 0;
   } catch (e) {

@@ -467,6 +467,8 @@ async function checkColdCustomerAlerts() {
   const dayOfWeek = new Date(`${today}T12:00:00Z`).getUTCDay();
   if (dayOfWeek !== 1 || lastColdAlertDay === today) return;
   lastColdAlertDay = today;
+  const dailyRun = require('./src/services/dailyRun');
+  if (await dailyRun.isDone('cold_customers', today)) return; // sent before a restart
   try {
     const inventoryRepository = require('./src/repositories/inventoryRepository');
     const allInv = await inventoryRepository.getAll();
@@ -511,9 +513,11 @@ async function checkColdCustomerAlerts() {
     }
     if (inactive.length > 15) msg += `\n_... and ${inactive.length - 15} more_`;
     msg += `\n\nConsider reaching out. Use "Customer history <name>" for details.`;
+    let reached = 0;
     for (const adminId of config.access.adminIds) {
-      try { await bot.sendMessage(adminId, msg, { parse_mode: 'Markdown' }); } catch (_) {}
+      try { await bot.sendMessage(adminId, msg, { parse_mode: 'Markdown' }); reached += 1; } catch (_) {}
     }
+    if (reached) await dailyRun.markDone('cold_customers', today, { reached });
     logger.info(`Cold customer alert sent: ${inactive.length} inactive customers`);
   } catch (e) {
     logger.error('Cold customer alert failed:', e.message);

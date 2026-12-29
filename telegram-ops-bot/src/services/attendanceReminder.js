@@ -92,7 +92,7 @@ async function tick(bot, now = new Date()) {
         logger.warn(`attendanceReminder: DM to ${person.user_id} failed: ${e.message}`);
       }
     }
-    await dailyRun.markDone(JOB, day, { sent });
+    if (sent || !pendingUsers.length) await dailyRun.markDone(JOB, day, { sent }); // a pass that reached nobody is not the day's
     if (sent) logger.info(`attendanceReminder: nudged ${sent}/${pendingUsers.length} unmarked of ${audience.length} required`);
     return sent;
   } catch (e) {

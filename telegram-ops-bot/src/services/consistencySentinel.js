@@ -935,7 +935,7 @@ const TELEGRAM_TEXT_MAX = 4096;
  * One scheduled/on-demand pass: run, DM admins on drift, audit-log the
  * summary. Silent (no DM) when clean; a FAILED run reports nothing rather
  * than fabricating drift. Never throws.
- * @returns {Promise<{ok: boolean, totalFindings?: number, skipped?: string}>}
+ * @returns {Promise<{ok: boolean, totalFindings?: number, reached?: number, skipped?: string}>}
  */
 async function sweep(bot) {
   try {
@@ -947,6 +947,7 @@ async function sweep(bot) {
         Object.fromEntries(result.checks.map((c) => [c.id, checkCount(c)])), 'system');
     } catch (_) { /* the run matters more than its log row */ }
     _lastResult = result;
+    let reached = 0; // admins the report was delivered to
     if (result.totalFindings && bot) {
       const { sendLong } = require('../utils/telegramUI');
       const report = buildReport(result, { expanded: false });
@@ -956,13 +957,14 @@ async function sweep(bot) {
           // goes the old way, in parts, without them.
           if (report.length <= TELEGRAM_TEXT_MAX) await bot.sendMessage(adminId, report, { reply_markup: reportKeyboard(result, false) });
           else await sendLong(bot, adminId, report);
+          reached += 1;
         } catch (e) {
           logger.warn(`sentinel: report to ${adminId} failed: ${e.message}`);
         }
       }
     }
     logger.info(`sentinel: ${result.totalFindings} finding(s) across ${result.checks.length} checks`);
-    return { ok: true, totalFindings: result.totalFindings };
+    return { ok: true, totalFindings: result.totalFindings, reached };
   } catch (e) {
     logger.warn(`sentinel: sweep failed (no report sent): ${e.message}`);
     return { ok: false };
@@ -995,7 +997,7 @@ async function schedulerTick(bot, now = lagosNow()) {
     _lastRunDay = now.day;
     if (await dailyRun.isDone(JOB, now.day)) return; // ran before a restart
     const run = await sweep(bot);
-    if (run.ok && !run.skipped) await dailyRun.markDone(JOB, now.day, { findings: run.totalFindings });
+    if (run.ok && !run.skipped && (run.reached || !run.totalFindings)) await dailyRun.markDone(JOB, now.day, { findings: run.totalFindings });
   } catch (e) {
     logger.warn(`sentinel: tick failed: ${e.message}`);
   }

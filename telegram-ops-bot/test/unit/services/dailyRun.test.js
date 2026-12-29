@@ -12,6 +12,7 @@
 
 process.env.ADMIN_IDS = '777,888';
 
+require('../../helpers/noLiveDatabase');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -91,6 +92,51 @@ for (const j of JOBS) {
   });
 }
 
+/** A bot whose messages to these people (or to everybody) are refused. */
+function refusing(who) {
+  const bot = createFakeBot();
+  const send = bot.sendMessage;
+  bot.sendMessage = async (id, ...rest) => {
+    if (!who || who.includes(String(id))) throw new Error('403: bot was blocked by the user');
+    return send.call(bot, id, ...rest);
+  };
+  return bot;
+}
+
+for (const j of JOBS) {
+  test(`${j.name}: a pass that reached nobody is not the day's; after a restart it goes out`, async () => {
+    settings = { ...quiet };
+    database();
+    j.restart();
+    await j.run(refusing(), MONDAY);
+    assert.deepEqual(table, []);
+    j.restart();
+    const bot = createFakeBot();
+    await j.later(bot, MONDAY);
+    assert.equal(sentTo(bot), j.messages);
+    assert.equal(table.length, 1);
+  });
+}
+
+test('attendance reminder: with everybody marked the day is done, and nobody added later is reminded', async () => {
+  settings = { ...quiet };
+  database();
+  reminder._resetForTests();
+  const attendance = req('repositories/attendanceRepository');
+  attendance.getByDate = async () => [{ telegram_id: '4242', status: 'Present' }];
+  await reminder.tick(createFakeBot(), at(MONDAY, '08:05'));
+  attendance.getByDate = async () => [];
+  assert.deepEqual(table.map((r) => r.detail), [{ sent: 0 }]);
+});
+
+test('morning digest: with nothing to say yet, a restart looks again', async () => {
+  settings = { ...quiet, DIGEST_CUSTOMER_NOTES: 0 };
+  database();
+  digest._resetForTests();
+  await digest.tick(createFakeBot(), at(MONDAY, '09:01'));
+  assert.deepEqual(table, []);
+});
+
 test('two ticks at once while the database is slow to answer send once', async () => {
   settings = { ...quiet };
   database({ hasOk: async () => { await new Promise((r) => { setTimeout(r, 15); }); return false; } });
@@ -167,5 +213,47 @@ test('Data Health: a clean night runs once, at its hour or after it, and is reco
     assert.equal(table.length, 0);
     await schedulerTick(bot, { day: '2026-12-29', hour: 23 });
     assert.deepEqual(table.map((r) => r.day), ['2026-12-29'], 'the next night, also when its hour was missed');
+    // Something to report: the night is on record once one admin has it.
+    sheets.readRange = async (sheet) => (sheet === 'Inventory' ? [['8801', '', '', '44200', '1', '1', '30', 'sold', 'Lagos', '1450', '2026-07-01', 'Nobody Known', '2026-07-05']] : []);
+    for (const [refused, nightsOnRecord] of [[null, 0], [['777'], 1]]) {
+      database();
+      _forgetRunDay();
+      req('repositories/inventoryRepository').invalidateCache();
+      await schedulerTick(refusing(refused), { day: MONDAY, hour: 20 });
+      assert.equal(table.length, nightsOnRecord);
+    }
+    assert.ok(table[0].detail.findings > 0);
   } finally { sheets.readRange = orig; }
+});
+
+test('the Monday cold-customer alert (server.js): once a Monday across a restart', async () => {
+  const fs = require('fs');
+  const vm = require('vm');
+  const text = fs.readFileSync(path.join(SRC, '..', 'server.js'), 'utf8');
+  const code = text.slice(text.indexOf("let lastColdAlertDay = ''"), text.indexOf('const PORT = config.port;'));
+  /** server.js's own function, from a fresh start. */
+  const start = (bot) => {
+    const parts = {
+      './src/services/reminderPolicy': { hoursForAdmin: async () => 6 },
+      './src/services/dailyRun': dailyRun,
+      './src/repositories/inventoryRepository': { getAll: async () => [{ status: 'sold', soldTo: 'Buyer One', soldDate: '2026-10-01' }] },
+      './src/repositories/customersRepository': { getAll: async () => [{ name: 'Buyer One', status: 'Active' }] },
+    };
+    const ctx = vm.createContext({
+      bot, config: { access: { adminIds: ['777', '888'] } }, logger: { info() {}, warn() {}, error() {} },
+      todayInLagos: () => MONDAY, lagosDayPlus: () => '2026-11-28', require: (p) => parts[p],
+    });
+    vm.runInContext(`${code}\nthis.run = checkColdCustomerAlerts;`, ctx);
+    return ctx.run;
+  };
+  database();
+  await start(refusing())();
+  assert.deepEqual(table, [], 'nobody reached');
+  const bot = createFakeBot();
+  const run = start(bot);
+  await run(); await run();
+  assert.equal(sentTo(bot), 2);
+  assert.deepEqual(table.map((r) => [r.job, r.day]), [['cold_customers', MONDAY]]);
+  await start(bot)();
+  assert.equal(sentTo(bot), 2, 'nothing a second time');
 });
