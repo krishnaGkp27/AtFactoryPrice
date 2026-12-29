@@ -325,6 +325,33 @@ test('SFS-2: the year is on the dates once a design was supplied in two; a cell 
   assert.match(p.text, /📅 after Sallah · 🚢 Mar26/);
 });
 
+test('SFS-2: a duration over a year\'s end puts the year on the dates; one store spelled two ways is one store', async () => {
+  bale(1, '9006', 1); bale(2, '9006', 1, { wh: 'KANO OFFICE' }); bale(3, '9006', 1);
+  sell('Customer A', '2025-01-20', 1, [1]); sell('Customer A', '2025-12-20', 2); sell('Customer A', '2026-02-01', 3, [1]);
+  const p = new Phone();
+  await p.tap('sd:warehouse');
+  assert.deepEqual(p.rows, [['🏭 Kano office'], ['❌ Close'], ['🏠 Back to menu']]);
+  await p.press('🏭 Kano office');
+  assert.deepEqual(p.rows[0], ['9006 (7t)']);
+  await p.press(/^9006/);
+  await p.tap('sdd:ks:dd:2025-02-01'); await p.tap('sdd:ke:2025-02-01:dd:2026-01-31');
+  assert.match(p.text, /📆 01 Feb 2025 – 31 Jan 2026\n5t on 1 date/);
+  assert.deepEqual(p.rows[0], ['20 Dec 25 · 5t']);
+});
+
+test('SFS-2: hundreds of bales of one shade on one date still reach the phone, and what does not fit is counted', async () => {
+  for (let i = 0; i < 400; i += 1) bale(`LONG-NUMBER-${1000 + i}`, '9006', 1, { thans: 1 });
+  for (const r of sheet().slice(1)) { r[7] = 'sold'; r[11] = 'Customer A'; r[12] = '2026-05-01'; }
+  inventoryRepository.invalidateCache();
+  const p = new Phone();
+  await p.open(KANO); await p.press(/^9006/); await p.press(/^01 May/);
+  assert.match(p.text, /LONG-NUMBER-1000, .* …\+\d+ more\)/);
+  const named = p.text.match(/LONG-NUMBER-\d+/g).length;
+  assert.equal(named + Number(/…\+(\d+) more/.exec(p.text)[1]), 400);
+  assert.match(p.text, /Total: 400t · 12,000 yds$/);
+  assert.deepEqual(p.refused, []);
+});
+
 test('SFS-2: a long chip takes a row of its own, the others stay in pairs', async () => {
   const long = 'WHITE SOLID 90266-H PRINTED';
   [['9006', 4], [long, 3], ['9031-A', 2], ['9031-C', 1]].forEach(([d, n], i) => { bale(100 + i, d, 1, { thans: n }); sell('Customer A', '2026-05-01', 100 + i); });
@@ -569,16 +596,23 @@ test('SFS-2: a duration with nothing in it says so; it is kept for the next ware
   const p = new Phone();
   await p.open(KANO); await p.press('📆 Pick dates');
   await pickDay(p, '2026-04-01'); await pickDay(p, '2026-04-30');
-  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Apr – 30 Apr 2026\n\nNothing was supplied from here on these dates.');
+  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Apr – 30 Apr 2026\n1t with no readable date, not counted here\n\nNothing was supplied from here on these dates.');
   assert.deepEqual(p.rows, [['📆 Pick dates', 'All dates'], ['⬅ Warehouses', '❌ Close']]);
   await p.press('All dates');
   assert.match(p.text, /2 designs · 15t/);
   await p.press(/^9043-A/); await p.press('📆 Pick dates');
   await pickDay(p, '2026-03-01'); await pickDay(p, '2026-03-31');
-  assert.equal(p.text, '🧵 9043-A · Kano office\n📆 01 Mar – 31 Mar 2026\n\nNothing of this design was supplied from here on these dates.');
+  assert.equal(p.text, '🧵 9043-A · Kano office\n📆 01 Mar – 31 Mar 2026\n1t with no readable date, not counted here\n\nNothing of this design was supplied from here on these dates.');
   assert.deepEqual(p.rows, [['📆 Pick dates', 'All dates'], ['⬅ Designs', '❌ Close']]);
   await p.press('⬅ Designs');
-  assert.match(p.text, /📆 01 Mar – 31 Mar 2026\n1 design · 1t/);
+  assert.equal(p.text, '📦 Supply Details — Kano office\n📆 01 Mar – 31 Mar 2026\n1 design · 1t · all containers\n1t with no readable date, not counted here\n\nMost supplied first');
+  // A design with every date readable says nothing about it; one empty day is "this date".
+  await p.press(/^9006/);
+  assert.equal(p.text, '🧵 9006 · Kano office\n📆 01 Mar – 31 Mar 2026\n1t on 1 date\n\nOldest first');
+  await p.press('📆 Pick dates'); await pickDay(p, '2026-03-05'); await pickDay(p, '2026-03-05');
+  assert.match(p.text, /📆 05 Mar 2026\n\nNothing of this design was supplied from here on this date\.$/);
+  await p.press('📆 Pick dates'); await pickDay(p, '2026-03-01'); await pickDay(p, '2026-03-31');
+  await p.press('⬅ Designs');
   await p.press('⬅ Warehouses'); await p.press('🏭 Lagos');
   assert.match(p.text, /Lagos\n📆 01 Mar – 31 Mar 2026\n1 design · 5t/);
   await p.open(KANO);
