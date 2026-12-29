@@ -1,117 +1,170 @@
-# SFS-2 — Supplies of one design from one store (🧵 By design inside 🏬 Store Sales)
+# SFS-2 — Supplies of one warehouse by design (📦 Supply Details → 🏭 Warehouse wise)
 
-**Status: PROPOSAL, 29-Dec-2026. Nothing is built. Do not build before the owner's answer.**
+**Status: PROPOSAL, 29-Dec-2026, second layout. Nothing is built. Do not build before the owner's answer.**
 
 ## 1. The ask (owner, 29-Dec-2026)
 
-"Let me know how I can see the supply details for my particular warehouse. Selecting a
-design shows up all the supply in chronological order. Once I select a date, it shows up
-the person to whom I supplied, or the chips themselves will show the bail, the rate, and
-the customer name, if it is possible. Let me know the layout before implementation. Also,
+First message: "Let me know how I can see the supply details for my particular warehouse.
+Selecting a design shows up all the supply in chronological order. Once I select a date, it
+shows up the person to whom I supplied, or the chips themselves will show the bail, the rate,
+and the customer name, if it is possible. Let me know the layout before implementation. Also,
 let me know if there is already such a thing existing under reporting."
+
+Second message, with a hand sketch, in answer to the first layout (§9): "Let me know if you
+understand the navigation in three steps, and let me know a suitable place where we can chip
+in this navigation of three steps. The brief idea is: 1. Once we select the warehouse, it will
+show up the designs which have been sold from there, in some better order decided by you. 2. On
+tapping the chip again, it will show up the dates in ascending order of the supply, with the
+chips showing the date and, with suffix T, how many units of than were supplied from there. 3.
+On type tapping the chip, it will show up the complete detail of customer name, the date, and
+the detail of the shade corresponding to the shades. I hope you understand. Let me know your
+refined proposal of layout and the chips to fit in before implementation."
+
+**The sketch, left to right (THE CONTRACT):** `Warehouse` with chips Lagos, Kano and more →
+`Design` with chips 9043-A, 9043-B and more → `Ascending order of Date` with chips
+`7 Feb 2t`, `11 Feb 4t` and more, and under them two boxes, `Show in Bales + thans` and
+`Next` → a card: `Customer Name` / `Date` / `Shade: 1 - 4t, 2 - 5t, 3 - 2t`.
+
+What it changed against the first layout: dates **ascending** (he had been offered newest
+first); a chip is a **date and its thans**, not date · bale · rate · customer; thans are the
+unit, bales + thans a **switch**; the warehouse leads **straight to the designs**, with no date
+screen in between; the last card lists the shades.
 
 ## 2. What exists today (walked on the live code `610d9ab8`, made-up data)
 
 | Screen (all under 📊 Reporting) | Shows | Missing |
 |---|---|---|
-| 📦 Supply Details → 🎨 Stock by shade → store → design → shade (6 taps; admins + Dispatch) | date, customer, quantity, bale numbers, oldest first | the rate; one shade at a time |
-| 🏬 Store Sales → store → date (4 taps) | customers, designs, shades, bale numbers | a design step; the rate |
+| 📦 Supply Details → 🏭 Warehouse wise (6 taps) | store → date → customer → designs, bale numbers | a design step |
+| 📦 Supply Details → 🎨 Stock by shade → store → design → shade (6 taps; admins + Dispatch) | date, customer, quantity, bale numbers, oldest first | one shade at a time |
+| 🏬 Store Sales → store → date (4 taps) | customers, designs, shades, bale numbers | a design step |
 | 📦 Supply Details → Design / Product wise → Date-wise (8 taps) | date → customer → bale numbers, value | the store: all stores mixed, none named |
-| 📦 Supply Details → Warehouse wise (6 taps) | store → date → customer → designs, bale numbers | a design step; the rate |
-| 📒 Customer Supplies → customer → date → 🔎 Full details (5 taps) | bale and rate (admins) | starts from the customer; the rate shown can be wrong (§6) |
+| 📒 Customer Supplies → customer → date → 🔎 Full details (5 taps) | bale and rate (admins) | starts from the customer; the rate shown can be wrong (§7) |
 
-No chip in the bot carries a bale, a rate and a customer together today.
+Outside Reporting, the website's Movement page lists one design from one warehouse by date
+with each customer (no thans per shade; admins and managers).
 
-## 3. Proposed layout (drawn with the bot's own helpers, made-up figures)
+## 3. The place: 📊 Reporting → 📦 Supply Details → 🏭 Warehouse wise
 
-Entry: ONE new button `🧵 By design` on the date screen of a store, under the date tiles
-and their paging row. Nothing else on that screen moves. Path: 📊 Reporting → 🏬 Store
-Sales → store → 🧵 By design → design = five taps (four for a person with one store).
+- His first message names it ("the supply details for my particular warehouse"), it already
+  starts with the warehouse, and `sdd:` is already routed: **no main-controller change**, no new
+  tile, no sheet, Settings key, action code or approval change.
+- After the warehouse the **designs** open. Today's second screen, the date list he sketched on
+  24-Jul-2026 (SDD-1), stays as it is behind one button on the design screen,
+  `📅 By date, all designs`, with its own units (Kano office in thans, the others in bales) and
+  its sale-document buttons. It gets the shared `◀ Back` / `Next ▶` row at the same time: today it
+  draws every date on one card.
+- Six taps from the main menu to the details, as on this button today.
+- Not chosen: a button of its own in Reporting (five taps, but the twelfth there; it can be done
+  without the controller through a registry callback, as `rmc:start` is); inside 🏬 Store Sales
+  (the first layout: his sketch has no date screen between warehouse and design, and he closed that
+  tile to additions on 22-Sep); inside Stock by shade (seven taps, admins + Dispatch only).
+
+## 4. The layout (drawn through the real controller on a private copy; made-up figures)
 
 ```
-🏬 Sales — Lagos · 🧵 By design
+📦 Supply Details — Kano office
+14 designs · 154t · all containers
 
-Tap a design to see its supplies.
+Most supplied first · page 1 of 2
 
-[🧵 7001 (9B + 5t)]
-[🧵 7003-A (2B)]
-[🧵 7002 (1B)]
-[⬅ Dates]
-[❌ Close]
-```
-
-```
-🏬 Lagos · 🧵 7001
-🚢 Mar26 + Jul26
-
-Total: 9B + 5t · 1,500 yds
-10 supplies · 05 Jul – 12 Sep 2026
-
-date · bale · rate · customer
-page 1 of 2
-
-[12 Sep · 1B + 2t · 1,450 · Dan_Fod…]
-[10 Sep · 8804 1t · 1,600 · Chidi T…]
-[10 Sep · 8809 · 1,500 · Customer A]
-[02 Sep · 8804 2t · 1,450 · Bello F…]
-[28 Aug · 8806 · 1,450 · Amina Sto…]
-[28 Aug · 8807 · 1,500 · Amina Sto…]
-[28 Aug · 8805 · 1,450 · Sunrise T…]
-[19 Aug · 8803 · 1,500 · Amina Sto…]
-[Next ▶]
-[⬅ Designs]
-[❌ Close]
+[9043-A (49t)] [9031-C (16t)]
+[9006 (13t)] [9031-A (13t)]
+   … 12 chips
+[Show in bales + thans] [Next ▶]
+[📅 By date, all designs]
+[⬅ Warehouses] [❌ Close]
 ```
 
 ```
-🧾 Lagos · 19 Aug 2026
-👤 Customer A · 🧵 7001
+🧵 9043-A · Kano office
+49t on 17 dates
+07 Feb – 19 Dec 2026
 
- • Shade 3 ×2B (8801 ·Mar26, 8802 ·Mar26)
+Oldest first · page 1 of 2
 
-Total: 2B · 300 yds
-Rate: 1,450/yd
-
-[⬅ Supplies]
-[❌ Close]
+[07 Feb · 2t] [11 Feb · 11t]
+[19 Feb · 1t] [02 Mar · 2t]
+   … 12 chips
+[Show in bales + thans] [Next ▶]
+[⬅ Designs] [❌ Close]
 ```
 
-## 4. Rules of the view
+```
+🧵 9043-A · Kano office
+📅 11 Feb 2026 · 🚢 Mar26
 
-- **One chip = one supply:** what one customer took of this design from this store on one
-  day at one rate. A second rate the same day is a second chip.
-- **Bale:** one whole bale prints its number; thans of one bale print number + count
-  (`8804 2t`); goods out of several bales print the quantity (`2B`, `1B + 2t`), the
-  numbers are on the card. Quantities only through `createQtyLabeller` (a store that
-  sells in thans reads `t`, as on the tile today).
-- **Rate:** bare (`1,450`; two decimals when it is not whole). `no rate` when the sale has
-  none on record, never `0`, never a guess. Admins only (`pricingService.canSeeSalePrice`);
-  a person who may not see it gets the same chip without that part, and the requests are
-  not read for them.
-- **Customer:** last, cut with `…` to what is left of 34 characters (the repository's own
-  figure for a full-width button; today's date tiles on this screen are 32). Full on the
-  card. Not measured on the owner's phone: one constant, to be set after his first look.
-- **Order:** designs most sold first; supplies newest first (RULING OWED: his word was
-  "chronological"), customers A to Z inside a day, an unreadable date last as typed.
-- **Paging:** `utils/listPager`, eight a page, `◀ Back` / `Next ▶`, `page 1 of 2`; nothing cut.
-- **Containers:** no container step; the second line names them, and on the card a bale
-  number carries its container when the design came in more than one.
-- **Who:** exactly the people and places of 🏬 Store Sales (rule 18), re-checked on every tap.
-- **No amount** on any of these screens (the owner took the value off this tile).
-- A failed stock read is a message with a retry, never an empty list; a failed read of the
-  requests draws the list without rates and says so.
+👤 Customer B
+ 1 - White · 4t (6101, 6104)
+ 2 - Off White · 5t (6102)
+ 3 - Gray · 2t (6103)
 
-## 5. Where the rate comes from
+Total: 11t · 330 yds
 
-The approved request that sold the row: `actionJSON.enrichment.ratePerUnitByDesign`, on
-every approved sale since INV-1a (14-Jul-2026), read with the executor's own rule
-(`inventoryService.getPricePerYard`, to be exported). Rows are tied to their request with
-`saleRestart.ownRowsByItem`; sales undone by an approved revert are left out
-(`revertedSaleIds`); a bale number corrected since (EDB-2, EDB-3, EDB-4) is mapped through
-`services/baleRenumber` first, or the sale would read `no rate`. One read of the decided
-requests, kept 30 seconds (as RATE-1). NOT `Inventory.PricePerYard`: see §6.
+[Show in bales + thans]
+[⬅ Dates] [❌ Close]
+```
 
-## 6. Live fault found on the way (older than this; NOT fixed; owner's word asked)
+After `Show in bales + thans` the same card reads ` 2 - Off White · 1B (6102)` and
+`Total: 1B + 6t · 330 yds`, and the button reads `Show in thans`.
+
+## 5. Rules of the view
+
+- **Thans first, in every warehouse** (his "with suffix T", and the sketch's first chip is Lagos):
+  one sold row = 1t. This departs from rule 6c's bales for a bale store and from this button's
+  owner-locked unit of July; the sketch is the ruling, to be recorded in 6c when it is built.
+- **Bales + thans:** counted per supply, one customer on one date: a bale is `1B` when every than
+  of it went to that customer on that date from that warehouse, else its thans (rule 6c as amended
+  31-Aug-2026: packaging wins, Kano included). `countQty(rows, { received: true })` per customer and
+  date, then added up, so chips, headers and cards always agree. Store Sales, Customer Supplies and
+  the July date list still print a whole Kano bale in thans (the follow-up owed in rule 6c).
+- **A whole bale of several colours** (usual in Kano) is one line in that view,
+  `Multi-colour · 1B (6120)`: its colours are in the thans view. Printing `1t` under each colour
+  over `Total: 1B` did not add up. Never `Mixed`, which means no shade on record (rule 1f).
+- **The switch** is the button he drew, in his words, without an icon so that it fits half the
+  width beside `Next ▶` (433 px of about 480 on his phone, measured on his screenshots). Alone it has
+  a full row; with `◀ Back` and `Next ▶` both on screen it takes the row below. It is on all three
+  screens, not on the warehouse list or the July list, and keeps its state inside the session.
+- **Designs:** most supplied first, by thans (the order was left to the agent; he chose "most
+  supplied first" for Design wise on 25-Jul, which counts bales), figure in brackets (his wording of
+  09-Oct-2026). **Dates:** oldest first; a date cell that is not a date goes last, as typed, and
+  stays out of the header's range. The chips carry the year (`07 Feb 26 · 2t`) once a design has
+  supplies in two calendar years, i.e. from January 2027.
+- **Two chips a row, 12 a page, at most 7 rows of chips;** a chip longer than 21 characters takes a
+  row of its own and the others stay in pairs. From three pages on, `Last ⏭` beside `Next ▶`: oldest
+  first puts the newest supply on the last page. Nothing is cut (PGN-1).
+- **The card:** design and warehouse; date and container; one block a customer (largest first; with
+  two or more, each name carries its own total); one line a shade with the catalogue's colour name
+  (`Shade 3` when it has none, `Mixed` for no shade) and the bale numbers in brackets; the total with
+  yards (his ruling of 25-Jul: yards only on the last level). Goods of two containers on one date
+  are separate lines, each with its container, because colour lists and bale numbers differ between
+  containers. A card that would pass Telegram's limit shortens the bale numbers (`… and 48 more`),
+  never the quantities.
+- **Containers:** no container step (his sketch has none, and Warehouse wise never had one); rule 6b
+  is departed from and the header says `all containers`, the card names the container.
+- **Rate:** not shown. His first message asked for it, the sketch does not show it. On his word: one
+  line per customer and rate, admins only, read as §8 says, never from the stock cell.
+- **Who:** as today: whoever may open 📦 Supply Details, for every warehouse. 🔐 Sales Access does
+  not cover this tile (rule 18, his "leave this for now"); said to him, with the offer to apply the
+  ticks here (`salesAccessService.scopeFor` + `filterRows`, no controller change; an employee with
+  nothing ticked would then see no warehouse).
+- A than returned drops off (it is no longer sold); an emptied list says so. A failed stock read is a
+  message with a retry, never zeros.
+
+## 6. Checked before it was shown (private copy; nothing ran on a phone, live Telegram or the live sheet)
+
+Drawn through the real controller with a stand-in that refuses what Telegram refuses. Three
+independent reviewers (the sketch and his words; the counting on awkward data; the rules and the
+place); their findings are in §3 to §5. The final drawing on random made-up stock, four seeds:
+7,444 date cards, 1,826 designs, both views: every chip, header, line, customer total, card total
+and yards figure agreed with an independent count. `specs/SFS-2_prototype.patch` is the drawing
+aid (against `610d9ab8`): a REFERENCE for the build, not reviewed as code and without tests.
+
+For the build: rewrite the two tests that pin warehouse → dates
+(`test/characterization/supplyDetailsFlow.test.js`, `supplyDetailsContainer.test.js`), new tests on
+the strict bot, smoke S52.2 wants a menu exit in a new flow file (or keep the screens inside
+`supplyDetailsFlow.js`), the warehouse screen reads `Pick a warehouse to see its designs.`
+
+## 7. Live fault found on the way (older than this; NOT fixed; asked again 29-Dec)
 
 `Inventory.PricePerYard` holds one rate per bale number and store, and two things rewrite it
 on goods that are already sold: a later sale of another than of the same bale
@@ -121,7 +174,7 @@ on goods that are already sold: a later sale of another than of the same bale
 
 **An approved return is credited at that cell** (`returnCreditFor`; the typed line, the
 ↩️ Return goods tile and the approval card all read it). Reproduced offline on the live code:
-two thans of 30 yd sold to one customer at 1,450 (43,500 a than); he returns ONE of them after
+two thans of 30 yd sold to one customer at 1,450 (43,500 a than); one of them comes back after
 
 - another than of the bale was sold to somebody else at 1,600 → credited 48,000;
 - or the design's price was updated to 1,800 → credited 54,000.
@@ -129,28 +182,27 @@ two thans of 30 yd sold to one customer at 1,450 (43,500 a than); he returns ONE
 📒 Customer Supplies → 🔎 Full details prints the rewritten rate as well. How often it has
 happened on the live sheet is not known (the sheet was not read).
 
-Proposed fix, its own commit, before or beside the view: a return is credited at the rate of
-the approved sale it came from (the cell stays the fallback for older sales); a later sale or
-price update no longer touches the rate of sold rows.
+Proposed fix, its own commit, before the view: a return is credited at the rate of the approved
+sale it came from (the cell stays the fallback for older sales); a later sale or price update no
+longer touches the rate of sold rows.
 
-## 7. Rules touched, and files
+## 8. Where a charged rate is read from (for §7, and for the rate line if he wants it)
 
-- SFS-1 is a locked layout ("No more functionalities, no more unnecessary items"): one button
-  is added to it. Needs his word; his go on this layout is that word.
-- Rule 15b (no new list of customer money without a fresh ruling): his request for the rate,
-  recorded in BUSINESS_RULES in the same change. Rule 6b (container first): departed from, said
-  to him. Rule 18: gains one sentence (the same ticks; no rate for a ticked person).
-- Changed: `src/flows/storeSalesFlow.js` (one row, three screens, `sfs:bd` · `sfs:g:<i>` ·
-  `sfs:gp:<n>` · `sfs:s:<i>` · `sfs:sp:<n>`), a new read-only `src/services/saleRates.js`,
-  one export in `inventoryService.js`, the S-CUR list in `scripts/smoke.js`, tests on the strict
-  bot. NOT changed: the main controller (`sfs:` is already routed), `risk/evaluate.js`,
-  `approvalEvents.js`, any sheet, column, Settings key or action code.
-- Considered and not recommended: a tile of its own (four taps instead of five, but a twelfth
-  Reporting tile and about seven controller lines); a button inside Supply Details → Warehouse
-  wise (six taps).
+The approved request that sold the row: `actionJSON.enrichment.ratePerUnitByDesign`, on
+every approved sale since INV-1a (14-Jul-2026), read with the executor's own rule
+(`inventoryService.getPricePerYard`, to be exported). Rows are tied to their request with
+`saleRestart.ownRowsByItem`; sales undone by an approved revert are left out
+(`revertedSaleIds`); a bale number corrected since (EDB-2, EDB-3, EDB-4) is mapped through
+`services/baleRenumber` first. NOT `Inventory.PricePerYard`: see §7.
 
-## 8. Asked of the owner, 29-Dec-2026
+## 9. The first layout (superseded by his sketch)
 
-1. Newest supply on top, or oldest on top? (recommended: newest)
-2. Fix the return credit of §6? (recommended: yes, first)
-3. His go to build the view.
+One button `🧵 By design` on the date screen of 🏬 Store Sales → designs → one chip per supply
+(`02 Sep · 8804 2t · 1,450 · Bello F…`), newest first, → a card with the rate. In the history of
+this file (commit `a1fc575e`).
+
+## 10. Asked of the owner, 29-Dec-2026 (second time)
+
+1. His go for the three screens in 📦 Supply Details → 🏭 Warehouse wise.
+2. The repair of §7 first (recommended: yes).
+Offered, no answer needed: the rate line for admins; the Sales Access ticks on this button.

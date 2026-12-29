@@ -1,0 +1,238 @@
+SFS-2 prototype, 29-Dec-2026, against origin/main 610d9ab8. A DRAWING AID, not a build: not reviewed as
+code, no tests, today's date list not paged yet. Do not apply before the owner's go; see SFS-2_SUPPLIES_BY_DESIGN.md.
+
+diff --git a/telegram-ops-bot/src/flows/supplyDetailsFlow.js b/telegram-ops-bot/src/flows/supplyDetailsFlow.js
+--- a/telegram-ops-bot/src/flows/supplyDetailsFlow.js
++++ b/telegram-ops-bot/src/flows/supplyDetailsFlow.js
+@@ -44,6 +44,7 @@
+ const auth = require('../middlewares/auth');
+ const logger = require('../utils/logger');
+ const saleDocReconcile = require('../services/saleDocReconcile');
++const byDesignView = require('./supplyByDesignView'); // PROTOTYPE SFS-2
+ 
+ const SESSION_TYPE = 'supply_details_flow';
+ const { closeRow, backRow } = rowsFor('sdd');
+@@ -134,7 +135,7 @@
+   rows.push(closeRow());
+   rows.push([{ text: '🏠 Back to menu', callback_data: 'act:__back__' }]);
+   await render(bot, chatId, userId,
+-    '📦 *Supply Details*\n\n_Pick a warehouse to see its supply dates._', rows);
++    '📦 *Supply Details*\n\n_Pick a warehouse to see its designs._', rows);
+ }
+ 
+ /* ─────────────────────────── level 2: dates ─────────────────────────── */
+@@ -159,7 +160,7 @@
+     text: `${prettyDate(d)} — ${qtyLabel(byDay.get(d), session.useThans, roster)}`,
+     callback_data: `sdd:d:${i}`,
+   }]));
+-  rows.push(backRow('⬅ Warehouses'));
++  rows.push(backRow('⬅ Designs'));
+   rows.push(closeRow());
+   await render(bot, chatId, userId,
+     `📦 *Supply Details — ${session.warehouse}*\n\n_Tap a supply date:_`, rows);
+@@ -311,6 +312,16 @@
+   delete session._rec; delete session._verified;
+ }
+ 
++/** PROTOTYPE SFS-2 — draw one of the three new screens. */
++async function drawByDesign(bot, chatId, userId, which) {
++  const session = sessionStore.get(userId);
++  if (!session) return;
++  const { text, rows } = await byDesignView[which](session, normDay);
++  sessionStore.set(userId, session);
++  await render(bot, chatId, userId, text, rows);
++}
++const SCREEN_OF_STEP = { pick_design: 'designsScreen', design_dates: 'datesScreen', design_day: 'dayScreen' };
++
+ /* ─────────────────────────── callbacks ─────────────────────────── */
+ 
+ async function handleCallback(bot, query) {
+@@ -350,6 +361,8 @@
+   if (data === 'sdd:back') {
+     if (session.step === 'view_detail') { resetDocState(session); sessionStore.set(userId, session); await renderCustomers(bot, chatId, userId); return true; }
+     if (session.step === 'pick_customer') { await renderDates(bot, chatId, userId); return true; }
++    if (session.step === 'pick_date' || session.step === 'design_dates') { await drawByDesign(bot, chatId, userId, 'designsScreen'); return true; }
++    if (session.step === 'design_day') { await drawByDesign(bot, chatId, userId, 'datesScreen'); return true; }
+     await renderWarehouses(bot, chatId, userId);
+     return true;
+   }
+@@ -360,11 +373,19 @@
+     if (wh === undefined) { await renderWarehouses(bot, chatId, userId); return true; }
+     session.warehouse = wh;
+     session.useThans = await unitDisplayService.isThanVisibilityWarehouse(wh);
++    session.designPage = 0;
+     sessionStore.set(userId, session);
+-    await renderDates(bot, chatId, userId);
++    await drawByDesign(bot, chatId, userId, 'designsScreen');
+     return true;
+   }
+ 
++  if (data === 'sdd:all') { await renderDates(bot, chatId, userId); return true; }
++  if (data === 'sdd:u') { session.unit = session.unit === 'b' ? 't' : 'b'; sessionStore.set(userId, session); await drawByDesign(bot, chatId, userId, SCREEN_OF_STEP[session.step] || 'designsScreen'); return true; }
++  if (data.startsWith('sdd:gp:')) { session.designPage = Number(data.slice(7)) || 0; sessionStore.set(userId, session); await drawByDesign(bot, chatId, userId, 'designsScreen'); return true; }
++  if (data.startsWith('sdd:ep:')) { session.datePage = Number(data.slice(7)) || 0; sessionStore.set(userId, session); await drawByDesign(bot, chatId, userId, 'datesScreen'); return true; }
++  if (data.startsWith('sdd:g:')) { const d = (session._designs || [])[Number(data.slice(6))]; if (d) { session.design = d; session.datePage = 0; sessionStore.set(userId, session); } await drawByDesign(bot, chatId, userId, d ? 'datesScreen' : 'designsScreen'); return true; }
++  if (data.startsWith('sdd:e:')) { const d = (session._ddays || [])[Number(data.slice(6))]; if (d !== undefined) { session.dday = d; sessionStore.set(userId, session); } await drawByDesign(bot, chatId, userId, d !== undefined ? 'dayScreen' : 'datesScreen'); return true; }
++
+   if (data.startsWith('sdd:d:')) {
+     const i = parseInt(data.slice('sdd:d:'.length), 10);
+     const day = (session._dates || [])[i];
+diff --git a/telegram-ops-bot/src/flows/supplyByDesignView.js b/telegram-ops-bot/src/flows/supplyByDesignView.js
+new file mode 100644
+--- /dev/null
++++ b/telegram-ops-bot/src/flows/supplyByDesignView.js
+@@ -0,0 +1,154 @@
++'use strict';
++
++/**
++ * PROTOTYPE, final layout (private copy, not in the repository) — SFS-2: one
++ * warehouse's supplies by design, the owner's three steps of 29-Dec-2026:
++ *   warehouse → designs sold from it → its supply dates, oldest first
++ *   ("7 Feb 2t") → that date's customers with their thans per shade.
++ */
++
++const inventoryRepository = require('../repositories/inventoryRepository');
++const uds = require('../services/unitDisplayService');
++const pager = require('../utils/listPager');
++const dateRange = require('../utils/dateRange');
++const shadeWords = require('../utils/shadeWords');
++const { cmpNumericAware } = require('../utils/inventoryPickers');
++const approvalCards = require('../services/approvalCards');
++
++const PER_PAGE = 12;
++const MAX_ROWS = 7;     // rows of chips on a page
++const HALF_WIDTH = 21;  // characters a half-width chip shows on the owner's phone (measured on his screenshots)
++const ROOM = 4000;      // characters a card may show (Telegram: 4,096)
++
++const s0 = (v) => String(v == null ? '' : v).trim();
++const up = (v) => s0(v).toUpperCase();
++const isDay = (d) => { const m = /^\d{4}-\d{2}-\d{2}$/.test(s0(d)); if (!m) return false; const t = new Date(`${d}T00:00:00Z`); return Number.isFinite(t.getTime()) && t.toISOString().slice(0, 10) === d; };
++const mdEsc = (v) => s0(v).replace(/[*_`[]/g, '\\$&');
++const bold = (v) => `*${(s0(v) || '—').replace(/\*/g, '*\\**')}*`;
++const yds = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-NG');
++const yardsOf = (rows) => yds(rows.reduce((a, r) => a + (Number(r.yards) || 0), 0));
++const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
++const baleKeyOf = (r) => [up(r.design), up(r.packageNo), up(r.arrivalBatch)].join('\u0000');
++
++/** Counts of several supplies added up: a bale is B only inside ONE supply (one customer, one date). */
++function countSupplies(rows, roster) {
++  const by = new Map();
++  for (const r of rows) { const k = `${r._day}\u0000${up(r.soldTo)}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
++  const sum = { bales: 0, thans: 0 };
++  for (const g of by.values()) { const c = uds.countQty(g, { received: true, roster }); sum.bales += c.bales; sum.thans += c.thans; }
++  return sum;
++}
++const qty = (rows, unit, roster) => (unit === 'b' ? uds.formatCounts({ ...countSupplies(rows, roster), empty: '0t' }) : `${rows.length}t`);
++
++async function load(session, normDay) {
++  const all = await inventoryRepository.getAll();
++  const sold = (await inventoryRepository.getSoldRows())
++    .filter((r) => (r.warehouse || '—') === session.warehouse)
++    .map((r) => { const d = normDay(r.soldDate); return { ...r, _day: isDay(d) ? d : s0(r.soldDate) }; });
++  return { sold, roster: uds.buildBaleRoster(all) };
++}
++const designKey = (r) => up(r.design) || '—';
++/** Oldest first; a date cell that is not a date goes last, as typed. */
++const byDay = (a, b) => (isDay(a) === isDay(b) ? a.localeCompare(b) : (isDay(a) ? -1 : 1));
++const dayText = (d, year) => {
++  if (!isDay(d)) return d || 'no date';
++  const t = dateRange.dayLabel(d, true);
++  return year === 'full' ? t : year === 'short' ? `${t.slice(0, 6)} ${t.slice(-2)}` : t.slice(0, 6);
++};
++
++/** Two chips a row; a chip too long for half the width takes a row of its own. */
++function chipRows(chips) {
++  const rows = []; let cur = [];
++  for (const c of chips) {
++    if ([...c.text].length > HALF_WIDTH) { if (cur.length) rows.push(cur); cur = []; rows.push([c]); continue; }
++    cur.push(c); if (cur.length === 2) { rows.push(cur); cur = []; }
++  }
++  if (cur.length) rows.push(cur);
++  return rows;
++}
++/** Pages of at most PER_PAGE chips and MAX_ROWS rows. */
++function pageOf(chips, asked) {
++  const pages = []; let cur = [];
++  for (const c of chips) { if (cur.length && (cur.length >= PER_PAGE || chipRows([...cur, c]).length > MAX_ROWS)) { pages.push(cur); cur = []; } cur.push(c); }
++  pages.push(cur);
++  const page = Math.min(Math.max(0, Number(asked) || 0), pages.length - 1);
++  return { page, pages: pages.length, chips: pages[page] };
++}
++const switchChip = (session) => ({ text: session.unit === 'b' ? 'Show in thans' : 'Show in bales + thans', callback_data: 'sdd:u' });
++/** The owner's row under the chips: the switch on the left, Next on the right; with Back and Next both there, the switch gets the row below. */
++function controls(session, pg, cb) {
++  const nav = pager.navRow(pg, cb);
++  if (pg.pages > 2 && pg.page < pg.pages - 2) nav.push({ text: 'Last ⏭', callback_data: cb(pg.pages - 1) });
++  const sw = switchChip(session);
++  if (!nav.length) return [[sw]];
++  if (nav.length > 1) return [nav, [sw]];
++  return [pg.page === 0 ? [sw, nav[0]] : [nav[0], sw]];
++}
++const exits = (label) => [{ text: label, callback_data: 'sdd:back' }, { text: '❌ Close', callback_data: 'sdd:close' }];
++
++async function designsScreen(session, normDay) {
++  const { sold, roster } = await load(session, normDay);
++  const head = `📦 *Supply Details* — ${bold(session.warehouse)}\n`;
++  if (!sold.length) return { text: `${head}\n_Nothing is recorded as supplied from here any more._`, rows: [exits('⬅ Warehouses')] };
++  const by = new Map();
++  for (const r of sold) { const k = designKey(r); if (!by.has(k)) by.set(k, { key: k, name: s0(r.design) || '—', rows: [] }); by.get(k).rows.push(r); }
++  const list = [...by.values()].sort((a, b) => b.rows.length - a.rows.length || cmpNumericAware(a.name, b.name));
++  session.step = 'pick_design'; session._designs = list.map((d) => ({ key: d.key, name: d.name }));
++  const pg = pageOf(list.map((d, i) => ({ text: `${d.name} (${qty(d.rows, session.unit, roster)})`, callback_data: `sdd:g:${i}` })), session.designPage); session.designPage = pg.page;
++  const text = `${head}${plural(list.length, 'design')} · ${qty(sold, session.unit, roster)} · all containers\n\n_Most supplied first${pager.pageSuffix(pg)}_`;
++  return { text, rows: [...chipRows(pg.chips), ...controls(session, pg, (n) => `sdd:gp:${n}`), [{ text: '📅 By date, all designs', callback_data: 'sdd:all' }], exits('⬅ Warehouses')] };
++}
++
++async function datesScreen(session, normDay) {
++  const { sold, roster } = await load(session, normDay);
++  const mine = sold.filter((r) => designKey(r) === session.design.key);
++  const head = `🧵 ${bold(session.design.name)} · ${bold(session.warehouse)}\n`;
++  const by = new Map();
++  for (const r of mine) { if (!by.has(r._day)) by.set(r._day, []); by.get(r._day).push(r); }
++  const days = [...by.keys()].sort(byDay);
++  session.step = 'design_dates'; session._ddays = days;
++  if (!days.length) return { text: `${head}\n_Nothing here any more — it may have been returned._`, rows: [exits('⬅ Designs')] };
++  const real = days.filter(isDay);
++  const twoYears = new Set(real.map((d) => d.slice(0, 4))).size > 1;
++  const span = real.length > 1 ? dateRange.rangeLabel(real[0], real[real.length - 1]) : (real.length ? dayText(real[0], 'full') : '');
++  const pg = pageOf(days.map((d, i) => ({ text: `${dayText(d, twoYears ? 'short' : '')} · ${qty(by.get(d), session.unit, roster)}`, callback_data: `sdd:e:${i}` })), session.datePage); session.datePage = pg.page;
++  const text = `${head}${qty(mine, session.unit, roster)} on ${plural(days.length, 'date')}${span ? `\n${span}` : ''}\n\n_Oldest first${pager.pageSuffix(pg)}_`;
++  return { text, rows: [...chipRows(pg.chips), ...controls(session, pg, (n) => `sdd:ep:${n}`), exits('⬅ Designs')] };
++}
++
++async function dayScreen(session, normDay) {
++  const { sold, roster } = await load(session, normDay);
++  const mine = sold.filter((r) => designKey(r) === session.design.key && r._day === session.dday);
++  session.step = 'design_day';
++  const boxes = [...new Map(mine.map((r) => [up(r.arrivalBatch), s0(r.arrivalBatch)])).values()].sort();
++  const ship = boxes.filter(Boolean).length ? ` · 🚢 ${boxes.map((b) => mdEsc(b || 'no container')).join(' + ')}` : '';
++  const head = `🧵 ${bold(session.design.name)} · ${bold(session.warehouse)}\n📅 ${bold(dayText(session.dday, 'full'))}${ship}\n`;
++  if (!mine.length) return { text: `${head}\n_Nothing here any more — it may have been returned._`, rows: [exits('⬅ Dates')] };
++  const namesOf = new Map(); for (const b of boxes) namesOf.set(up(b), await approvalCards.shadeNamesFor(s0(mine[0].design), b));
++  const tag = (b) => (boxes.length > 1 ? ` · ${mdEsc(b || 'no container')}` : '');
++  const shadeKey = (r) => (shadeWords.isNoShade(r.shade) ? '' : up(r.shade));
++  const custs = new Map();
++  for (const r of mine) { const k = up(r.soldTo); if (!custs.has(k)) custs.set(k, { name: s0(r.soldTo), rows: [] }); custs.get(k).rows.push(r); }
++  const group = (rows, keyOf) => { const m = new Map(); for (const r of rows) { const k = keyOf(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return [...m.values()]; };
++  const numbers = (rows, most) => { const nos = [...new Map(rows.map((r) => [s0(r.packageNo) ? baleKeyOf(r) : '', s0(r.packageNo) || '?'])).values()].sort(cmpNumericAware); return nos.length > most ? `${nos.slice(0, most).map(mdEsc).join(', ')} … and ${nos.length - most} more` : nos.map(mdEsc).join(', '); };
++  const build = (most) => {
++    const lines = [];
++    for (const c of [...custs.values()].sort((a, b) => b.rows.length - a.rows.length || a.name.localeCompare(b.name))) {
++      lines.push('', `👤 ${bold(c.name)}${custs.size > 1 ? ` · ${qty(c.rows, session.unit, roster)}` : ''}`);
++      // bales + thans: a whole bale of several colours is one line, so the lines add up to the total
++      const several = session.unit === 'b' ? group(c.rows.filter((r) => s0(r.packageNo)), baleKeyOf).filter((g) => new Set(g.map(shadeKey)).size > 1 && uds.countQty(g, { received: true, roster }).bales === 1).flat() : [];
++      const rest = several.length ? c.rows.filter((r) => !several.includes(r)) : c.rows;
++      for (const g of group(rest, (r) => `${shadeKey(r)}\u0000${up(r.arrivalBatch)}`).sort((a, b) => cmpNumericAware(shadeKey(a[0]), shadeKey(b[0])) || s0(a[0].arrivalBatch).localeCompare(s0(b[0].arrivalBatch)))) {
++        const r = g[0]; const word = shadeKey(r) ? approvalCards.shadeHeading(s0(r.shade), namesOf.get(up(r.arrivalBatch))) : shadeWords.MIXED;
++        lines.push(` ${mdEsc(word)} · *${qty(g, session.unit, roster)}* (${numbers(g, most)})${tag(s0(r.arrivalBatch))}`);
++      }
++      for (const g of group(several, (r) => up(r.arrivalBatch))) lines.push(` Multi-colour · *${qty(g, session.unit, roster)}* (${numbers(g, most)})${tag(s0(g[0].arrivalBatch))}`);
++    }
++    return `${head}${lines.join('\n')}\n\nTotal: *${qty(mine, session.unit, roster)}* · ${yardsOf(mine)} yds`;
++  };
++  let text = build(Infinity);
++  for (let most = 200; text.length > ROOM && most > 0; most = Math.floor(most * 0.8)) text = build(most);
++  return { text, rows: [[switchChip(session)], exits('⬅ Dates')] };
++}
++
++module.exports = { designsScreen, datesScreen, dayScreen, PER_PAGE, HALF_WIDTH, _internals: { countSupplies, qty, pageOf, controls } };
