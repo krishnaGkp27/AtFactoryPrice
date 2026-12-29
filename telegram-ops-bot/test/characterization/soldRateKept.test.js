@@ -82,6 +82,8 @@ test('today\'s price is read from goods that are not sold; only a sold-out desig
   assert.deepEqual(pricing.resolveSalePrice(rows, '44200'), { price: 1700, mixed: false });
   assert.deepEqual(pricing.resolveSalePrice([row('available', 1600), row('available', 1700), row('sold', 900)], '44200'), { price: 1700, mixed: true });
   assert.deepEqual(pricing.resolveSalePrice([row('sold', 1450), row('SOLD', 1500)], '44200'), { price: 1500, mixed: true });
+  const on = (day, price) => ({ ...row('sold', price), soldDate: day });
+  assert.deepEqual(pricing.resolveSalePrice([on('2026-12-20', 1800), on('2026-07-01', 1200), on('', 900)], '44200'), { price: 1800, mixed: true }, 'the latest sale, wherever it sits in the sheet');
   assert.deepEqual(pricing.resolveSalePrice([row('available', 0), row('sold', 1450)], '44200', '1'), { price: 1450, mixed: false }, 'a new container with no price yet');
   assert.deepEqual(pricing.resolveSalePrice([], '44200'), { price: 0, mixed: false });
 });
@@ -95,7 +97,13 @@ test('the bale card reads the price of what is left of the bale, not the rate a 
   w.fake._store.get('Inventory')[5][7] = 'sold'; // the one on the road, arrived and sold
   w.inventoryRepository.invalidateCache();
   assert.equal((await w.inventoryService.getPackageSummary('8801')).pricePerYard, 1450, 'sold out: the first than, as before');
+  // Another bale under the same number is not the one the card's heading names.
+  reset([than('8801', 1, { batch: 'Mar26', uid: 'A', rate: 1500 }), than('8801', 1, { uid: 'B', rate: 1900 })]);
+  await sellThans(['8801/1'], 1450);
+  const card = await w.inventoryService.getPackageSummary('8801');
+  assert.deepEqual([card.thans.length, card.pricePerYard], [2, 1450]);
   assert.equal(pricing.balePriceOf([undefined, { status: 'sold', pricePerYard: 5 }]), 5);
+  assert.equal(pricing.balePriceOf([{ status: 'sold', pricePerYard: 1450 }, { status: 'available', pricePerYard: 0 }, { status: 'available', pricePerYard: 1700 }]), 1700, 'the first unsold than has no price');
   assert.equal(pricing.balePriceOf([]), 0);
 });
 
@@ -113,6 +121,116 @@ test('a than added with Edit Bale takes the bale\'s price, not the rate of a tha
   assert.equal(res.ok, true, res.message);
   assert.equal(rateCell('8801/6'), 1700);
   assert.equal(statusOf('8801/6'), 'available');
+});
+
+/** ✏️ Edit Bale adds one than to bale 8801; `o`: a new number, a new design. */
+async function addThan(o = {}) {
+  const edit = w.req('services/baleEditService');
+  const rows = (await w.inventoryRepository.getAll(true)).filter((r) => r.packageNo === '8801');
+  const { baleKey } = w.req('services/baleIdentity');
+  return {
+    action: 'edit_bale', baleKey: baleKey(rows[0]), packageNo: '8801', warehouse: 'Lagos', snapshot: edit.snapshotOf(rows),
+    ...(o.number ? { numberRows: [], packageNos: ['8801', o.number] } : {}),
+    edits: { header: o.design ? { design: o.design } : {}, yards: {}, add: [{ yards: 30 }], ...(o.number ? { number: o.number } : {}) },
+  };
+}
+
+test('…also with a new number in the same edit, and when the than is added by the second Approve', async () => {
+  const setUp = async () => { reset([1, 2, 3].map((t) => than('8801', t))); await sellThans(['8801/1'], 1450); await newPrice('44200', 1700); };
+  await setUp();
+  const once = await w.run(await addThan({ number: '8810' }));
+  assert.equal(once.res.ok, true, once.res.message);
+  assert.deepEqual([1, 2, 3, 4].map((t) => rateCell(`8810/${t}`)), [1450, 1700, 1700, 1700]);
+  await setUp();
+  const id = w.request(await addThan({ number: '8810' }));
+  const orig = w.inventoryRepository.applyBaleEdit;
+  w.inventoryRepository.applyBaleEdit = async (p) => { if (p.appends && p.appends.length) throw new Error('quota'); return orig(p); };
+  let first;
+  try { first = await w.inventoryService.executeApprovedAction(id, '777'); } catch (e) { first = { ok: false, message: e.message }; } finally { w.inventoryRepository.applyBaleEdit = orig; }
+  assert.equal(first.ok, false);
+  assert.equal(rateCell('8810/4'), undefined);
+  const again = await w.inventoryService.executeApprovedAction(id, '888');
+  assert.equal(again.ok, true, again.message);
+  assert.deepEqual([1, 2, 3, 4].map((t) => rateCell(`8810/${t}`)), [1450, 1700, 1700, 1700]);
+});
+
+test('…and when the bale is sold out: the price of the unsold goods of its design and shade, else the rate it was sold at', async () => {
+  reset([than('8801', 1), than('8802', 1), than('8803', 1, { shade: '2' }), than('8804', 1, { design: '9006' })]);
+  await sellThans(['8801/1'], 1450);
+  await newPrice('44200', 1700, '1');
+  await newPrice('44200', 1900, '2');
+  await newPrice('9006', 1300);
+  await w.run(await addThan());
+  assert.equal(rateCell('8801/2'), 1700);
+  // The same edit re-describes the bale: the price of the design it now is.
+  reset([than('8801', 1), than('8802', 1), than('8804', 1, { design: '9006' })]);
+  await sellThans(['8801/1'], 1450);
+  await newPrice('44200', 1700);
+  await newPrice('9006', 1300);
+  const both = await w.run(await addThan({ design: '9006' }));
+  assert.equal(both.res.ok, true, both.res.message);
+  assert.deepEqual([rateCell('8801/1'), rateCell('8801/2')], [1450, 1300]);
+  reset([than('8801', 1), than('8804', 1, { design: '9006' })]);
+  await sellThans(['8801/1'], 1450);
+  await w.run(await addThan());
+  assert.equal(rateCell('8801/2'), 1450);
+});
+
+test('a price change that finds nothing unsold says so to the admin; one that does says nothing more', async () => {
+  reset([than('8801', 1), than('8802', 1, { design: '9006' })]);
+  await sellThans(['8801/1'], 1450);
+  const reply = async (design) => {
+    const id = w.request({ action: 'update_price', filters: { design }, price: 1900 });
+    await w.approve(id, '777');
+    return (await w.approve(id, '888')).reply;
+  };
+  assert.match(await reply('44200'), /ℹ️ No price was changed: none of these goods is unsold\. Goods already sold keep the rate they were charged\./);
+  assert.doesNotMatch(await reply('9006'), /No price was changed/);
+  assert.deepEqual([rateCell('8801/1'), rateCell('8802/1')], [1450, 1900]);
+});
+
+test('two writes that cross: neither takes the other\'s goods for unsold', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  // A screen was reading the stock while a sale was written; a price change follows within seconds.
+  reset([than('8801', 1), than('8801', 2), than('8802', 1)]);
+  const read = sheets.readRange;
+  let open;
+  const gate = new Promise((r) => { open = r; });
+  let first = true;
+  sheets.readRange = async (sheet, range) => {
+    const rows = JSON.parse(JSON.stringify(await read(sheet, range))); // what Google answered at that moment
+    if (sheet === 'Inventory' && first) { first = false; await gate; }
+    return rows;
+  };
+  try {
+    const screen = w.inventoryRepository.getAll(true);
+    await w.tick();
+    await sellThans(['8801/1'], 1450);
+    open();
+    await screen;
+    assert.equal((await w.inventoryRepository.getAll()).find((r) => r.packageNo === '8801' && r.thanNo === 1).status, 'sold', 'a copy read before the sale is not handed out');
+    await newPrice('44200', 1600);
+  } finally { sheets.readRange = read; }
+  assert.deepEqual(['8801/1', '8801/2', '8802/1'].map((t) => rateCell(t)), [1450, 1600, 1600]);
+
+  // Two sales of one bale approved in the same moment, the first one's write still on its way.
+  reset([1, 2, 3].map((t) => than('8801', t)));
+  const rows = await w.inventoryRepository.getAll(true);
+  const sale = (r, customer, customerId) => w.request({
+    action: 'sale_bundle', customer, customerId, salesDate: '2026-12-01', warehouse: 'Lagos',
+    items: [{ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: r.yards, design: r.design, shade: r.shade }],
+  });
+  const [a, b] = [sale(rows[0], 'Buyer One', 'CUS-1'), sale(rows[1], 'Buyer Two', 'CUS-2')];
+  const write = sheets.batchUpdateRanges;
+  let slow = true;
+  sheets.batchUpdateRanges = async (sheet, ...x) => { if (sheet === 'Inventory' && slow) { slow = false; await new Promise((r) => { setTimeout(r, 40); }); } return write(sheet, ...x); };
+  let done;
+  try {
+    done = await Promise.all([w.inventoryService.executeApprovedAction(a, '777', w.rates({ 44200: 1450 })),
+      w.tick().then(() => w.inventoryService.executeApprovedAction(b, '888', w.rates({ 44200: 1600 })))]);
+  } finally { sheets.batchUpdateRanges = write; }
+  assert.deepEqual(done.map((r) => r.ok), [true, true]);
+  assert.deepEqual(['8801/1', '8801/2', '8801/3'].map((t) => rateCell(t)), [1450, 1600, 1600]);
 });
 
 test('goods that come back take today\'s price on the shelf; the credit stays the sale\'s own', async () => {
