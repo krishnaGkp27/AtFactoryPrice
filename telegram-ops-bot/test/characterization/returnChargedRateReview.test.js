@@ -103,7 +103,7 @@ test('a sale sent twice: only goods of THIS bale that came back BETWEEN the two 
 
 test('…and a comeback is seen under the number the bale carried then', async () => {
   reset(bale('8801', 2));
-  const first = await bales(['8801'], 'Lagos', { 44200: 1450 }, { 44200: 60 });
+  await sellThans(['8801/1', '8801/2'], 1450);
   const renumber = async (from, to) => {
     await baleRenumber.record({ from, to, design: '44200', container: 'Jul26', shade: '1', thans: 2, state: 'available @ Lagos', user: 'admin:777', stores: ['Lagos'] });
     w.fake._store.get('Inventory').slice(1).forEach((r) => { r[0] = to; });
@@ -111,14 +111,12 @@ test('…and a comeback is seen under the number the bale carried then', async (
     await w.tick();
   };
   await renumber('8801', '8811');
-  assert.equal((await run({ action: 'return_package', packageNo: '8811', warehouse: 'Lagos' })).res.ok, true);
+  assert.equal((await run({ action: 'return_than', packageNo: '8811', thanNo: 1, warehouse: 'Lagos' })).res.ok, true);
   await renumber('8811', '8821');
-  const live = await w.inventoryRepository.getAll(true);
-  await thans(live.map((r) => ({ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: 30, design: '44200', shade: '1' })), 'Lagos', { 44200: 1500 });
+  await bales(['8821'], 'Lagos', { 44200: 1500 }, { 44200: 30 }); // sells than 1 again; the bale is all it names
   await renumber('8821', '8831');
-  assert.equal(queueRow(first.id)[4], 'approved');
   spoil();
-  assert.deepEqual(await charged(), [`Lagos 8831/1 ${CELL}`, `Lagos 8831/2 ${CELL}`], 'two sales, the goods came back in between: the cell stands');
+  assert.deepEqual(await charged(), [`Lagos 8831/1 ${CELL}`, `Lagos 8831/2 ${CELL}`], 'which than came back is not on that line: the cells stand');
 });
 
 test('corrected numbers: rows without an id in two stores, and two bales of one number bought on two days', async () => {

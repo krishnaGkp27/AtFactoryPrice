@@ -180,6 +180,44 @@ test('a sale that only NAMED a than (another had sold it) says nothing about its
   assert.deepEqual(await byId(), { 'UID-8801-1': 1600, 'UID-8802-1': 1450 });
 });
 
+test('several sales at several rates and none that sold all it named of the bale: nothing is guessed', async () => {
+  // Than 3 was at another store when the bale left whole; it came over and left whole too.
+  reset([than('8801', 1), than('8801', 2), than('8801', 3, { wh: 'IDUMOTA' })]);
+  await sellBales(['8801'], { 44200: 1450 });
+  w.cellsOf('8801/3', 'IDUMOTA')[8] = 'Lagos';
+  w.inventoryRepository.invalidateCache();
+  await sellBales(['8801'], { 44200: 1500 });
+  assert.deepEqual([w.rateCell('8801/1'), w.rateCell('8801/3')], [1450, 1500]);
+  assert.deepEqual(await charged('8801/1', '8801/3'), [1450, 1500], 'the cells as the two sales left them');
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8801/3'), [WRONG, WRONG]);
+  // At one rate there is nothing to tell apart.
+  reset([than('8801', 1), than('8801', 2), than('8801', 3, { wh: 'IDUMOTA' })]);
+  await sellBales(['8801'], { 44200: 1450 });
+  w.cellsOf('8801/3', 'IDUMOTA')[8] = 'Lagos';
+  w.inventoryRepository.invalidateCache();
+  await sellBales(['8801'], { 44200: 1450 });
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8801/3'), [1450, 1450]);
+});
+
+test('a sale moved to the bale its goods left from, whose last than the same buyer then bought: that than at its own rate', async () => {
+  // 8801 (one than) was entered, 8804 had left: the sale is moved there (✏️ Edit Bale), and 8804/3 is sold later.
+  reset([than('8801', 1), ...bale('8804', 3)]);
+  await sellBales(['8801'], { 44200: 1367 });
+  await movesRepo.append([{
+    movedOn: '2026-12-02', baleNo: '8804', design: '44200', shade: '1', container: 'Jul26', thans: 1,
+    fromState: 'available @ Lagos', toState: 'sold @ Lagos', kind: 'salemove', ref: 'was 8801 @ Lagos', user: 'admin:777',
+  }]);
+  const [a, b] = [w.cellsOf('8801/1'), w.cellsOf('8804/1')];
+  [a[0], b[0]] = ['8804', '8801'];
+  w.inventoryRepository.invalidateCache();
+  await w.tick();
+  await sellThans(['8804/3'], 1495);
+  spoil();
+  assert.deepEqual(await charged('8804/3'), [1495]);
+});
+
 test('a sale that sold its goods and was then rejected: its own rate, never its twin\'s', async () => {
   reset([...bale('8801', 1), ...bale('8802', 1)]);
   const orig = queueRepo.updateStatus;
@@ -232,7 +270,7 @@ test('a sale undone since keeps its own history lines: they are not the next sal
   assert.deepEqual(await charged('8801/1', '8804/1'), [1363, 1363]);
 });
 
-test('sold, returned and sold again to the same buyer on one day: no telling between the two sales, so the cell stands', async () => {
+test('sold, returned and sold again to the same buyer on one day: the second sale\'s rate when it sold all it named, else the cell stands', async () => {
   reset(bale('8801', 2));
   await sellThans(['8801/1'], 1450);
   const back = await run({
@@ -243,13 +281,15 @@ test('sold, returned and sold again to the same buyer on one day: no telling bet
   await sellThans(['8801/1'], 1500);
   assert.deepEqual(await charged('8801/1'), [1500], 'the cell the second sale wrote');
   overwriteRate(['8801/1'], WRONG);
-  assert.deepEqual(await charged('8801/1'), [WRONG], 'kept, not guessed');
+  assert.deepEqual(await charged('8801/1'), [1500], 'it named one than and sold one: this one');
   // The same when it left again with its whole bale (that sale names no than).
   reset(bale('8801', 2));
   const single = await sellThans(['8801/1'], 1450);
   await run({ ...w.requestOf(single.id), action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos', items: undefined });
   await sellBales(['8801'], { 44200: 1500 });
   assert.deepEqual(await charged('8801/1', '8801/2'), [1500, 1500]);
+  overwriteRate(['8801/1', '8801/2'], WRONG);
+  assert.deepEqual(await charged('8801/1', '8801/2'), [WRONG, 1500], 'two sales could have sold than 1: kept, not guessed');
   // Sold again on another day, or to another buyer, there is only one sale to find.
   reset(bale('8801', 2));
   await sellThans(['8801/1'], 1450);

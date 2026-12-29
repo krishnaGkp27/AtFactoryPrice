@@ -22,7 +22,8 @@
  *                  sells, moments before its request is closed: a line belongs
  *                  to the first sale closed after it. Where the bale has lines
  *                  for that buyer and day, a request with none of its own only
- *                  NAMED the than (another had sold it);
+ *                  NAMED the than (another had sold it), and one whose line
+ *                  counts every than it named of the bale sold them all;
  *   which rate     the one of the design on that line. ✏️ Edit Bale may have
  *                  corrected the bale's design while the sale waited, or since.
  *
@@ -180,9 +181,12 @@ function fileSales(days, resolved, { moves, today }) {
     for (const { item, all, own } of sale.items) {
       const wrote = ofItem(own.filter((m) => writer.get(m) === sale), item);
       if (all.length ? !wrote.length : !sale.standing) continue; // another request sold it, or nothing says this one did
+      const one = wrote.every((m) => norm(m.design) === norm(item.design)); // its line is about one bale of the number
+      const named = sale.items.filter(({ item: x }) => numKey(x.packageNo) === numKey(item.packageNo) && (!one || norm(x.design) === norm(item.design)));
       const hit = {
         aj, item, lines: wrote, at: sale.closed, warehouse: str(item.warehouse) || str(aj.warehouse),
         uid: item.type === 'than' ? uidOf(item.baleUid) : '',
+        soldAll: item.type === 'than' && wrote.reduce((n, m) => n + (Number(m.thans) || 0), 0) === named.length,
       };
       if (hit.uid) file(`${day}|uid|${hit.uid}|${Number(item.thanNo)}`, hit);
       // The number the bale carries now: a correction since the sale is followed from the line it wrote.
@@ -209,11 +213,12 @@ function cameBack({ moves, today }, numbers, from, to) {
  *
  * A sale with its own line in the history goes before one without, and one that
  * wrote its rate on its rows did not sell a row with another rate on it.
- * Several can still name one than (a sale sent twice, a bale sold in two
- * parts): a sold than cannot be sold again, so the first one sold it. Unless
- * goods of the bale came back in between, or their lines name two designs and
- * the first does not name this very row (two bales can carry one number): then
- * nothing is guessed.
+ * Several at several rates can still name one than (a sale sent twice, a bale
+ * sold in two parts). The last one that sold ALL it named of the bale sold
+ * this than; a later one only named it, unless goods of the bale came back in
+ * between. Nothing is guessed: not then, not when no sale sold all it named,
+ * nor when the lines name two designs and that sale does not name this very
+ * row (two bales can carry one number).
  * @returns {number|null}
  */
 function rateAmong(hits, row, history) {
@@ -223,13 +228,14 @@ function rateAmong(hits, row, history) {
     .filter((h) => !h.aj.chargedOnRows || h.rate === row.pricePerYard)
     .sort((a, b) => a.at - b.at);
   if (!rated.length) return null;
-  const [first] = rated;
-  if (rated.every((h) => h.rate === first.rate)) return first.rate;
-  if (!shown.length) return null;
+  if (rated.every((h) => h.rate === rated[0].rate)) return rated[0].rate;
+  const at = rated.findLastIndex((h) => h.soldAll);
+  if (at < 0) return null;
+  const sale = rated[at];
   const designs = new Set(shown.flatMap((h) => h.lines.filter((m) => sameContainer(m, row))).map((m) => norm(m.design)));
-  if (designs.size > 1 && !(first.uid && first.uid === uidOf(row.baleUid))) return null;
+  if (designs.size > 1 && !(sale.uid && sale.uid === uidOf(row.baleUid))) return null;
   const numbers = new Set([norm(row.packageNo), ...rated.map((h) => norm(h.item.packageNo))]);
-  return cameBack(history, numbers, first.at, rated[rated.length - 1].at) ? null : first.rate;
+  return at < rated.length - 1 && cameBack(history, numbers, sale.at, rated[rated.length - 1].at) ? null : sale.rate;
 }
 
 /**

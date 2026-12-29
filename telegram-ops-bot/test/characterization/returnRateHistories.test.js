@@ -11,8 +11,9 @@
  * credit is exact. In the one before 29-Dec-2026 no sale said that its rows
  * carry its rate, and the cells of sold goods were written over at random;
  * there one case has no answer on record — several sales name the than, to one
- * buyer on one day at two rates, and in between goods of its bale came back or
- * its design was corrected — and the cell must stand: never another sale's rate.
+ * buyer on one day at two rates, and none after which nothing came back sold
+ * every than it named of the bale — and the cell must stand: never another
+ * sale's rate.
  */
 
 process.env.ADMIN_IDS = '777,888';
@@ -50,7 +51,7 @@ async function live(seed, { overwritten }) {
   // corrected after it cannot be followed back to the sales before it.
   const redescribed = new Set();
   const uids = {}; // uid -> { rate, sale, buyer, day } while sold
-  const told = {}; // uid -> [{ key: buyer and day, rate, at }, …] every sale that named it since it came into stock
+  const told = {}; // uid -> [{ key: buyer and day, rate, at, soldAll, id }, …] every sale that named it and sold goods of its bale
   const backs = {}; // a bale as it came in -> the moments goods of it came back, or its design was corrected
   let moment = 0;
   const tally = { sales: 0, twins: 0, returns: 0, reverts: 0, renumbers: 0, designs: 0, credits: 0, noAnswer: 0 };
@@ -69,21 +70,30 @@ async function live(seed, { overwritten }) {
     sales.push(id);
     const debit = Object.fromEntries(book.debits.map((d) => [d.design, d.pricePerYard]));
     const buyer = aj.customerId;
-    for (const r of (await rowsNow()).filter(names)) {
-      // The sale that WROTE the row sold it (a restarted sale puts its thans back and sells them again).
-      const wrote = r.status === 'sold' && r.updatedAt !== written.get(r.baleUid);
-      if (wrote && uids[r.baleUid]) cameBack([r]);
-      (told[r.baleUid] = told[r.baleUid] || []).push({ key: `${buyer}|${aj.salesDate}`, rate: map[r.design], at: moment += 1 });
-      if (wrote) uids[r.baleUid] = { rate: debit[r.design], sale: id, buyer, day: aj.salesDate };
+    const named = (await rowsNow()).filter(names);
+    // The sale that WROTE the row sold it (a restarted sale puts its thans back and sells them again).
+    const wrote = (r) => r.status === 'sold' && r.updatedAt !== written.get(r.baleUid);
+    const byId = !!(aj.items && aj.items[0].baleUid);
+    for (const r of named) {
+      if (wrote(r) && uids[r.baleUid]) cameBack([r]);
+      const mates = named.filter((x) => x.packageNo === r.packageNo);
+      if (mates.some(wrote)) {
+        const soldAll = (byId || aj.action === 'sell_than') && mates.every(wrote);
+        (told[r.baleUid] = told[r.baleUid] || []).push({ key: `${buyer}|${aj.salesDate}`, rate: map[r.design], at: moment += 1, soldAll, id: byId });
+      }
+      if (wrote(r)) uids[r.baleUid] = { rate: debit[r.design], sale: id, buyer, day: aj.salesDate };
     }
   };
   const cameIn = (uid) => uid.split('-')[1];
   const between = (uid) => { (backs[cameIn(uid)] = backs[cameIn(uid)] || []).push(moment += 1); };
-  /** Sales of two rates for this buyer and day, and something in between: only the cell can answer. */
+  /** Sales of two rates for this buyer and day, and none to go by: only the cell can answer. */
   const unanswerable = (uid) => {
     const mine = (told[uid] || []).filter((x) => x.key === `${uids[uid].buyer}|${uids[uid].day}`);
-    return new Set(mine.map((x) => x.rate)).size > 1
-      && (backs[cameIn(uid)] || []).some((t) => t > mine[0].at && t < mine[mine.length - 1].at);
+    if (new Set(mine.map((x) => x.rate)).size < 2) return false;
+    const sale = mine.findLast((x) => x.soldAll);
+    if (!sale) return true;
+    const something = (backs[cameIn(uid)] || []).filter((t) => t > mine[0].at && t < mine[mine.length - 1].at);
+    return something.some((t) => t > sale.at || !sale.id); // a sale that names no row's id: the lines of two designs read as two bales
   };
   const check = (rows, posted, what) => {
     tally.credits += 1;
