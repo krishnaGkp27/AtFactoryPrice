@@ -44,27 +44,51 @@ function canSeeBasePrice(userId /* , ctx */) {
 // ---------------------------------------------------------------------------
 
 /**
+ * RET-9 (owner, 29-Dec-2026) — goods already sold keep the rate their own
+ * customer was charged, so a sold row says nothing about today's price while
+ * anything of the same goods is left unsold.
+ */
+const isSold = (r) => String((r && r.status) || '').trim().toLowerCase() === 'sold';
+
+/**
  * Resolve latest non-zero PricePerYard for a (design, shade?) view.
  *
  * Convention: take the inventory rows in repository order, drop zeros,
- * return the LAST non-zero. update_price rewrites all matching rows
- * uniformly so in the common case every non-zero is identical; `mixed`
- * is the defensive flag for the rare case they aren't.
+ * return the LAST non-zero. Rows NOT sold decide (update_price rewrites them
+ * uniformly, so in the common case every non-zero is identical; `mixed` is
+ * the flag for when they aren't). Only when no unsold row has a price — the
+ * design is sold out, or its new container carries none — the last rate it
+ * was sold at stands in.
  *
  * @returns {{price:number, mixed:boolean}}
  */
 function resolveSalePrice(rows, design, shade /* optional — when omitted matches any shade */) {
   const designUC = String(design || '').trim().toUpperCase();
   const shadeUC = (shade == null || shade === '') ? null : String(shade).trim().toUpperCase();
-  const prices = [];
+  const unsold = [];
+  const sold = [];
   for (const r of rows) {
     if (String(r.design || '').trim().toUpperCase() !== designUC) continue;
     if (shadeUC != null && String(r.shade || '').trim().toUpperCase() !== shadeUC) continue;
     const p = Number(r.pricePerYard);
-    if (Number.isFinite(p) && p > 0) prices.push(p);
+    if (Number.isFinite(p) && p > 0) (isSold(r) ? sold : unsold).push(p);
   }
+  const prices = unsold.length ? unsold : sold;
   if (!prices.length) return { price: 0, mixed: false };
   return { price: prices[prices.length - 1], mixed: new Set(prices).size > 1 };
+}
+
+/**
+ * RET-9 — the price of ONE bale: its first than that is not sold and has a
+ * price, else its first than as it reads (a bale sold out keeps the rate it
+ * was sold at; a bale with no price has none).
+ * @param {Array<object>} thans the bale's rows, in the caller's order
+ */
+function balePriceOf(thans) {
+  const rows = (Array.isArray(thans) ? thans : []).filter(Boolean);
+  const live = rows.find((r) => !isSold(r) && Number(r.pricePerYard) > 0);
+  const row = live || rows[0];
+  return row ? row.pricePerYard : 0;
 }
 
 /**
@@ -105,5 +129,6 @@ module.exports = {
   canSeeSalePrice,
   canSeeBasePrice,
   resolveSalePrice,
+  balePriceOf,
   resolveBasePriceByDesign,
 };

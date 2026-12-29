@@ -135,7 +135,7 @@ async function getPackageSummary(packageNo, opts = {}) {
     totalYards: thans.reduce((s, t) => s + t.yards, 0),
     availableYards: available.reduce((s, t) => s + t.yards, 0),
     soldYards: sold.reduce((s, t) => s + t.yards, 0),
-    pricePerYard: thans[0].pricePerYard,
+    pricePerYard: require('./pricingService').balePriceOf(thans),
     thans: thans.map((t) => ({
       thanNo: t.thanNo,
       yards: t.yards,
@@ -1010,10 +1010,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // TRF-INT4 — sell only in the warehouse the request was made from, so a
     // same-numbered duplicate elsewhere can never be flipped by this sale.
     // Pre-TRF-INT4 pending rows carry no warehouse → legacy unscoped match.
-    const result = await stockEngine.sellThan(aj.packageNo, aj.thanNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
+    // RET-9 — the charged rate rides the write that sells the than; the stamp
+    // below then reaches only what is left unsold of the bale.
+    const pricePerYard = getPricePerYard(enrichment, aj.design);
+    const result = await stockEngine.sellThan(aj.packageNo, aj.thanNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse, rate: pricePerYard }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
     if (result) await require('./customerScope').noteSale({ name: aj.customer, stores: [aj.warehouse], soldDate: aj.salesDate }); // CUS-3
     if (!result) return { ok: false, message: 'Than not found or no longer available.' };
-    const pricePerYard = getPricePerYard(enrichment, aj.design);
     // QTA-2 review — the rate stamp is a WRITE after the flip: a refusal here
     // must be collected like the book writes, not throw the executor away
     // with the than sold and the request pending.
@@ -1050,10 +1052,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     }
   } else if (aj.action === 'sell_package') {
     // TRF-INT4 — see sell_than note above.
-    const results = await stockEngine.sellPackage(aj.packageNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
+    const pricePerYard = getPricePerYard(enrichment, aj.design); // RET-9 — see sell_than
+    const results = await stockEngine.sellPackage(aj.packageNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse, rate: pricePerYard }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
     if (Array.isArray(results) && results.length) await require('./customerScope').noteSale({ name: aj.customer, stores: [aj.warehouse], soldDate: aj.salesDate }); // CUS-3
     if (!results.length) return { ok: false, message: 'Bale already sold.' };
-    const pricePerYard = getPricePerYard(enrichment, aj.design);
     if (pricePerYard > 0) {
       try { await inventoryRepository.updatePrice({ packageNo: aj.packageNo, warehouse: aj.warehouse }, pricePerYard); } catch (e) { await recordErpFailure('rate stamp (sell_package)', e); }
     }

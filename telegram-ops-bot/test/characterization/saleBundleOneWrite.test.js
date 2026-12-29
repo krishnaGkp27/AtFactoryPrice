@@ -110,8 +110,10 @@ test('a 20-than bundle sale is ONE Inventory batchUpdate and ONE BaleMovements a
   assert.equal(by('batchUpdateRanges', 'Inventory').length, 1, 'exactly one Inventory batchUpdate');
   assert.equal(by('updateRange', 'Inventory').length, 0, 'no per-row Inventory write (a per-item rate stamp would land here)');
   assert.equal(by('appendRows', 'Inventory').length, 0);
-  // 20 sold rows (H:P) + the rate stamp on the one untouched row of A1 (J + P).
-  assert.equal(by('batchUpdateRanges', 'Inventory')[0].n, 22);
+  // 20 sold rows (H:P) and nothing else: the one other row of A1 was sold
+  // earlier to someone else, and keeps its own rate (RET-9; it was stamped
+  // before 29-Dec-2026).
+  assert.equal(by('batchUpdateRanges', 'Inventory')[0].n, 20);
 
   // ONE movement append, one row per bale, from the state the rows LEFT.
   assert.equal(by('appendRows', 'BaleMovements').length, 1, 'exactly one BaleMovements append');
@@ -132,7 +134,7 @@ test('a 20-than bundle sale is ONE Inventory batchUpdate and ONE BaleMovements a
   assert.deepEqual([...new Set(soldNow.map((r) => `${r[3]}=${r[9]}`))].sort(), ['202/201=1450', '77019=1200', '9006=900']);
   const old = inv.find((r) => r[0] === 'A1' && String(r[5]) === '5');
   assert.equal(old[11], 'OLD', 'SEC-P2 C5: the already-sold than keeps its buyer');
-  assert.equal(old[9], 1450, 'but takes the bale\'s new rate (updatePrice contract)');
+  assert.equal(Number(old[9]), 100, 'and the rate that buyer was charged (RET-9)');
 
   // The money side still follows: one Transactions row, one ledger debit per design.
   assert.equal(by('appendRows', 'Transactions').length, 1);

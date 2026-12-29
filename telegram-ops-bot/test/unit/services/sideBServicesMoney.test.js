@@ -56,7 +56,8 @@ test('legend seam: saleLegend() is empty today, so no side-B report carries a le
 test('queryEngine reports: bare values, Selling as a bare rate, no legend fragment', async () => {
   pricingService.canSeeSalePrice = () => true;
   const summary = await queryEngine.stockSummary('777');
-  assert.match(summary, /Selling: 1,500\/yd ·varies/);
+  // RET-9: the shelf decides (1,450); the 1,500 one than was sold at says nothing about today's price.
+  assert.match(summary, /Selling: 1,450\/yd(?! ·varies)/);
   assert.doesNotMatch(summary, NO_SYMBOL);
   assert.ok(!summary.endsWith('\n'), 'no dangling legend line when saleLegend() is empty');
 

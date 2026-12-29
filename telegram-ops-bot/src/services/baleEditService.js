@@ -35,6 +35,7 @@ const logger = require('../utils/logger');
 const { upper } = require('../utils/text');
 const mutex = require('../utils/asyncMutex');
 const stockImport = require('./stockImportService');
+const { balePriceOf } = require('./pricingService');
 
 const EDITABLE_HEADER = ['design', 'shade', 'indent'];
 const MAX_YARDS = 2000;
@@ -230,11 +231,14 @@ async function applyLocked(aj, approvedBy, opts = {}) {
     if (Object.keys(cells).length) { cells.updatedAt = now; updates.push({ rowIndex: r.rowIndex, cells }); }
   }
   const tpl = byIndex.get(String((aj.snapshot[0] || {}).rowIndex)) || liveRows[0];
+  // RET-9 — a than added to the shelf takes the bale's price, never the rate
+  // an earlier than of it was sold at.
+  const pricePerYard = balePriceOf([tpl, ...liveRows]);
   const appends = plan.adds.map((a) => ({
     packageNo: tpl.packageNo, indent: plan.header.indent || tpl.indent, csNo: tpl.csNo,
     design: plan.header.design || tpl.design, shade: plan.header.shade || tpl.shade,
     thanNo: a.thanNo, yards: a.yards, status: 'available',
-    warehouse: tpl.warehouse, pricePerYard: tpl.pricePerYard, dateReceived: tpl.dateReceived,
+    warehouse: tpl.warehouse, pricePerYard, dateReceived: tpl.dateReceived,
     soldTo: '', soldDate: '', netMtrs: '', netWeight: '', updatedAt: now,
     // ISC-1 R9 — Q (ProductType) and U (bin_location) are retired: the new
     // than never copies the bale-mates' cells; readers default at parse time.
@@ -547,13 +551,13 @@ function numberProblem({ to, from, scopeRows, allRows, pending, selfRequestId, s
   return null;
 }
 
-/** A than appended by an edit: intake fields copied from its bale-mates. */
-function newThanRow(tpl, plan, a, now, packageNo) {
+/** A than appended by an edit: intake fields copied from its bale-mates; the price is the bale's (RET-9). */
+function newThanRow(tpl, plan, a, now, packageNo, pricePerYard) {
   return {
     packageNo, indent: plan.header.indent || tpl.indent, csNo: tpl.csNo,
     design: plan.header.design || tpl.design, shade: plan.header.shade || tpl.shade,
     thanNo: a.thanNo, yards: a.yards, status: 'available',
-    warehouse: tpl.warehouse, pricePerYard: tpl.pricePerYard, dateReceived: tpl.dateReceived,
+    warehouse: tpl.warehouse, pricePerYard, dateReceived: tpl.dateReceived,
     soldTo: '', soldDate: '', netMtrs: '', netWeight: '', updatedAt: now,
     productType: '',
     baleUid: idGenerator.baleUid(packageNo), addedAt: now,
@@ -710,7 +714,7 @@ async function applyNumber(aj, approvedBy, opts = {}) {
   }
   const mineRows = scope.rows.filter((r) => snapIdx.has(String(r.rowIndex)));
   const tpl = mineRows.find((r) => String(r.rowIndex) === String((aj.snapshot[0] || {}).rowIndex)) || mineRows[0] || scope.rows[0];
-  const appends = plan.adds.map((x) => newThanRow(tpl, plan, x, now, to));
+  const appends = plan.adds.map((x) => newThanRow(tpl, plan, x, now, to, balePriceOf([tpl, ...mineRows])));
 
   // 1. The rename — one write.
   await inventoryRepository.applyBaleEdit({ updates, appends: [] });
@@ -816,7 +820,7 @@ async function resumeNumber(aj, approvedBy, { fresh, plan, from, to, live, baleR
 
   if (missing.length) {
     try {
-      await inventoryRepository.applyBaleEdit({ updates: [], appends: missing.map((x) => newThanRow(tpl, plan, x, now, to)) });
+      await inventoryRepository.applyBaleEdit({ updates: [], appends: missing.map((x) => newThanRow(tpl, plan, x, now, to, balePriceOf([tpl, ...mineRows]))) });
     } catch (e) {
       logger.error(`edit_bale: resume ${from} → ${to}: the new than(s) were not added — ${e.message}`);
       return { ok: false, message: `Bale ${from} is now ${to} in the sheet, but the new than(s) were not added. Tap ✅ Approve again to add them.` };

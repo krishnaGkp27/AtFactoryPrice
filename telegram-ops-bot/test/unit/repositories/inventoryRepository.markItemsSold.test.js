@@ -6,7 +6,8 @@
  * guards of the per-item writers it replaces: never overwrite a than that
  * is not available (SEC-P2 C5), scope to the item's warehouse (TRF-INT4),
  * never claim one physical row twice, stamp the negotiated rate on the
- * rest of each touched bale (updatePrice's contract).
+ * unsold rest of each touched bale (updatePrice's contract; RET-9: a than
+ * sold earlier keeps the rate of its own sale).
  */
 
 const test = require('node:test');
@@ -69,10 +70,10 @@ test('a package and a than sell in ONE batchUpdate and ONE movement append; tota
   });
 });
 
-test('the negotiated rate lands on the sold rows AND the rest of each touched bale, in the same write', async () => {
+test('the negotiated rate lands on the sold rows AND the unsold rest of each touched bale, in the same write; a than sold earlier keeps its own', async () => {
   await withInventory([
     invRow('5804', 1, 'available', { design: 'Rose' }), invRow('5804', 2, 'available', { design: 'Rose' }),
-    invRow('5804', 3, 'sold', { design: 'Rose', soldTo: 'OLD' }),
+    invRow('5804', 3, 'sold', { design: 'Rose', soldTo: 'OLD' }), invRow('5804', 4, 'in_transit', { design: 'Rose' }),
     invRow('9001', 1, 'available', { design: 'Other' }),
   ], async (calls) => {
     const rateFor = (row) => (row.design === 'Rose' ? 1450 : 0);
@@ -81,10 +82,11 @@ test('the negotiated rate lands on the sold rows AND the rest of each touched ba
     const u = calls.batch[0].updates;
     assert.equal(u[0].range, 'H2:P2');
     assert.equal(u[0].values[0][2], 1450);
-    // The other two rows of bale 5804 (than 2 available, than 3 sold) take J + P; bale 9001 is untouched.
-    assert.deepEqual(u.slice(1).map((x) => x.range), ['J3', 'P3', 'J4', 'P4']);
+    // Than 2 (on the shelf) and than 4 (on the road) take J + P; than 3, sold to OLD, does not; bale 9001 is untouched.
+    assert.deepEqual(u.slice(1).map((x) => x.range), ['J3', 'P3', 'J5', 'P5']);
     assert.equal(u[1].values[0][0], 1450);
-    assert.equal(u.some((x) => /5$/.test(x.range)), false, 'an untouched bale gets no stamp');
+    assert.equal(u.some((x) => /4$|4:/.test(x.range)), false, 'a than sold earlier keeps the rate its buyer was charged');
+    assert.equal(u.some((x) => /6$/.test(x.range)), false, 'an untouched bale gets no stamp');
   });
 });
 

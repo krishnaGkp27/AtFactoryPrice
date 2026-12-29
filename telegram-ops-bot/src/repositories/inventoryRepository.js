@@ -304,6 +304,9 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
   // Returning null here lets every caller treat it as "no longer available".
   if (than.status !== 'available') return null;
   const now = new Date().toISOString();
+  // RET-9 — the rate the customer is charged goes on the row in the write that
+  // sells it (`opts.rate`); without one the than keeps its own price.
+  const pricePerYard = num(opts.rate) > 0 ? num(opts.rate) : than.pricePerYard;
   // SDN-1: bottom-of-write normalisation. Whatever shape the caller passed
   // (natural-language string, picker ISO, AI-parsed text), the sheet always
   // gets ISO YYYY-MM-DD so queryEngine lexical comparison stays correct.
@@ -313,14 +316,14 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
   const soldDate = normalizeSalesDate(soldDateOverride) || todayInLagos();
   const movement = require('../services/baleMovementLog');
   await sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [[
-    'sold', than.warehouse, than.pricePerYard, than.dateReceived,
+    'sold', than.warehouse, pricePerYard, than.dateReceived,
     customer || '', soldDate, than.netMtrs, than.netWeight, now,
   ]]);
   invalidateCache();
   await movement.record([than], {
     to: 'sold', on: soldDate, kind: 'sale', ref: customer || '', user: opts.user,
   });
-  return { ...than, status: 'sold', soldTo: customer, soldDate, updatedAt: now };
+  return { ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard, updatedAt: now };
 }
 
 async function markPackageSold(packageNo, customer, soldDateOverride, opts = {}) {
@@ -334,9 +337,11 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
   // report that reads soldDate afterwards.
   const soldDate = normalizeSalesDate(soldDateOverride) || todayInLagos();
   const movement = require('../services/baleMovementLog');
+  // RET-9 — see markThanSold: the charged rate rides the write that sells.
+  const rateOf = (than) => (num(opts.rate) > 0 ? num(opts.rate) : than.pricePerYard);
   const updates = available.map((than) => ({
     range: `H${than.rowIndex}:P${than.rowIndex}`,
-    values: [['sold', than.warehouse, than.pricePerYard, than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
+    values: [['sold', than.warehouse, rateOf(than), than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
   }));
   await sheets.batchUpdateRanges(SHEET, updates);
   invalidateCache();
@@ -345,7 +350,7 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
   await movement.record(available, {
     to: 'sold', on: soldDate, kind: 'sale', ref: customer || '', user: opts.user,
   });
-  return available.map((than) => ({ ...than, status: 'sold', soldTo: customer, soldDate, updatedAt: now }));
+  return available.map((than) => ({ ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard: rateOf(than), updatedAt: now }));
 }
 
 /**
@@ -357,8 +362,8 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
  * per minute per user, so a 20-item sale on its own crossed the cap and
  * Google refused it halfway (24-Sep-2026) — some thans flipped to sold,
  * no Transactions or ledger row followed. Here every item is resolved from
- * ONE read, every sold row (and the negotiated-rate stamp on the rest of
- * each touched bale, the old updatePrice contract) goes out in ONE
+ * ONE read, every sold row (and the negotiated-rate stamp on what is left
+ * unsold of each touched bale, the updatePrice contract) goes out in ONE
  * batchUpdate, and the movement log takes ONE append. One API call cannot
  * half-apply, so a refused write leaves nothing flipped.
  *
@@ -372,8 +377,9 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
  * @param {string} [soldDateOverride]
  * @param {{user?:string, rateFor?:(row:object)=>number}} [opts]
  *   rateFor — the negotiated rate for a row (by its design); > 0 stamps it
- *   on the sold rows AND on the rest of that bale in that warehouse
- *   (exactly what updatePrice({packageNo, warehouse}) did per item).
+ *   on the sold rows AND on the unsold rest of that bale in that warehouse
+ *   (exactly what updatePrice({packageNo, warehouse}) does per item). A than
+ *   sold EARLIER keeps the rate of its own sale (RET-9).
  * @returns {Promise<{applied:Array<{item:object, rows:Array<object>}>, failed:Array<{item:object, reason:string}>, rows:Array<object>}>}
  */
 async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
@@ -438,8 +444,10 @@ async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
     values: [['sold', r.warehouse, r.pricePerYard, r.dateReceived, r.soldTo, r.soldDate, r.netMtrs, r.netWeight, now]],
   }));
   if (rateFor) {
-    // The rest of each touched bale takes the same rate (updatePrice's
-    // contract: every row of that package in that warehouse).
+    // The unsold rest of each touched bale takes the same rate (updatePrice's
+    // contract). RET-9 (owner, 29-Dec-2026) — a than sold earlier does not: its
+    // cell is the rate ITS customer was charged, and his return is credited
+    // at it.
     const soldIdx = new Set(rows.map((r) => r.rowIndex));
     const stamp = new Map();
     for (const r of rows) {
@@ -448,7 +456,7 @@ async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
       if (v > 0 && !stamp.has(k)) stamp.set(k, v);
     }
     for (const r of all) {
-      if (soldIdx.has(r.rowIndex)) continue;
+      if (soldIdx.has(r.rowIndex) || r.status === 'sold') continue;
       const v = stamp.get(`${r.packageNo}|${upper(r.warehouse)}`);
       if (v > 0) {
         updates.push({ range: `J${r.rowIndex}`, values: [[v]] });
@@ -1183,9 +1191,17 @@ async function renameWarehouse(oldName, newName) {
   return matches.length;
 }
 
+/**
+ * Set the price per yard of the matching goods that are NOT sold (on the shelf
+ * or on the road). RET-9 (owner, 29-Dec-2026) — goods already sold keep the
+ * rate their customer was charged: a new price is for the next customer, and
+ * a return is credited at the old one.
+ * @returns {Promise<number>} rows changed
+ */
 async function updatePrice(filters, newPrice) {
   const all = await getAll();
   const matches = all.filter((r) => {
+    if (r.status === 'sold') return false;
     if (filters.packageNo && r.packageNo !== str(filters.packageNo)) return false;
     if (filters.design && upper(r.design) !== upper(filters.design)) return false;
     if (filters.shade && upper(r.shade) !== upper(filters.shade)) return false;
