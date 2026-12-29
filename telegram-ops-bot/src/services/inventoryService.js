@@ -3339,6 +3339,10 @@ async function revertSaleBundle(requestId, userId) {
   // own request is in hand); the stock cell where that is the rate charged.
   const rateOf = require('./chargedRate').ratesOfSale(aj, approvalRow.resolvedAt || approvalRow.createdAt, moves);
   const asSold = (t, si) => { const rate = rateOf(si, t); return rate === null ? t : { ...t, pricePerYard: rate }; };
+  // Only this sale's own goods go back: a than of the same bale that another
+  // sale sold (to somebody else, or on another day) is not its to undo. A row
+  // with no buyer on it goes back, as before.
+  const thisSales = async (t) => !String(t.soldTo || '').trim() || (!offDay(t) && await isCustomers(t.soldTo));
   // EDB-2 — the items left as they are, each with its reason:
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const skipped = [];
@@ -3355,19 +3359,27 @@ async function revertSaleBundle(requestId, userId) {
     });
     if (!loc.touched) {
       const pkgNo = si.packageNo;
-      if (si.type === 'package') {
-        const sold = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
-        const soldThans = sold.filter((t) => t.status === 'sold');
-        if (soldThans.length) {
-          const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
-          returnedThans.push(...undone.map((t) => asSold(t, si)));
-        }
-      } else if (si.type === 'than') {
-        const than = await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh });
-        if (than && than.status === 'sold') {
-          const undone = await stockEngine.returnThan(pkgNo, si.thanNo, { warehouse: siWh }, auth);
-          if (undone) returnedThans.push(asSold(undone, si));
-        }
+      let rows = [];
+      if (si.type === 'package') rows = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
+      else if (si.type === 'than') {
+        // One number can sit on bales of two containers: the item's own row id
+        // says which one it sold.
+        const uid = require('./saleRestart').uidOf(si.baleUid);
+        const own = uid ? await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh, baleUid: uid }) : null;
+        rows = [own || await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh })].filter(Boolean);
+      }
+      const mine = [];
+      const others = [];
+      for (const t of rows) if (t.status === 'sold') (await thisSales(t) ? mine : others).push(t);
+      if (others.length) skipped.push(`${others.map((t) => `${t.packageNo}/${t.thanNo}`).join(', ')} (sold by another sale)`);
+      if (si.type === 'package' && mine.length && !others.length) {
+        const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
+        returnedThans.push(...undone.map((t) => asSold(t, si)));
+        return;
+      }
+      for (const t of mine) {
+        const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: siWh || t.warehouse, baleUid: t.baleUid || undefined }, auth);
+        if (undone) returnedThans.push(asSold(undone, si));
       }
       return;
     }

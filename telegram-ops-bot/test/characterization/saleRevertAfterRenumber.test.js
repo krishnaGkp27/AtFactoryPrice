@@ -500,8 +500,9 @@ test('(vi) a sale whose numbers were never corrected reverts exactly as before (
     assert.deepEqual(out, { ok: true, revertedThans: 3, stores: ['IDUMOTA'] });
     assert.deepEqual(calls, [
       ['returnPackage', '5000', { warehouse: 'IDUMOTA' }],
-      ['returnThan', '5100', 3, { warehouse: 'IDUMOTA' }],
+      ['returnThan', '5100', 3, { warehouse: 'IDUMOTA', baleUid: calls[1][3].baleUid }],
     ]);
+    assert.ok(calls[1][3].baleUid, 'the very row that was found (RET-9)');
     assert.ok(inv(fake).every((r) => r[7] === 'available'));
   } finally {
     stockEngine.returnPackage = orig.pkg;
