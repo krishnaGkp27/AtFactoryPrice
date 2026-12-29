@@ -2345,6 +2345,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const foreign = saleRestart.foreignSameDayRows(reqAj, inv, names);
     let plan = null;
     let booked = null;
+    let bookedThans = 0; // how many thans that run sold, by its own Transactions row
+    const theirs = new Map(); // row → the other sale that sold it
     let restarted = null;
     let skipPayment = false;
     if (own.length || foreign.length) {
@@ -2367,6 +2369,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       skipPayment = mine.ledgerPay.length > 0;
       if (own.length && mine.sale) {
         booked = mine;
+        // Another sale of this customer and day can have sold goods this
+        // request names as well. They are on that sale's books, not on this one's.
+        bookedThans = parseInt(String((mine.transactions[0] || {}).before || ''), 10) || 0;
+        if (!bookedThans || ownThans > bookedThans) {
+          saleRestart.planRestart({ aj: reqAj, requestId, own, foreign: [], resolved, pending: [], names, hasSaleBooks: books.hasSaleBooks })
+            .duplicates.forEach((d) => theirs.set(d.row.rowIndex, d.otherRequestId));
+        }
       } else {
         plan = saleRestart.planRestart({ aj: reqAj, requestId, own, foreign, resolved, pending, names, hasSaleBooks: books.hasSaleBooks });
         if (plan.stranded.length) {
@@ -2424,15 +2433,33 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // complete; nothing is ever written twice and nothing is left for hand
       // posting except a payment the bot cannot prove was never recorded.
       saleAlreadyBooked = true;
-      for (const x of own) count(x.rows, x.item.packageNo);
+      const ran = own.map((x) => ({ item: x.item, rows: x.rows.filter((r) => !theirs.has(r.rowIndex)) })).filter((x) => x.rows.length);
+      for (const x of ran) count(x.rows, x.item.packageNo);
       for (const it of items) {
-        if (!own.some((x) => x.item === it)) {
-          failedItems.push(shape(it, 'not part of the sale already booked under this request — raise a fresh request if it is still to be sold'));
-        }
+        if (ran.some((x) => x.item === it)) continue;
+        const dup = own.find((x) => x.item === it);
+        failedItems.push(shape(it, dup
+          ? `already sold to ${aj.customer} on ${aj.salesDate} under request ${shortRef(theirs.get(dup.rows[0].rowIndex))} — a duplicate, not sold again`
+          : 'not part of the sale already booked under this request — raise a fresh request if it is still to be sold'));
       }
-      // The rates that run saved, else the ones typed now. Never the door's
-      // placeholder (a rate of 0), which debited the missing book rows at nothing.
-      const bookEnrich = require('./chargedRate').chargedWith(aj) || enrichment || aj.enrichment;
+      // The rates that run charged: saved on the request, else as it stamped
+      // them on the rows it sold; the ones typed now where neither says. Never
+      // the door's placeholder (a rate of 0), which debited the missing book
+      // rows at nothing.
+      const stamped = {};
+      for (const design of enrichment ? Object.keys(byDesign) : []) {
+        const on = new Set(ran.flatMap((x) => x.rows).filter((r) => r.design === design).map((r) => Number(r.pricePerYard) || 0));
+        if (on.size === 1 && !on.has(0) && getPricePerYard(enrichment, design) > 0) [stamped[design]] = on;
+      }
+      const bookEnrich = require('./chargedRate').chargedWith(aj)
+        || (enrichment ? { ...enrichment, ratePerUnitByDesign: { ...enrichment.ratePerUnitByDesign, ...stamped } } : aj.enrichment);
+      // Goods this run sold are named by an earlier sale too (they came back in
+      // between): which are its own cannot be told, and nothing is guessed.
+      const unsure = totalThans < bookedThans;
+      if (unsure) {
+        await recordErpFailure('sale ledger and invoice (bundle)', new Error(`not checked — this request sold ${bookedThans} than(s), and request ${shortRef([...theirs.values()][0])} of the same customer and day names them as well. `
+          + `Compare ${aj.customer}'s statement with this request's Transactions row and post what is missing`));
+      }
       const wrote = [];
       if (!booked.transactions.length) {
         try {
@@ -2448,7 +2475,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         } catch (e) { await recordErpFailure('Transactions row (bundle)', e); }
       }
       const debited = new Set(booked.ledgerSale.map((e) => String(e.txn_id)));
-      if (!debited.has(`${requestId}-sale`)) {
+      if (!unsure && !debited.has(`${requestId}-sale`)) {
         for (const [design, yards] of (Object.keys(byDesign).length ? Object.entries(byDesign) : [['', totalYards]])) {
           const txnId = `${requestId}-${design || 'sale'}`;
           if (!yards || yards <= 0 || debited.has(txnId)) continue;
@@ -2461,7 +2488,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
       if (booked.invoice) {
         bookedInvoice = booked.invoice; // delivered again: the earlier run never got to
-      } else {
+      } else if (!unsure) {
         try {
           const invoiceService = require('./invoiceService');
           bookedInvoice = await invoiceService.createForSale({

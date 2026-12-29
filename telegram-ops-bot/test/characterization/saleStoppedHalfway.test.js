@@ -13,7 +13,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const w = require('../helpers/saleWorld');
 
-const { than, reset, request, requestOf, rates, tick, book, rateCell, run, sellThans, sellBales, cellsOf } = w;
+const { than, reset, request, requestOf, rates, tick, book, rateCell, run, sellThans, sellBales, cellsOf, queueRow, statusOf } = w;
 const baleRenumber = w.req('services/baleRenumber');
 const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
 const debits = () => book.debits.map((d) => [d.design, d.yards, d.pricePerYard]).sort();
@@ -96,4 +96,105 @@ test('…another than of the same bale is still this sale\'s own, and a whole-ba
   const twin = await sellThans(['8801/1'], 1600);
   assert.equal(twin.res.ok, false);
   assert.deepEqual(debits(), [['44200', 30, 1450]]);
+});
+
+/* ── another sale of the same customer and day (the independent check, 29-Dec-2026) ── */
+
+const queueRepo = w.req('repositories/approvalQueueRepository');
+const inventoryRepo = w.inventoryRepository;
+const stockEngine = w.req('services/stockEngine');
+/** Let `obj[fn]` fail from its `from`-th call on, while `work` runs. */
+async function refusing(obj, fn, from, work) {
+  const orig = obj[fn];
+  let n = 0;
+  obj[fn] = async (...a) => { n += 1; if (n >= from) throw new Error('Google Sheets is rate-limiting writes right now'); return orig(...a); };
+  try { return await work(); } finally { obj[fn] = orig; }
+}
+/** A sale's first run, its ledger rows on the Ledger sheet too (the offline world only notes them), stopped at the write that closes it. */
+async function closingRefused(items, map, enrichment = rates(map)) {
+  const id = request({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items, enrichment: { ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 } });
+  await assert.rejects(refusing(queueRepo, 'updateStatus', 1, () => w.inventoryService.executeApprovedAction(id, '777', enrichment)));
+  await tick();
+  assert.equal(queueRow(id)[4], 'pending');
+  return id;
+}
+const whole = (packageNo) => ({ type: 'package', packageNo, warehouse: 'Lagos' });
+
+test('a sale finished by its second Approve is not charged for goods his OTHER sale of that day sold', async () => {
+  // The first sale: bale 8801 of 9006. The second names it again beside 8802
+  // of 44200, sells 8802 alone, writes its Transactions row and stops.
+  reset([...bale('8801', 2, { design: '9006' }), ...bale('8802', 2)]);
+  const first = await sellBales(['8801'], { 9006: 2000 });
+  const id = await closingRefused([whole('8801'), whole('8802')], { 9006: 2000, 44200: 1450 });
+  book.debits = []; // what the first run debited never reached the Ledger sheet here
+  const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 9006: 2000, 44200: 1450 }));
+  await tick();
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(debits(), [['44200', 60, 1450]], 'its own bale, and nothing of the first sale\'s');
+  assert.match(res.bundleReport.failedItems.map((f) => `${f.packageNo}: ${f.reason}`).join(), new RegExp(`^8801: already sold to Buyer One on 2026-12-01 under request R-${first.id.slice(0, 4).toUpperCase()} — a duplicate, not sold again$`));
+  assert.equal(res.bundleReport.appliedYards, 60);
+});
+
+test('…and when its own thans cannot be told from the other sale\'s, nothing is debited: the missing entries are named', async () => {
+  // The first sale sold 8801 and 8803; 8801 came back with no request on
+  // record, and this one sold it again beside 8802. Its Transactions row says
+  // four thans; without what looks like the first sale's, two are left.
+  const world = async (names) => {
+    reset([...bale('8801', 2), ...bale('8802', 2), ...bale('8803', 2)]);
+    await sellBales(['8801', '8803'], { 44200: 1450 });
+    await stockEngine.returnPackage('8801', { warehouse: 'Lagos' }, { event: 'return', adminId: '777' });
+    await tick();
+    const stoppedAt = await closingRefused(names.map(whole), { 44200: 1450 });
+    book.debits = [];
+    return stoppedAt;
+  };
+  // It names nothing the first sale still has: every than it sold is there, and all are its own.
+  const plain = await w.inventoryService.executeApprovedAction(await world(['8801', '8802']), '888', rates({ 44200: 1450 }));
+  assert.deepEqual([plain.ok, debits()], [true, [['44200', 120, 1450]]]);
+  const id = await world(['8801', '8802', '8803']);
+  const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1450 }));
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(debits(), []);
+  assert.deepEqual(res.erpFailures.map((f) => f.stage), ['sale ledger and invoice (bundle)']);
+  assert.match(res.erpFailures[0].error, /this request sold 4 than\(s\).*Compare Buyer One's statement with this request's Transactions row and post what is missing/);
+});
+
+test('a missing book entry is written at the rates the first run stamped on its rows, whatever is typed the second time', async () => {
+  const id = await stopped({ ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 });
+  const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1500, 9006: 1300 }));
+  await tick();
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(debits(), [['44200', 60, 1450], ['9006', 60, 1200]]);
+});
+
+test('sold, brought back and sold again on one day, and the second sale stopped before its books: the next Approve books it', async () => {
+  const back = {
+    'an approved return': () => run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos' }),
+    'the first sale undone': (first) => run({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' }),
+  };
+  for (const [how, comeBack] of Object.entries(back)) {
+    reset(bale('8801', 2));
+    const first = await sellBales(['8801'], { 44200: 1450 });
+    await comeBack(first);
+    const id = request({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: [whole('8801')] });
+    await stockEngine.sellItems([whole('8801')], 'Buyer One', '2026-12-01', { rateFor: () => 1500 }, { event: 'sale', approvalId: id, adminId: '777' });
+    await tick();
+    book.debits = [];
+    const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1500 }));
+    assert.equal(res.ok, true, `${how}: ${res.message}`);
+    assert.deepEqual(debits(), [['44200', 60, 1500]], how);
+    assert.equal(rateCell('8801/1'), 1500, how);
+  }
+});
+
+test('goods an undo left sold stay on the undone sale\'s books: a waiting twin does not take them and charge them again', async () => {
+  reset([...bale('8801', 2), ...bale('8802', 2), ...bale('8803', 2)]);
+  const first = await sellBales(['8801', '8802'], { 44200: 1450 });
+  await refusing(inventoryRepo, 'markPackageAvailable', 2, () => run({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' }));
+  assert.deepEqual([statusOf('8801/1'), statusOf('8802/1')], ['available', 'sold']);
+  book.debits = [];
+  const twin = await sellBales(['8802', '8803'], { 44200: 1450 });
+  assert.equal(twin.res.ok, true, twin.res.message);
+  assert.deepEqual(debits(), [['44200', 60, 1450]], '8803 alone');
+  assert.match(twin.res.bundleReport.failedItems[0].reason, /already sold to Buyer One .* a duplicate, not sold again/);
 });
