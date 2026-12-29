@@ -246,7 +246,7 @@ calendar cell on such a card touch nothing else that is open.
 SDD-1's date, customer and detail screens and SDD-2's document buttons on them were deleted with their
 tests; `services/saleDocReconcile` stays (Customer Supplies, Design wise, transfers).
 
-Tests: `test/characterization/supplyDetailsFlow.test.js` (the real controller, the real stock
+Full gate on the code that went live: 6,304 tests, smoke 624, lint 0 errors. Tests: `test/characterization/supplyDetailsFlow.test.js` (the real controller, the real stock
 repository over an in-memory sheet, a bot that refuses what Telegram refuses): his sketch word for
 word, the switch, whole bales, colours, containers, names with Markdown marks, pages, two years, the
 date picker and its limits, a failed read, overtaken reads, returned goods, old buttons, and random
@@ -261,8 +261,9 @@ chips when a duration runs over a year's end; one store spelled in two letter ca
 of a shade on a design's SECOND catalogue page is not found (`approvalCards.shadeNamesFor` reads one
 page; the sale and return cards share it); a card picked up again 15 to 30 minutes after it was left
 can be deleted by the janitor while in use (`sessionJanitor.tick`). **To tell the owner:** an employee
-who has Supply Details but no place ticked in 🔐 Sales Access has no list by date any more (Store Sales
-and Customer Supplies are hidden from them).
+who has Supply Details but no place ticked in 🔐 Sales Access has no list of ONE warehouse by date any
+more (Store Sales and Customer Supplies are hidden from them); Design / Product wise → 📅 Date-wise
+still gives them the dates of all warehouses, with the sale documents.
 
 **Owner's live check:** 📊 Reporting → 📦 Supply Details → 🏭 Warehouse wise → Kano office (designs,
 most supplied first) → a design (dates, oldest first) → a date (customer, shades, bale numbers) →
