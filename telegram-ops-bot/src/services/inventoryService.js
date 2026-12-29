@@ -3055,13 +3055,20 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (!landed) await tellBack();
     if (landed) {
       logger.warn(`approval ${requestId}: the status write answered with an error (${e && e.message}) but the request reads approved; carried on`);
-    } else if (afterApplyHint) {
+    } else if (afterApplyHint || (backTo.length && aj.action !== 'sale_bundle')) {
       // An executor that said a second run changes nothing: the request is
       // finished by a plain Approve, whatever stopped this write. (The
       // wording further down names "Mark as done", which only a sale is offered.)
+      // FIX-RETURNBOOKS — goods that came back: this message is the only one
+      // that says what was credited and what the customer is still owed.
+      const hint = afterApplyHint || [
+        creditNote || '',
+        erpFailures.length ? `NOT on the books, post it by hand: ${erpFailures.map((f) => `${f.stage}: ${f.error}`).join('; ')}.` : '',
+        'The goods are back: ✅ Approve again takes only what is still sold, ❌ Reject closes the request.',
+      ].filter(Boolean).join('\n');
       const quota = !!(e && e.code === 'SHEETS_QUOTA');
       const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');
-      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${afterApplyHint}`);
+      const done = new Error(`Applied. Only the request could not be marked approved (${why}). ${hint}`);
       done.code = quota ? 'SHEETS_QUOTA_AFTER_APPLY' : (e && e.code);
       done.cause = e;
       throw done;

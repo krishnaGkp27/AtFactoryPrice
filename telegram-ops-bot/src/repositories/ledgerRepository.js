@@ -37,13 +37,23 @@ async function getAll() {
   return rows.map(parse).filter((r) => r.entry_id);
 }
 
+/**
+ * FIX-RETURNBOOKS — an entry whose answer was lost may be on the sheet all the
+ * same. It is looked for by its own id before the write counts as failed: a
+ * credit named as missing is posted by hand, and the customer got it twice.
+ */
 async function append(entry) {
-  await sheets.appendRows(SHEET, [[
-    entry.entry_id, entry.txn_id, entry.date, entry.account_code, entry.ledger_name,
-    entry.debit || 0, entry.credit || 0, entry.narration || '',
-    entry.created_by || '', entry.created_at || new Date().toISOString(),
-    entry.customer_id || '', entry.bank_account || '',
-  ]]);
+  try {
+    await sheets.appendRows(SHEET, [[
+      entry.entry_id, entry.txn_id, entry.date, entry.account_code, entry.ledger_name,
+      entry.debit || 0, entry.credit || 0, entry.narration || '',
+      entry.created_by || '', entry.created_at || new Date().toISOString(),
+      entry.customer_id || '', entry.bank_account || '',
+    ]]);
+  } catch (e) {
+    const there = !sheets.wasRefused(e) && !!entry.entry_id && (await getAll().catch(() => [])).some((x) => x.entry_id === entry.entry_id);
+    if (!there) throw e;
+  }
 }
 
 async function appendPair(debitEntry, creditEntry) {

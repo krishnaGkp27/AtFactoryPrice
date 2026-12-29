@@ -199,3 +199,43 @@ test('…a refused ledger entry is told with its amount, and a refused Transacti
   const row = await refusing(transactions, 'append', () => true, () => revert(again));
   assert.deepEqual([queueRow(row.id)[4], credited(), row.res.erpFailures.map((f) => f.stage)], ['approved', 174000, ['Transactions row (revert_sale_bundle)']]);
 });
+
+/* ── Google cannot be reached until the end: the request itself is not closed either ── */
+
+const queueRepo = w.req('repositories/approvalQueueRepository');
+const books = w.req('services/accountingService');
+/** Everything after the goods is refused: the Transactions row, the ledger, the write that closes the request. */
+const outage = (work) => refusing(transactions, 'append', () => true, () => refusing(books, 'recordReturn', () => true, () => refusing(queueRepo, 'updateStatus', () => true, work)));
+
+test('goods back, nothing else written: the approving admin is told who is owed what, and that the request can be closed', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    const { reply } = await outage(() => approve(r.id, '888'));
+    assert.deepEqual([statusOf('8801/3'), queueRow(r.id)[4], credited()], ['available', 'pending', 0], name);
+    assert.match(reply, /Applied\. Only the request could not be marked approved \(/, name);
+    assert.match(reply, /NOT on the books, post it by hand: .*Buyer One is owed 130,500 \(3 thans, 90 yd\)/, name);
+    assert.match(reply, /The goods are back: ✅ Approve again takes only what is still sold, ❌ Reject closes the request\./, name);
+    assert.doesNotMatch(reply, /Mark as done/, `${name}: a return is never offered it`);
+  }
+  // A whole sale undone says the same.
+  const sale = await soldAsOne(['8801']);
+  const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+  await approve(id, '777');
+  const { reply } = await outage(() => approve(id, '888'));
+  assert.match(reply, /post it by hand: .*sale reversal 44200, 87,000 not credited/);
+  assert.match(reply, /The goods are back:/);
+});
+
+test('…and when the credit did reach the ledger, the message says so and names nothing as missing', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  const r = await typedReturn('Return 8801');
+  await approve(r.id, '777');
+  const { reply } = await refusing(queueRepo, 'updateStatus', () => true, () => approve(r.id, '888'));
+  assert.equal(credited(), 87000);
+  assert.match(reply, /Credited Buyer One 87,000 \(2 thans, 60 yd\)/);
+  assert.doesNotMatch(reply, /NOT on the books/);
+});
