@@ -136,15 +136,21 @@ test('the two older return requests, when one is still waiting', async () => {
   assert.deepEqual(book.credits.map((c) => [c.customer, c.yards, c.pricePerYard]), [['Buyer One', 30, 1450], ['Buyer Two', 60, 1500]]);
 });
 
-test('goods sold at no rate: the door says so and the approving admin is asked, as for any gap', async () => {
-  reset(bale('8801', 1));
-  await sellThans(['8801/1'], 0); // the row keeps its list price of 1,000
-  const r = await typedReturn('Return 8801');
-  assert.doesNotMatch(creditLines(r.adminCard), /30,000/);
-  assert.match(r.adminCard, /No rate on the sale record: Buyer One · 44200 · 1 than/);
-  const tap = await approve(r.id, '777');
-  assert.match(tap.reply, /rate needed/);
-  assert.equal(requestOf(r.id).approvals, undefined, 'nothing is signed before the rate is entered');
+test('goods sold at 0: both doors and the approving admin are told so, and the admin decides the credit', async () => {
+  for (const raise of [() => typedReturn('Return 8801'), () => tileReturn('Buyer One', '8801')]) {
+    reset(bale('8801', 1));
+    await sellThans(['8801/1'], 0); // the row keeps its list price of 1,000
+    const r = await raise();
+    assert.doesNotMatch(creditLines(r.adminCard), /30,000/);
+    assert.match(r.adminCard, /⚠️ Sold at 0: Buyer One · 44200 · 1 than\. The admin who approves first decides the credit\./);
+    assert.match(r.confirm, /⚠️ .*the approving admin is asked for the rate\./);
+    const tap = await approve(r.id, '777');
+    assert.match(tap.reply, /rate needed/);
+    assert.match(tap.reply, /1 than · 30 yd was sold at 0: the approved sale charged nothing\./);
+    assert.match(tap.reply, /Tap ⏭ No credit for these, or type a rate per yard to credit\./);
+    assert.doesNotMatch(tap.reply, /was charged, for example|no rate on the sale record/);
+    assert.equal(requestOf(r.id).approvals, undefined, 'nothing is signed before the admin has decided');
+  }
 });
 
 test('approved sales that cannot be read: nothing moves, and a second Approve finishes it', async () => {
@@ -159,7 +165,11 @@ test('approved sales that cannot be read: nothing moves, and a second Approve fi
       repo[fn] = async () => { throw new Error('quota'); };
       let refused;
       try { refused = await approve(r.id, '888'); } finally { repo[fn] = orig; }
-      assert.match(refused.reply, /Nothing was returned: the approved sales could not be read just now\. Tap ✅ Approve again in a minute\./);
+      assert.match(refused.reply, /Nothing was returned: the approved sales or the bale history could not be read just now\. Tap ✅ Approve again in a minute\./);
+      assert.doesNotMatch(refused.reply, /Approved but|execution failed/, 'nothing was approved');
+      const card = refused.bot.calls.filter((c) => c.method === 'editMessageReplyMarkup').pop().args.replyMarkup.inline_keyboard;
+      assert.deepEqual(card.flat().map((b) => b.callback_data), [`approve:${r.id}`, `reject:${r.id}`], 'the tapped card has its buttons again');
+      assert.deepEqual(w.textsTo(refused.bot, '555'), [], 'the requester is told nothing');
       assert.equal(statusOf('8801/1'), 'sold');
       assert.equal(queueRow(r.id)[4], 'pending');
       assert.equal(credited(), 0);

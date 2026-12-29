@@ -178,6 +178,7 @@ function loadLine(items, rows, existing = []) {
       thans: picked.slice().sort((a, b) => Number(a.thanNo) - Number(b.thanNo)).map((r) => ({
         thanNo: String(r.thanNo), yards: Number(r.yards) || 0, shade: String(r.shade || '').trim(),
         soldTo: String(r.soldTo || '').trim(), rate: Number(r.pricePerYard) || 0,
+        ...(r.chargedNothing ? { chargedNothing: true } : {}),
         soldOn: String(r.soldDate || '').trim().slice(0, 10),
         baleUid: String(r.baleUid || ''), picked: !needPick, customer: '', customerId: '',
       })),
@@ -237,6 +238,7 @@ function buildActionJSON(session, label) {
       design: b.design, shade: t.shade, arrivalBatch: b.arrivalBatch, yards: t.yards,
       pricePerYard: t.rate, soldTo: t.soldTo, customer: t.customer || t.soldTo, customerId: t.customerId || '',
       soldOn: String(t.soldOn || ''),
+      ...(t.chargedNothing ? { chargedNothing: true } : {}), // RET-9 — sold at 0: the approving admin is told so
     }));
     // CARD-8 — a whole-bale LINE (`631 · 5 thans · 150 yd`) means EVERY than
     // of the bale is on this return for ONE buyer, however it was typed
@@ -639,7 +641,10 @@ async function startWithLine(bot, chatId, userId, parsed, { messageId = null } =
 async function submit(bot, chatId, userId, session) {
   await render(bot, chatId, userId, '⏳ *Submitting…*', []);
   const requestId = idGenerator.requestId();
-  const { label } = await snapshotFor(userId);
+  // Only the quantity words come from the snapshot; the rates are the session's.
+  // One read when the line was typed is enough: a read that fails here left
+  // the card on "Submitting…" for good.
+  const { label } = _snapshots.get(String(userId)) || await snapshotFor(userId);
   const actionJSON = buildActionJSON(session, label);
   let raised;
   try {

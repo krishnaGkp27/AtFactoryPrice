@@ -18,7 +18,9 @@
  * in `approvalEvents.handleApprovalCallback`.
  *
  *   gap  = one (buyer, design) pair on the request with at least one than
- *          whose stored rate is not above zero
+ *          whose stored rate is not above zero. RET-9 — one the approved sale
+ *          charged NOTHING for (`chargedNothing`) is a gap too: the admin is
+ *          asked, and told so (`whyNoRate`)
  *   fill = { key, customer, customerId, design, thans, yards, rate } or
  *          { …, noCredit: true }; saved as `actionJSON.rateFill` with
  *          `actionJSON.rateFillBy = { id, name, at }`
@@ -62,12 +64,13 @@ function thansOf(aj) {
       yards: Number(it.yards) || 0,
       rate: Number(it.pricePerYard) || 0,
       thans: 1,
+      chargedNothing: !!it.chargedNothing,
     }));
   }
   if (a.action === 'return_thans') {
     const base = { customer: String(a.customer || ''), customerId: String(a.customerId || ''), design: String(a.design || '') };
     if (Array.isArray(a.thanRates) && a.thanRates.length) {
-      return a.thanRates.map((t) => ({ ...base, yards: Number(t.yards) || 0, rate: Number(t.rate) || 0, thans: 1 }));
+      return a.thanRates.map((t) => ({ ...base, yards: Number(t.yards) || 0, rate: Number(t.rate) || 0, thans: 1, chargedNothing: !!t.chargedNothing }));
     }
     const count = Array.isArray(a.thanNos) ? a.thanNos.length : 0;
     if (!count) return [];
@@ -96,14 +99,21 @@ function gapsOf(aj) {
     if (t.rate > 0) continue;
     const key = gapKey(buyerKey(t), t.design);
     if (!map.has(key)) {
-      map.set(key, { key, customer: t.customer, customerId: t.customerId, design: t.design, thans: 0, yards: 0 });
+      map.set(key, { key, customer: t.customer, customerId: t.customerId, design: t.design, thans: 0, yards: 0, soldAtNothing: 0 });
     }
     const g = map.get(key);
     g.thans += t.thans;
     g.yards += t.yards;
+    if (t.chargedNothing) g.soldAtNothing += t.thans;
   }
   return [...map.values()].sort((a, b) => String(a.customer).localeCompare(String(b.customer))
     || String(a.design).localeCompare(String(b.design), 'en', { numeric: true }));
+}
+
+/** Why a gap has no rate, as its card and its question say it. */
+function whyNoRate(gap) {
+  if (!gap.soldAtNothing) return 'No rate on the sale record';
+  return gap.soldAtNothing >= gap.thans ? 'Sold at 0' : `No rate on the sale record (${gap.soldAtNothing} sold at 0)`;
 }
 
 /** The fills saved on the request (frozen), or []. */
@@ -236,37 +246,44 @@ function creditByBuyer(aj, fills) {
  * @param {Array<object>} rows flipped Inventory rows (pricePerYard, design, yards)
  * @param {{customer?:string, customerId?:string, design?:string}} buyer the request's buyer
  *   (and design, as the request recorded it) for these rows
+ * @param {(row:object)=>number} [onCard] the rate the card named for a row. RET-9 —
+ *   one it priced, whose sale charged nothing, was no part of the question a
+ *   fill answers: it stays at nothing
  */
-function priceRows(aj, rows, buyer) {
+function priceRows(aj, rows, buyer, onCard = () => 0) {
   const used = new Map();
   const bk = buyerKey(buyer || {});
   let noCredit = 0;
   let unpriced = 0;
+  let soldAtNothing = 0;
   const priced = (rows || []).map((r) => {
     if (Number(r && r.pricePerYard) > 0) return r;
-    const f = fillFor(aj, gapKey(bk, (buyer && buyer.design) || (r && r.design)));
+    const asked = !(r && r.chargedNothing && onCard(r) > 0);
+    const f = asked ? fillFor(aj, gapKey(bk, (buyer && buyer.design) || (r && r.design))) : null;
     const rate = fillRate(f);
     if (f) used.set(f.key, f);
     if (rate > 0) return { ...r, pricePerYard: rate };
     // Review 2 (R2-2) — a than left at nothing ON PURPOSE (`⏭ No credit for
     // these`, signed by the admins) is not a books failure; one with no
     // fill at all still is.
-    if (f && f.noCredit) noCredit += 1; else unpriced += 1;
+    if (f && f.noCredit) noCredit += 1;
+    else if (r && r.chargedNothing) soldAtNothing += 1;
+    else unpriced += 1;
     return r;
   });
-  return { rows: priced, used: [...used.values()], noCredit, unpriced };
+  return { rows: priced, used: [...used.values()], noCredit, unpriced, soldAtNothing };
 }
 
 /**
- * Review 2 (R2-2) — true when a buyer's credit is zero because the admins
- * chose it: every than left without a rate is covered by a `noCredit` fill.
- * @param {Array<{noCredit:number, unpriced:number}>} parts priceRows results
+ * Review 2 (R2-2) — true when a buyer's credit is rightly zero: every than
+ * left without a rate is covered by a `noCredit` fill (the admins chose it)
+ * or was charged nothing by its own sale (RET-9).
+ * @param {Array<{noCredit:number, unpriced:number, soldAtNothing:number}>} parts priceRows results
  */
 function noCreditChosen(parts) {
-  const list = Array.isArray(parts) ? parts : [parts];
-  const nc = list.reduce((s, p) => s + ((p && p.noCredit) || 0), 0);
-  const up2 = list.reduce((s, p) => s + ((p && p.unpriced) || 0), 0);
-  return nc > 0 && up2 === 0;
+  const list = (Array.isArray(parts) ? parts : [parts]).filter(Boolean);
+  const count = (k) => list.reduce((s, p) => s + (p[k] || 0), 0);
+  return count('noCredit') + count('soldAtNothing') > 0 && count('unpriced') === 0;
 }
 
 /**
@@ -357,6 +374,7 @@ module.exports = {
   isReturn,
   thansOf,
   gapsOf,
+  whyNoRate,
   fillsOf,
   fillFor,
   fillRate,

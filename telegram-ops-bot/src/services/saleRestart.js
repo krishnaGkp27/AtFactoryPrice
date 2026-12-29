@@ -191,6 +191,12 @@ function revertedSaleIds(resolved) {
     .map((r) => String(r.actionJSON.saleRefId)));
 }
 
+/** A stock row's own id, or ''. `BAL-LEGACY-<row>` is the sheet position of a row that has none. */
+function uidOf(v) {
+  const u = str(v);
+  return u.startsWith('BAL-LEGACY-') ? '' : u;
+}
+
 /** True when another request's item covers this ROW (bale + than, in that store). */
 function coversRow(other, oj, row) {
   if (str(other.packageNo) !== str(row.packageNo)) return false;
@@ -319,6 +325,7 @@ module.exports = {
   ownRowsByItem,
   foreignSameDayRows,
   revertedSaleIds,
+  uidOf,
   coversRow,
   claimsRow,
   planRestart,

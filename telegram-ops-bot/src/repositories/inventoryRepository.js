@@ -38,6 +38,7 @@
 const sheets = require('./sheetsClient');
 const { todayInLagos } = require('../utils/dates');
 const idGenerator = require('../utils/idGenerator');
+const mutex = require('../utils/asyncMutex');
 const { normalizeSalesDate } = require('../utils/dates');
 const { str, num } = require('../utils/text');
 
@@ -173,7 +174,9 @@ async function getAll(fresh = false) {
   const now = Date.now();
   // TRF-INT1 — status-mutating paths pass fresh=true: deciding what to flip
   // from a 5s-old snapshot is exactly how two transactions claim one bale.
-  if (!fresh && _allCache && (now - _allCacheTs) < CACHE_TTL_MS) return _allCache;
+  // RET-9 — nor from a copy whose read was on its way while a write ran: it
+  // still holds the rows of before that write (see recentAll).
+  if (!fresh && _allCache && _allCacheBegan === _writeCount && (now - _allCacheTs) < CACHE_TTL_MS) return _allCache;
   const began = _writeCount; // which of this process's writes the read can have seen (recentAll)
   const rows = await sheets.readRange(SHEET, 'A2:W');
   _allCache = rows.map((r, i) => parseRow(r, i + 2)).filter((r) => r.packageNo || r.design);
@@ -1023,20 +1026,20 @@ async function getArrivalBatches(opts = {}) {
 }
 
 /**
- * RET-9 — the price a than goes back on the shelf at. While it was sold it kept
- * the rate its customer was charged, which says nothing about today: the unsold
- * thans of its bale decide, else the unsold goods of its design and shade. With
- * none of them priced, the rate it was sold at stays. The row handed back to the
- * caller keeps the sold rate: a credit is never read from this price.
+ * RET-9 — a than that comes back goes on the shelf at today's price. The row
+ * handed back to the caller keeps the rate its customer was charged: a credit
+ * is never read from the shelf price.
  */
-function shelfPrice(than, all) {
-  const { sameShade } = require('../utils/shadeWords');
-  const priced = all.filter((r) => r.status !== 'sold' && r.pricePerYard > 0
-    && upper(r.design) === upper(than.design) && sameShade(r.shade, than.shade));
-  const mates = priced.filter((r) => r.packageNo === than.packageNo && upper(r.warehouse) === upper(than.warehouse));
-  const from = mates.length ? mates : priced;
-  return from.length ? from[from.length - 1].pricePerYard : than.pricePerYard;
-}
+const shelfPrice = (than, all) => require('../services/pricingService').shelfPriceOf(than, all);
+
+/**
+ * RET-9 — the writers that put a rate on a stock row take turns, each deciding
+ * on the rows as the one before it left them. Two of them crossing (a price
+ * change, or a second sale of a bale, worked out on a copy from before a sale)
+ * wrote over the rate a customer had just been charged. A leaf lock: nothing
+ * but the movement log is waited for inside it.
+ */
+const inTurn = (fn) => (...args) => mutex.runExclusive('inventory-rates', () => fn(...args));
 
 /**
  * Flip ONE sold than back to available.
@@ -1216,7 +1219,7 @@ async function renameWarehouse(oldName, newName) {
  * @returns {Promise<number>} rows changed
  */
 async function updatePrice(filters, newPrice) {
-  const all = await getAll();
+  const all = await getAll(true);
   const matches = all.filter((r) => {
     if (r.status === 'sold') return false;
     if (filters.packageNo && r.packageNo !== str(filters.packageNo)) return false;
@@ -1547,15 +1550,15 @@ module.exports = {
   findByBaleUid,
   findAvailable,
   findThan,
-  markThanSold,
-  markPackageSold,
-  markItemsSold,
+  markThanSold: inTurn(markThanSold),
+  markPackageSold: inTurn(markPackageSold),
+  markItemsSold: inTurn(markItemsSold),
   markRowsAvailable,
   groupByWarehouse,
   markThanAvailable,
   markPackageAvailable,
   renameWarehouse,
-  updatePrice,
+  updatePrice: inTurn(updatePrice),
   updateDesignCategory,
   transitionBales,
   ensureRowUids,

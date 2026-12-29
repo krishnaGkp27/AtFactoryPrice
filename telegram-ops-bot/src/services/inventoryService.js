@@ -66,10 +66,16 @@ async function chargedRatesFor(rows) {
   return (flipped) => {
     const r = byRow.get(flipped && flipped.rowIndex);
     if (!r || String(r.packageNo) !== String(flipped.packageNo) || Number(r.thanNo) !== Number(flipped.thanNo)) return flipped;
-    return { ...flipped, pricePerYard: r.pricePerYard };
+    return { ...flipped, pricePerYard: r.pricePerYard, ...(r.chargedNothing ? { chargedNothing: true } : {}) };
   };
 }
-const RATES_UNREADABLE = { ok: false, message: 'Nothing was returned: the approved sales could not be read just now. Tap ✅ Approve again in a minute.' };
+/**
+ * A return stopped before anything moved because a record could not be read.
+ * The code tells the approval handler that nothing was approved: the tapped
+ * card gets its buttons back and the requester is told nothing.
+ */
+const notReturned = (what) => ({ ok: false, code: 'APPROVAL_NOT_RECORDED', message: `Nothing was returned: ${what} could not be read just now. Tap ✅ Approve again in a minute.` });
+const SALES_UNREAD = 'the approved sales or the bale history';
 
 /**
  * RET-8 — the admins' line naming the rate entered for a return's gaps:
@@ -150,6 +156,7 @@ async function getPackageSummary(packageNo, opts = {}) {
   if (!thans.length) return null;
   const available = thans.filter((t) => t.status === 'available');
   const sold = thans.filter((t) => t.status === 'sold');
+  const { baleKey: baleOf } = require('./baleIdentity');
   return {
     packageNo,
     indent: thans[0].indent,
@@ -162,7 +169,8 @@ async function getPackageSummary(packageNo, opts = {}) {
     totalYards: thans.reduce((s, t) => s + t.yards, 0),
     availableYards: available.reduce((s, t) => s + t.yards, 0),
     soldYards: sold.reduce((s, t) => s + t.yards, 0),
-    pricePerYard: require('./pricingService').balePriceOf(thans),
+    // RET-9 — the bale the heading names, not another one under the same number.
+    pricePerYard: require('./pricingService').balePriceOf(thans.filter((t) => baleOf(t) === baleOf(thans[0]))),
     thans: thans.map((t) => ({
       thanNo: t.thanNo,
       yards: t.yards,
@@ -1007,6 +1015,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // approved: it runs then, never before, and its failure fails nothing.
   // Null for every other action.
   let afterClosed = null;
+  // RET-9 — a sale whose rows all carry the very rate their ledger debit used
+  // says so on its request: a return then reads the rows (services/chargedRate).
+  let chargedOnRows = false;
   // WH-R1 — stores goods were put BACK into by this request (a return, a
   // revert, a restart). Never refused: when such a store is removed, every
   // admin is told once the request is closed. Empty for every other action.
@@ -1046,6 +1057,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // Thans go back one write at a time. When Google refuses one, the ones
   // before it are credited and the rest are named: they are still the customer's.
   const NOT_SAVED = 'not saved, send another return for them';
+  // RET-9 — a refused ledger entry names who is owed what: the credit is
+  // posted by hand from this line, and an older card may show another figure.
+  const owedError = (e, buyer, amount, tally) => (amount > 0
+    ? new Error(`${buyer || 'the buyer'} is owed ${require('./returnRate').amountText(amount)} (${tally}): ${e.message}`) : e);
+  const thansTally = (n, yards) => `${n} than${n === 1 ? '' : 's'}, ${yards} yd`;
 
   if (aj.action === 'sell_than') {
     // TRF-INT4 — sell only in the warehouse the request was made from, so a
@@ -1057,6 +1073,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const result = await stockEngine.sellThan(aj.packageNo, aj.thanNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse, rate: pricePerYard }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
     if (result) await require('./customerScope').noteSale({ name: aj.customer, stores: [aj.warehouse], soldDate: aj.salesDate }); // CUS-3
     if (!result) return { ok: false, message: 'Than not found or no longer available.' };
+    chargedOnRows = pricePerYard > 0;
     // QTA-2 review — the rate stamp is a WRITE after the flip: a refusal here
     // must be collected like the book writes, not throw the executor away
     // with the than sold and the request pending.
@@ -1097,6 +1114,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const results = await stockEngine.sellPackage(aj.packageNo, aj.customer, aj.salesDate, { warehouse: aj.warehouse, rate: pricePerYard }, { event: 'sale', approvalId: requestId, adminId: approvedBy });
     if (Array.isArray(results) && results.length) await require('./customerScope').noteSale({ name: aj.customer, stores: [aj.warehouse], soldDate: aj.salesDate }); // CUS-3
     if (!results.length) return { ok: false, message: 'Bale already sold.' };
+    chargedOnRows = pricePerYard > 0;
     if (pricePerYard > 0) {
       try { await inventoryRepository.updatePrice({ packageNo: aj.packageNo, warehouse: aj.warehouse }, pricePerYard); } catch (e) { await recordErpFailure('rate stamp (sell_package)', e); }
     }
@@ -1126,13 +1144,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   } else if (aj.action === 'return_than') {
     // CUS-2 — capture who it was sold to BEFORE the flip blanks soldTo, so
     // the ledger reversal lands on that customer's statement.
-    const soldRow = await inventoryRepository.findThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse }).catch(() => null);
+    let soldRow;
+    try { soldRow = await inventoryRepository.findThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse }); } catch (_) { return notReturned('the stock sheet'); }
     const returnCust = await resolveReturnCustomer(soldRow ? soldRow.soldTo : '');
     // TRF-INT4 — return only in the request's warehouse (see sell_than note).
     // RET-3 — `on` lets a request carry the day the goods actually came
     // back (the return card's date step); absent, the movement is dated today.
     const charged = await chargedRatesFor([soldRow]); // RET-9 — read before the flip
-    if (!charged) return { ...RATES_UNREADABLE };
+    if (!charged) return notReturned(SALES_UNREAD);
     const flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
     if (!flipped) return { ok: false, message: 'Than not found or already available.' };
     const result = charged(flipped);
@@ -1151,16 +1170,18 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     try {
       await erpEmitAsync('return', { type: 'return_than', packageNo: aj.packageNo, thanNo: aj.thanNo, yards: result.yards, pricePerYard: credit.rate, design: result.design, shade: result.shade, warehouse: aj.warehouse || result.warehouse, userId: item.user, txnId: `RT-${aj.packageNo}-${aj.thanNo}`, customer: returnCust.name, customerId: returnCust.id });
       if (credit.amount > 0) creditNote = `↩️ Credited ${money.sale(credit.amount)} to ${returnCust.name || 'the buyer'} (${result.yards} yds × ${money.saleRate(credit.rate)}).`;
+      else if (result.chargedNothing) creditNote = `↩️ No credit to ${returnCust.name || 'the buyer'}: the sale charged nothing.`;
       else await recordErpFailure('return credit (return_than)', new Error(`no rate on record for Bale ${aj.packageNo} Than ${aj.thanNo} — stock returned, credit NOT posted; post it manually`));
-    } catch (e) { await recordErpFailure('return credit (return_than)', e); }
+    } catch (e) { await recordErpFailure('return credit (return_than)', owedError(e, returnCust.name, credit.amount, thansTally(1, result.yards))); }
   } else if (aj.action === 'return_package') {
     // CUS-2 — capture the buyer before the flip clears soldTo.
-    const soldRows = await inventoryRepository.findByPackage(aj.packageNo, { warehouse: aj.warehouse }).catch(() => []);
+    let soldRows;
+    try { soldRows = await inventoryRepository.findByPackage(aj.packageNo, { warehouse: aj.warehouse }); } catch (_) { return notReturned('the stock sheet'); }
     const soldToPrior = (soldRows.find((t) => t.status === 'sold' && t.soldTo) || {}).soldTo || '';
     const returnCust = await resolveReturnCustomer(soldToPrior);
     // TRF-INT4 — return only in the request's warehouse (see sell_than note).
     const charged = await chargedRatesFor(soldRows); // RET-9 — read before the flip
-    if (!charged) return { ...RATES_UNREADABLE };
+    if (!charged) return notReturned(SALES_UNREAD);
     const results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
     if (!results.length) return { ok: false, message: 'No sold thans to return.' };
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
@@ -1176,8 +1197,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     try {
       await erpEmitAsync('return', { type: 'return_package', packageNo: aj.packageNo, yards: totalYards, pricePerYard: credit.rate, design: results[0]?.design, shade: results[0]?.shade, warehouse: aj.warehouse || results[0]?.warehouse, userId: item.user, txnId: `RP-${aj.packageNo}`, customer: returnCust.name, customerId: returnCust.id });
       if (credit.amount > 0) creditNote = `↩️ Credited ${money.sale(credit.amount)} to ${returnCust.name || 'the buyer'} (${results.length} than${results.length === 1 ? '' : 's'}, ${totalYards} yds).`;
+      else if (results.every((t) => t.chargedNothing)) creditNote = `↩️ No credit to ${returnCust.name || 'the buyer'}: the sale charged nothing.`;
       else await recordErpFailure('return credit (return_package)', new Error(`no rate on record for Bale ${aj.packageNo} — stock returned, credit NOT posted; post it manually`));
-    } catch (e) { await recordErpFailure('return credit (return_package)', e); }
+    } catch (e) { await recordErpFailure('return credit (return_package)', owedError(e, returnCust.name, credit.amount, thansTally(results.length, totalYards))); }
   } else if (aj.action === 'return_thans') {
     // RET-4 — one request, several ticked thans of ONE bale in ONE warehouse
     // (TRF-INT4). Both admins sign the whole set, so every than in it still
@@ -1199,8 +1221,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const { norm: normName } = require('./customerEntity')._internals;
     const wantId = String(aj.customerId || '').trim();
     const wantName = normName(aj.customer || '');
-    const priorRows = await inventoryRepository
-      .findByPackage(aj.packageNo, { warehouse: aj.warehouse }).catch(() => []);
+    let priorRows;
+    try { priorRows = await inventoryRepository.findByPackage(aj.packageNo, { warehouse: aj.warehouse }); } catch (_) { return notReturned('the stock sheet'); }
     // §5 — one printed number can sit in TWO containers of one store, and
     // findByPackage does not separate them (the request carries no container:
     // spec Q1 is open). So group the candidate rows BY THAN NUMBER first. One
@@ -1259,7 +1281,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // the same buyer by construction.
     const returnCust = await resolveReturnCustomer((mine[0] && mine[0].soldTo) || aj.customer || '');
     const charged = await chargedRatesFor(mine); // RET-9 — read before the first flip
-    if (!charged) return { ...RATES_UNREADABLE };
+    if (!charged) return notReturned(SALES_UNREAD);
     const results = [];
     for (const [at, row] of mine.entries()) {
       // RET-3 — `on` carries the day the goods actually came back. `baleUid`
@@ -1304,7 +1326,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // approving admin entered for this buyer and design; a recorded rate is
     // never replaced, and "no credit" leaves it at nothing, as before.
     const retRate = require('./returnRate');
-    const priced = retRate.priceRows(aj, results, { customer: aj.customer, customerId: aj.customerId, design: aj.design });
+    const storedRate = new Map((Array.isArray(aj.thanRates) ? aj.thanRates : []).map((t) => [String(t.thanNo), Number(t.rate) || 0]));
+    const onCard = (r) => (storedRate.size ? storedRate.get(String(r.thanNo)) : Number(aj.pricePerYard)) || 0;
+    const priced = retRate.priceRows(aj, results, { customer: aj.customer, customerId: aj.customerId, design: aj.design }, onCard);
     const credit = returnCreditFor({}, priced.rows);
     rateNote = rateNoteFor(aj, priced.used);
     let thansDrift = () => null;
@@ -1312,12 +1336,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // Review 1 (R1-2) — a gap than whose sale row has gained a rate since
       // the raise is credited at that rate, not the fill: say so when the
       // booked credit differs from the one the approvals were given for.
-      const storedRate = new Map((Array.isArray(aj.thanRates) ? aj.thanRates : []).map((t) => [String(t.thanNo), Number(t.rate) || 0]));
       const ownRate = results
         .filter((r) => storedRate.has(String(r.thanNo)) && !(storedRate.get(String(r.thanNo)) > 0) && Number(r.pricePerYard) > 0)
         .map((r) => ({ tok: `${aj.packageNo}/${r.thanNo}`, rate: Number(r.pricePerYard) }));
       // RET-9 — thans the card priced at another rate than their sale charged.
-      const onCard = (r) => (storedRate.size ? storedRate.get(String(r.thanNo)) : Number(aj.pricePerYard)) || 0;
       const soldAt = results.filter((r) => onCard(r) > 0 && onCard(r) !== Number(r.pricePerYard)).map((r) => Number(r.pricePerYard) || 0);
       // Final review — the drift line ("credited X, not Y") is said only
       // once the ledger entry went through (below); a refused entry is
@@ -1349,10 +1371,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       else if (retRate.noCreditChosen(priced)) {
         // Review 2 (R2-2) — the admins chose no credit for these thans and
         // signed it: told plainly, never as a failed book entry.
-        creditNote = `↩️ No credit to ${returnCust.name || 'the buyer'} for ${results.length} than${results.length === 1 ? '' : 's'}, ${totalYards} yds — chosen at approval.`;
+        creditNote = `↩️ No credit to ${returnCust.name || 'the buyer'} for ${results.length} than${results.length === 1 ? '' : 's'}, ${totalYards} yds — ${priced.noCredit ? 'chosen at approval' : 'the sale charged nothing'}.`;
       }
       else await recordErpFailure('return credit (return_thans)', new Error(`no rate on record for Bale ${aj.packageNo} thans ${thanNos.join(', ')} — stock returned, credit NOT posted; post it manually`));
-    } catch (e) { await recordErpFailure('return credit (return_thans)', e); }
+    } catch (e) { await recordErpFailure('return credit (return_thans)', owedError(e, returnCust.name, credit.amount, thansTally(results.length, totalYards))); }
     if (postedThans) {
       const drift = thansDrift();
       if (drift) rateNote = rateNote ? `${rateNote}\n${drift}` : drift;
@@ -1382,7 +1404,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (!items.length) return { ok: false, message: 'No thans on this return request.' };
     const { norm: normName } = require('./customerEntity')._internals;
     const keyOf = (pkg, than, wh) => `${String(pkg || '').trim().toUpperCase()}|${String(than || '').trim()}|${String(wh || '').trim().toUpperCase()}`;
-    const live = await inventoryRepository.getAll(true).catch(() => []);
+    let live;
+    try { live = await inventoryRepository.getAll(true); } catch (_) { return notReturned('the stock sheet'); }
     const byKey = new Map();
     for (const r of live) {
       const k = keyOf(r.packageNo, r.thanNo, r.warehouse);
@@ -1403,7 +1426,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     };
     // RET-9 — what the named thans were charged at, read before the first flip.
     const charged = await chargedRatesFor(items.flatMap((it) => byKey.get(keyOf(it.packageNo, it.thanNo, it.warehouse)) || []));
-    if (!charged) return { ...RATES_UNREADABLE };
+    if (!charged) return notReturned(SALES_UNREAD);
     const skipped = []; // [{ tok, why }]
     const flipped = []; // [{ it, r }]
     for (const [at, it] of items.entries()) {
@@ -1449,7 +1472,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     for (const f of flipped) {
       const k = String(f.it.customerId || '') || normName(f.it.customer || f.r.soldToPrior || '');
       if (!byBuyer.has(k)) byBuyer.set(k, { name: f.it.customer || f.r.soldToPrior || '', buyer: f.it, rows: [], ownRate: [], soldAt: [], parts: [] });
-      const priced = retRate.priceRows(aj, [f.r], f.it);
+      const priced = retRate.priceRows(aj, [f.r], f.it, () => Number(f.it.pricePerYard) || 0);
       for (const u of priced.used) usedFills.set(u.key, u);
       byBuyer.get(k).rows.push(priced.rows[0]);
       byBuyer.get(k).parts.push(priced);
@@ -1482,7 +1505,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // Review 3 (R3-6) — the credit counts as booked only when the ledger
       // entry went through; a refused entry is stored as nothing posted.
       let posted = false;
-      const tally = `${g.rows.length} than${g.rows.length === 1 ? '' : 's'}, ${totalYards} yd`;
+      const tally = thansTally(g.rows.length, totalYards);
       try {
         await erpEmitAsync('return', { type: 'return_bundle', packageNo: pkgs.join(', '), thanNos: g.rows.map((t) => t.thanNo), yards: totalYards, pricePerYard: credit.rate, design: g.rows[0]?.design, shade: g.rows[0]?.shade, warehouse: g.rows[0]?.warehouse, userId: item.user, txnId: `RB-${requestId}-${idx}`, customer: returnCust.name, customerId: returnCust.id });
         posted = true;
@@ -1490,12 +1513,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         else if (retRate.noCreditChosen(g.parts)) {
           // Review 2 (R2-2) — no credit was the admins' signed choice for
           // every than of this buyer that has no rate: not a books failure.
-          notes.push({ credited: false, text: `No credit to ${returnCust.name || 'the buyer'} — chosen at approval (${tally})` });
+          // RET-9 — nor is one the approved sale charged nothing for.
+          const why = g.parts.some((p) => p.noCredit) ? 'chosen at approval' : 'the sale charged nothing';
+          notes.push({ credited: false, text: `No credit to ${returnCust.name || 'the buyer'} — ${why} (${tally})` });
         } else {
           await recordErpFailure('return credit (return_bundle)', new Error(`no rate on record for ${returnCust.name || g.name}: ${g.rows.map((t) => `${t.packageNo}/${t.thanNo}`).join(', ')} — stock returned, credit NOT posted; post it manually`));
           notes.push({ credited: false, text: `${returnCust.name || 'the buyer'}: no rate on record — NO credit posted` });
         }
-      } catch (e) { await recordErpFailure('return credit (return_bundle)', e); }
+      } catch (e) { await recordErpFailure('return credit (return_bundle)', owedError(e, returnCust.name || g.name, credit.amount, tally)); }
       // Final review — the drift line only for a credit that posted; a
       // refused entry is named by the FAILED list, never as "credited".
       if (posted) {
@@ -1559,6 +1584,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     });
   } else if (aj.action === 'update_price') {
     const count = await inventoryRepository.updatePrice(aj.filters || {}, aj.price);
+    if (!count) closingNote = 'ℹ️ No price was changed: none of these goods is unsold. Goods already sold keep the rate they were charged.';
     await transactionsRepository.append({
       user: item.user, action: 'update_price', design: (aj.filters?.design) || '', color: (aj.filters?.shade) || '',
       qty: count, before: '', after: `${aj.price}/yd`, status: 'approved',
@@ -2460,6 +2486,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         failedItems.push(shape(it, reason));
       }
       for (const a of sold.applied) count(a.rows, a.item.packageNo);
+      // An item is debited at the design of its first row (count above).
+      chargedOnRows = sold.applied.length > 0 && sold.applied.every(({ rows }) => {
+        const rate = rows[0].design ? getPricePerYard(enrichment, rows[0].design) : 0;
+        return rate > 0 && rows.every((t) => Number(t.pricePerYard) === rate);
+      });
       // CUS-3 — the stores this sale shipped from join the customer's cell;
       // the first sale is stamped once. Best-effort, after the stock write.
       if (sold.applied.length) {
@@ -2933,7 +2964,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // was booked with stay on the row; the re-entered ones are not the record.
     if (enrichment && !saleAlreadyBooked) {
       try {
-        await approvalQueueRepository.updateActionJSON(requestId, { ...aj, enrichment });
+        await approvalQueueRepository.updateActionJSON(requestId, { ...aj, enrichment, ...(chargedOnRows ? { chargedOnRows } : {}) });
       } catch (e) { await recordErpFailure('enrichment persist', e); }
     }
     try {
@@ -3305,9 +3336,9 @@ async function revertSaleBundle(requestId, userId) {
   };
   const offDay = (t, day = saleDay) => !!day && !!soldDayOf(t) && soldDayOf(t) !== day;
   // RET-9 — a than put back is reversed at what THIS sale charged for it (its
-  // own request is in hand); the stock cell only when the request names no rate.
-  const { rateOnSale } = require('./chargedRate');
-  const asSold = (t, si) => { const rate = rateOnSale(aj, si, t); return rate === null ? t : { ...t, pricePerYard: rate }; };
+  // own request is in hand); the stock cell where that is the rate charged.
+  const rateOf = require('./chargedRate').ratesOfSale(aj, approvalRow.resolvedAt || approvalRow.createdAt, moves);
+  const asSold = (t, si) => { const rate = rateOf(si, t); return rate === null ? t : { ...t, pricePerYard: rate }; };
   // EDB-2 — the items left as they are, each with its reason:
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const skipped = [];

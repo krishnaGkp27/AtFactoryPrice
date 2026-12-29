@@ -661,5 +661,5 @@ async function currentNumberFor(item, ctx = {}) {
 module.exports = {
   KIND, SALE_MOVE_KIND, SALE_FAMILY, isSaleMove,
   refFor, parseRef, isRenumber, entryFor, record, resolver, currentNumber, locate, currentNumberFor, successors,
-  _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf, storesOfRow },
+  _internals: { numKey, instantOf, compareStamps, stepsFor, indexOf, storesOfRow, SALE_RUN_WINDOW_MS },
 };

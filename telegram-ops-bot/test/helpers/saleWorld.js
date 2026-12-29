@@ -149,8 +149,15 @@ const cellsOf = (token, wh = 'Lagos') => {
 };
 const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Number(r[9]) : undefined; };
 const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
+/** Every sale approved so far becomes one from before RET-9: its request does not say that its rows carry the rate it charged. */
+const asOlderSales = () => queue().slice(1).forEach((r) => {
+  const aj = JSON.parse(r[2]);
+  delete aj.chargedOnRows;
+  r[2] = JSON.stringify(aj);
+});
 /** Write over the rate cell of sold thans, as a later sale or a price update did until RET-9. */
 const overwriteRate = (tokens, rate, wh) => {
+  asOlderSales();
   tokens.forEach((t) => { cellsOf(t, wh)[9] = String(rate); });
   inventoryRepository.invalidateCache();
 };
@@ -200,10 +207,12 @@ async function tileReturn(customer, bale) {
   await tap('rn:submit');
   return { bot, confirm, id: queue()[queue().length - 1][0], adminCard: textsTo(bot, '777').filter((t) => /Approval required/.test(t)).pop() || '' };
 }
-/** One admin's ✅ Approve; returns what they were told. */
+/** One admin's ✅ Approve on the request's own card; returns what they were told. */
 async function approve(id, uid) {
   const bot = createFakeBot();
-  await controller.handleCallbackQuery(bot, cb(`approve:${id}`, uid, 51));
+  const tapped = cb(`approve:${id}`, uid, 51);
+  tapped.message.reply_markup = { inline_keyboard: [[{ text: '✅ Approve', callback_data: `approve:${id}` }, { text: '❌ Reject', callback_data: `reject:${id}` }]] };
+  await controller.handleCallbackQuery(bot, tapped);
   await tick();
   return { bot, reply: textsTo(bot, uid).join('\n---\n') };
 }
@@ -211,6 +220,6 @@ async function approve(id, uid) {
 module.exports = {
   fake, req, controller, inventoryRepository, inventoryService, sessionStore, book, INV, MOVES, createFakeBot, cb,
   than, reset, request, run, rates, queueRow, requestOf, tick, newId,
-  sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, overwriteRate, credited,
+  sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, asOlderSales, overwriteRate, credited,
   typedReturn, tileReturn, approve, textsTo, plain,
 };

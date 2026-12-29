@@ -2,16 +2,17 @@
 
 /**
  * RET-9 — made-up histories: sales through all four doors, a sale sent twice,
- * price updates, corrected bale numbers, returns and whole-sale reverts, in a
- * random order, through the real executors. The truth is kept apart: for each
- * than, the rate the LEDGER was debited at when it was sold. Every credit a
- * return or a revert posts must be that.
+ * price updates, corrected bale numbers and designs, returns and whole-sale
+ * reverts, in a random order, through the real executors. The truth is kept
+ * apart: for each than, the rate the LEDGER was debited at when it was sold.
+ * Every credit a return or a revert posts must be that.
  *
  * Two worlds. In today's nothing writes over a sold than's rate cell, so every
- * credit is exact. In the one before 29-Dec-2026 the cells of sold goods were
- * written over at random; there one case has no answer on record — a than
- * sold, brought back and sold again to one buyer on one day at two rates — and
- * the cell must stand: never another sale's rate.
+ * credit is exact. In the one before 29-Dec-2026 no sale said that its rows
+ * carry its rate, and the cells of sold goods were written over at random;
+ * there one case has no answer on record — several sales name the than, to one
+ * buyer on one day at two rates, and in between goods of its bale came back or
+ * its design was corrected — and the cell must stand: never another sale's rate.
  */
 
 process.env.ADMIN_IDS = '777,888';
@@ -45,9 +46,14 @@ function source(seed) {
 async function live(seed, { overwritten }) {
   const { next, pick } = source(seed);
   const numbers = { ...DESIGNS }; // bale number today -> design
+  // A design corrected on its own leaves no link in the bale history: a number
+  // corrected after it cannot be followed back to the sales before it.
+  const redescribed = new Set();
   const uids = {}; // uid -> { rate, sale, buyer, day } while sold
-  const told = {}; // uid -> [`buyer|day|rate`, …] every sale that named it since it came into stock
-  const tally = { sales: 0, twins: 0, returns: 0, reverts: 0, renumbers: 0, credits: 0, noAnswer: 0 };
+  const told = {}; // uid -> [{ key: buyer and day, rate, at }, …] every sale that named it since it came into stock
+  const backs = {}; // a bale as it came in -> the moments goods of it came back, or its design was corrected
+  let moment = 0;
+  const tally = { sales: 0, twins: 0, returns: 0, reverts: 0, renumbers: 0, designs: 0, credits: 0, noAnswer: 0 };
   const wrong = [];
   reset(Object.keys(numbers).flatMap((p) => [1, 2, 3].map((t) => than(p, t, { design: numbers[p], rate: 1400 }))));
   const rowsNow = () => w.inventoryRepository.getAll(true);
@@ -64,13 +70,21 @@ async function live(seed, { overwritten }) {
     const debit = Object.fromEntries(book.debits.map((d) => [d.design, d.pricePerYard]));
     const buyer = aj.customerId;
     for (const r of (await rowsNow()).filter(names)) {
-      (told[r.baleUid] = told[r.baleUid] || []).push(`${buyer}|${aj.salesDate}|${map[r.design]}`);
       // The sale that WROTE the row sold it (a restarted sale puts its thans back and sells them again).
-      if (r.status === 'sold' && r.updatedAt !== written.get(r.baleUid)) uids[r.baleUid] = { rate: debit[r.design], sale: id, buyer, day: aj.salesDate };
+      const wrote = r.status === 'sold' && r.updatedAt !== written.get(r.baleUid);
+      if (wrote && uids[r.baleUid]) cameBack([r]);
+      (told[r.baleUid] = told[r.baleUid] || []).push({ key: `${buyer}|${aj.salesDate}`, rate: map[r.design], at: moment += 1 });
+      if (wrote) uids[r.baleUid] = { rate: debit[r.design], sale: id, buyer, day: aj.salesDate };
     }
   };
-  /** More than one rate on record for this buyer and day: only the cell can answer. */
-  const unanswerable = (uid) => new Set((told[uid] || []).filter((x) => x.startsWith(`${uids[uid].buyer}|${uids[uid].day}|`))).size > 1;
+  const cameIn = (uid) => uid.split('-')[1];
+  const between = (uid) => { (backs[cameIn(uid)] = backs[cameIn(uid)] || []).push(moment += 1); };
+  /** Sales of two rates for this buyer and day, and something in between: only the cell can answer. */
+  const unanswerable = (uid) => {
+    const mine = (told[uid] || []).filter((x) => x.key === `${uids[uid].buyer}|${uids[uid].day}`);
+    return new Set(mine.map((x) => x.rate)).size > 1
+      && (backs[cameIn(uid)] || []).some((t) => t > mine[0].at && t < mine[mine.length - 1].at);
+  };
   const check = (rows, posted, what) => {
     tally.credits += 1;
     const want = rows.reduce((s, r) => s + r.yards * uids[r.baleUid].rate, 0);
@@ -78,10 +92,11 @@ async function live(seed, { overwritten }) {
     if (overwritten && rows.some((r) => unanswerable(r.baleUid))) { tally.noAnswer += 1; return; }
     wrong.push(`seed ${seed} ${what}: posted ${posted}, charged ${want}`);
   };
-  const cameBack = (rows) => rows.forEach((r) => { delete uids[r.baleUid]; });
+  const cameBack = (rows) => rows.forEach((r) => { delete uids[r.baleUid]; between(r.baleUid); });
 
   for (let step = 0; step < STEPS; step += 1) {
     if (overwritten && next() < 0.5) {
+      w.asOlderSales();
       const sold = w.fake._store.get('Inventory').slice(1).filter((r) => r[7] === 'sold' && next() < 0.4);
       sold.forEach((r) => { r[9] = String(5000 + step); });
       w.inventoryRepository.invalidateCache();
@@ -124,7 +139,7 @@ async function live(seed, { overwritten }) {
     } else if (x < 0.62) { // ✏️ Edit Bale: the number was read wrong
       const from = pick(Object.keys(numbers));
       const to = String(9600 + step);
-      if (numbers[to]) continue;
+      if (numbers[to] || redescribed.has(from)) continue;
       tally.renumbers += 1;
       w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === from).forEach((r) => { r[0] = to; });
       numbers[to] = numbers[from];
@@ -132,7 +147,15 @@ async function live(seed, { overwritten }) {
       await baleRenumber.record({ from, to, design: numbers[to], container: 'Jul26', shade: '1', thans: 3, state: 'available @ Lagos', user: 'admin:777', stores: ['Lagos'] });
       await tick();
       w.inventoryRepository.invalidateCache();
-    } else if (x < 0.7) { // a whole sale undone, while its goods are all still that sale's
+    } else if (x < 0.66) { // ✏️ Edit Bale: the design was read wrong
+      const p = pick(Object.keys(numbers));
+      tally.designs += 1;
+      redescribed.add(p);
+      rows.filter((r) => r.packageNo === p).forEach((r) => between(r.baleUid)); // the lines before and after it read as two bales
+      numbers[p] = numbers[p] === '9037' ? '44200' : '9037';
+      w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === p).forEach((r) => { r[3] = numbers[p]; });
+      w.inventoryRepository.invalidateCache();
+    } else if (x < 0.74) { // a whole sale undone, while its goods are all still that sale's
       const id = sales.length ? pick(sales) : '';
       const mine = rows.filter((r) => r.status === 'sold' && uids[r.baleUid].sale === id);
       const aj = id ? w.requestOf(id) : {};
@@ -182,7 +205,7 @@ for (const [name, overwritten] of [['today: no cell of sold goods is written ove
       for (const [k, v] of Object.entries(r.tally)) total[k] = (total[k] || 0) + v;
     }
     assert.deepEqual(wrong.slice(0, 5), [], `${wrong.length} wrong of ${total.credits}`);
-    assert.ok(total.returns > HISTORIES && total.reverts > 2 && total.twins > 2 && total.renumbers > 2, JSON.stringify(total));
+    assert.ok(total.returns > HISTORIES && total.reverts > 2 && total.twins > 2 && total.renumbers > 2 && total.designs > 2, JSON.stringify(total));
     if (!overwritten) assert.equal(total.noAnswer, 0);
     else assert.ok(total.noAnswer < total.credits / 5, JSON.stringify(total));
     if (process.env.RET9_HISTORIES) console.log(name, JSON.stringify(total));

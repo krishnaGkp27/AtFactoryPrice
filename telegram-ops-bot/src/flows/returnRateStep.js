@@ -100,13 +100,20 @@ const OWN_REQUEST = '🔒 You cannot enter the rate on your own request — a se
 
 function promptText(requestId, gaps, gi, note = '') {
   const g = gaps[gi];
+  const goods = `${plural(g.thans, 'than')} · ${fmtQty(g.yards)} yd`;
+  const allAtNothing = g.soldAtNothing >= g.thans; // RET-9 — the approved sale charged nothing for them
   const head = `↩️ Return ${refOf(requestId)} · rate needed${gaps.length > 1 ? ` · ${gi + 1} of ${gaps.length}` : ''}`;
   return [
     head, '',
     `${g.customer || 'the buyer'} · ${g.design || '—'}`,
-    `${plural(g.thans, 'than')} · ${fmtQty(g.yards)} yd ${g.thans === 1 ? 'has' : 'have'} no rate on the sale record.`,
+    allAtNothing
+      ? `${goods} ${g.thans === 1 ? 'was' : 'were'} sold at 0: the approved sale charged nothing.`
+      : `${goods} ${g.thans === 1 ? 'has' : 'have'} no rate on the sale record${g.soldAtNothing ? ` (${g.soldAtNothing} sold at 0)` : ''}.`,
     '',
-    'Type the rate per yard this customer was charged, for example 1450.',
+    allAtNothing
+      ? 'Tap ⏭ No credit for these, or type a rate per yard to credit.'
+      : 'Type the rate per yard this customer was charged, for example 1450.',
+    ...(g.soldAtNothing && !allAtNothing ? ['It is credited for all of them, those sold at 0 too.'] : []),
     'Nothing is approved until you confirm.',
     ...(note ? ['', note] : []),
   ].join('\n');

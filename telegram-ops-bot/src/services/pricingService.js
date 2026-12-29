@@ -57,8 +57,8 @@ const isSold = (r) => String((r && r.status) || '').trim().toLowerCase() === 'so
  * return the LAST non-zero. Rows NOT sold decide (update_price rewrites them
  * uniformly, so in the common case every non-zero is identical; `mixed` is
  * the flag for when they aren't). Only when no unsold row has a price — the
- * design is sold out, or its new container carries none — the last rate it
- * was sold at stands in.
+ * design is sold out, or its new container carries none — the rate of its
+ * latest sale (by sold date) stands in.
  *
  * @returns {{price:number, mixed:boolean}}
  */
@@ -71,11 +71,12 @@ function resolveSalePrice(rows, design, shade /* optional — when omitted match
     if (String(r.design || '').trim().toUpperCase() !== designUC) continue;
     if (shadeUC != null && String(r.shade || '').trim().toUpperCase() !== shadeUC) continue;
     const p = Number(r.pricePerYard);
-    if (Number.isFinite(p) && p > 0) (isSold(r) ? sold : unsold).push(p);
+    if (Number.isFinite(p) && p > 0) (isSold(r) ? sold : unsold).push({ p, day: isSold(r) ? String(r.soldDate || '') : '' });
   }
-  const prices = unsold.length ? unsold : sold;
-  if (!prices.length) return { price: 0, mixed: false };
-  return { price: prices[prices.length - 1], mixed: new Set(prices).size > 1 };
+  const priced = unsold.length ? unsold : sold;
+  if (!priced.length) return { price: 0, mixed: false };
+  const last = priced.reduce((a, b) => (b.day >= a.day ? b : a));
+  return { price: last.p, mixed: new Set(priced.map((x) => x.p)).size > 1 };
 }
 
 /**
@@ -89,6 +90,24 @@ function balePriceOf(thans) {
   const live = rows.find((r) => !isSold(r) && Number(r.pricePerYard) > 0);
   const row = live || rows[0];
   return row ? row.pricePerYard : 0;
+}
+
+/**
+ * RET-9 — the price a than goes on the shelf at when it comes back, or is added
+ * to a bale: the unsold thans of its bale decide, else the unsold goods of its
+ * design and shade. The rate on the row given (what a customer was charged) says
+ * nothing about today, and stands only when none of them has a price.
+ * @param {object} than the row (its bale number, store, design, shade and rate)
+ * @param {Array<object>} all every Inventory row
+ */
+function shelfPriceOf(than, all) {
+  const up = (v) => String(v == null ? '' : v).trim().toUpperCase();
+  const { sameShade } = require('../utils/shadeWords');
+  const { baleKey } = require('./baleIdentity');
+  const priced = (all || []).filter((r) => !isSold(r) && Number(r.pricePerYard) > 0 && up(r.design) === up(than.design));
+  const mates = priced.filter((r) => baleKey(r) === baleKey(than) && up(r.warehouse) === up(than.warehouse));
+  const from = mates.length ? mates : priced.filter((r) => sameShade(r.shade, than.shade));
+  return from.length ? from[from.length - 1].pricePerYard : than.pricePerYard;
 }
 
 /**
@@ -130,5 +149,6 @@ module.exports = {
   canSeeBasePrice,
   resolveSalePrice,
   balePriceOf,
+  shelfPriceOf,
   resolveBasePriceByDesign,
 };

@@ -177,6 +177,7 @@ function balesFor(custRows, allRows, label) {
       thanNo: Number(r.thanNo) || 0,
       yards: Number(r.yards) || 0,
       pricePerYard: Number(r.pricePerYard) || 0,
+      ...(r.chargedNothing ? { chargedNothing: true } : {}),
       warehouse: String(r.warehouse || ''),
       packageNo: String(r.packageNo || ''),
       design: String(r.design || ''),
@@ -311,7 +312,10 @@ function buildActionJSON(session) {
     shade: String(session.shade || ''),
     // RET-8 — each than's own rate, so a than with none is a gap the
     // approving admin is asked about (the set's average above cannot say).
-    thanRates: rows.map((t) => ({ thanNo: Number(t.thanNo), yards: Number(t.yards) || 0, rate: Number(t.pricePerYard) || 0 })),
+    thanRates: rows.map((t) => ({
+      thanNo: Number(t.thanNo), yards: Number(t.yards) || 0, rate: Number(t.pricePerYard) || 0,
+      ...(t.chargedNothing ? { chargedNothing: true } : {}), // RET-9 — sold at 0
+    })),
   };
 }
 

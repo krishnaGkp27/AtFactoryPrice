@@ -963,6 +963,7 @@ async function withLiveReturnFacts(aj) {
  *   no fill yet   → the credit of the thans that do carry a rate (if any),
  *                   then `⚠️ No rate on the sale record: who · design · n
  *                   thans. The admin who approves first is asked for it.`
+ *                   (`Sold at 0: …` when the approved sale charged nothing)
  *   filled        → the credit that will post (rated + entered), then
  *                   `   44200 at 1,450/yd — entered by Musa`, or
  *                   `⚠️ who · 44200 · 6 thans: no credit — chosen by Musa`
@@ -1011,7 +1012,7 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
     const fill = rr.fillFor(aj, g.key);
     const r = rr.fillRate(fill);
     if (!filled) {
-      text += `\n⚠️ No rate on the sale record: ${who} · ${g.design || '—'} · ${thansWord(g.thans)}.${decided ? '' : ' The admin who approves first is asked for it.'}`;
+      text += `\n⚠️ ${rr.whyNoRate(g)}: ${who} · ${g.design || '—'} · ${thansWord(g.thans)}.${decided ? '' : ` The admin who approves first ${g.soldAtNothing >= g.thans ? 'decides the credit' : 'is asked for it'}.`}`;
     } else if (r > 0) {
       text += `\n   ${g.design || '—'} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}`;
     } else {

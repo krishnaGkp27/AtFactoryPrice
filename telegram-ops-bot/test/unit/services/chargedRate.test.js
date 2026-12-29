@@ -1,12 +1,13 @@
 'use strict';
 
 /**
- * RET-9 — `chargedRate`: the rate per yard a sold than was CHARGED at, read
- * from the approved sale that sold it.
+ * RET-9 — `chargedRate`: the rate per yard a sold than was CHARGED at.
  *
- * Every case sells through the real executors over in-memory sheets, then
- * writes another figure over the stock row's rate cell — what a later sale of
- * the same bale and every price update did until 29-Dec-2026 — and asks for
+ * A sale approved since then writes its rate on its rows and says so on its
+ * request: the cell is the answer. An older one is read from the approved
+ * sale: every such case sells through the real executors over in-memory
+ * sheets, then writes another figure over the rate cell — what a later sale
+ * of the same bale and every price update did until 29-Dec-2026 — and asks for
  * the charged rates. The answer must be the rate of the sale, or, where the
  * records do not say, the cell as it stands: never a guess.
  */
@@ -18,8 +19,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const w = require('../../helpers/saleWorld');
 
-const { than, reset, sellThans, sellBales, snapSale, sellOneThan, overwriteRate, rates, run, request } = w;
-const { atChargedRates, rateOnSale } = w.req('services/chargedRate');
+const { than, reset, sellThans, sellBales, snapSale, sellOneThan, overwriteRate, rates, run, request, requestOf } = w;
+const { atChargedRates, _internals: { rateOnSale } } = w.req('services/chargedRate');
 const queueRepo = w.req('repositories/approvalQueueRepository');
 const movesRepo = w.req('repositories/baleMovementsRepository');
 const baleRenumber = w.req('services/baleRenumber');
@@ -34,6 +35,59 @@ async function charged(...tokens) {
   });
 }
 const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
+/** Every sold row's charged rate, by the row's own id. */
+const byId = async () => Object.fromEntries((await atChargedRates(await w.inventoryRepository.getAll(true)))
+  .filter((r) => r.status === 'sold').map((r) => [r.baleUid, r.pricePerYard]));
+/** Every sold row's rate cell written over. */
+const spoil = () => {
+  w.asOlderSales();
+  w.fake._store.get('Inventory').slice(1).forEach((r) => { if (r[7] === 'sold') r[9] = String(WRONG); });
+  w.inventoryRepository.invalidateCache();
+};
+
+test('a sale whose rows carry the rate it charged says so, and its rows are the answer: nothing is looked up', async () => {
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8803', 2), ...bale('8804', 2)]);
+  const sold = [
+    await sellThans(['8801/1', '8802/1'], { 44200: 1450, 9006: 1200 }),
+    await sellBales(['8803'], { 44200: 1500 }),
+    await snapSale('8804', '44200', 1600),
+    await sellOneThan('8801/2', '44200', 1700),
+  ];
+  assert.deepEqual(sold.map((s) => requestOf(s.id).chargedOnRows), [true, true, true, true]);
+  // Such a row is never written over by the bot: a figure put there by hand is the owner's.
+  w.cellsOf('8801/1')[9] = '1111';
+  w.inventoryRepository.invalidateCache();
+  assert.deepEqual(await charged('8801/1', '8802/1', '8803/1', '8804/2', '8801/2'), [1111, 1200, 1500, 1600, 1700]);
+});
+
+test('the mark is only given when every row carries exactly what the ledger was debited at', async () => {
+  // At no rate the rows keep their list price.
+  reset([...bale('8801', 2), ...bale('8802', 1)]);
+  const free = await sellThans(['8801/1'], 0);
+  assert.equal(requestOf(free.id).chargedOnRows, undefined);
+  const freeBale = await snapSale('8802', '44200', 0);
+  assert.equal(requestOf(freeBale.id).chargedOnRows, undefined);
+  assert.equal(requestOf((await sellOneThan('8801/2', '44200', 0)).id).chargedOnRows, undefined);
+  // One bale number over two designs: the whole item is debited at the first row's design, each row carries its own.
+  reset([than('746', 1), than('746', 2, { design: '9006' })]);
+  const mixed = await sellBales(['746'], { 44200: 1450, 9006: 1200 });
+  assert.deepEqual(w.book.debits.map((d) => [d.design, d.yards, d.pricePerYard]), [['44200', 60, 1450]]);
+  assert.deepEqual([w.rateCell('746/1'), w.rateCell('746/2')], [1450, 1200]);
+  assert.equal(requestOf(mixed.id).chargedOnRows, undefined);
+  assert.deepEqual(await charged('746/1', '746/2'), [1450, 1450], 'the credit is what the ledger was debited');
+  // A row with no design is debited nothing by name.
+  reset([than('8801', 1, { design: ' ' })]);
+  assert.equal(requestOf((await sellBales(['8801'], { 44200: 1450 })).id).chargedOnRows, undefined);
+  // Applied in part, the rows it did sell carry their rate.
+  reset(bale('8801', 2));
+  await sellThans(['8801/1'], 1450);
+  const part = await sellThans(['8801/1', '8801/2'], 1500);
+  assert.equal(requestOf(part.id).chargedOnRows, true);
+  assert.deepEqual(await charged('8801/1', '8801/2'), [1450, 1500]);
+  // Nothing sold at all: no mark.
+  const none = await sellThans(['8801/1'], 1500);
+  assert.equal(requestOf(none.id).chargedOnRows, undefined);
+});
 
 test('every sale door: the rate comes from the sale, whatever was written over the cell since', async () => {
   reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8803', 3), ...bale('8804', 2)]);
@@ -96,8 +150,86 @@ test('a sale sent twice: the first approval sold the goods', async () => {
   assert.equal(twin.res.ok, true);
   overwriteRate(['8801/1', '8801/2', '8801/3'], WRONG);
   assert.deepEqual(await charged('8801/1', '8801/2', '8801/3'), [1450, 1450, 1500]);
-  w.queueRow(twin.id)[6] = 'some day'; // which came first cannot be read
-  assert.deepEqual(await charged('8801/1', '8801/3'), [WRONG, 1500]);
+  w.queueRow(twin.id)[6] = 'some day'; // when it closed cannot be read: which lines it wrote cannot be told
+  assert.deepEqual(await charged('8801/1', '8801/3'), [1450, WRONG]);
+});
+
+test('two sales closed within minutes of each other: each bale\'s history line belongs to the sale that wrote it', async () => {
+  // Than 1 and the rest of the bale, one buyer, one day, moments apart — by the row's id and by the number alone.
+  for (const uid of [undefined, '']) {
+    reset(bale('8801', 3, uid === undefined ? {} : { uid }));
+    await sellThans(['8801/1'], 1450);
+    await sellBales(['8801'], { 44200: 1500 });
+    spoil();
+    assert.deepEqual(await charged('8801/1', '8801/2', '8801/3'), [1450, 1500, 1500]);
+  }
+});
+
+test('a sale that only NAMED a than (another had sold it) says nothing about its rate', async () => {
+  // The than went to another store before the first sale was approved, and was sold there.
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  const live = await w.inventoryRepository.getAll(true);
+  const items = live.map((r) => ({ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: 30, design: '44200', shade: '1' }));
+  const head = { action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01' };
+  w.cellsOf('8801/1')[8] = 'IDUMOTA';
+  w.inventoryRepository.invalidateCache();
+  const first = await run({ ...head, warehouse: 'Lagos', items }, rates({ 44200: 1450 }));
+  assert.equal(first.res.ok, true);
+  await run({ ...head, warehouse: 'IDUMOTA', items: [items[0]] }, rates({ 44200: 1600 }));
+  spoil();
+  assert.deepEqual(await byId(), { 'UID-8801-1': 1600, 'UID-8802-1': 1450 });
+});
+
+test('a sale that sold its goods and was then rejected: its own rate, never its twin\'s', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  const orig = queueRepo.updateStatus;
+  queueRepo.updateStatus = async () => { throw new Error('sheet busy'); };
+  try { await assert.rejects(sellThans(['8801/1'], 1450), /sheet busy/); } finally { queueRepo.updateStatus = orig; }
+  const first = w.fake._store.get('ApprovalQueue')[1];
+  assert.deepEqual([first[4], w.statusOf('8801/1')], ['pending', 'sold']);
+  await w.inventoryService.rejectApproval(first[0], '888');
+  assert.equal(first[4], 'rejected');
+  await w.tick();
+  const twin = await sellThans(['8801/1', '8802/1'], 1600);
+  assert.equal(twin.res.ok, true);
+  assert.deepEqual(w.book.debits.map((d) => [d.yards, d.pricePerYard]), [[30, 1450], [30, 1600]]);
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8802/1'), [1450, 1600]);
+});
+
+test('a sale whose rates were never saved is no answer, and its twin is not one either', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  const first = await sellThans(['8801/1'], 1450);
+  const row = w.queueRow(first.id);
+  row[2] = JSON.stringify({ ...JSON.parse(row[2]), enrichment: { ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 } });
+  await sellThans(['8801/1', '8802/1'], 1600);
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8802/1'), [WRONG, 1600]);
+});
+
+test('an older sale beside one that wrote its rate on its rows: the row\'s cell tells which of the two sold it', async () => {
+  // The bale left whole; than 1 came back, and what was on the shelf left again to the same buyer on the same day.
+  for (const second of [1450, 1600]) {
+    reset(bale('8801', 2));
+    await sellBales(['8801'], { 44200: 1450 });
+    overwriteRate(['8801/1', '8801/2'], WRONG);
+    assert.equal((await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' })).res.ok, true);
+    const again = await sellBales(['8801'], { 44200: second });
+    assert.equal(requestOf(again.id).chargedOnRows, true);
+    assert.deepEqual([w.rateCell('8801/1'), w.rateCell('8801/2')], [second, WRONG]);
+    assert.deepEqual(await charged('8801/1', '8801/2'), [second, 1450]);
+  }
+});
+
+test('a sale undone since keeps its own history lines: they are not the next sale\'s', async () => {
+  reset([...bale('8801', 1, { design: '9037' }), ...bale('8804', 1)]);
+  const first = await sellThans(['8801/1'], 1311);
+  await run({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' });
+  w.cellsOf('8801/1')[3] = '44200'; // re-described on the shelf
+  w.inventoryRepository.invalidateCache();
+  await sellBales(['8804', '8801'], { 44200: 1363, 9037: 1100 });
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8804/1'), [1363, 1363]);
 });
 
 test('sold, returned and sold again to the same buyer on one day: no telling between the two sales, so the cell stands', async () => {
@@ -185,7 +317,7 @@ test('one number in two stores, and one number twice in one store: each row find
   await sellBales(['8801'], { 44200: 1500 }, { wh: 'IDUMOTA' });
   overwriteRate(['8801/1'], WRONG);
   overwriteRate(['8801/1'], WRONG, 'IDUMOTA');
-  let rows = await atChargedRates(await w.inventoryRepository.getAll(true));
+  const rows = await atChargedRates(await w.inventoryRepository.getAll(true));
   assert.deepEqual(rows.map((r) => [r.warehouse, r.pricePerYard]), [['Lagos', 1450], ['IDUMOTA', 1500]]);
   // Two containers in one store: the row's own id decides.
   reset([than('8801', 1, { uid: 'A' }), than('8801', 1, { uid: 'B', batch: 'Dec26' })]);
@@ -193,10 +325,21 @@ test('one number in two stores, and one number twice in one store: each row find
   const base = { action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos' };
   await run({ ...base, items: [row('B')] }, rates({ 44200: 1500 }));
   await run({ ...base, items: [row('A')] }, rates({ 44200: 1450 }));
-  w.fake._store.get('Inventory').slice(1).forEach((r) => { r[9] = String(WRONG); });
-  w.inventoryRepository.invalidateCache();
-  rows = await atChargedRates(await w.inventoryRepository.getAll(true));
-  assert.deepEqual(rows.map((r) => [r.baleUid, r.pricePerYard]), [['A', 1450], ['B', 1500]]);
+  spoil();
+  assert.deepEqual(await byId(), { A: 1450, B: 1500 });
+  // The older of the two carries no id of its own.
+  for (const order of [['', 'B'], ['B', '']]) {
+    reset([than('8801', 1, { uid: '', batch: 'Mar26' }), than('8801', 1, { uid: 'B' })]);
+    for (const uid of order) await run({ ...base, items: [row(uid)] }, rates({ 44200: uid ? 1500 : 1450 }));
+    spoil();
+    assert.deepEqual(await byId(), { 'BAL-LEGACY-2': 1450, B: 1500 });
+  }
+  // One sale of both, the two of different designs: each at its own.
+  reset([than('746', 1, { uid: 'A', batch: 'Mar26' }), than('746', 1, { uid: 'B', design: '9006' }), than('746', 2, { uid: 'C', design: '9006' })]);
+  const item = (uid, no, design) => ({ ...row(uid), packageNo: '746', thanNo: no, design });
+  await run({ ...base, items: [item('C', 2, '9006'), item('A', 1, '44200'), item('B', 1, '9006')] }, rates({ 44200: 1450, 9006: 1200 }));
+  spoil();
+  assert.deepEqual(await byId(), { A: 1450, B: 1200, C: 1200 });
 });
 
 test('an old row with no id of its own is found by store, number and than', async () => {
@@ -223,14 +366,32 @@ test('a design corrected since the sale: the rate of the design it was sold unde
   w.cellsOf('8803/1')[3] = '9038';
   w.inventoryRepository.invalidateCache();
   assert.deepEqual(await charged('8801/1', '8802/1', '8803/1'), [1450, 1200, 1700]);
-  // A whole-bale item names no design: with several rates on the sale and a design it does not name, nobody can tell.
+  // A whole-bale item names no design: the line the sale wrote in the bale history does.
   reset([...bale('8804', 1), ...bale('8805', 1, { design: '9006' })]);
   await sellBales(['8804', '8805'], { 44200: 1450, 9006: 1200 }, { yardsByDesign: { 44200: 30, 9006: 30 } });
   overwriteRate(['8804/1', '8805/1'], WRONG);
-  assert.deepEqual(await charged('8804/1', '8805/1'), [1450, 1200]);
+  for (const now of ['44200', '7777', '9006']) { // as sold, a design the sale does not name, the OTHER design of the sale
+    w.cellsOf('8804/1')[3] = now;
+    w.inventoryRepository.invalidateCache();
+    assert.deepEqual(await charged('8804/1', '8805/1'), [1450, 1200], now);
+  }
+  // With no line on record and a design the sale does not name, nobody can tell.
+  w.fake._store.set('BaleMovements', [w.MOVES]);
   w.cellsOf('8804/1')[3] = '7777';
   w.inventoryRepository.invalidateCache();
   assert.deepEqual(await charged('8804/1', '8805/1'), [WRONG, 1200]);
+});
+
+test('a design corrected while the sale waited: the rate it was approved and debited at', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 1, { design: '9006' })]);
+  const live = await w.inventoryRepository.getAll(true);
+  const items = live.map((r) => ({ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: 30, design: r.design, shade: '1' }));
+  w.cellsOf('8801/1')[3] = '9037'; // the items still say 44200
+  w.inventoryRepository.invalidateCache();
+  await run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items }, rates({ 9006: 1200, 9037: 1700 }));
+  assert.deepEqual(w.book.debits.map((d) => [d.design, d.pricePerYard]).sort(), [['9006', 1200], ['9037', 1700]]);
+  spoil();
+  assert.deepEqual(await charged('8801/1', '8802/1'), [1700, 1200]);
 });
 
 test('a rate typed under another spelling of the design: what the ledger charged, the first rate of the list', async () => {
@@ -270,15 +431,26 @@ test('a bale number corrected since, and a sale moved to the bale the goods left
 });
 
 test('rateOnSale: what one known sale charged for a row', () => {
-  const row = { design: '44200' };
+  const row = { design: '44200', arrivalBatch: 'Jul26' };
   const bundle = (map, o = {}) => ({ action: 'sale_bundle', enrichment: rates(map), ...o });
-  assert.equal(rateOnSale(bundle({ 44200: 1450, 9006: 1200 }), null, row), 1450);
-  assert.equal(rateOnSale(bundle({ 44200: 1450, 9006: 1200 }), { design: '9006' }, row), 1200, 'the item says what it was sold as');
-  assert.equal(rateOnSale(bundle({ 9006: 1200 }), null, row), 1200, 'one rate for everything');
-  assert.equal(rateOnSale(bundle({ 9006: 1200, 9037: 1300 }), null, row), null);
-  assert.equal(rateOnSale({ action: 'sell_package', design: '9037', enrichment: rates({ 9037: 1300, 44200: 5 }) }, null, row), 1300);
-  assert.equal(rateOnSale(bundle({ 44200: 0 }), null, row), 0, 'executed at no rate');
-  for (const none of [{}, null, { action: 'sale_bundle' }, { action: 'sale_bundle', enrichment: { ratePerUnitByDesign: { 44200: 0 } } }, bundle({})]) {
-    assert.equal(rateOnSale(none || {}, null, row), null);
+  const two = bundle({ 44200: 1450, 9006: 1200 });
+  const line = (design, container = 'Jul26') => ({ design, container });
+  const T = { type: 'than', design: '9006' };
+  const ask = (aj, item, lines) => rateOnSale({ aj, item, lines }, row);
+  assert.equal(ask(two), 1450);
+  assert.equal(ask(two, T), 1200, 'the item says what it was sold as');
+  assert.equal(ask(two, T, [line('44200')]), 1450, 'the history line goes before the item');
+  assert.equal(ask(two, T, [line('44200', 'Mar26'), line('9006')]), 1200, 'the line of the row\'s own container');
+  assert.equal(ask(two, T, [line('44200', ''), line('9006')]), null, 'two designs that could both be this row');
+  assert.equal(ask(two, { type: 'package' }, [line('9006'), line('44200')]), 1200, 'a whole-bale item is debited at its first row\'s design');
+  assert.equal(ask(two, T, [line('')]), null, 'a line that names no design');
+  assert.equal(ask(bundle({ 9006: 1200 })), 1200, 'one rate for everything');
+  assert.equal(ask(bundle({ 9006: 1200, 9037: 1200 })), 1200);
+  assert.equal(ask(bundle({ 9006: 1200, 9037: 1300 })), null);
+  assert.equal(ask({ action: 'sell_package', design: '9037', enrichment: rates({ 9037: 1300, 44200: 5 }) }), 1300);
+  assert.equal(ask(bundle({ 44200: 0 })), 0, 'executed at no rate');
+  for (const none of [{}, { action: 'sale_bundle' }, { action: 'sale_bundle', enrichment: null }, { action: 'sale_bundle', enrichment: { ratePerUnitByDesign: { 44200: 0 } } }, bundle({})]) {
+    assert.equal(ask(none), null);
+    assert.equal(ask(none, { design: '44200' }), null);
   }
 });
