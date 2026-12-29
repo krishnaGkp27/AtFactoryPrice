@@ -103,3 +103,46 @@ test('a refused audit line does not leave a booked return waiting', async () => 
     assert.deepEqual([queueRow(r.id)[4], credited()], ['approved', 87000], name);
   }
 });
+
+/* ── ↩️ Revert this sale: the same three refusals ── */
+
+const soldAsOne = async (numbers) => {
+  reset(numbers.flatMap((n) => bale(n, 2)));
+  return sellBales(numbers, { 44200: 1450 });
+};
+const revert = (sale) => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+
+test('a whole sale undone, refused at the second bale: the first is reversed, the rest is named and can be returned', async () => {
+  for (const fn of ['markPackageAvailable', 'findByPackage']) { // the write, or the read before it
+    const sale = await soldAsOne(['8801', '8802', '8803']);
+    const undone = await refusing(inventory, fn, (n) => n >= 2, () => revert(sale));
+    assert.equal(undone.res.ok, true, fn);
+    assert.equal(queueRow(undone.id)[4], 'approved', fn);
+    assert.deepEqual(['8801/2', '8802/1', '8803/1'].map((t) => statusOf(t)), ['available', 'sold', 'sold'], fn);
+    assert.equal(credited(), 87000, fn);
+    assert.equal(undone.res.creditNote, '⚠️ Left as they are: 8802, 8803 (not saved, use ↩️ Return goods for them).', fn);
+    const rest = await typedReturn('Return 8802, 8803');
+    await approve(rest.id, '777');
+    await approve(rest.id, '888');
+    assert.equal(credited(), 261000, `${fn}: the whole sale, once`);
+  }
+});
+
+test('…refused at the first bale: nothing moved and the request waits', async () => {
+  const sale = await soldAsOne(['8801', '8802']);
+  const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+  await assert.rejects(refusing(inventory, 'markPackageAvailable', () => true, () => w.inventoryService.executeApprovedAction(id, '777')));
+  assert.deepEqual([statusOf('8801/1'), queueRow(id)[4], credited()], ['sold', 'pending', 0]);
+  await w.inventoryService.executeApprovedAction(id, '777');
+  assert.deepEqual([statusOf('8802/2'), queueRow(id)[4], credited()], ['available', 'approved', 174000]);
+});
+
+test('…a refused ledger entry is told with its amount, and a refused Transactions row leaves nothing waiting', async () => {
+  const sale = await soldAsOne(['8801', '8802']);
+  const undone = await refusing(w.req('services/accountingService'), 'recordReturn', () => true, () => revert(sale));
+  assert.equal(statusOf('8801/1'), 'available');
+  assert.deepEqual(undone.res.erpFailures.map((f) => f.stage), ['sale reversal 44200, 174,000 not credited']);
+  const again = await soldAsOne(['8801', '8802']);
+  const row = await refusing(transactions, 'append', () => true, () => revert(again));
+  assert.deepEqual([queueRow(row.id)[4], credited(), row.res.erpFailures.map((f) => f.stage)], ['approved', 174000, ['Transactions row (revert_sale_bundle)']]);
+});

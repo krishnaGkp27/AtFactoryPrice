@@ -1544,12 +1544,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (Array.isArray(result.skipped) && result.skipped.length) {
       creditNote = `⚠️ Left as they are: ${result.skipped.join('; ')}.`;
     }
+    for (const f of result.failed || []) {
+      await recordErpFailure(`sale reversal ${f.design}, ${money.sale(f.amount)} not credited`, f.error);
+    }
     if (aj.txnTimestamp && aj.txnUser && aj.txnAction) {
       try {
         await transactionsRepository.setStatusReverted(aj.txnTimestamp, aj.txnUser, aj.txnAction);
       } catch (_) { /* leave audit row as-is if marker fails */ }
     }
-    await transactionsRepository.append({
+    await bookReturn({
       user: item.user, action: 'revert_sale_bundle', design: '', color: '',
       qty: result.revertedThans || 0, before: 'sold', after: 'available', status: 'approved',
       saleRefId: aj.saleRefId,
@@ -3309,8 +3312,9 @@ async function revertSaleBundle(requestId, userId) {
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const skipped = [];
   const who = customer || 'the customer';
+  const labelOf = (si) => (si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo));
   const COUNT = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
-  for (const si of aj.items) {
+  const undoItem = async (si) => {
     // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
     // can never resurrect a same-numbered bale somewhere else.
     const siWh = si.warehouse || aj.warehouse;
@@ -3334,10 +3338,10 @@ async function revertSaleBundle(requestId, userId) {
           if (undone) returnedThans.push(asSold(undone, si));
         }
       }
-      continue;
+      return;
     }
-    if (si.type !== 'package' && si.type !== 'than') continue;
-    const label = si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo);
+    if (si.type !== 'package' && si.type !== 'than') return;
+    const label = labelOf(si);
     // EDB-2 review 2 — an item that carries its own bale_uid (a bundle item)
     // is found by it: ✏️ Edit Bale keeps the uid through a renumber, so the
     // uid is the exact row whatever number it carries now or the sale names.
@@ -3382,7 +3386,7 @@ async function revertSaleBundle(requestId, userId) {
       const n = Number(loc.bales) || 2;
       skipped.push(`${label} (which of ${COUNT[n] || n} bales of this number sold to ${who} that day was this sale's could not be told)`);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} — ${n} bales of this number sold to ${customer || '—'} that day, none singled out — left as it is`);
-      continue;
+      return;
     }
     if (mine.length || tried) {
       // found above (one run sold every bale of this number)
@@ -3440,11 +3444,23 @@ async function revertSaleBundle(requestId, userId) {
     if (!mine.length) {
       skipped.push(`${label} (not found sold to ${who})`);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${tried} — left as it is`);
-      continue;
+      return;
     }
     for (const t of mine) {
       const undone = await stockEngine.returnThan(t.packageNo, t.thanNo, { warehouse: t.warehouse, baleUid: t.baleUid || undefined }, auth);
       if (undone) returnedThans.push(asSold(undone, si));
+    }
+  };
+  // FIX-RETURNBOOKS — the goods go back item by item. When Google refuses one
+  // on the way, what is already back is reversed below and the rest is named:
+  // thrown away here, the customer stayed charged for goods on our shelf.
+  // Refused at the first item, nothing has moved and the request waits.
+  for (const [at, si] of aj.items.entries()) {
+    try { await undoItem(si); } catch (e) {
+      if (!returnedThans.length) throw e;
+      logger.error(`revertSaleBundle ${requestId}: stopped at ${labelOf(si)}, ${returnedThans.length} than(s) back: ${e.message}`);
+      skipped.push(`${aj.items.slice(at).map(labelOf).join(', ')} (not saved, use ↩️ Return goods for them)`);
+      break;
     }
   }
   if (!returnedThans.length) {
@@ -3460,17 +3476,18 @@ async function revertSaleBundle(requestId, userId) {
   // CUS-2 — the original sale's customer (admin-assigned at approval) rides
   // on the reversal so the credit lands on their statement, not anonymously.
   const revCust = await resolveReturnCustomer(customer);
+  const failed = []; // FIX-RETURNBOOKS — a refused reversal is told, never passed over
   for (const [design, rows] of Object.entries(byDesign)) {
     const g = returnCreditFor({}, rows); // RET-9 — each than at its own rate, not the first one's for all
     if (g.yards > 0) {
       try {
         await accountingService.recordReturn({ yards: g.yards, pricePerYard: g.rate, packageNo: rows[0].packageNo, design, shade: rows[0].shade || '', userId, txnId: `REVERT-${requestId}-${design}`, customer: revCust.name, customerId: aj.customerId || revCust.id });
       } catch (e) {
-        // continue with other designs
+        failed.push({ design, amount: g.amount, error: e }); // and on with the other designs
       }
     }
   }
-  return { ok: true, revertedThans: returnedThans.length, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}) };
+  return { ok: true, revertedThans: returnedThans.length, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}), ...(failed.length ? { failed } : {}) };
 }
 
 async function getWarehouses() {
