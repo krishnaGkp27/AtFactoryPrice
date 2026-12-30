@@ -122,13 +122,17 @@ test('a list that was lost: the card that lists the next file says the earlier o
   w.sessionStore.clear('4242'); // the hour passed, or a tile was tapped
   await w.sendDoc(bot, '4242', { id: 'C', name: 'c.pdf' });
   const step = bot.last('4242');
-  const LEAD = '⚠️ Taken as the PDF of the pictures of Kano office. Another document? Tap ❌ Cancel. Only this file is on the list: the files you sent before were not kept.';
-  assert.ok(step.text.endsWith(`\n\n1. c.pdf · 14 MB\n\nSend another PDF to add it, or submit.\n\n${LEAD}`), step.text);
+  const TAKEN = '⚠️ Taken as the PDF of the pictures of Kano office. Another document? Tap ❌ Cancel.';
+  assert.ok(step.text.endsWith(`\n\n1. c.pdf · 14 MB\n\nSend another PDF to add it, or submit.\n\n${TAKEN} Only this file is on the list: the files you sent before were not kept.`), step.text);
   assert.equal(w.sessionStore.get('4242').fs.files.length, 1);
-  // the line stays on the card while the step is open: the next file's card, which replaces this one, carries it too
+  // where the file went stays on the next card; "only this file" was true once and is said once
   await w.sendDoc(bot, '4242', { id: 'D', name: 'd.pdf' });
-  assert.ok(bot.last('4242').text.endsWith(LEAD), bot.last('4242').text);
+  assert.ok(bot.last('4242').text.endsWith(`Send another PDF to add it, or submit.\n\n${TAKEN}`), bot.last('4242').text);
   assert.equal(w.sessionStore.get('4242').fs.files.length, 2);
+  // the list emptied again: the card asks for the PDF and says nothing about a file that was taken
+  await w.tap(bot, 'wai:fs:d', '4242', w.sessionStore.get('4242').flowMessageId);
+  await w.tap(bot, 'wai:fs:d', '4242', w.sessionStore.get('4242').flowMessageId);
+  assert.ok(bot.last('4242').text.endsWith('Send the PDF now, as a file (📎 → File).'), bot.last('4242').text);
 });
 
 test('a file that reached the list is never answered "could not be taken"', async () => {

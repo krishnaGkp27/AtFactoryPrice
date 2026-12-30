@@ -75,12 +75,14 @@ function usersWereRead() {
  */
 async function ensureUsersRead() {
   if (usersWereRead()) return;
-  // A read may be on its way already (`auth.refresh` then returns at once,
-  // with nothing read yet): it is waited for briefly before giving up.
-  for (let i = 0; i < USERS_TRIES; i += 1) {
-    try { await auth.refresh(); } catch (_) { /* judged below */ }
-    if (usersWereRead()) return;
-    if (i + 1 < USERS_TRIES && _usersWaitMs > 0) await new Promise((r) => { setTimeout(r, _usersWaitMs); });
+  const onItsWay = () => { try { return !!auth._internals.refreshing(); } catch (_) { return false; } };
+  // At most ONE read of its own (a failing read can take a minute, and the
+  // caller holds a store's lock). A read that is on its way already is
+  // waited for briefly instead: `auth.refresh` would return at once then,
+  // with nothing read yet.
+  if (!onItsWay()) { try { await auth.refresh(); } catch (_) { /* judged below */ } }
+  for (let i = 0; i < USERS_TRIES && !usersWereRead() && onItsWay(); i += 1) {
+    await new Promise((r) => { setTimeout(r, Math.max(1, _usersWaitMs)); });
   }
   if (!usersWereRead()) throw new Error('the Users sheet has not been read yet');
 }

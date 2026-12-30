@@ -352,29 +352,41 @@ async function tellAdmins(bot, card, { except = [] } = {}) {
 
 /**
  * A submission goes to every admin but the person who sent it: each PDF by
- * Telegram's own reference (no download), then the card.
- * @returns {Promise<{asked: number, reached: number}>} reached = admins who got the card
+ * Telegram's own reference (no download), then the card. An admin is never
+ * sent again what they already have: a later try names, per admin, what is
+ * still missing.
+ *
+ * @param {{only?: Object<string,{card: boolean, missing: number[]}>|null}} a
+ *   only = the admins who are still owed something (null = every admin, everything)
+ * @returns {Promise<{asked: number, reached: number, failed: Object<string,{card: boolean, missing: number[]}>}>}
+ *   reached = the admins of this call who have the CARD now; failed = what is
+ *   still missing, by admin (card = the card did not arrive; missing = file indexes)
  */
 async function fanOut(bot, { store, byName, files, card, except = [], only = null }) {
-  const ids = only ? adminsExcept(except).filter((id) => only.map(String).includes(id)) : adminsExcept(except);
+  const all = adminsExcept(except);
+  const ids = only ? all.filter((id) => only[id]) : all;
   let reached = 0;
-  const failed = [];
+  const failed = {};
   for (const id of ids) {
-    let ok = true;
-    for (let i = 0; i < files.length; i += 1) {
+    const owe = only ? only[id] : { card: true, missing: files.map((_, i) => i) };
+    const missing = [];
+    for (const i of owe.missing || []) {
+      if (!files[i]) continue;
       const caption = `📎 ${store} · ${byName} · file ${i + 1} of ${files.length}`.slice(0, 1000);
       try { await bot.sendDocument(id, files[i].id, { caption }); } catch (e) {
-        ok = false;
+        missing.push(i);
         logger.warn(`auditFinalPdf: PDF ${i + 1} for ${store} could not reach admin ${id}: ${e.message}`);
       }
     }
-    try {
-      await bot.sendMessage(id, card.text, { reply_markup: card.keyboard });
-    } catch (e) {
-      ok = false;
-      logger.warn(`auditFinalPdf: submission card for ${store} could not reach admin ${id}: ${e.message}`);
+    let cardOwed = !!owe.card;
+    if (cardOwed) {
+      try {
+        await bot.sendMessage(id, card.text, { reply_markup: card.keyboard });
+        cardOwed = false;
+      } catch (e) { logger.warn(`auditFinalPdf: submission card for ${store} could not reach admin ${id}: ${e.message}`); }
     }
-    if (ok) reached += 1; else failed.push(id);
+    if (!cardOwed) reached += 1;
+    if (cardOwed || missing.length) failed[id] = { card: cardOwed, missing };
   }
   return { asked: ids.length, reached, failed };
 }
