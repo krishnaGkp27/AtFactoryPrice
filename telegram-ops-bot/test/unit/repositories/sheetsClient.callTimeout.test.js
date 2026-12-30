@@ -18,12 +18,13 @@ const assert = require('node:assert/strict');
 const { google } = require('googleapis');
 
 const asked = [];
+const sent = [];
 let signIn = null;
 const RealAuth = google.auth.GoogleAuth;
 google.auth.GoogleAuth = class {
   constructor(o) { signIn = o; }
 
-  async getClient() { return { request: async (o) => { asked.push([o.method, o.timeout]); return { data: { values: [], sheets: [] } }; } }; }
+  async getClient() { return { request: async (o) => { asked.push([o.method, o.timeout]); sent.push(o.data); return { data: { values: [], sheets: [] } }; } }; }
 };
 const sheets = require('../../../src/repositories/sheetsClient');
 
@@ -34,6 +35,14 @@ test('reads and writes alike end when Google has not answered after its own limi
   await sheets.batchUpdateRanges('Inventory', [{ range: 'A2', values: [['x']] }]);
   await sheets.getSheetNames();
   assert.deepEqual(asked, [['GET', 200000], ['PUT', 200000], ['POST', 200000], ['POST', 200000], ['GET', 200000]]);
+});
+
+test('one request can change two tabs: a range names its own, else it is the tab asked for', async () => {
+  sent.length = 0;
+  await sheets.batchUpdateRanges('Inventory', [{ range: 'H7:P7', values: [['sold']] }, { sheet: 'ApprovalQueue', range: 'C5', values: [['{}']] }]);
+  assert.deepEqual(sent, [{ valueInputOption: 'USER_ENTERED', data: [
+    { range: 'Inventory!H7:P7', values: [['sold']] }, { range: 'ApprovalQueue!C5', values: [['{}']] },
+  ] }], 'a sale\'s goods and its request\'s own list of them are there together, or neither is');
 });
 
 test('…and so does the sign-in every call waits for: the real client takes the limit from these options', async () => {

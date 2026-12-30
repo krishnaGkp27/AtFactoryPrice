@@ -138,6 +138,28 @@ test('planRestart splits own rows into put-back, duplicate (approved cover) and 
   assert.deepEqual(R.planRestart({ aj, requestId: 'me', own: [], foreign: [musaRow], resolved: [musaSale], pending: [me] }).stranded, []);
 });
 
+test('RET-9: where requests say what they sold, that decides, not what they name', () => {
+  const stamp = '2026-09-25T10:00:00.000Z';
+  const rows = [1, 2].map((n) => ({ ...mine('771', n, { uid: `U${n}` }), updatedAt: stamp }));
+  const aj = { ...AJ, items: [{ type: 'package', packageNo: '771' }] };
+  const own = [{ item: aj.items[0], rows }];
+  const sale = (requestId, status, goods, action = 'sale_bundle') => ({ requestId, status, actionJSON: { action, customer: 'Ayubal Ansari', salesDate: '2026-09-25', items: [{ type: 'package', packageNo: '771' }], sold: { at: stamp, to: 'Ayubal Ansari', goods } } });
+  const plan = (resolved, pending = [], hasSaleBooks) => {
+    const p = R.planRestart({ aj, requestId: 'me', own, resolved, pending, hasSaleBooks });
+    return [p.revert.map((r) => r.thanNo), p.duplicates.map((d) => [d.row.thanNo, d.otherRequestId]), p.blockedBy.length];
+  };
+  const one = [['9037', 1450, [['U1#1', 30]]]];
+  assert.deepEqual(plan([sale('s', 'approved', one)]), [[2], [[1, 's']], 0], 'the than it lists is its own, the other one it only names');
+  assert.deepEqual(plan([sale('s', 'approved', [null])]), [[1, 2], [], 0], 'it got nothing');
+  // A sale from before the lists still waits and names the bale too.
+  const older = { requestId: 'o', status: 'pending', actionJSON: { ...aj, customer: 'Ayubal Ansari' } };
+  assert.deepEqual(plan([sale('s', 'approved', one)], [older]), [[], [[1, 's']], 1]);
+  // Rejected with its goods out: nobody's, unless it is on the books.
+  const snap = sale('s', 'rejected', one, 'sell_package');
+  assert.deepEqual(plan([snap]), [[1, 2], [], 0]);
+  assert.deepEqual(plan([snap], [], (id) => id === 's'), [[2], [[1, 's']], 0]);
+});
+
 test('allItemsGone: a bundle whose gone items are its own earlier flips is NOT gone (the wizard runs); single doors unchanged', () => {
   const inv = [mine('771', 1), mine('771', 2), mine('779', 1), theirs('779', 2)];
   const own = { ...AJ, items: [{ type: 'package', packageNo: '771' }, { type: 'package', packageNo: '779' }] };

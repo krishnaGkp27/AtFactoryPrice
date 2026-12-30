@@ -141,10 +141,6 @@ function ownRows(item, aj, inventoryRows, names) {
 }
 
 function hasOwnRows(item, aj, inventoryRows, names) {
-  if (aj && aj.sold) { // RET-9 — it lists what it sold
-    const at = itemsOf(aj).findIndex((it) => it.type === item.type && str(it.packageNo) === str(item.packageNo) && num(it.thanNo) === num(item.thanNo));
-    return require('./saleGoods').stillOut(aj.sold, inventoryRows).some((t) => t.item === at);
-  }
   return ownRows(item, aj, inventoryRows, names).length > 0;
 }
 

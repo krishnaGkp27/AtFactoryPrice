@@ -37,6 +37,8 @@ const states = (...tokens) => tokens.map((t) => `${statusOf(t)}${cellsOf(t)[11] 
 const all = ['8801/1', '8801/2', '8801/3', '8802/1', '8802/2'];
 const his = (who = 'Buyer One') => all.map(() => `sold ${who}`);
 const redraw = () => w.inventoryRepository.invalidateCache();
+/** Thans put back on the shelf in the sheet itself. */
+const byHand = (...tokens) => { tokens.forEach((t) => Object.assign(cellsOf(t), { 7: 'available', 11: '', 12: '', 15: new Date().toISOString() })); redraw(); };
 
 /** The writes of an uncut first Approve, in their order. */
 const writesOfASale = async () => {
@@ -181,6 +183,16 @@ test('other figures entered the second time: used while nothing is on the books,
   assert.deepEqual((await again(paid.id, other)).told, [`ℹ️ R ${keeps} It has its payment of 50,000 on the ledger already: the 70,000 entered now was not recorded.`]);
   closedOnce(paid.id, 'its payment stands');
   assert.equal(requestOf(paid.id).enrichment.amountPaid, 50000);
+  // No rate entered the second time: nothing to tell. None the first time: those entered now.
+  stock();
+  const bare = await stopped('ledger 9006');
+  assert.deepEqual((await again(bare.id, { ...PAID })).told, []);
+  closedOnce(bare.id, 'no rate typed now');
+  stock();
+  const none = await stopped('Invoices', { entered: null });
+  assert.deepEqual([requestOf(none.id).sold.goods.map((g) => g[1]), owes('Buyer One')], [[null, null], 0], 'it says that it had none');
+  assert.deepEqual((await again(none.id)).told, []);
+  assert.deepEqual([requestOf(none.id).enrichment.ratePerUnitByDesign, queueRow(none.id)[4]], [{ 44200: 1450, 9006: 2000 }, 'approved']);
 });
 
 test('another customer picked the second time: sold to him while nothing is on the books, else refused by name', async () => {
@@ -190,6 +202,20 @@ test('another customer picked the second time: sold to him while nothing is on t
   await pick(fresh.id, 'Buyer Two', 'CUS-2');
   assert.equal((await again(fresh.id)).res.ok, true);
   assert.deepEqual([states(...all), owes('Buyer One'), owes('Buyer Two')], [his('Buyer Two'), 0, goods - 50000]);
+  const restarts = w.fake._store.get('BaleMovements').slice(1).filter((r) => r[9] === 'restart');
+  assert.deepEqual([...new Set(restarts.map((r) => r[10]))], ['Buyer One'], 'the history says from whom they were taken back');
+  // Another of his own names is the same customer, on the request and on the rows.
+  for (const at of ['BaleMovements', 'ledger 9006']) {
+    stock();
+    const { id } = await stopped(at, { aj: { customer: 'Byer Two', customerId: 'CUS-2' } });
+    await pick(id, 'Buyer Two', 'CUS-2');
+    ['8801/1', '8802/1'].forEach((t) => { cellsOf(t)[11] = 'Buyer Two'; });
+    redraw();
+    const { res } = await again(id);
+    assert.equal(res.ok, true, res.message);
+    closedOnce(id, at);
+    assert.equal(owes('Buyer Two'), goods - 50000, at);
+  }
   // A book row of the first customer is there; or his payment alone.
   for (const books of ['the Transactions row', 'his payment alone']) {
     stock();
@@ -229,7 +255,6 @@ test('a list of which another sale has a part: that part is not charged, and is 
 });
 
 test('it cannot be rejected while its goods are out or were credited; put back by hand in the sheet, it can', async () => {
-  const byHand = (...tokens) => { tokens.forEach((t) => Object.assign(cellsOf(t), { 7: 'available', 11: '', 12: '', 15: new Date().toISOString() })); redraw(); };
   stock();
   const { id } = await stopped('BaleMovements');
   const refused = { ok: false, message: 'The goods of this sale left the shelf at an earlier ✅ Approve, so it cannot be rejected. ✅ Approve finishes it; ↩️ Revert this sale undoes it after that.' };
@@ -253,13 +278,75 @@ test('it cannot be rejected while its goods are out or were credited; put back b
     assert.equal((await again(next)).res.ok, true);
     assert.deepEqual([states(...all), owes('Buyer One')], [his(), goods - 50000], at);
   }
-  // Somebody else has a bale of it by then: it is not taken from him.
+  // …and not when they are charged already: they stay on this sale's books.
   stock();
-  const { id: rest } = await stopped('BaleMovements');
+  const { id: charged } = await stopped('ledger 44200');
   byHand('8802/1', '8802/2');
-  await sellBales(['8802'], { 9006: 2300 }, { to: 'Buyer Two' });
-  await again(rest);
-  assert.deepEqual([booked(rest), states('8802/1'), owes('Buyer Two')], [{ 44200: 130500, PAY: -50000 }, ['sold Buyer Two'], 138000]);
+  await again(charged);
+  closedOnce(charged, 'charged already');
+  assert.deepEqual(states('8801/1', '8802/1'), ['sold Buyer One', 'available']);
+  // Somebody else has a bale of it by then, by a sale or by hand: it is not taken from him.
+  for (const other of ['a sale', 'by hand']) {
+    stock();
+    const { id: rest } = await stopped('BaleMovements');
+    byHand('8802/1', '8802/2');
+    if (other === 'a sale') await sellBales(['8802'], { 9006: 2300 }, { to: 'Buyer Two' });
+    else { ['8802/1', '8802/2'].forEach((t) => Object.assign(cellsOf(t), { 7: 'sold', 11: 'Buyer Two', 12: DAY })); redraw(); }
+    await again(rest);
+    assert.deepEqual([booked(rest), states('8802/1'), owes('Buyer Two')], [{ 44200: 130500, PAY: -50000 }, ['sold Buyer Two'], other === 'a sale' ? 138000 : 0], other);
+  }
+});
+
+test('a row of its goods taken off the sheet by hand: it is finished as it was sold', async () => {
+  for (const at of ['BaleMovements', 'ledger 9006', 'closed']) {
+    stock();
+    const { id } = await stopped(at);
+    const rows = w.fake._store.get('Inventory');
+    rows.splice(rows.indexOf(cellsOf('8802/2')), 1);
+    redraw();
+    const { res } = await again(id);
+    assert.equal(res.ok, true, res.message);
+    closedOnce(id, at);
+  }
+});
+
+test('its goods change again between the look and the write of the second Approve: nothing is changed, the next tap does it all', async () => {
+  const engine = w.req('services/stockEngine');
+  const real = engine.restartSaleRows;
+  stock();
+  const { id } = await stopped('BaleMovements');
+  engine.restartSaleRows = async (...a) => { engine.restartSaleRows = real; byHand('8802/1'); return real(...a); };
+  try {
+    const { res } = await again(id);
+    assert.deepEqual([res.ok, res.message], [false, 'The goods of this request left the shelf at an earlier ✅ Approve, and they changed again while this was approved. Nothing was changed — tap ✅ Approve again.']);
+  } finally { engine.restartSaleRows = real; }
+  assert.deepEqual([states(...all), owes('Buyer One')], [['sold Buyer One', 'sold Buyer One', 'sold Buyer One', 'available', 'sold Buyer One'], 0]);
+  await again(id);
+  closedOnce(id, 'the next tap');
+});
+
+test('what another admin writes on the request while it is approved stays on it', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const second = { docVerify: { seen: 2 } };
+  // While its goods are sold: he waits for that write, and adds to what it left.
+  stock();
+  const id = request(list({ docVerify: { seen: 1 } }));
+  const write = sheets.batchUpdateRanges;
+  let other;
+  sheets.batchUpdateRanges = async (sheet, updates) => {
+    if (sheet === 'Inventory' && !other) { other = queue.updateActionJSON(id, second); await tick(); }
+    return write(sheet, updates);
+  };
+  try { assert.equal((await executeApprovedAction(id, '777', rates(RATES, PAID))).ok, true); await other; } finally { sheets.batchUpdateRanges = write; }
+  assert.deepEqual([requestOf(id).docVerify, requestOf(id).sold.goods.length, requestOf(id).enrichment.amountPaid], [{ seen: 2 }, 2, 50000]);
+  // While a second Approve finishes it.
+  stock();
+  const { id: next } = await stopped('ledger 44200', { aj: { docVerify: { seen: 1 } } });
+  const append = sheets.appendRows;
+  sheets.appendRows = async (sheet, rows) => { if (sheet === 'Invoices') await queue.updateActionJSON(next, second); return append(sheet, rows); };
+  try { await again(next); } finally { sheets.appendRows = append; }
+  closedOnce(next, 'finished');
+  assert.deepEqual(requestOf(next).docVerify, { seen: 2 });
 });
 
 test('goods put back by hand, sold by a later sale and brought back from THAT: the first sale was never credited', async () => {
@@ -324,6 +411,42 @@ test('a list too long for its request to say what it sold is sold as before, and
   assert.deepEqual([booked(id), queueRow(id)[4]], [{ 44200: 15225000, PAY: -50000 }, 'approved']);
 });
 
+test('…one that only just fits is left out: what is written on the request later needs room; and when it does not fit the second time, the first one goes', async () => {
+  const LIMIT = queue.ACTION_JSON_MAX - 2000;
+  const length = (id) => queueRow(id)[2].length;
+  const padded = (n) => ({ aj: { note: 'x'.repeat(n) } });
+  stock();
+  const base = length((await stopped('BaleMovements', padded(0))).id);
+  stock();
+  const { id: over } = await stopped('BaleMovements', padded(LIMIT - base + 1));
+  assert.deepEqual([requestOf(over).sold, requestOf(over).enrichment.amountPaid], [undefined, 50000]);
+  await again(over);
+  closedOnce(over, 'found by its goods');
+  stock();
+  const { id } = await stopped('BaleMovements', padded(LIMIT - base));
+  assert.deepEqual([length(id), requestOf(id).sold.goods.length], [LIMIT, 2]);
+  await again(id, rates({ ...RATES, 44200: 1500 }, { ...PAID, paymentMode: 'Paid to Zenith' }));
+  assert.equal(requestOf(id).sold, undefined, 'it said 1,450');
+  closedOnce(id, 'at the rates of the second', { rate: { 44200: 1500, 9006: 2000 } });
+  await run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos', customer: 'Buyer One' });
+  assert.equal(owes('Buyer One'), 60 * 2000 - 50000, 'and what comes back is credited at them');
+  // No room for the rates either: they are saved by themselves, and a refusal of that is told.
+  stock();
+  const { res } = await cut((name) => name === 'details', () => executeApprovedAction(request(list({ note: 'x'.repeat(queue.ACTION_JSON_MAX - 300) })), '777', rates(RATES, PAID)));
+  assert.match(JSON.stringify(res.erpFailures || res.threw), /enrichment persist/);
+});
+
+test('a single door says what it sold as well, at the rate its own debit uses', async () => {
+  reset([...bale('8801', 2), than('8805', 1)]);
+  const snap = await w.snapSale('8801', '44200', 1450, { yards: 60, thans: 2 });
+  assert.deepEqual(requestOf(snap.id).sold.goods, [['44200', 1450, [['UID-8801-1#1', 30], ['UID-8801-2#2', 30]]]]);
+  // Its design was corrected on the sheet after the request was raised: it is charged as the card said.
+  const one = await run({ action: 'sell_than', customer: 'Buyer One', customerId: 'CUS-1', salesDate: DAY, warehouse: 'Lagos', packageNo: '8805', thanNo: 1, design: '9006', shade: '1', yards: 30 }, rates(RATES));
+  assert.deepEqual([requestOf(one.id).sold.goods, owes('Buyer One')], [[['44200', 2000, [['UID-8805-1#1', 30]]]], 60 * 1450 + 30 * 2000]);
+  await run({ action: 'return_than', packageNo: '8805', thanNo: 1, warehouse: 'Lagos', customer: 'Buyer One' });
+  assert.equal(owes('Buyer One'), 60 * 1450);
+});
+
 test('📸 Snap Sale has no second run: it is offered Mark as done or Reject, and rejected its goods are nobody\'s duplicate', async () => {
   const { allItemsGone } = w.req('services/saleStockCheck');
   reset(bale('8801', 3));
@@ -338,18 +461,30 @@ test('📸 Snap Sale has no second run: it is offered Mark as done or Reject, an
   assert.deepEqual([booked(sale), owes('Buyer One')], [{ 44200: 130500 }, 130500]);
 });
 
-test('what the admins read about it while it waits', async () => {
+test('what the admins read about it while it waits, wherever its goods are; nothing of the kind once it is approved', async () => {
   const cards = w.req('services/approvalCards');
   const { _internals } = w.req('services/consistencySentinel');
+  const FINISHES = /⚠️ The goods of this request left the shelf at an earlier ✅ Approve that stopped half-way\. Approve finishes it; nothing is sold or charged twice\.$/;
+  const reads = async (id) => {
+    const nightly = _internals.checkPendingSalesAlreadySold({ inventory: await w.inventoryRepository.getAll(true), pending: await queue.getAllPending(), now: Date.now() + 2 * 3600000 });
+    assert.deepEqual(nightly, [`Request ${id} is pending although its goods left the shelf at an earlier Approve that stopped half-way. Open it and Approve once: the bot finishes it. Nothing is sold or charged twice.`]);
+    const card = await cards.buildCardFromActionJSON(requestOf(id), {});
+    assert.match(card, FINISHES);
+    assert.doesNotMatch(card, /NOTHING|check before approving|restarts/);
+    // Its Approve goes the ordinary way: it is not offered "Mark as done".
+    assert.equal(w.req('services/saleStockCheck').allItemsGone(requestOf(id), await w.inventoryRepository.getAll(true)), false);
+  };
   stock();
-  const { id } = await stopped('BaleMovements');
-  const card = await cards.buildCardFromActionJSON(requestOf(id), {});
-  assert.match(card, /⚠️ 2 of 2 item\(s\) marked ⚠️ are sold to Buyer One on 01-Dec-2026 — this request's own half-done run\. Approve finishes it; nothing is sold or charged twice\./);
-  const check = async () => _internals.checkPendingSalesAlreadySold({ inventory: await w.inventoryRepository.getAll(true), pending: await queue.getAllPending(), now: Date.now() + 2 * 3600000 });
-  assert.match((await check()).join(), /is pending but 2 of 2 item\(s\) are already sold to Buyer One on 2026-12-01 by this request's own earlier run\. Open it and Approve once/);
-  await BETWEEN['a bale came back'][0]();
-  assert.match((await check()).join(), /1 of 2 item\(s\) are already sold/);
-  assert.match(await cards.buildCardFromActionJSON(requestOf(id), {}), /⚠️ 1 of 2 item\(s\) marked ⚠️/);
+  const { id } = await stopped('ledger 44200');
+  await reads(id);
+  await BETWEEN['all of it came back'][0]();
+  await reads(id); // on the shelf: it looks like a sale nobody approved yet
+  await sellBales(['8801', '8802'], RATES, { to: 'Buyer Two' });
+  await reads(id); // all of it with somebody else
+  await again(id);
+  closedOnce(id, 'its goods are elsewhere');
+  assert.deepEqual([owes('Buyer One'), owes('Buyer Two')], [-50000, goods]);
+  assert.doesNotMatch(await cards.buildCardFromActionJSON(requestOf(id), { decided: true }), /⚠️/);
 });
 
 /* ── a request that was stopped before this repair does not say what it sold ── */
@@ -394,4 +529,11 @@ test('…and it does not take the goods another sale says it sold, whatever thei
     assert.deepEqual([booked(id), owes('Buyer One')], [{ 44200: 48000 }, 91500], `${what}: 8801/1 is charged once`);
     assert.match(res.bundleReport.failedItems.map((f) => f.reason).join(), /already sold to Buyer One on 2026-12-01 under request/, what);
   }
+});
+
+test('…and a debit it wrote before its goods had a design is not written again under that design', async () => {
+  const id = await stoppedBefore(rates(RATES));
+  await w.req('services/accountingService').recordSale({ customer: 'Buyer One', customerId: 'CUS-1', yards: 120, pricePerYard: 1450, design: '', userId: '555', txnId: `${id}-sale` });
+  await again(id);
+  assert.deepEqual([booked(id), queueRow(id)[4]], [{ sale: 174000 }, 'approved']);
 });

@@ -96,3 +96,17 @@ test('RET-9: a request\'s details as a range for a write to another sheet: merge
   assert.equal((await repo.detailsWriter('R-9'))({ sold: {} }), null, 'not on the sheet');
   assert.equal(JSON.stringify(rowsNow()), before, 'it writes nothing itself');
 });
+
+test('RET-9: the decided requests of the last minute are kept from any full read, the waiting ones never among them', async () => {
+  repo._internals.forget();
+  assert.equal(repo.recentResolved(), null, 'nothing read yet');
+  setRows([
+    ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'],
+    ['R-1', '555', '{"action":"update_price"}', 'gate', 'Pending', 'c', '', ''],
+    ['R-2', '555', '{"action":"update_price"}', 'gate', 'approved', 'c', 'r', 'Emin'],
+  ]);
+  assert.equal((await repo.getAllWithRowIndex()).length, 2);
+  assert.deepEqual(repo.recentResolved().map((r) => r.requestId), ['R-2']);
+  await repo.updateStatus('R-1', 'rejected', 'r', 'Emin');
+  assert.equal(repo.recentResolved(), null, 'a decision ends it: the next reader looks again');
+});

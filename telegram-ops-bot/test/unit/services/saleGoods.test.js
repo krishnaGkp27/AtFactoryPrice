@@ -105,9 +105,10 @@ test('where its goods are now', () => {
     ['U1#1', 'here', 1], ['U2#2', 'back', 2], ['U3#3', 'gone', 3], ['U4#4', 'gone', 4], ['U5#5', 'gone', 5], ['U6#6', 'lost', null],
   ]);
   assert.deepEqual([now[0].at, now[0].rate, now[0].yards, now[0].item], [Date.parse(at(0)), 1450, 30, 0]);
+  // Put back by hand with his name left standing, or under a name of his the record does not carry.
+  const odd = [row('U1', 1, { status: 'available' }), row('U2', 2, { soldTo: 'Buyer 1', updatedAt: at(9) })];
+  assert.deepEqual(goods.whereabouts('S1', S1.actionJSON.sold, odd, { records: goods.read([S1]), isHis: () => true }).slice(0, 2).map((g) => g.state), ['gone', 'here']);
   // It came back and was sold to him again: it was credited all the same.
   const again = goods.read([S1, back(9, ['U1', 1]), sale('S3', 30, ['U1#1'])]);
   assert.equal(goods.whereabouts('S1', S1.actionJSON.sold, [row('U1', 1, { updatedAt: at(30) })], { records: again, isHis: () => true })[0].state, 'back');
-  assert.deepEqual(goods.stillOut(S1.actionJSON.sold, stock).map((g) => g.name), ['U1#1', 'U4#4']);
-  assert.deepEqual(goods.stillOut(S1.actionJSON.sold, null), []);
 });

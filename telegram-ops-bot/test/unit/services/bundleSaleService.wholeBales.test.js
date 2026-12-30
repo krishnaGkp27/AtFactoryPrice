@@ -35,3 +35,14 @@ test('buildApprovalPayload carries wholeBales only when there are some', () => {
   const without = svc.buildApprovalPayload(cart, { customer: '', salesDate: '2026-11-03', wholeBales: [] }, user);
   assert.ok(!('wholeBales' in without));
 });
+
+test('RET-9: a cart line from before its row had an id is still that row once it was sold and got one, not its twin', async (t) => {
+  const inventoryRepository = require(path.join(__dirname, '../../../src/repositories/inventoryRepository'));
+  const row = (rowIndex, baleUid, status) => ({ ...line('8801', 1), rowIndex, baleUid, status });
+  const cart = svc.emptyCart();
+  svc.addLines(cart, [{ ...line('8801', 1), baleUid: 'BAL-LEGACY-7' }]);
+  t.mock.method(inventoryRepository, 'getAll', async () => [row(7, 'BAL-LEGACY-7', 'available'), row(9, 'U-9', 'available')]);
+  assert.equal((await svc.reconcileWithLive(cart)).ok, true);
+  inventoryRepository.getAll.mock.mockImplementation(async () => [row(7, 'U-7', 'sold'), row(9, 'U-9', 'available')]);
+  assert.deepEqual((await svc.reconcileWithLive(cart)).dropped.map((d) => d.reason), ['sold']);
+});

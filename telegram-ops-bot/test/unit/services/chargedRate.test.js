@@ -651,6 +651,7 @@ test('…a return or an undo that lists what came back is read by its list, what
     [{ packageNo: '773', thanNo: 2, baleUid: '', ...listed, container: 'Mar26' }], 'one with no id of its own, by its container');
   const undo = r({ action: 'revert_sale_bundle', saleRefId: 'S1', cameBack });
   assert.deepEqual(older.returnedThans([undo]), want);
+  assert.deepEqual(older.returnedThans([{ ...undo, resolvedAt: '2026-12-05T10:00:09.000Z' }]).map((x) => x.at), [T, T], 'each by the write that put it back, not by the end of the request');
   assert.deepEqual([...older.undoneSales([undo])], [], 'it did not undo the sale as a whole');
   assert.deepEqual(older.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1], cameBack: [] })]), [], 'nothing came back');
   assert.deepEqual(older.returnedThans([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })]), [], 'an older undo is read by undoneSales');

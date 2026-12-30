@@ -137,13 +137,4 @@ function whereabouts(requestId, sold, inventory, { records, isHis }) {
   });
 }
 
-/**
- * The thans of a sale's record that read sold to its customer: what a card or a
- * nightly check says is out. Whether another sale has them since is not asked.
- */
-function stillOut(sold, inventory) {
-  const his = new Set((inventory || []).filter((r) => norm(r.status) === 'sold' && norm(r.soldTo) === norm(sold.to)).map(nameOf));
-  return thansOf(sold).filter((t) => his.has(t.name));
-}
-
-module.exports = { recordOf, thansOf, read, chargedFor, whereabouts, stillOut };
+module.exports = { recordOf, thansOf, read, chargedFor, whereabouts };

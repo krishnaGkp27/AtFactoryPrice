@@ -165,6 +165,12 @@ test('hints: a queued sale qualifies, an already-deducted transfer never does', 
         action: 'sale_bundle', customer: 'ALHAJI MUSA',
         items: [{ type: 'than', packageNo: 'B', warehouse: WH, design: DESIGN, yards: 30 }],
       },
+    }, { // RET-9 — one whose first Approve took its goods and then stopped: they are off the book
+      requestId: 'R-2', user: '555', status: 'pending', createdAt: '2026-08-09T08:00:00.000Z',
+      actionJSON: {
+        action: 'sale_bundle', customer: 'HAJIYA ZAINAB', sold: { at: '2026-08-09T09:00:00.000Z', to: 'HAJIYA ZAINAB', goods: [] },
+        items: [{ type: 'than', packageNo: 'A', warehouse: WH, design: DESIGN, yards: 30 }],
+      },
     }],
   });
   const out = await designMovementService.build({

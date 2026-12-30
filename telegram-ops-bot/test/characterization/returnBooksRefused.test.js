@@ -329,8 +329,10 @@ test('a refused audit line does not leave a booked return waiting', async () => 
     await sellThans(['8801/1', '8801/2'], 1450);
     const r = await raise();
     await approve(r.id, '777');
-    await refusing(audit, 'append', (n, [event]) => /^return_/.test(event), () => approve(r.id, '888'));
+    const { reply } = await refusing(audit, 'append', (n, [event]) => /^return_|^approval_approved/.test(event), () => approve(r.id, '888'));
     assert.deepEqual([queueRow(r.id)[4], credited()], ['approved', 87000], name);
+    assert.match(reply, /Credited/, `${name}: and it is told as done`);
+    assert.doesNotMatch(reply, /failed|rate-limiting/i, name);
   }
 });
 
@@ -357,6 +359,8 @@ test('a sale that says what it sold is undone in one write: refused, nothing mov
   assert.deepEqual([states(), queueRow(id)[4], credited()], [all('sold'), 'pending', 0]);
   await w.inventoryService.executeApprovedAction(id, '777');
   assert.deepEqual([states(), queueRow(id)[4], credited()], [all('available'), 'approved', 174000]);
+  const lines = w.fake._store.get('BaleMovements').slice(1).filter((r) => /^sold/.test(r[7]));
+  assert.deepEqual(lines.map((r) => [r[2], Number(r[6]), r[8], r[9], r[10]]), [['8801', 2, 'available @ Lagos', 'return', 'Buyer One'], ['8802', 2, 'available @ Lagos', 'return', 'Buyer One']], 'the history reads as before: goods back from him');
   // It landed, its answer was lost and the sheet cannot be read: one line for all of it.
   id = undo(await soldAsOne(['8801', '8802']));
   await assert.rejects(connectionDown('batchUpdateRanges', 1, 4, () => w.inventoryService.executeApprovedAction(id, '777')),
@@ -370,6 +374,45 @@ test('a sale that says what it sold is undone in one write: refused, nothing mov
   try { ({ res } = await revert(sale)); } finally { inventory.markRowsAvailable = put; }
   assert.deepEqual([res.ok, res.message], [false, 'Its goods changed while this was approved. Nothing was reverted. Tap again.']);
   assert.deepEqual([states(), credited()], [all('sold'), 0]);
+});
+
+test('…and is reversed at what it charged, whatever figure its rows show; goods another sale sold since stay, and are named so', async () => {
+  reset(bale('8801', 2));
+  const sale = await sellBales(['8801'], { 44200: 3.26 });
+  ['8801/1', '8801/2'].forEach((t) => { w.cellsOf(t)[9] = '3'; }); // the column shows whole figures
+  inventory.invalidateCache();
+  assert.equal((await revert(sale)).res.ok, true);
+  assert.equal(Number(credited().toFixed(2)), 195.6);
+  // Put back in the sheet by hand and sold to him again: that sale's.
+  reset([...bale('8801', 1), ...bale('8802', 1)]);
+  const first = await sellBales(['8801', '8802'], { 44200: 1450 });
+  Object.assign(w.cellsOf('8801/1'), { 7: 'available', 11: '', 12: '' });
+  inventory.invalidateCache();
+  await sellBales(['8801'], { 44200: 1500 });
+  const id = w.request({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' });
+  await approve(id, '777');
+  assert.match((await approve(id, '888')).reply, /Left as they are: 8801\/1 \(sold by another sale\)/);
+  assert.deepEqual([statusOf('8801/1'), statusOf('8802/1'), credited()], ['sold', 'available', 43500]);
+});
+
+test('a return of goods from before ids: the closed request names the container; one that got its id meanwhile comes back all the same', async () => {
+  const older = () => { reset([than('8801', 1, { uid: '', batch: 'Mar26' }), than('8801', 1, { uid: '', batch: 'Jul26', status: 'sold', to: 'Buyer Two', on: '2026-07-10' })]); };
+  older();
+  await sellThans(['8801/1'], 1450);
+  w.asOlderSales();
+  const back = await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos', customer: 'Buyer One' });
+  const { at, ...named } = w.requestOf(back.id).cameBack[0];
+  assert.deepEqual([w.requestOf(back.id).cameBack.length, named, !!at], [1, { packageNo: '8801', thanNo: 1, warehouse: 'Lagos', container: 'Mar26' }, true]);
+  // scripts/backfill-legacy-uids.js ran between the typed line and the second signature.
+  reset([than('8801', 1, { uid: '' })]);
+  await sellThans(['8801/1'], 1450);
+  w.asOlderSales();
+  const r = await typedReturn('Return 8801/1');
+  w.cellsOf('8801/1')[17] = 'U-GIVEN';
+  inventory.invalidateCache();
+  await approve(r.id, '777');
+  await approve(r.id, '888');
+  assert.deepEqual([statusOf('8801/1'), queueRow(r.id)[4], credited()], ['available', 'approved', 43500]);
 });
 
 test('a whole sale undone, refused at the second bale: the first is reversed, the rest is named and can be returned', async () => {

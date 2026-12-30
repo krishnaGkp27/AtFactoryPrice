@@ -385,8 +385,10 @@ function checkPendingSalesAlreadySold({ inventory, pending, now }) {
     // QTA-2 — a bundle whose earlier run flipped some (or all) of its thans
     // and died before the books: not "gone" (the executor restarts it), but
     // an admin must still be told it is waiting.
-    if (aj.action === 'sale_bundle') {
-      const own = aj.sold ? [...new Set(require('./saleGoods').stillOut(aj.sold, inventory).map((t) => t.item))] : require('./saleRestart').ownRowsByItem(aj, inventory);
+    if (aj.action === 'sale_bundle' && aj.sold) { // RET-9 — it says so itself, wherever those goods are now
+      findings.push(`Request ${q.requestId} is pending${days ? ` for ${days}d` : ''} although its goods left the shelf at an earlier Approve that stopped half-way. Open it and Approve once: the bot finishes it. Nothing is sold or charged twice.`);
+    } else if (aj.action === 'sale_bundle') {
+      const own = require('./saleRestart').ownRowsByItem(aj, inventory);
       if (own.length) {
         const total = Array.isArray(aj.items) ? aj.items.length : own.length;
         findings.push(`Request ${q.requestId} is pending${days ? ` for ${days}d` : ''} but ${own.length} of ${total} item(s) are already sold to ${aj.customer || 'its customer'} on ${aj.salesDate || 'its date'} by this request's own earlier run. Open it and Approve once: the bot finishes it — puts them back and sells the whole request afresh, or, if that run already booked the sale, only closes it. Nothing is charged twice.`);
