@@ -1052,7 +1052,11 @@ const inTurn = (fn) => (...args) => mutex.runExclusive('inventory-rates', () => 
 async function putBack(rows, send) {
   try { await send(); } catch (e) {
     if (sheets.wasRefused(e)) throw e;
-    const live = new Map((await getAll(true).catch(() => [])).map((r) => [r.rowIndex, r]));
+    const sheetNow = await sheets.lookAgain(() => getAll(true));
+    if (!sheetNow) {
+      throw Object.assign(new Error('Google did not say whether the goods are back, and the sheet cannot be read now. Look at the bale first: if it is on the shelf, credit the customer by hand and ❌ Reject this request; if not, tap ✅ Approve again'), { code: 'SHEETS_UNKNOWN', cause: e });
+    }
+    const live = new Map(sheetNow.map((r) => [r.rowIndex, r]));
     const isBack = (was) => {
       const now = live.get(was.rowIndex);
       return !!now && now.packageNo === was.packageNo && now.thanNo === was.thanNo && now.status === 'available' && now.updatedAt !== was.updatedAt;

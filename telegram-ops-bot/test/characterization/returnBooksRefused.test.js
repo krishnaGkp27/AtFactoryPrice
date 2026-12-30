@@ -149,6 +149,48 @@ test('a write that landed although its answer was lost: the goods are back, so t
   }
 });
 
+/** Write number `at` to the stock sheet lands, its answer is lost, and the next `dark` reads of the sheet fail as well. */
+async function connectionDown(fn, at, dark, work) {
+  const sheets = w.req('repositories/sheetsClient');
+  const { [fn]: write, readRange: read } = sheets;
+  let writes = 0;
+  let left = 0;
+  sheets[fn] = async (sheet, ...rest) => {
+    await write(sheet, ...rest);
+    if (sheet !== 'Inventory') return;
+    writes += 1;
+    if (writes === at) { left = dark; throw new Error('socket hang up'); }
+  };
+  sheets.readRange = async (sheet, ...rest) => {
+    if (sheet === 'Inventory' && left > 0) { left -= 1; throw new Error('socket hang up'); }
+    return read(sheet, ...rest);
+  };
+  try { return await work(); } finally { Object.assign(sheets, { [fn]: write, readRange: read }); }
+}
+
+test('…also when the sheet cannot be read for a moment; when it stays unreadable the admin is told that it is not known', async () => {
+  for (const [name, raise, named] of DOORS) {
+    const down = async (at, dark) => {
+      reset(bale('8801', 3));
+      await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+      const r = await raise();
+      await approve(r.id, '777');
+      const { reply } = await connectionDown('updateRange', at, dark, () => approve(r.id, '888'));
+      return { reply, state: [queueRow(r.id)[4], credited()] };
+    };
+    assert.deepEqual((await down(1, 3)).state, ['approved', 130500], name);
+    const first = await down(1, 99);
+    assert.deepEqual(first.state, ['pending', 0], name);
+    assert.match(first.reply, /Google did not say whether the goods are back.*if it is on the shelf, credit the customer by hand and ❌ Reject this request; if not, tap ✅ Approve again/, name);
+    const second = await down(2, 4);
+    assert.deepEqual(second.state, ['approved', 43500], name);
+    assert.ok(second.reply.includes(`${named([2, 3])} (the write of the first of them was not answered: if it is on the shelf, credit it by hand; send another return for the others)`), second.reply);
+  }
+  const sale = await soldAsOne(['8801', '8802', '8803']);
+  const undone = await connectionDown('batchUpdateRanges', 2, 4, () => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' }));
+  assert.equal(undone.res.creditNote, '⚠️ Left as they are: 8802 (its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods); 8803 (not saved, use ↩️ Return goods for them).');
+});
+
 test('refused at the first than: nothing moved, the request waits, the next Approve does it all', async () => {
   for (const [name, raise] of DOORS) {
     reset(bale('8801', 3));
@@ -233,8 +275,8 @@ test('goods back, nothing else written: the approving admin is told who is owed 
     assert.deepEqual([statusOf('8801/3'), queueRow(r.id)[4], credited()], ['available', 'pending', 0], name);
     assert.match(reply, /Applied\. Only the request could not be marked approved \(/, name);
     assert.match(reply, /NOT on the books, post it by hand: .*Buyer One is owed 130,500 \(3 thans, 90 yd\)/, name);
-    assert.match(reply, /The goods are back: ✅ Approve again takes only what is still sold, ❌ Reject closes the request\./, name);
-    assert.doesNotMatch(reply, /Mark as done/, `${name}: a return is never offered it`);
+    assert.match(reply, /The goods are back\. ❌ Reject closes the request\./, name);
+    assert.doesNotMatch(reply, /Mark as done|Approve again/, `${name}: a return is never offered the one; the other would take the goods back from his next sale`);
   }
   // A whole sale undone says the same.
   const sale = await soldAsOne(['8801']);
@@ -242,7 +284,53 @@ test('goods back, nothing else written: the approving admin is told who is owed 
   await approve(id, '777');
   const { reply } = await outage(() => approve(id, '888'));
   assert.match(reply, /post it by hand: .*sale reversal 44200, 87,000 not credited/);
-  assert.match(reply, /The goods are back:/);
+  assert.match(reply, /The goods are back\. ❌ Reject/);
+});
+
+test('…and when it is not known whether the credit reached the ledger, it is not called missing', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const ledger = w.req('repositories/ledgerRepository');
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 2));
+    await sellThans(['8801/1', '8801/2'], 1450);
+    const r = await raise();
+    await approve(r.id, '777');
+    // The real ledger writer: its append is not answered and the ledger cannot be read; nor can the request be closed.
+    const { appendRows, readRange } = sheets;
+    const { recordReturn } = books;
+    books.recordReturn = (d) => ledger.append({ entry_id: 'LE-9', txn_id: d.txnId, credit: d.yards * d.pricePerYard });
+    sheets.appendRows = async (sheet, ...x) => { if (sheet === 'Ledger_Entries') throw new Error('socket hang up'); return appendRows(sheet, ...x); };
+    sheets.readRange = async (sheet, ...x) => { if (sheet === 'Ledger_Entries') throw new Error('socket hang up'); return readRange(sheet, ...x); };
+    let reply;
+    try { ({ reply } = await refusing(queueRepo, 'updateStatus', () => true, () => approve(r.id, '888'))); } finally { Object.assign(sheets, { appendRows, readRange }); books.recordReturn = recordReturn; }
+    assert.match(reply, /It is not known whether this is on the books: .*Buyer One is owed 87,000 \(2 thans, 60 yd\): Google did not say.*Look at the statement first; post it only if it is not there\./, name);
+    assert.doesNotMatch(reply, /NOT on the books/, name);
+  }
+});
+
+test('a bale edit whose closing write is refused says what it changed and how the request is closed, nothing about goods', async () => {
+  const edits = w.req('services/baleEditService');
+  const edit = async (change) => {
+    reset(bale('8801', 2));
+    const rows = await inventory.getAll(true);
+    const id = w.request({
+      action: 'edit_bale', packageNo: '8801', warehouse: 'Lagos', baleKey: w.req('services/baleIdentity').baleKey(rows[0]),
+      snapshot: edits.snapshotOf(rows), numberRows: [], edits: { header: {}, yards: {}, ...change }, label_file_id: 'LBL',
+    });
+    await approve(id, '777');
+    const { reply } = await refusing(queueRepo, 'updateStatus', () => true, () => approve(id, '888'));
+    assert.doesNotMatch(reply, /goods are back|Mark as done/);
+    assert.equal(queueRow(id)[4], 'pending');
+    return { id, reply };
+  };
+  const added = await edit({ add: [{ yards: 25 }] });
+  assert.match(added.reply, /Bale 8801 corrected — 0 row\(s\) updated, 1 than\(s\) added\.[^]*❌ Reject closes the request\./);
+  assert.match((await approve(added.id, '888')).reply, /changed since this edit was proposed/, 'a second run changes nothing');
+  assert.equal(statusOf('8801/3'), 'available');
+  const renumbered = await edit({ number: '8810' });
+  assert.match(renumbered.reply, /Bale 8801 is now 8810[^]*✅ Approve again closes the request\./);
+  await approve(renumbered.id, '888');
+  assert.equal(queueRow(renumbered.id)[4], 'approved');
 });
 
 test('…and when the credit did reach the ledger, the message says so and names nothing as missing', async () => {

@@ -16,10 +16,11 @@ const BASE_DELAY_MS = 2000;
 /**
  * RET-9 — a call Google never answers ends in an error, as a dropped connection
  * does. Without a limit it held its request, and whatever waits for the same
- * lock (every sale and price change, `inventory-rates`), until a restart. Far
- * above what the largest read or append takes.
+ * lock (every sale and price change, `inventory-rates`), until a restart. Google
+ * ends a request of its own accord after 180 seconds: above that, what the sheet
+ * reads after a call was cut off is final.
  */
-const CALL_TIMEOUT_MS = 2 * 60 * 1000;
+const CALL_TIMEOUT_MS = 200 * 1000;
 
 /** True for a quota / rate-limit refusal (gaxios reports the code as a NUMBER or a STRING). */
 function isQuotaError(err) {
@@ -92,9 +93,30 @@ async function withRetry(fn, label = 'sheets', kind = 'reads', opts = {}) {
         logger.error(`[${label}] Sheets quota still refused after ${MAX_RETRIES} retries: ${err?.message}`);
         throw quotaExhaustedError(err, label, kind);
       }
+      if (err?.config && !err.response) { // no answer came: the library's own text names the workbook and tells an admin nothing
+        logger.error(`[${label}] no answer from Google Sheets: ${err.message}`);
+        throw Object.assign(new Error(`Google Sheets did not answer (${label})`), { code: err.code, cause: err });
+      }
       throw err;
     }
   }
+}
+
+/**
+ * RET-9 — did a write land whose answer does not say? `look` reads the sheet and
+ * tells. The connection that lost the answer can still be down, so the read is
+ * tried again for a while.
+ * @param {Function} look
+ * @returns {Promise<*>} what `look` answered; null when the sheet could not be read
+ */
+async function lookAgain(look) {
+  const since = _governor.now();
+  for (const wait of [0, 2000, 5000, 15000]) {
+    if (_governor.now() - since > 60000) break;
+    await _governor.sleep(wait);
+    try { return await look(); } catch (e) { logger.warn(`[sheets] not readable yet after a lost answer: ${e.message}`); }
+  }
+  return null;
 }
 
 /* ── QTA-1: client-side write governor ─────────────────────────────────────
@@ -184,6 +206,7 @@ async function getSheets() {
   auth = new google.auth.GoogleAuth({
     credentials: creds,
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+    clientOptions: { transporterOptions: { timeout: CALL_TIMEOUT_MS } }, // the sign-in too: every call waits for it
   });
   const authClient = await auth.getClient();
   sheets = google.sheets({ version: 'v4', auth: authClient, timeout: CALL_TIMEOUT_MS });
@@ -527,7 +550,7 @@ module.exports = {
   updateRange,
   findRowIndex,
   batchUpdateRanges,
-  atomicWrite, wasRefused,
+  atomicWrite, wasRefused, lookAgain,
   getSheetNames,
   addSheet,
   columnLetter,

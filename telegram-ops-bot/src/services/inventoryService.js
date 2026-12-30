@@ -1052,7 +1052,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   const erpFailures = [];
   const recordErpFailure = async (stage, e) => {
     logger.error(`H6 erp hook failed [${requestId}] ${stage}: ${e.message}`);
-    erpFailures.push({ stage, error: e.message });
+    erpFailures.push({ stage, error: e.message, ...(e.code === 'SHEETS_UNKNOWN' ? { unknown: true } : {}) });
     try {
       await auditLogRepository.append('erp_hook_failed', { requestId, stage, error: e.message }, approvedBy);
     } catch { /* audit is best-effort here */ }
@@ -1070,11 +1070,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   };
   // Thans go back one write at a time. When Google refuses one, the ones
   // before it are credited and the rest are named: they are still the customer's.
-  const NOT_SAVED = 'not saved, send another return for them';
+  const notSaved = (e) => (e.code === 'SHEETS_UNKNOWN'
+    ? 'the write of the first of them was not answered: if it is on the shelf, credit it by hand; send another return for the others'
+    : 'not saved, send another return for them');
   // RET-9 — a refused ledger entry names who is owed what: the credit is
   // posted by hand from this line, and an older card may show another figure.
   const owedError = (e, buyer, amount, tally) => (amount > 0
-    ? new Error(`${buyer || 'the buyer'} is owed ${require('./returnRate').amountText(amount)} (${tally}): ${e.message}`) : e);
+    ? Object.assign(new Error(`${buyer || 'the buyer'} is owed ${require('./returnRate').amountText(amount)} (${tally}): ${e.message}`), { code: e.code }) : e);
   const thansTally = (n, yards) => `${n} than${n === 1 ? '' : 's'}, ${yards} yd`;
 
   if (aj.action === 'sell_than') {
@@ -1311,7 +1313,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       } catch (e) {
         if (!results.length) throw e; // nothing is back yet: the request waits
         logger.error(`return_thans ${requestId}: stopped at than ${row.thanNo}, ${results.length} back: ${e.message}`);
-        skipped.push({ thanNo: mine.slice(at).map((m) => m.thanNo).join(', '), why: NOT_SAVED });
+        skipped.push({ thanNo: mine.slice(at).map((m) => m.thanNo).join(', '), why: notSaved(e) });
         break;
       }
       // markThanAvailable hands back soldToPrior per than. Assert it still
@@ -1466,7 +1468,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       } catch (e) {
         if (!flipped.length) throw e; // nothing is back yet: the request waits
         logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
-        skipped.push({ tok: perBale(items.slice(at)), why: NOT_SAVED });
+        skipped.push({ tok: perBale(items.slice(at)), why: notSaved(e) });
         break;
       }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
@@ -2786,6 +2788,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // RET-3 tail; that tail is the one channel that reaches approver AND
     // requester, so the edit says what it changed through it.
     creditNote = customMessage;
+    // A second run finds a corrected number and closes the request; it takes
+    // any other finished edit for a bale that changed since.
+    afterApplyHint = `${customMessage}\n${r.number ? '✅ Approve again' : '❌ Reject'} closes the request.`;
     // WH-R1 — an added than lands in the bale's own store (the snapshot's
     // rows); at a removed store it is accepted and every admin is told.
     if (r.appended > 0) backTo.push(((aj.snapshot || [])[0] || {}).warehouse || aj.warehouse);
@@ -3090,10 +3095,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // wording further down names "Mark as done", which only a sale is offered.)
       // FIX-RETURNBOOKS — goods that came back: this message is the only one
       // that says what was credited and what the customer is still owed.
+      const named = (lead, list) => (list.length ? `${lead}: ${list.map((f) => `${f.stage}: ${f.error}`).join('; ')}.` : '');
       const hint = afterApplyHint || [
         creditNote || '',
-        erpFailures.length ? `NOT on the books, post it by hand: ${erpFailures.map((f) => `${f.stage}: ${f.error}`).join('; ')}.` : '',
-        'The goods are back: ✅ Approve again takes only what is still sold, ❌ Reject closes the request.',
+        named('NOT on the books, post it by hand', erpFailures.filter((f) => !f.unknown)),
+        named('It is not known whether this is on the books', erpFailures.filter((f) => f.unknown)),
+        // Never "approve again": by then the goods can be sold to him once more.
+        'The goods are back. ❌ Reject closes the request.',
       ].filter(Boolean).join('\n');
       const quota = !!(e && e.code === 'SHEETS_QUOTA');
       const why = quota ? 'Google Sheets is rate-limiting writes' : ((e && e.message) || 'the request could not be written');

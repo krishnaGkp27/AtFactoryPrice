@@ -38,26 +38,36 @@ async function getAll() {
 }
 
 /**
- * FIX-RETURNBOOKS — an entry whose answer was lost may be on the sheet all the
- * same. It is looked for by its own id before the write counts as failed: a
- * credit named as missing is posted by hand, and the customer got it twice.
+ * FIX-RETURNBOOKS — entries that are written once. A lost answer, or a 503, does
+ * not say whether Google wrote them: they are looked for by the first one's id
+ * before they are sent again, and before the write counts as failed. An entry
+ * named as missing is posted by hand, and the customer got it twice.
  */
-async function append(entry) {
-  try {
-    await sheets.appendRows(SHEET, [[
-      entry.entry_id, entry.txn_id, entry.date, entry.account_code, entry.ledger_name,
-      entry.debit || 0, entry.credit || 0, entry.narration || '',
-      entry.created_by || '', entry.created_at || new Date().toISOString(),
-      entry.customer_id || '', entry.bank_account || '',
-    ]]);
-  } catch (e) {
-    const there = !sheets.wasRefused(e) && !!entry.entry_id && (await getAll().catch(() => [])).some((x) => x.entry_id === entry.entry_id);
-    if (!there) throw e;
+async function writeOnce(rows) {
+  for (let sent = 1; ; sent += 1) {
+    try { return await sheets.appendRows(SHEET, rows, { retry503: false }); } catch (e) {
+      if (sheets.wasRefused(e) || !rows[0][0]) throw e;
+      const there = await sheets.lookAgain(async () => (await getAll()).some((x) => x.entry_id === String(rows[0][0])));
+      if (there) return undefined;
+      if (there === null) {
+        throw Object.assign(new Error('Google did not say whether the entry was written, and the ledger cannot be read now. Look at the statement first; post it only if it is not there'), { code: 'SHEETS_UNKNOWN', cause: e });
+      }
+      if (sent === 3 || Number(e.code || (e.response && e.response.status)) !== 503) throw e;
+    }
   }
 }
 
+async function append(entry) {
+  await writeOnce([[
+    entry.entry_id, entry.txn_id, entry.date, entry.account_code, entry.ledger_name,
+    entry.debit || 0, entry.credit || 0, entry.narration || '',
+    entry.created_by || '', entry.created_at || new Date().toISOString(),
+    entry.customer_id || '', entry.bank_account || '',
+  ]]);
+}
+
 async function appendPair(debitEntry, creditEntry) {
-  await sheets.appendRows(SHEET, [
+  await writeOnce([
     [debitEntry.entry_id, debitEntry.txn_id, debitEntry.date, debitEntry.account_code, debitEntry.ledger_name,
      debitEntry.debit || 0, 0, debitEntry.narration || '', debitEntry.created_by || '', debitEntry.created_at || new Date().toISOString(),
      debitEntry.customer_id || '', debitEntry.bank_account || ''],
