@@ -113,6 +113,10 @@ test('claimsRow: pending / booked / any — another request, same customer (any 
   const thanItem = { ...base, actionJSON: { action: 'sell_than', customer: 'Ayubal Ansari', salesDate: '2026-09-25', packageNo: '771', thanNo: 1 } };
   assert.equal(R.claimsRow(thanItem, rowK, ctx('booked')), false);
   assert.equal(R.claimsRow(thanItem, mine('771', 1), ctx('booked')), true);
+  // By its own id where both have one: whatever the bale is called now, not the same number on another bale, and that than only.
+  const byId = (baleUid) => ({ ...base, actionJSON: { ...base.actionJSON, items: [{ type: 'than', packageNo: '771', thanNo: 3, baleUid }] } });
+  const own = (o) => R.claimsRow(byId('U-3'), { ...rowK, baleUid: 'U-3', ...o }, ctx('booked'));
+  assert.deepEqual([own({}), own({ packageNo: '791' }), own({ baleUid: 'U-9' }), own({ thanNo: 4 }), own({ baleUid: '' })], [true, true, false, false, true]);
   assert.equal(R.claimsRow({ ...base, actionJSON: { action: 'sell_package', customer: 'Ayubal Ansari', salesDate: '2026-09-25', packageNo: '771' } }, rowK, ctx('booked')), true);
 });
 
@@ -239,6 +243,7 @@ test('cameBackAfter: this than, in this store, after the sale, and written again
   assert.equal(ask({ warehouse: 'IDUMOTA' }), false, 'the same number in another store');
   assert.equal(ask({}, {}, day(6)), false, 'before the sale');
   assert.equal(ask({}, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'named, and left where it was');
+  assert.equal(ask({}, { updatedAt: '' }), false, 'only named, and the row does not say when it was written');
   assert.equal(ask({ listed: true }, { updatedAt: '' }), true, 'listed: it came back, whatever wrote the row since');
   assert.equal(ask({ listed: true }, {}, day(6)), false, '…but before the sale');
   assert.equal(ask({ listed: true }, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'a than that is back and sold was written again: this is another bale\'s');
