@@ -481,7 +481,7 @@ test('a customer\'s payment approved again after an outage is booked once, where
   assert.match((await approve(stranger, '888')).reply, /Customer "Nobody Known" not found/);
   assert.deepEqual([queueRow(stranger)[4], pair()], ['pending', []]);
   // The ledger cannot be read before anything is written.
-  await once(({ readRange }) => ({ readRange: async (sheet, ...x) => (sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)) }), /the ledger cannot be read now, nothing was recorded\. Tap ✅ Approve again/, []);
+  await once(({ readRange }) => ({ readRange: async (sheet, ...x) => (sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)) }), /the ledger cannot be read now, so nothing was recorded this time\. Tap ✅ Approve again/, []);
 });
 
 test('…a payment that is on the ledger: a balance cell that is not written never makes it read as failed, and it is not rejected', async () => {

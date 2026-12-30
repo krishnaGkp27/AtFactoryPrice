@@ -1692,7 +1692,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const txnId = `${requestId}-PAY`;
     const again = (what, e) => Object.assign(new Error(`${what}. Tap ✅ Approve again in a minute: a payment is booked once`), { code: e.code, cause: e });
     let ledger;
-    try { ledger = await require('../repositories/ledgerRepository').getAll(); } catch (e) { throw again('the ledger cannot be read now, nothing was recorded', e); }
+    try { ledger = await require('../repositories/ledgerRepository').getAll(); } catch (e) { throw again('the ledger cannot be read now, so nothing was recorded this time', e); }
     let cellWritten = false; // the entry is there: an earlier Approve can have stopped before the balance cell
     if (!ledger.some((e) => e.txn_id === txnId)) {
       const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user, txnId })
