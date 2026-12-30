@@ -201,6 +201,16 @@ test('➕ Add more merges a second line; a line with nothing sold still answers'
   assert.match(text, /➕ Added 1 bale\./);
   assert.match(text, /👤 ABBA · 1t · 30 yd[\s\S]*👤 Kafaya · 1B · 60 yd/);
   assert.match(text, /• 6210 — nothing sold — all 1 than in stock/);
+  // A than of a bale on the card: unticked by hand, then typed by its number, it counts as added.
+  const adds = async (line, before = () => {}) => {
+    await controller.handleCallbackQuery(bot, cb('rb:more', EMP, sessionStore.get(EMP).flowMessageId));
+    before(sessionStore.get(EMP).bales);
+    await controller.handleMessage(bot, message(line));
+    return (lastText(bot).replace(/\\/g, '').match(/➕ Added [^.]*\.|_Nothing new was added\._/) || [])[0];
+  };
+  const thanOf = (bales, n) => bales.find((b) => b.packageNo === '7002').thans.find((t) => t.thanNo === n);
+  assert.equal(await adds('7002/1'), '_Nothing new was added._');
+  assert.equal(await adds('7002/1', (bales) => { thanOf(bales, '1').picked = false; }), '➕ Added 1 than.');
   const bot2 = createFakeBot();
   sessionStore.clear(EMP);
   await controller.handleMessage(bot2, message('Return 6210'));

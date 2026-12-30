@@ -79,11 +79,23 @@ test('loadLine: a bale named again adds the thans it does not hold yet, in one l
     const { bales, notLoaded } = loadLine(line, SHEET);
     assert.deepEqual([bales.length, notLoaded], [1, [{ packageNo: '771', reason: 'already on the list' }]]);
   }
+  // One it holds and one it does not.
+  assert.deepEqual(list(loadLine([than('771', 1, 2), than('771', 2, 3)], SHEET)), ['771/1+2+3']);
   // ➕ Add more: a than he unticked stays unticked, and the bales on the card before are left as they were.
   one.bales[0].thans[1].picked = false;
   const more = loadLine([than('771', 5), than('6189', 6)], SHEET, one.bales);
   assert.deepEqual([list(more), list(one)], [['771/1+2-+3+5', '6189/5'], ['771/1+2-+3', '6189/5']]);
   assert.deepEqual(more.notLoaded, [{ packageNo: '6189/6', reason: 'not sold — left out' }]);
+  assert.deepEqual(list(loadLine([{ packageNo: '771' }], SHEET, more.bales)), ['771', '6189/5'], 'the whole bale, its unticked than still off');
+  assert.equal(loadLine([{ packageNo: '771' }], SHEET, more.bales).bales[0].thans.find((t) => t.thanNo === '2').picked, false);
+  // Named by its number it is ticked again, alone or beside a new one.
+  const named = loadLine([than('771', 2)], SHEET, more.bales);
+  assert.deepEqual([list(named), named.notLoaded], [['771/1+2+3+5', '6189/5'], []]);
+  assert.deepEqual(list(loadLine([than('771', 2, 4)], SHEET, more.bales)), ['771/1+2+3+4+5', '6189/5']);
+  // One on the card that somebody else has brought back since is left out, and said.
+  const since = SHEET.map((r) => (r.packageNo === '771' && r.thanNo === 1 ? { ...r, status: 'available', soldTo: '' } : r));
+  const later = loadLine([than('771', 4)], since, loadLine([than('771', 1, 3)], SHEET).bales);
+  assert.deepEqual([list(later), later.notLoaded], [['771/3+4'], [{ packageNo: '771/1', reason: 'not sold — left out' }]]);
 });
 
 test('buildActionJSON groups by buyer, marks whole bales, credits at each than\'s own rate', async () => {

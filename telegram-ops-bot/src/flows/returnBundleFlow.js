@@ -123,8 +123,8 @@ function loadLine(items, rows, existing = []) {
     const typed = Array.isArray(it.thans) ? it.thans.map(String) : [];
     const on = bales.findIndex((b) => pkgKey(b.packageNo) === k);
     const had = on >= 0 ? bales[on] : null;
-    const holds = (n) => had.thans.some((t) => t.thanNo === n);
-    if (had && (had.whole || had.needPick || it.count || (typed.length && typed.every(holds)))) {
+    const ticked = (n) => had.thans.some((t) => t.thanNo === n && t.picked);
+    if (had && (had.whole || had.needPick || it.count || (typed.length && typed.every(ticked)))) {
       notLoaded.push({ packageNo: raw, reason: 'already on the list' });
       continue;
     }
@@ -155,8 +155,8 @@ function loadLine(items, rows, existing = []) {
     let needPick = 0;
     if (typed.length) {
       whole = false;
-      const want = typed;
-      picked = sold.filter((r) => want.includes(String(r.thanNo)) || (had && holds(String(r.thanNo))));
+      const want = had ? [...new Set([...had.thans.map((t) => t.thanNo), ...typed])] : typed;
+      picked = sold.filter((r) => want.includes(String(r.thanNo)));
       const missing = want.filter((n) => !sold.some((r) => String(r.thanNo) === n));
       if (!picked.length) {
         notLoaded.push({
@@ -171,7 +171,7 @@ function loadLine(items, rows, existing = []) {
       needPick = Number(it.count) || 0;
     }
     const first = sold[0];
-    const dropped = (n) => had && had.thans.some((t) => t.thanNo === n && !t.picked); // unticked by hand: stays so
+    const dropped = (n) => had && !typed.includes(n) && had.thans.some((t) => t.thanNo === n && !t.picked); // unticked by hand: stays so until it is named
     const bale = {
       packageNo: String(first.packageNo).trim(),
       warehouse: String(first.warehouse || '').trim(),
@@ -916,8 +916,9 @@ async function handleText(bot, msg) {
     const { rows } = await snapshotFor(userId);
     const { bales, notLoaded } = loadLine(parsed.items, rows, session.bales || []);
     const added = bales.length - (session.bales || []).length;
-    const thansIn = (list) => (list || []).reduce((n, b) => n + b.thans.length, 0);
-    const more = thansIn(bales) - thansIn(session.bales);
+    const ticksOf = (list) => (list || []).flatMap((b) => b.thans.filter((t) => t.picked).map((t) => `${b.packageNo}/${t.thanNo}`));
+    const before = new Set(ticksOf(session.bales));
+    const more = ticksOf(bales).filter((t) => !before.has(t)).length;
     await resolveBuyers(bales);
     session.bales = bales;
     session.notLoaded = notLoaded;   // the earlier "not loaded" list is superseded by this line's
