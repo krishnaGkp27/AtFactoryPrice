@@ -409,8 +409,6 @@ test('a customer\'s payment approved again after an outage is booked once, where
     appendRows: async (sheet, ...x) => { await appendRows(sheet, ...x); if (sheet === 'Ledger_Entries') { dark = true; cut(); } },
     readRange: async (sheet, ...x) => (dark && sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)),
   }), /Google did not say whether the payment was recorded\. Tap ✅ Approve again in a minute: a payment is booked once/, BOTH);
-  // It is there; the balance cell behind it was refused.
-  await once(({ updateRange }) => ({ updateRange: async (sheet, ...x) => (sheet === 'Customers' ? cut() : updateRange(sheet, ...x)) }), /socket hang up/, BOTH);
   // Somebody who is not on the customer list: nothing is written, the request waits.
   reset([]);
   const stranger = w.request({ action: 'record_payment', customer: 'Nobody Known', customerId: '', amount: 50000, method: 'Cash' });
@@ -419,6 +417,43 @@ test('a customer\'s payment approved again after an outage is booked once, where
   assert.deepEqual([queueRow(stranger)[4], pair()], ['pending', []]);
   // The ledger cannot be read before anything is written.
   await once(({ readRange }) => ({ readRange: async (sheet, ...x) => (sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)) }), /the ledger cannot be read now, nothing was recorded\. Tap ✅ Approve again/, []);
+});
+
+test('…a payment that is on the ledger: a balance cell that is not written never makes it read as failed, and it is not rejected', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const pay = async () => {
+    reset([]);
+    const id = w.request({ action: 'record_payment', customer: 'Buyer One', customerId: 'CUS-1', amount: 50000, method: 'Cash' });
+    await approve(id, '777');
+    return id;
+  };
+  const cell = /ℹ️ The payment is on the ledger\. The balance cell on the Customers sheet may still read 50,000 too much: look at it once\./;
+  const paid = () => w.fake._store.get('Ledger_Entries').filter((r) => /-PAY$/.test(r[1])).length / 2;
+  const reject = (id) => w.inventoryService.rejectApproval(id, '888');
+  // The cell is refused: the payment is recorded and closed, and only the approving admin reads of the cell.
+  const { updateRange, readRange } = sheets;
+  const first = await pay();
+  sheets.updateRange = async (sheet, ...x) => { if (sheet === 'Customers') throw new Error('socket hang up'); return updateRange(sheet, ...x); };
+  let said;
+  try { said = await approve(first, '888'); } finally { sheets.updateRange = updateRange; }
+  assert.match(said.reply, cell);
+  assert.ok(!w.textsTo(said.bot, '555').some((t) => /balance cell|sheet/.test(t)), 'the one who asked is told nothing about the sheets');
+  assert.deepEqual([queueRow(first)[4], paid()], ['approved', 1]);
+  const plain = await pay();
+  assert.doesNotMatch((await approve(plain, '888')).reply, /balance cell/, 'nothing to say when it was written');
+  // Only the request could not be closed: what to do is said, a rejection is refused, and Approve closes it.
+  const open = await pay();
+  const { reply } = await refusing(queueRepo, 'updateStatus', () => true, () => approve(open, '888'));
+  assert.match(reply, /Only the request could not be marked approved \([^]*The payment is on the ledger\. ✅ Approve again closes the request; do not reject it\./);
+  assert.doesNotMatch(reply, /Mark as done/);
+  assert.deepEqual(await reject(open), { ok: false, message: 'This payment is already on the ledger, so it cannot be rejected. ✅ Approve closes the request.' });
+  sheets.readRange = async (sheet, ...x) => { if (sheet === 'Ledger_Entries') throw new Error('socket hang up'); return readRange(sheet, ...x); };
+  try { assert.match((await reject(open)).message, /^Nothing was rejected: the ledger cannot be read now/); } finally { sheets.readRange = readRange; }
+  assert.match((await approve(open, '888')).reply, cell, 'an earlier Approve can have stopped before the cell');
+  assert.deepEqual([queueRow(open)[4], paid()], ['approved', 1]);
+  // One nobody has booked is rejected as before.
+  const never = await pay();
+  assert.deepEqual([(await reject(never)).ok, queueRow(never)[4], paid()], [true, 'rejected', 0]);
 });
 
 test('a bale edit whose closing write is refused says what it changed and how the request is closed, nothing about goods', async () => {

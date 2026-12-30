@@ -1693,11 +1693,16 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     }
   } else if (aj.action === 'add_customer') {
     const crmService = require('./crmService');
+    let cellWritten = false; // the entry is there: an earlier Approve can have stopped before the balance cell
     const addRes = await crmService.addCustomer({
       name: aj.name, phone: aj.phone, address: aj.address,
       category: aj.category, credit_limit: aj.credit_limit,
       payment_terms: aj.payment_terms, notes: aj.notes,
+      ({ cellWritten } = payRes);
     });
+    // On the approving admin's reply only: the requester is told nothing about the sheets.
+    if (!cellWritten) rateNote = `ℹ️ The payment is on the ledger. The balance cell on the Customers sheet may still read ${money.sale(aj.amount)} too much: look at it once.`;
+    afterApplyHint = 'The payment is on the ledger. ✅ Approve again closes the request; do not reject it.';
     // CUS-2 — a name/alias collision used to be swallowed here and the
     // approval reported success for a no-op. Fail loud instead.
     if (!addRes || addRes.status !== 'created') {
@@ -3342,6 +3347,15 @@ async function rejectApprovalInner(requestId, rejectedBy) {
   if (aj.action === 'add_contact' && aj.forTransfer) {
     const can = await require('./transferService').customerRequestRejectable(aj);
     if (!can.ok) return { ok: false, message: can.message };
+  // FIX-PAYTWICE — a payment an Approve has already written stays on the
+  // ledger when its request is rejected, and raised afresh it is there twice.
+  if (aj.action === 'record_payment') {
+    let entries;
+    try { entries = await require('../repositories/ledgerRepository').findByTxnId(`${requestId}-PAY`); } catch (_) {
+      return { ok: false, message: 'Nothing was rejected: the ledger cannot be read now, so it is not known whether this payment is already on it. Try again in a minute.' };
+    }
+    if (entries.length) return { ok: false, message: 'This payment is already on the ledger, so it cannot be rejected. ✅ Approve closes the request.' };
+  }
   }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     try {

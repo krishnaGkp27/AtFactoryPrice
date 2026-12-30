@@ -5,6 +5,7 @@
 const customersRepo = require('../repositories/customersRepository');
 const accountingService = require('../services/accountingService');
 const idGen = require('../utils/idGenerator');
+const logger = require('../utils/logger');
 
 // CUS-2 — findOrCreateCustomer is GONE. It was a zero-gate silent-creation
 // door (no approval, no CUSTOMER_CREATION_ENABLED check, auto-Active) with
@@ -64,8 +65,14 @@ async function recordPayment({ customer, amount, method, userId, txnId: givenTxn
   const txnId = givenTxnId || `PAY-${Date.now()}`;
   await accountingService.recordPaymentReceived({ customer: cust.name, customerId: cust.customer_id, amount, method, userId, txnId });
   const newBalance = Math.max(0, cust.outstanding_balance - amount);
-  await customersRepo.updateOutstanding(cust.customer_id, newBalance);
-  return { status: 'completed', customer: cust.name, paid: amount, previousBalance: cust.outstanding_balance, newBalance };
+  // FIX-PAYTWICE — the entry is on the ledger, and statements are worked out from that. A balance cell
+  // that could not be written after it does not make the payment read as failed: it was posted again by hand.
+  let cellWritten = true;
+  try { await customersRepo.updateOutstanding(cust.customer_id, newBalance); } catch (e) {
+    cellWritten = false;
+    logger.warn(`payment ${txnId}: on the ledger, but the balance cell of ${cust.customer_id} was not written: ${e.message}`);
+  }
+  return { status: 'completed', customer: cust.name, paid: amount, previousBalance: cust.outstanding_balance, newBalance, cellWritten };
 }
 
 async function addToOutstanding(customerName, amount) {
