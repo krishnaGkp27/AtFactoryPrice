@@ -573,6 +573,11 @@ async function renderChecklist(bot, chatId, userId) {
   const pdf = await require('./auditFinalPdfFlow').checklistPart(bot, {
     warehouse: session.warehouse, userId, chatId, list, done,
   });
+  // A PDF that arrived while this list was being read opened the final step
+  // on this very session: its card is on screen, and the list is not drawn
+  // over or under it.
+  const nowOpen = sessionStore.get(userId);
+  if (nowOpen && nowOpen.type === SESSION_TYPE && nowOpen.step === 'await_pdf') return;
   const rows = list.map((d, i) => {
     const s = state.get(String(d.design).toUpperCase()) || {};
     if (d.reconciled) return [{ text: doneChipLabel(d, auth.isAdmin(userId)), callback_data: 'wai:noop' }];
@@ -1535,9 +1540,10 @@ async function handleCallback(bot, query) {
     return true;
   }
 
-  // AUD-P1 — an audit button tapped while the PDF step is open: that step
-  // closes and the store's checklist is drawn (✖ Close still closes the audit).
-  if (session.step === 'await_pdf' && data !== 'wai:close') {
+  // AUD-P1 — an audit button tapped while the PDF step is open (a button of
+  // an older audit card, ✖ Close included): that step closes first, saying
+  // what became of its files, and the store's checklist is drawn.
+  if (session.step === 'await_pdf') {
     return require('./auditFinalPdfFlow').backToChecklist(bot, query);
   }
 
@@ -1785,6 +1791,8 @@ async function handleText(bot, msg) {
   if (!session || session.type !== SESSION_TYPE) return false;
   const text = String(msg.text || '').trim();
   if (!text) return false;
+  // AUD-P1 — `/cancel` closes the PDF step as `cancel` does; every other slash command stays global.
+  if (session.step === 'await_pdf' && /^\/cancel$/i.test(text)) return require('./auditFinalPdfFlow').handleStepText(bot, msg);
   if (text.startsWith('/')) return false; // slash-commands stay global
 
   // A filled count sheet ALWAYS wins. Without this, pasting the manager's

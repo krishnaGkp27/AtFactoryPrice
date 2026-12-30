@@ -58,6 +58,10 @@ const NAME_MAX = 60;
 const FIRST_HOUR = 6;
 const LAST_HOUR = 17;
 
+/** How often, and how long apart, a Users read that is on its way is waited for. */
+const USERS_TRIES = 4;
+let _usersWaitMs = 300;
+
 /** Was the Users sheet read at least once in this process (so "may use the bot" means something)? */
 function usersWereRead() {
   try { return auth._internals.lastRefresh() > 0; } catch (_) { return true; }
@@ -71,7 +75,13 @@ function usersWereRead() {
  */
 async function ensureUsersRead() {
   if (usersWereRead()) return;
-  try { await auth.refresh(); } catch (_) { /* judged below */ }
+  // A read may be on its way already (`auth.refresh` then returns at once,
+  // with nothing read yet): it is waited for briefly before giving up.
+  for (let i = 0; i < USERS_TRIES; i += 1) {
+    try { await auth.refresh(); } catch (_) { /* judged below */ }
+    if (usersWereRead()) return;
+    if (i + 1 < USERS_TRIES && _usersWaitMs > 0) await new Promise((r) => { setTimeout(r, _usersWaitMs); });
+  }
   if (!usersWereRead()) throw new Error('the Users sheet has not been read yet');
 }
 
@@ -82,7 +92,8 @@ const flow = () => require('../flows/warehouseAuditFlow');
 
 /** The whole number a cell starts with (`7`, `7 days`), else the default (`0.5` and `1,5` are not whole numbers). */
 function wholeOr(v, dflt, { min = 0, max = Infinity } = {}) {
-  const m = String(v === undefined || v === null ? '' : v).trim().match(/^(\d{1,6})(?![.,\d])/);
+  // `1e-7` (what a cell of 0.0000001 becomes), `1e2` and `1/2` are not whole numbers either.
+  const m = String(v === undefined || v === null ? '' : v).trim().match(/^(\d{1,6})(?![.,\d/eE])/);
   if (!m) return dflt;
   const n = parseInt(m[1], 10);
   return n >= min && n <= max ? n : dflt;
@@ -97,7 +108,7 @@ function parseSettings(map) {
   const sw = String(m.AUDIT_FINAL_PDF === undefined || m.AUDIT_FINAL_PDF === null ? '' : m.AUDIT_FINAL_PDF).trim();
   return {
     // Off: a cell that starts with 0 (`0`, `0 (off)`) or with one of the words; anything else, an empty cell included, is on.
-    on: !/^(0+(?!\d)|(off|no|none|false|zero|disabled)\b)/i.test(sw),
+    on: !/^(0+(?!\d)|(off|no|none|false|zero|disabled|disable|stop|stopped)\b)/i.test(sw),
     // The check never runs at night: an hour outside 06:00 to 17:00 is 9.
     hour: wholeOr(m.AUDIT_PDF_REMINDER_HOUR, 9, { min: FIRST_HOUR, max: LAST_HOUR }),
     everyDays: wholeOr(m.AUDIT_PDF_EVERY_DAYS, 7, { max: 366 }),
@@ -165,7 +176,10 @@ function instantOf(row) {
 /** The Lagos calendar day of a row ('YYYY-MM-DD'), or '' when its time cannot be read. */
 function rowDay(row) {
   const d = normDay(row && row.audited_at);
-  return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return '';
+  // A day that is no calendar day (`2026-20-12`, a cell typed month first)
+  // cannot be read: taken as written it would sort after every real day.
+  try { return isoOf(dayNo(d)) === d ? d : ''; } catch (_) { return ''; }
 }
 
 /** The day number of a row's Lagos day; `fallbackNo` (today) when it cannot be read. */
@@ -371,7 +385,11 @@ function mayAttach(userId, state, snap) {
  * @param {(id: string) => boolean} [canAsk]
  */
 function personToAsk(snap, state, canAsk = usable) {
-  const rows = [...((snap && snap.standing) || [])].sort(cmpRows).reverse();
+  // The counts the store stands on, as `counters` reads them: a count whose
+  // figure moved with a sale since still is its sender's. At the moment a
+  // request is opened the store is complete, so these are the standing rows.
+  const own = ((snap && snap.designs) || []).filter((d) => d.row && !d.superseded).map((d) => d.row);
+  const rows = (own.length ? own : [...((snap && snap.standing) || [])]).sort(cmpRows).reverse();
   for (const r of rows) {
     const id = String(r.auditor || '').trim();
     if (canAsk(id)) return id;
@@ -556,6 +574,8 @@ async function sendBack({ subId, adminId, why }) {
       return {
         ok: false, why: 'already', by: String(again.auditor), store, row: again, submitter: String(sub.auditor),
         n: noteOf(ctx.state.request).n || ctx.snap.designs.length, code: String(noteOf(again).why || ''),
+        // Does that send-back still ask (no PDF, closing or newer request since)?
+        current: !!ctx.state.owedBy && String(ctx.state.owedBy.stocktake_id) === String(again.stocktake_id),
       };
     }
     if (!ctx.state.last || String(ctx.state.last.stocktake_id) !== String(subId)) return { ok: false, why: 'newer', store };
@@ -585,10 +605,14 @@ async function close({ requestId, by, why, auto = false }) {
     const state = pdfState(splitStore(all, store).pdf);
     if (!state.owed || !state.request || String(state.request.stocktake_id) !== String(requestId)) {
       const mine = state.rows.find((r) => r.result === R.CLOSED && String(noteOf(r).req) === String(requestId));
+      // The person who was asked when it was closed (an admin's send-back may have named another).
+      const before = mine ? pdfState(state.rows.slice(0, state.rows.indexOf(mine))) : null;
       return {
         ok: false, why: 'settled', store, state,
         closedBy: mine ? String(mine.auditor) : '', code: mine ? String(noteOf(mine).why || '') : '',
-        asked: String(noteOf(found.row).ask || ''),
+        asked: before ? before.asked : String(noteOf(found.row).ask || ''),
+        // Is that closing still the store's last word (no newer request or PDF since)?
+        current: !!mine && !!state.last && String(state.last.stocktake_id) === String(mine.stocktake_id),
       };
     }
     const row = await stockTakesRepository.appendConfirmed({
@@ -613,5 +637,8 @@ module.exports = {
   ensureRequest, submit, sendBack, close,
   FIRST_HOUR, LAST_HOUR,
   ensureUsersRead,
-  _internals: { lockKey, wholeOr, isoOf, usersWereRead, forgetSwitch: () => { _lastOn = null; } },
+  _internals: {
+    lockKey, wholeOr, isoOf, usersWereRead, forgetSwitch: () => { _lastOn = null; },
+    setUsersWaitMs: (ms) => { _usersWaitMs = ms; },
+  },
 };

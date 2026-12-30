@@ -36,6 +36,7 @@ const finalPdf = require('./auditFinalPdf');
 const cards = require('./auditFinalPdfCards');
 const jobRuns = require('../repositories/jobRunsRepository');
 const stockTakesRepository = require('../repositories/stockTakesRepository');
+const inventoryRepository = require('../repositories/inventoryRepository');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { dayNo } = require('../utils/dateRange');
@@ -47,6 +48,11 @@ const FIRST_TICK_MS = 3 * 60 * 1000;
 const STUCK_MS = 15 * 60 * 1000;
 const JOB = 'audit_final_pdf';
 const TOLD_JOB = 'audit_final_pdf_told:';
+const REMINDED_JOB = 'audit_final_pdf_reminded:';
+/** A question to the database is given up on after this long (memory then decides). */
+const DB_WAIT_MS = 8000;
+/** A PDF on record that no admin was sent is sent on by the check for this many days. */
+const SENT_ON_DAYS = 3;
 /** The check never starts at or after this Lagos hour (the close of business). */
 const END_HOUR = 18;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -64,14 +70,24 @@ const _remindedOn = new Map();
 const _told = new Set();
 /** store keys whose request may be on the sheet with nobody told (a write whose answer was lost). */
 const _unannounced = new Set();
-/** request id → what to say once a closing by the bot, whose answer was lost, is found on the sheet. */
-const _closeUnclear = new Map();
+/** store key → the Lagos day its card could not be delivered (the admins' notice stays due that day). */
+const _unreachedOn = new Map();
 
 /** Log a failure once until a different one (or a clean run) comes. */
 function logOnce(msg) {
   if (msg === _lastError) return;
   _lastError = msg;
   logger.warn(`auditFinalPdfReminder: ${msg}`);
+}
+
+/** A promise, or a rejection when it has not settled in time (a database that accepts and never answers). */
+function bounded(promise) {
+  let t;
+  const slow = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error('the database answered too slowly')), DB_WAIT_MS);
+    if (t.unref) t.unref();
+  });
+  return Promise.race([promise, slow]).finally(() => clearTimeout(t));
 }
 
 const flow = () => require('../flows/auditFinalPdfFlow');
@@ -93,37 +109,66 @@ async function isWorkingDay(weekday) {
 async function doneOn(day) {
   if (_doneDay === day) return true;
   try {
-    if (await jobRuns.hasOk(JOB, day)) { _doneDay = day; return true; }
+    if (await bounded(jobRuns.hasOk(JOB, day))) { _doneDay = day; return true; }
   } catch (e) { logOnce(`job_runs could not be read: ${e.message}`); }
   return false;
 }
 
-/** Was the admins' notice of this row already given? */
-async function wasTold(rowId) {
-  if (_told.has(rowId)) return true;
+/**
+ * Was this notice already given? The key names the row and the kind of
+ * notice: `<row>` the notice after AUDIT_PDF_TELL_ADMINS_DAYS, `<row>:now`
+ * the notice given at once (nobody to ask, the card could not be
+ * delivered), `closed:<row>` / `closedp:<row>` a closing by the bot told to
+ * the admins / to the person, `sent:<row>` a submission sent on to the admins.
+ */
+async function wasTold(key) {
+  if (_told.has(key)) return true;
   try {
-    if (await jobRuns.latest(`${TOLD_JOB}${rowId}`, ['ok'])) { _told.add(rowId); return true; }
+    if (await bounded(jobRuns.latest(`${TOLD_JOB}${key}`, ['ok']))) { _told.add(key); return true; }
   } catch (_) { /* memory only */ }
   return false;
 }
 
 /**
- * The admins' notice of a row was given (it reached at least one admin):
- * remembered in memory and in `job_runs`, so it is given once. Never throws.
- * @param {string} rowId the request row, or the send-back row, that asks
+ * A notice was given (it reached somebody): remembered in memory and in
+ * `job_runs`, so it is given once. Never throws.
+ * @param {string} key see `wasTold`
  * @param {{store?: string, today?: string}} [a]
  */
-async function markTold(rowId, { store = '', today } = {}) {
-  const id = String(rowId || '');
+async function markTold(key, { store = '', today } = {}) {
+  const id = String(key || '');
   if (!id) return;
   _told.add(id);
-  try { await jobRuns.record(`${TOLD_JOB}${id}`, today || todayInLagos(), 'ok', { store }); } catch (_) { /* memory holds it */ }
+  try { await bounded(jobRuns.record(`${TOLD_JOB}${id}`, today || todayInLagos(), 'ok', { store })); } catch (_) { /* memory holds it */ }
+}
+
+/** Was the person of this store asked again on this Lagos day? (memory, then Postgres: a restart must not ask twice) */
+async function wasReminded(key, today) {
+  if (_remindedOn.get(key) === today) return true;
+  try {
+    if (await bounded(jobRuns.hasOk(`${REMINDED_JOB}${key}`, today))) { _remindedOn.set(key, today); return true; }
+  } catch (_) { /* memory only */ }
+  return false;
+}
+
+/** The person of this store was asked today (by the check, or by a count that gave them the card). Never throws. */
+async function noteReminded(store, today) {
+  const key = finalPdf.storeKey(store);
+  const day = today || todayInLagos();
+  if (!key) return;
+  _remindedOn.set(key, day);
+  try { await bounded(jobRuns.record(`${REMINDED_JOB}${key}`, day, 'ok', { store })); } catch (_) { /* memory holds it */ }
 }
 
 /** A request of this store may be on the sheet with nobody told: the next check tells. */
 function noteUnannounced(store) {
   const k = finalPdf.storeKey(store);
   if (k) _unannounced.add(k);
+}
+
+/** The request of this store was told after all. */
+function forgetUnannounced(store) {
+  _unannounced.delete(finalPdf.storeKey(store));
 }
 
 /** The stores that have PDF rows, by key → the name as the record spells it. */
@@ -137,16 +182,48 @@ function storesWithPdfRows(all) {
   return map;
 }
 
-/** Everyone is told that the bot closed a request: the admins, and the person who was asked. Never throws. */
-async function tellClosed(bot, { store, why, asked }) {
+const CLOSE_WHY = {
+  removed: 'the store is not audited any more',
+  no_goods: 'the store has no goods on its list',
+};
+
+/**
+ * A closing by the bot is told: the person who was asked (once), and every
+ * admin (until one was reached). What is said comes from the closing row
+ * itself, so a closing whose answer was lost, or one made before a
+ * restart, is told just the same. Never throws.
+ * @param {object} row the pdf_closed row
+ * @param {Array} all every StockTakes row
+ * @returns {Promise<boolean>} true = the admins have been told
+ */
+async function tellClosing(bot, row, all, today) {
+  const id = String(row.stocktake_id);
+  const store = row.warehouse;
+  const why = CLOSE_WHY[String(finalPdf.noteOf(row).why || '')] || 'no PDF can be made for it';
   try {
-    await cards.tellAdmins(bot, { text: `📎 ${store} · final PDF closed by the bot\nThe PDF is no longer asked: ${why}.` });
-    if (asked) {
-      const text = `📎 ${store} · final step\nThe PDF is no longer asked: ${why}.`;
-      const edited = await cards.settleRequestCard(bot, asked, store, text);
-      if (!edited) { try { await bot.sendMessage(asked, text); } catch (_) { /* cannot be reached */ } }
+    if (!(await wasTold(`closedp:${id}`))) {
+      // The person asked when it was closed (an admin's send-back may have named another).
+      const rows = finalPdf.pdfState(finalPdf.splitStore(all, store).pdf).rows;
+      const at = rows.findIndex((r) => String(r.stocktake_id) === id);
+      const asked = at > 0 ? finalPdf.pdfState(rows.slice(0, at)).asked : '';
+      _told.add(`closedp:${id}`);
+      if (asked) {
+        const text = `📎 ${store} · final step\nThe PDF is no longer asked: ${why}.`;
+        const edited = await cards.settleRequestCard(bot, asked, store, text);
+        if (!edited) { try { await bot.sendMessage(asked, text); } catch (_) { /* cannot be reached */ } }
+      }
+      await markTold(`closedp:${id}`, { store, today });
     }
-  } catch (e) { logOnce(`${store}: the closing could not be told: ${e.message}`); }
+    if (await wasTold(`closed:${id}`)) return true;
+    _told.add(`closed:${id}`);
+    const res = await cards.tellAdmins(bot, { text: `📎 ${store} · final PDF closed by the bot\nThe PDF is no longer asked: ${why}.` });
+    if (!res.sent) { _told.delete(`closed:${id}`); return false; }
+    await markTold(`closed:${id}`, { store, today });
+    return true;
+  } catch (e) {
+    logOnce(`${store}: the closing could not be told: ${e.message}`);
+    return false;
+  }
 }
 
 /**
@@ -155,8 +232,16 @@ async function tellClosed(bot, { store, why, asked }) {
  * @param {{settings: object, today: string}} a  today = the Lagos day
  * @returns {Promise<{closed: number, opened: number, reminded: number, told: number, clean: boolean}>}
  */
-async function run(bot, { settings, today }) {
-  const out = { closed: 0, opened: 0, reminded: 0, told: 0, clean: true };
+async function run(bot, { settings, today, alive = () => true }) {
+  const out = { closed: 0, opened: 0, reminded: 0, told: 0, sentOn: 0, clean: true };
+  // A check that was given up on (it did not come back in time) and then
+  // does come back stops at its next step: a newer check has the day.
+  const superseded = () => {
+    if (alive()) return false;
+    out.clean = false;
+    out.superseded = true;
+    return true;
+  };
   const todayNo = dayNo(today);
   // Who may still use the bot comes from the Users sheet: nothing is decided
   // before it was read once in this process (it throws when it cannot be).
@@ -167,52 +252,61 @@ async function run(bot, { settings, today }) {
   const auditedByKey = new Map(audited.map((w) => [finalPdf.storeKey(w), w]));
   const openedNow = new Set();
   const closedNow = new Set();
+  const closeFailed = new Set();
+  if (superseded()) return out;
 
-  // 0 · a closing by the bot whose answer was lost: when it is on the sheet, it is told now
-  for (const [requestId, item] of [..._closeUnclear]) {
-    _closeUnclear.delete(requestId);
-    const landed = all.some((r) => r.result === R.CLOSED && String(r.auditor) === 'auto'
-      && String(finalPdf.noteOf(r).req) === String(requestId));
-    if (!landed) continue;
-    closedNow.add(item.key);
-    out.closed += 1;
-    await tellClosed(bot, item);
+  // 0 · a closing by the bot that was not told yet (its answer was lost, a
+  // restart came between, or no admin could be reached): read off the sheet
+  for (const r of all) {
+    if (r.result !== R.CLOSED || String(r.auditor) !== 'auto') continue;
+    const day = finalPdf.rowDay(r);
+    if (!day || todayNo - dayNo(day) > 1 || todayNo < dayNo(day)) continue;
+    if (superseded()) return out;
+    if (!(await tellClosing(bot, r, all, today))) out.clean = false;
   }
 
   // 1 · a PDF owed where none can be made any more
   for (const [key, written] of storesWithPdfRows(all)) {
-    if (closedNow.has(key)) continue;
-    let pending = null;
+    if (superseded()) return out;
     try {
       const state = finalPdf.pdfState(finalPdf.splitStore(all, written).pdf);
       if (!state.owed) continue;
       const name = auditedByKey.get(key);
       let why = '';
-      if (!name) why = 'the store is not audited any more';
-      else if (!(await audit()._internals.loadChecklist({ warehouse: name })).length) why = 'the store has no goods on its list';
+      if (!name) why = 'removed';
+      else if (!(await audit()._internals.loadChecklist({ warehouse: name })).length) why = 'no_goods';
       if (!why) continue;
-      const store = name || written;
-      pending = { requestId: String(state.request.stocktake_id), item: { key, store, why, asked: state.asked } };
-      const res = await finalPdf.close({ requestId: pending.requestId, by: 'auto', why: name ? 'no_goods' : 'removed', auto: true });
+      // A stock sheet that ANSWERS with no rows at all is not a store without
+      // goods: every store would drop off the list, or read empty, at once.
+      if (!(await inventoryRepository.getAll()).length) throw new Error('the stock sheet reads empty, nothing is closed on that');
+      const res = await finalPdf.close({ requestId: String(state.request.stocktake_id), by: 'auto', why, auto: true });
       if (!res.ok) continue;
       closedNow.add(key);
       out.closed += 1;
-      await tellClosed(bot, pending.item);
+      if (!(await tellClosing(bot, res.row, [...all, res.row], today))) out.clean = false;
     } catch (e) {
       out.clean = false;
-      if (e && e.unclear && pending) _closeUnclear.set(pending.requestId, pending.item);
+      // The store is left alone for the rest of this check: it is not asked
+      // for a PDF five minutes before the bot closes the request.
+      closeFailed.add(key);
       logOnce(`${written}: an owed PDF could not be closed: ${e.message}`);
     }
   }
 
   // 2 · a request wherever the rule holds
   for (const name of audited) {
+    if (superseded()) return out;
     const key = finalPdf.storeKey(name);
     try {
       const ctx = await finalPdf.readStore(name);
       if (!finalPdf.decide({ settings, state: ctx.state, snap: ctx.snap, today }).open) continue;
       const res = await finalPdf.ensureRequest(name, { by: 'auto', today });
-      if (!res.opened) continue;
+      if (!res.opened) {
+        // The strict list has just named this store: "not audited" here is a
+        // read that failed inside, and the request is tried again.
+        if (res.why === 'not_audited') out.clean = false;
+        continue;
+      }
       openedNow.add(key);
       out.opened += 1;
       const told = await flow().announce(bot, res);
@@ -230,17 +324,19 @@ async function run(bot, { settings, today }) {
   }
 
   // 3 and 4 · what is still owed, read again: a PDF may have arrived while this check worked
+  if (superseded()) return out;
   all = await stockTakesRepository.getAllFresh();
   for (const name of audited) {
+    if (superseded()) return out;
     const key = finalPdf.storeKey(name);
-    if (openedNow.has(key) || closedNow.has(key)) continue;
+    if (openedNow.has(key) || closedNow.has(key) || closeFailed.has(key)) continue;
     try {
       const state = finalPdf.pdfState(finalPdf.splitStore(all, name).pdf);
-      if (!state.owed) { _unannounced.delete(key); continue; }
+      if (!state.owed) { _unannounced.delete(key); _unreachedOn.delete(key); continue; }
       const rowId = String(state.owedBy.stocktake_id);
       const askedDay = finalPdf.rowDay(state.owedBy);
       // The person asked; when the request names nobody who can be asked
-      // any more, somebody who counted since and may send the PDF.
+      // any more, somebody whose count the store stands on and who may send the PDF.
       let person = state.asked && finalPdf.usable(state.asked) ? state.asked : '';
       if (!person) {
         const ctx = await finalPdf.readStore(name);
@@ -251,20 +347,25 @@ async function run(bot, { settings, today }) {
 
       // 3 · the person is asked again: one try a day, and not on the day the
       // card first went out (unless that card is not known to have gone out)
-      let unreached = false;
-      if (canAsk && _remindedOn.get(key) !== today && (askedDay !== today || _unannounced.has(key))) {
-        const sent = await cards.sendRequestCard(bot, person, await flow().requestCardFor(bot, name, state), { store: name });
+      let unreached = _unreachedOn.get(key) === today;
+      if (canAsk && !unreached && (askedDay !== today || _unannounced.has(key)) && !(await wasReminded(key, today))) {
+        // Claimed before the send: a check that was given up on may still be at this very step.
         _remindedOn.set(key, today);
+        const sent = await cards.sendRequestCard(bot, person, await flow().requestCardFor(bot, name, state), { store: name });
         _unannounced.delete(key);
+        await noteReminded(name, today);
         if (sent.sent) out.reminded += 1;
-        else unreached = true;
+        else { unreached = true; _unreachedOn.set(key, today); }
       }
 
-      // 4 · the admins: at once when nobody can be asked or the card could
-      // not be delivered, else after tellDays
+      // 4 · the admins. At once (its own mark) when nobody can be asked or
+      // the card could not be delivered; and once more, whatever was said
+      // before, when the PDF has been owed for tellDays.
       const days = askedDay ? todayNo - dayNo(askedDay) : Infinity; // a day that cannot be read is old enough
-      const due = !canAsk || unreached || (settings.tellDays > 0 && days >= settings.tellDays);
-      if (due && !(await wasTold(rowId))) {
+      const overdue = settings.tellDays > 0 && days >= settings.tellDays;
+      const atOnce = !canAsk || unreached;
+      const mark = overdue ? rowId : `${rowId}:now`;
+      if ((overdue || atOnce) && !(await wasTold(mark))) {
         const card = cards.notSentCard({
           store: name,
           askedName: (person || state.asked) ? await flow().nameOf(person || state.asked, bot) : '',
@@ -275,17 +376,39 @@ async function run(bot, { settings, today }) {
           requestId: String(state.request.stocktake_id),
           n: finalPdf.noteOf(state.request).n,
         });
+        _told.add(mark); // claimed before the send, taken back when nobody was reached
         const res = await cards.tellAdmins(bot, card);
         if (res.sent) {
-          await markTold(rowId, { store: name, today });
+          await markTold(mark, { store: name, today });
           out.told += 1;
         } else {
+          _told.delete(mark);
           out.clean = false;
         }
       }
     } catch (e) {
       out.clean = false;
       logOnce(`${name}: the reminder could not be sent: ${e.message}`);
+    }
+  }
+
+  // 5 · a PDF on record that was never sent on to the admins (a restart
+  // after a Submit whose answer was lost, or admins who could not be reached)
+  for (const name of audited) {
+    if (superseded()) return out;
+    try {
+      const state = finalPdf.pdfState(finalPdf.splitStore(all, name).pdf);
+      const sub = state.last && state.last.result === R.SUBMITTED ? state.last : null;
+      if (!sub) continue;
+      const day = finalPdf.rowDay(sub);
+      if (!day || todayNo - dayNo(day) > SENT_ON_DAYS) continue;
+      if (await wasTold(`sent:${sub.stocktake_id}`)) continue;
+      if (await flow().completeSubmission(bot, sub)) out.sentOn += 1;
+      // Still not with every admin: the day stays open and the next check tries again.
+      if (!(await wasTold(`sent:${sub.stocktake_id}`))) out.clean = false;
+    } catch (e) {
+      out.clean = false;
+      logOnce(`${name}: a PDF on record could not be sent on: ${e.message}`);
     }
   }
   return out;
@@ -322,12 +445,12 @@ async function tick(bot, { now } = {}) {
     if (p.hour < settings.hour) { out.skipped = 'hour'; return out; }
     if (!(await isWorkingDay(p.weekday))) { out.skipped = 'day_off'; return out; }
     if (await doneOn(p.day)) { out.skipped = 'done'; return out; }
-    const res = await run(bot, { settings, today: p.day });
+    const res = await run(bot, { settings, today: p.day, alive: () => _runningSince === mine });
     Object.assign(out, res, { ran: true });
-    if (res.clean) {
+    if (res.clean && _runningSince === mine) {
       _doneDay = p.day;
       _lastError = '';
-      try { await jobRuns.record(JOB, p.day, 'ok', { closed: res.closed, opened: res.opened, reminded: res.reminded, told: res.told }); } catch (e) {
+      try { await bounded(jobRuns.record(JOB, p.day, 'ok', { closed: res.closed, opened: res.opened, reminded: res.reminded, told: res.told })); } catch (e) {
         logOnce(`the day could not be recorded: ${e.message}`);
       }
     }
@@ -360,11 +483,12 @@ function stop() {
 
 function _reset() {
   _running = false; _runningSince = 0; _doneDay = ''; _lastError = '';
-  _remindedOn.clear(); _told.clear(); _unannounced.clear(); _closeUnclear.clear();
+  _remindedOn.clear(); _told.clear(); _unannounced.clear(); _unreachedOn.clear();
   stop();
 }
 
 module.exports = {
-  tick, run, start, stop, markTold, noteUnannounced, JOB, END_HOUR, STUCK_MS, _reset,
-  _internals: { isWorkingDay, storesWithPdfRows, pending: () => ({ unannounced: [..._unannounced], closeUnclear: [..._closeUnclear.keys()] }) },
+  tick, run, start, stop, markTold, wasTold, noteUnannounced, forgetUnannounced, noteReminded,
+  JOB, TOLD_JOB, REMINDED_JOB, END_HOUR, STUCK_MS, SENT_ON_DAYS, _reset,
+  _internals: { isWorkingDay, storesWithPdfRows, tellClosing, pending: () => ({ unannounced: [..._unannounced], unreached: [..._unreachedOn.keys()] }) },
 };

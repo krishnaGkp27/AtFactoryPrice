@@ -212,7 +212,7 @@ test('Submit records one submission and sends every other admin the PDF and one 
   // the person: the step's card becomes the receipt, with no figure; the step is over
   const done = bot.shown('4242').find((x) => x.id === stepId);
   assert.match(done.text, /^✅ Final submission sent · Kano office\n2 designs · 1 PDF · \d{2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}$/);
-  assert.deepEqual(done.kb, [{ text: '🏠 Menu', callback_data: 'act:__back__' }], 'a card that ends the step carries the way to the menu');
+  assert.deepEqual(done.kb, [], 'the receipt is the person\'s record: it carries no button (a Menu button would turn it into the menu)');
   assert.ok(!NO_FIGURE.test(done.text.replace(/\d+ PDF/, '')));
   assert.equal(w.sessionStore.get('4242'), null);
   assert.equal(bot.to('4242').filter((c) => c.method === 'sendDocument').length, 0, 'the sender is not sent their own PDF');
@@ -411,12 +411,19 @@ test('a list that was lost without a word (an hour idle, a restart) is said when
   w.resetMemory();
 });
 
-test('✖ Close on the audit still closes it while the step is open', async () => {
+test('✖ Close of an older audit card, tapped while the step is open: the step closes first and says what became of the files', async () => {
   const bot = w.makeBot();
   await w.tap(bot, `wai:fs:a:${finalPdf.storeTag('IDUMOTA')}`, '4343', 8000);
+  await w.sendDoc(bot, '4343', { id: 'ID9', name: 'idumota.pdf' });
+  await w.tap(bot, 'wai:close', '4343', 8001);
+  assert.equal(bot.toasts().pop(), 'The PDF step was closed. The files were not sent.');
+  assert.equal(w.sessionStore.get('4343').step, 'checklist', 'the audit is on the store\'s checklist');
+  assert.match(bot.last('4343').text, /^🔍 IDUMOTA/);
+  // ✖ Close on that checklist closes the audit
   await w.tap(bot, 'wai:close', '4343', w.sessionStore.get('4343').flowMessageId);
   assert.equal(w.sessionStore.get('4343'), null);
   assert.match(bot.last('4343').text, /Audit closed/);
+  w.resetMemory();
 });
 
 test('switched off: no line, no request, and a PDF gets the controller\'s own sentence', async () => {

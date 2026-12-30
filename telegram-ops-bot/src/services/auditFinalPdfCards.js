@@ -317,6 +317,11 @@ async function settleRequestCard(bot, personId, store, text) {
   }
 }
 
+/** Does this person hold a live request card of this store (as far as this process knows)? */
+function hasRequestCard(store, personId) {
+  return _live.has(liveKey(store, personId));
+}
+
 /** Remember a message as a person's live request card (a card the person tapped). */
 function rememberRequestCard(store, personId, messageId) {
   if (messageId) _live.set(liveKey(store, personId), messageId);
@@ -350,9 +355,10 @@ async function tellAdmins(bot, card, { except = [] } = {}) {
  * Telegram's own reference (no download), then the card.
  * @returns {Promise<{asked: number, reached: number}>} reached = admins who got the card
  */
-async function fanOut(bot, { store, byName, files, card, except = [] }) {
-  const ids = adminsExcept(except);
+async function fanOut(bot, { store, byName, files, card, except = [], only = null }) {
+  const ids = only ? adminsExcept(except).filter((id) => only.map(String).includes(id)) : adminsExcept(except);
   let reached = 0;
+  const failed = [];
   for (const id of ids) {
     let ok = true;
     for (let i = 0; i < files.length; i += 1) {
@@ -364,10 +370,13 @@ async function fanOut(bot, { store, byName, files, card, except = [] }) {
     }
     try {
       await bot.sendMessage(id, card.text, { reply_markup: card.keyboard });
-      if (ok) reached += 1;
-    } catch (e) { logger.warn(`auditFinalPdf: submission card for ${store} could not reach admin ${id}: ${e.message}`); }
+    } catch (e) {
+      ok = false;
+      logger.warn(`auditFinalPdf: submission card for ${store} could not reach admin ${id}: ${e.message}`);
+    }
+    if (ok) reached += 1; else failed.push(id);
   }
-  return { asked: ids.length, reached };
+  return { asked: ids.length, reached, failed };
 }
 
 function _reset() { _live.clear(); }
@@ -377,6 +386,6 @@ module.exports = {
   dayMon, when, sizeText, designsText, countedText,
   requestCard, stepCard, sentCard,
   adminCard, adminKeyboard, returnKeyboard, notSentCard, closeAsk, closeKeyboard, figureOf,
-  sendRequestCard, settleRequestCard, rememberRequestCard, retire, tellAdmins, fanOut, adminsExcept,
+  sendRequestCard, settleRequestCard, rememberRequestCard, hasRequestCard, retire, tellAdmins, fanOut, adminsExcept,
   _reset,
 };
