@@ -214,15 +214,18 @@ const CLOSE_WHY = {
  * restart, is told just the same. Never throws.
  * @param {object} row the pdf_closed row
  * @param {Array} all every StockTakes row
+ * @param {string} today the Lagos day
+ * @param {{fresh?: boolean}} [opts] fresh = this very run has just written the row: nobody can have
+ *   been told, so memory decides and the database is not asked (it may be down)
  * @returns {Promise<boolean>} true = the admins have been told
  */
-async function tellClosing(bot, row, all, today) {
+async function tellClosing(bot, row, all, today, { fresh = false } = {}) {
   const id = String(row.stocktake_id);
   const store = row.warehouse;
   const why = CLOSE_WHY[String(finalPdf.noteOf(row).why || '')] || 'no PDF can be made for it';
   try {
-    const person = await wasTold(`closedp:${id}`, { strict: true });
-    const admins = await wasTold(`closed:${id}`, { strict: true });
+    const person = fresh ? _told.has(`closedp:${id}`) : await wasTold(`closedp:${id}`, { strict: true });
+    const admins = fresh ? _told.has(`closed:${id}`) : await wasTold(`closed:${id}`, { strict: true });
     // The database cannot say whether this was told: nothing is told twice on a guess.
     if (person === null || admins === null) return false;
     if (!person) {
@@ -290,14 +293,12 @@ async function run(bot, { settings, today, alive = () => true }) {
   }
 
   // 1 · a PDF owed where none can be made any more
-  const owedKeys = [];
   const toClose = [];
   for (const [key, written] of storesWithPdfRows(all)) {
     if (superseded()) return out;
     try {
       const state = finalPdf.pdfState(finalPdf.splitStore(all, written).pdf);
       if (!state.owed) continue;
-      owedKeys.push(key);
       const name = auditedByKey.get(key);
       let why = '';
       if (!name) why = 'removed';
@@ -310,13 +311,9 @@ async function run(bot, { settings, today, alive = () => true }) {
     }
   }
   if (toClose.length) {
-    // Two readings of the stock sheet that are no ground for a closing:
-    // (a) it names no store with goods at all (it answered empty, or its
-    // warehouse cells are gone): every store would read "without goods" or
-    // drop off the list at once; (b) EVERY store that owes a PDF, and more
-    // than one, reads that way in the same check. Then the bot closes
-    // nothing by itself: the people are still asked, and the admins' notice
-    // carries ✖ Close without a PDF.
+    // A stock sheet that names no store with goods at all (it answered
+    // empty, or its warehouse cells are gone) is no ground for a closing:
+    // every store would read "without goods", or drop off the list, at once.
     let goods = false;
     try {
       goods = (await inventoryRepository.getAll()).some((r) => String(r.warehouse || '').trim() && r.status === 'available');
@@ -325,9 +322,6 @@ async function run(bot, { settings, today, alive = () => true }) {
       out.clean = false;
       toClose.forEach((c) => closeFailed.add(c.key));
       logOnce('the stock sheet names no store with goods, nothing is closed on that');
-      toClose.length = 0;
-    } else if (toClose.length > 1 && toClose.length === owedKeys.length) {
-      logOnce(`all ${toClose.length} stores that owe a PDF read as without goods or not audited at once: the bot closes none of them`);
       toClose.length = 0;
     }
   }
@@ -338,7 +332,7 @@ async function run(bot, { settings, today, alive = () => true }) {
       if (!res.ok) continue;
       closedNow.add(c.key);
       out.closed += 1;
-      if (!(await tellClosing(bot, res.row, [...all, res.row], today))) out.clean = false;
+      if (!(await tellClosing(bot, res.row, [...all, res.row], today, { fresh: true }))) out.clean = false;
     } catch (e) {
       out.clean = false;
       // The store is left alone for the rest of this check: it is not asked
@@ -457,6 +451,7 @@ async function run(bot, { settings, today, alive = () => true }) {
   // answer was lost, or no admin could be reached): sent on, one try a day
   for (const name of audited) {
     if (superseded()) return out;
+    let tried = '';
     try {
       const state = finalPdf.pdfState(finalPdf.splitStore(all, name).pdf);
       const sub = state.last && state.last.result === R.SUBMITTED ? state.last : null;
@@ -468,10 +463,15 @@ async function run(bot, { settings, today, alive = () => true }) {
       // The database cannot say whether it was sent on: nothing is sent twice on a guess.
       if (told === null) { out.clean = false; continue; }
       if (told || _sentTryOn.get(id) === today) continue;
+      tried = id;
       _sentTryOn.set(id, today);
-      if (await flow().completeSubmission(bot, sub)) out.sentOn += 1;
+      // The sender has a receipt from the day of the Submit: from here they
+      // get another only when the PDF reached an admin at last.
+      if (await flow().completeSubmission(bot, sub, null, { fromCheck: true })) out.sentOn += 1;
     } catch (e) {
       out.clean = false;
+      // Nothing was sent when it threw: the day's one try is not spent.
+      if (tried) _sentTryOn.delete(tried);
       logOnce(`${name}: a PDF on record could not be sent on: ${e.message}`);
     }
   }

@@ -80,10 +80,13 @@ async function ensureUsersRead() {
   // caller holds a store's lock). A read that is on its way already is
   // waited for briefly instead: `auth.refresh` would return at once then,
   // with nothing read yet.
-  if (!onItsWay()) { try { await auth.refresh(); } catch (_) { /* judged below */ } }
+  let own = false;
+  if (!onItsWay()) { own = true; try { await auth.refresh(); } catch (_) { /* judged below */ } }
   for (let i = 0; i < USERS_TRIES && !usersWereRead() && onItsWay(); i += 1) {
     await new Promise((r) => { setTimeout(r, Math.max(1, _usersWaitMs)); });
   }
+  // The read that was on its way failed: one read of its own, if none was made yet.
+  if (!usersWereRead() && !onItsWay() && !own) { try { await auth.refresh(); } catch (_) { /* judged below */ } }
   if (!usersWereRead()) throw new Error('the Users sheet has not been read yet');
 }
 
