@@ -273,7 +273,7 @@ test('a rate put right by hand stands: near the sale\'s own figure, after the bo
   try {
     w.inventoryRepository.invalidateCache();
     assert.equal(await back(2), 96);
-    assert.deepEqual(asked, ['Inventory!J3'], 'that one cell, once');
+    assert.deepEqual(asked, ['Inventory!J2:J'], 'the column, once');
   } finally { sheets.readRange = readRange; sheets.readRangeUnformatted = readRangeUnformatted; w.inventoryRepository.invalidateCache(); }
 
   // The bot writes the row for another reason (the bale's number is corrected); the rate is put right AFTER that.

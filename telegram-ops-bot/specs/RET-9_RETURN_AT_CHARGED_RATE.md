@@ -126,7 +126,9 @@ stock row does not say which request sold it.
   renamed store, a later sale of the rest of the bale or a price update on the live version): from then
   on the sale's rate is credited, also when the correction was made after that write. To correct the rate
   of such goods, return them and enter the rate at the approval. (For goods of a sale that lists them a
-  hand correction always stands, see above.)
+  hand correction always stands, see above.) Goods their sale charged NOTHING for are the exception: a
+  rate typed into their cells afterwards is not credited; the approving admin is asked, as the rule on
+  goods sold at 0 says.
 - *Which sale:* an approved sale to the row's buyer (any registered spelling), of the row's sale
   day, that names this than: by the row's own `bale_uid`, else by store, bale number and than
   number. A bale number corrected since is followed through the bale history. A rejected request

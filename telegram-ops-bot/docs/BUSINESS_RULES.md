@@ -948,7 +948,9 @@ inventory sheet. but you can add in different sheet."*
   14-Jul-2026) or cannot be told from another, the cell of the row stands. So
   does a rate put right by hand on the sheet: always for goods of a sale that
   lists what it sold, and for older goods until the bot writes that row
-  again. Records that cannot be read stop the return before anything moves.
+  again (goods an older sale charged nothing for ask the approving admin
+  whatever the cell says). Records that cannot be read stop the return
+  before anything moves.
   **Goods already sold keep the rate their customer was charged:** no later
   sale of the same bale and no price update writes the rate cell of a sold
   than; 💲 Update Price changes goods on the shelf and on the road only. A

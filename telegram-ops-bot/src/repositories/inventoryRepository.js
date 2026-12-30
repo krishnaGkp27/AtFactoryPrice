@@ -308,12 +308,9 @@ async function findThan(packageNo, thanNo, opts = {}) {
  * @returns {Promise<Map<number, number>>}
  */
 async function ratesAsStored(rowIndexes) {
-  const out = new Map();
-  for (const rowIndex of [...new Set(rowIndexes)]) {
-    const [[v] = []] = await sheets.readRangeUnformatted(SHEET, `J${rowIndex}`);
-    out.set(rowIndex, num(v));
-  }
-  return out;
+  if (!rowIndexes.length) return new Map();
+  const column = await sheets.readRangeUnformatted(SHEET, 'J2:J'); // one read, however many rows ask
+  return new Map([...new Set(rowIndexes)].map((rowIndex) => [rowIndex, num((column[rowIndex - 2] || [])[0])]));
 }
 
 /**

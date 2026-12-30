@@ -382,7 +382,7 @@ test('…and is reversed at what it charged, whatever figure its rows show; good
   ['8801/1', '8801/2'].forEach((t) => { w.cellsOf(t)[9] = '3'; }); // the column shows whole figures…
   const sheets = w.req('repositories/sheetsClient');
   const { readRangeUnformatted } = sheets;
-  sheets.readRangeUnformatted = async () => [[3.26]]; // …of the rate that is stored
+  sheets.readRangeUnformatted = async () => [[3.26], [3.26]]; // …of the rate that is stored
   inventory.invalidateCache();
   try { assert.equal((await revert(sale)).res.ok, true); } finally { sheets.readRangeUnformatted = readRangeUnformatted; }
   assert.equal(Number(credited().toFixed(2)), 195.6);
