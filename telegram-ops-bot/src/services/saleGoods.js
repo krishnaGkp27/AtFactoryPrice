@@ -65,36 +65,37 @@ const thansOf = (sold) => ((sold && sold.goods) || []).flatMap((g, item) => (g
 /**
  * The requests' own records, read once.
  * @param {Array<object>} queue every request, whatever its status
- * @returns {{soldBy:(row:object)=>({id:string, status:string, at:number, rate:number|null, cell:number|null}|null), backSince:(name:string, at:number)=>boolean}}
+ * @returns {{soldBy:(row:object)=>({id:string, action:string, status:string, at:number, rate:number|null, cell:number|null}|null), cameBack:(name:string, requestId:string)=>boolean}}
  *   `soldBy` — the sale that sold this row: the one whose stamp it carries, else
  *   the last that lists it, while the row is still sold to that customer. Null
- *   when no record lists it, or the than came back since.
+ *   when no record lists it, or the than came back from that sale.
+ *   `cameBack` — did a return or an undo bring this than back from this sale?
  */
 function read(queue) {
+  const requests = queue || [];
   const sales = new Map(); // than → the sales that list it, the last one first
-  const backs = new Map(); // than → the last time it came back
-  for (const r of queue || []) {
-    const { sold, cameBack } = r.actionJSON || {};
+  for (const r of requests) {
+    const { action, sold } = r.actionJSON || {};
     for (const t of thansOf(sold)) {
-      const hit = { id: String(r.requestId), status: norm(r.status), at: instantOf(sold.at), to: norm(sold.to), rate: t.rate, cell: t.cell };
+      const hit = { id: String(r.requestId), action, status: norm(r.status), at: instantOf(sold.at), to: norm(sold.to), rate: t.rate, cell: t.cell, back: false };
       sales.set(t.name, [...(sales.get(t.name) || []), hit].sort((a, b) => b.at - a.at));
     }
-    for (const x of Array.isArray(cameBack) ? cameBack : []) {
-      const name = nameOf(x);
-      const at = instantOf(x.at || r.resolvedAt);
-      if (name && !(backs.get(name) >= at)) backs.set(name, at);
+  }
+  const salesOf = (name) => sales.get(name) || [];
+  for (const r of requests) {
+    for (const x of (r.actionJSON || {}).cameBack || []) {
+      const from = salesOf(nameOf(x)).find((s) => s.at < instantOf(x.at)); // it came back from the sale that had it then
+      if (from) from.back = true;
     }
   }
-  const backSince = (name, at) => backs.get(name) > at;
   const soldBy = (row) => {
     if (norm(row.status) !== 'sold') return null;
-    const name = nameOf(row);
     const written = instantOf(row.updatedAt);
-    const hits = sales.get(name) || [];
+    const hits = salesOf(nameOf(row));
     const hit = hits.find((h) => h.at === written) || hits.find((h) => h.to === norm(row.soldTo));
-    return hit && !backSince(name, hit.at) ? hit : null;
+    return hit && !hit.back ? hit : null;
   };
-  return { soldBy, backSince };
+  return { soldBy, cameBack: (name, requestId) => salesOf(name).some((s) => s.id === String(requestId) && s.back) };
 }
 
 /** Can the sheet be showing this figure as that one? A cell reads as it is displayed, so possibly rounded. */
@@ -110,11 +111,12 @@ const chargedFor = (row, { at, rate, cell }) => (instantOf(row.updatedAt) === at
 /**
  * Where the goods of a sale's record are now, one entry a than ({@link thansOf}
  * with its stock `row`):
- *   back  a return or an undo brought it back: it was credited, whatever its row says now;
+ *   back  a return or an undo brought it back from this sale: it was credited,
+ *         whatever its row says now;
  *   here  still sold to its customer;
- *   gone  put back on the shelf with no credit (an admin's /revert_packages, a
- *         restart that could not sell it again, a cell changed by hand), or
- *         another sale's since: this one has not got it;
+ *   gone  put back on the shelf with no credit (a restart that could not sell it
+ *         again, a cell changed by hand), or another sale's since: this one has
+ *         not got it;
  *   lost  no row carries its id any more (the sheet was changed by hand).
  * @param {string} requestId
  * @param {object} sold the request's record
@@ -130,7 +132,7 @@ function whereabouts(requestId, sold, inventory, { records, isHis }) {
     const row = byName.get(t.name) || null;
     const seller = row && records.soldBy(row);
     const here = row && norm(row.status) === 'sold' && isHis(row) && (!seller || seller.id === String(requestId));
-    const state = (records.backSince(t.name, at) && 'back') || (!row && 'lost') || (here ? 'here' : 'gone');
+    const state = (records.cameBack(t.name, requestId) && 'back') || (!row && 'lost') || (here ? 'here' : 'gone');
     return { ...t, at, row, state };
   });
 }

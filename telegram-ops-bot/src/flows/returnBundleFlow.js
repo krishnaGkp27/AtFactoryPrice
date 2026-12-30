@@ -124,7 +124,7 @@ function loadLine(items, rows, existing = []) {
     const on = bales.findIndex((b) => pkgKey(b.packageNo) === k);
     const had = on >= 0 ? bales[on] : null;
     const ticked = (n) => had.thans.some((t) => t.thanNo === n && t.picked);
-    if (had && (had.whole || had.needPick || it.count || (typed.length && typed.every(ticked)))) {
+    if (had && (had.needPick || (typed.length ? typed.every(ticked) : had.whole || it.count))) {
       notLoaded.push({ packageNo: raw, reason: 'already on the list' });
       continue;
     }
@@ -154,7 +154,7 @@ function loadLine(items, rows, existing = []) {
     let whole = true;
     let needPick = 0;
     if (typed.length) {
-      whole = false;
+      whole = Boolean(had && had.whole);
       const want = had ? [...new Set([...had.thans.map((t) => t.thanNo), ...typed])] : typed;
       picked = sold.filter((r) => want.includes(String(r.thanNo)));
       const missing = want.filter((n) => !sold.some((r) => String(r.thanNo) === n));

@@ -287,7 +287,7 @@ test('…the credit named is the one the return would have posted: the rate type
 
 test('…and an undone sale says the same: the bale in doubt by itself, the ones after it as not saved', async () => {
   const undo = async (numbers, at) => {
-    const sale = await soldAsOne(numbers);
+    const sale = await olderSale(numbers);
     const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
     const res = await connectionDown('batchUpdateRanges', at, 4, () => w.inventoryService.executeApprovedAction(id, '777')).catch((e) => ({ threw: e.message }));
     return { id, res };
@@ -303,7 +303,7 @@ test('…and an undone sale says the same: the bale in doubt by itself, the ones
   assert.deepEqual([queueRow(first.id)[4], credited(), statusOf('8802/1')], ['approved', 87000, 'available']);
   assert.equal((await undo(['8801'], 1)).res.threw, notSaid('8801/1+2', 'if it is back, credit Buyer One 87,000 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'));
   // A bale that goes back than by than, because another customer holds one of its thans.
-  const parted = await soldAsOne(['8801', '8802']);
+  const parted = await olderSale(['8801', '8802']);
   const row = w.fake._store.get('Inventory').find((x) => x[0] === '8802' && x[5] === '2');
   row[11] = 'Buyer Two';
   const one = await connectionDown('updateRange', 1, 4, () => run({ action: 'revert_sale_bundle', saleRefId: parted.id, customer: 'Buyer One' }));
@@ -340,11 +340,41 @@ const soldAsOne = async (numbers) => {
   reset(numbers.flatMap((n) => bale(n, 2)));
   return sellBales(numbers, { 44200: 1450 });
 };
+/** One from before RET-9: its request does not say what it sold, and it is undone bale by bale. */
+const olderSale = async (numbers) => {
+  const sale = await soldAsOne(numbers);
+  w.asOlderSales();
+  return sale;
+};
 const revert = (sale) => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+
+test('a sale that says what it sold is undone in one write: refused, nothing moved and the request waits; approved again, all of it once', async () => {
+  const undo = (sale) => w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+  const states = () => ['8801/1', '8801/2', '8802/1', '8802/2'].map((t) => statusOf(t));
+  const all = (s) => [s, s, s, s];
+  let id = undo(await soldAsOne(['8801', '8802']));
+  await assert.rejects(refusing(inventory, 'markRowsAvailable', () => true, () => w.inventoryService.executeApprovedAction(id, '777')), /rate-limiting/);
+  assert.deepEqual([states(), queueRow(id)[4], credited()], [all('sold'), 'pending', 0]);
+  await w.inventoryService.executeApprovedAction(id, '777');
+  assert.deepEqual([states(), queueRow(id)[4], credited()], [all('available'), 'approved', 174000]);
+  // It landed, its answer was lost and the sheet cannot be read: one line for all of it.
+  id = undo(await soldAsOne(['8801', '8802']));
+  await assert.rejects(connectionDown('batchUpdateRanges', 1, 4, () => w.inventoryService.executeApprovedAction(id, '777')),
+    (e) => e.message === notSaid('8801/1+2, 8802/1+2', 'if it is back, credit Buyer One 174,000 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'));
+  assert.deepEqual([states(), queueRow(id)[4], credited()], [all('available'), 'pending', 0]);
+  // One of its thans changed in that very moment: nothing goes back on a guess.
+  const sale = await soldAsOne(['8801', '8802']);
+  const put = inventory.markRowsAvailable;
+  inventory.markRowsAvailable = async (...a) => { w.cellsOf('8802/2')[11] = 'Buyer Two'; return put(...a); };
+  let res;
+  try { ({ res } = await revert(sale)); } finally { inventory.markRowsAvailable = put; }
+  assert.deepEqual([res.ok, res.message], [false, 'Its goods changed while this was approved. Nothing was reverted. Tap again.']);
+  assert.deepEqual([states(), credited()], [all('sold'), 0]);
+});
 
 test('a whole sale undone, refused at the second bale: the first is reversed, the rest is named and can be returned', async () => {
   for (const fn of ['markPackageAvailable', 'findByPackage']) { // the write, or the read before it
-    const sale = await soldAsOne(['8801', '8802', '8803']);
+    const sale = await olderSale(['8801', '8802', '8803']);
     const undone = await refusing(inventory, fn, (n) => n >= 2, () => revert(sale));
     assert.equal(undone.res.ok, true, fn);
     assert.equal(queueRow(undone.id)[4], 'approved', fn);
@@ -360,7 +390,7 @@ test('a whole sale undone, refused at the second bale: the first is reversed, th
 
 test('…a bale the sale lists whole, and by one of its thans as well, is named whole', async () => {
   for (const twice of [[{}, { thanNo: 2 }], [{ thanNo: 2 }, {}]]) {
-    const sale = await soldAsOne(['8801', '8802']);
+    const sale = await olderSale(['8801', '8802']);
     const aj = JSON.parse(queueRow(sale.id)[2]);
     aj.items = [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }, ...twice.map((x) => ({ type: x.thanNo ? 'than' : 'package', packageNo: '8802', warehouse: 'Lagos', ...x }))];
     queueRow(sale.id)[2] = JSON.stringify(aj);
@@ -370,7 +400,7 @@ test('…a bale the sale lists whole, and by one of its thans as well, is named 
 });
 
 test('…refused at the first bale: nothing moved and the request waits', async () => {
-  const sale = await soldAsOne(['8801', '8802']);
+  const sale = await olderSale(['8801', '8802']);
   const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
   await assert.rejects(refusing(inventory, 'markPackageAvailable', () => true, () => w.inventoryService.executeApprovedAction(id, '777')));
   assert.deepEqual([statusOf('8801/1'), queueRow(id)[4], credited()], ['sold', 'pending', 0]);

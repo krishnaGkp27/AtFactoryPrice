@@ -2472,15 +2472,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         const charged = new Set(mine.ledgerSale.map((e) => String(e.txn_id)));
         own = items.map((it, n) => ({ item: it, rows: goods.filter((g) => g.item === n && (g.state !== 'gone' || charged.has(`${requestId}-${g.design || 'sale'}`))) })).filter((x) => x.rows.length);
       }
-      if (goods ? mine.sale || goods.some((g) => g.state === 'back' || g.state === 'lost') : own.length && mine.sale) {
-        if (!sameBuyer) {
-          return {
-            ok: false,
-            message: `${where}, sold to ${aj.sold.to}, and part of that is on record already. Set the customer back to ${aj.sold.to} and approve again; to sell to ${aj.customer} instead, ↩️ Revert that sale and raise a fresh one. Nothing was changed.`,
-          };
-        }
-        booked = mine;
-      } else {
+      const finish = own.length && mine.sale || goods && goods.some((g) => g.state === 'back' || g.state === 'lost');
+      if (!sameBuyer && (finish || skipPayment)) {
+        return {
+          ok: false,
+          message: `${where}, sold to ${aj.sold.to}, and part of that is on record already. Set the customer back to ${aj.sold.to} and approve again; to sell to ${aj.customer} instead, ↩️ Revert that sale and raise a fresh one. Nothing was changed.`,
+        };
+      }
+      if (finish) booked = mine;
+      else {
         const back = (x) => x.rows.map((g) => g.row);
         plan = goods
           ? { items: own.map((x) => ({ item: x.item, revert: back(x), duplicate: [] })), revert: own.flatMap(back), duplicates: [], stranded: [], blockedBy: [] }
@@ -3233,7 +3233,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   if (enrichment && enrichment.rateMultiplier !== undefined && enrichment.rateMultiplier !== null) {
     auditPayload.rateMultiplier = enrichment.rateMultiplier;
   }
-  await auditLogRepository.append('approval_approved', auditPayload, approvedBy);
+  try { await auditLogRepository.append('approval_approved', auditPayload, approvedBy); } catch (e) { // it IS approved
+    logger.warn(`approval ${requestId}: approved, but its audit line was refused (${e.message})`);
+  }
   // H6 — erpFailures non-empty means stock moved but books did not.
   return { ok: true, bundleReport, message: customMessage, erpFailures, invoice, approver: approverLabel, creditNote, rateNote, note: paymentNote || closingNote };
 }

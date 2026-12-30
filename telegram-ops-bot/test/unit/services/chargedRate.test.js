@@ -643,11 +643,11 @@ test('…a return or an undo that lists what came back is read by its list, what
   const at = '2026-12-05T10:00:00.000Z';
   const T = Date.parse(at);
   const r = (actionJSON) => ({ requestId: 'x', status: 'approved', createdAt: at, resolvedAt: at, actionJSON });
-  const cameBack = [{ packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1' }, { packageNo: '773', thanNo: 2, warehouse: 'Lagos', baleUid: 'BAL-LEGACY-9' }];
+  const cameBack = [{ packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1', at }, { packageNo: '773', thanNo: 2, warehouse: 'Lagos', baleUid: 'BAL-LEGACY-9', at }];
   const listed = { warehouse: 'Lagos', at: T, listed: true };
   const want = [{ packageNo: '773', thanNo: 1, baleUid: 'U1', ...listed }, { packageNo: '773', thanNo: 2, baleUid: '', ...listed }];
   assert.deepEqual(older.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1, 2, 3], warehouse: 'Lagos', cameBack })]), want);
-  assert.deepEqual(older.returnedThans([r({ action: 'return_thans', cameBack: [{ packageNo: '773', thanNo: 2, warehouse: 'Lagos', container: 'Mar26' }] })]),
+  assert.deepEqual(older.returnedThans([r({ action: 'return_thans', cameBack: [{ packageNo: '773', thanNo: 2, warehouse: 'Lagos', container: 'Mar26', at }] })]),
     [{ packageNo: '773', thanNo: 2, baleUid: '', ...listed, container: 'Mar26' }], 'one with no id of its own, by its container');
   const undo = r({ action: 'revert_sale_bundle', saleRefId: 'S1', cameBack });
   assert.deepEqual(older.returnedThans([undo]), want);

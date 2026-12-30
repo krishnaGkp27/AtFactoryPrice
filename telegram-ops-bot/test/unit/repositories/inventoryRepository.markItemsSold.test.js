@@ -199,6 +199,43 @@ test('two same-numbered bales sold from two warehouses in one request log ONE mo
   });
 });
 
+test('RET-9: what the request says about the sale goes out in the write that sells; a row with no id of its own gets one there', async () => {
+  const noId = (pkg, n) => { const r = invRow(pkg, n, 'available', { wh: 'KANO OFFICE' }); r[17] = ''; r[18] = ''; return r; };
+  const twice = (pkg, n) => { const r = invRow(pkg, n, 'available', { wh: 'KANO OFFICE' }); r[17] = 'COPIED'; return r; };
+  const mark = (seen) => (about) => { seen.push(about); return { sheet: 'ApprovalQueue', range: 'C5', values: [['the record']] }; };
+  const doors = {
+    markItemsSold: (opts) => inventoryRepo.markItemsSold([{ type: 'than', packageNo: '771', thanNo: 1, baleUid: 'BAL-LEGACY-2' }, { type: 'package', packageNo: '9999' }, { type: 'package', packageNo: '773' }], 'ABBA', '2026-08-19', { rateFor: () => 1450, ...opts }),
+    markPackageSold: (opts) => inventoryRepo.markPackageSold('773', 'ABBA', '2026-08-19', { rate: 1450, ...opts }),
+    markThanSold: (opts) => inventoryRepo.markThanSold('771', 1, 'ABBA', '2026-08-19', { rate: 1450, ...opts }),
+  };
+  const sells = { markItemsSold: ['771/1', '773/1', '773/2'], markPackageSold: ['773/1', '773/2'], markThanSold: ['771/1'] };
+  for (const [door, sell] of Object.entries(doors)) {
+    await withInventory([noId('771', 1), invRow('772', 1, 'available', { wh: 'KANO OFFICE' }), twice('773', 1), twice('773', 2)], async (calls) => {
+      const seen = [];
+      await sell({ mark: mark(seen) });
+      assert.equal(calls.batch.length + calls.update.length, 1, `${door}: one write`);
+      const { updates } = calls.batch[0];
+      assert.deepEqual(updates.at(-1), { sheet: 'ApprovalQueue', range: 'C5', values: [['the record']] }, door);
+      const given = updates.filter((u) => /^R\d+$/.test(u.range)).map((u) => [u.range, u.values[0][0]]);
+      const at = { '771/1': 'R2', '773/1': 'R4', '773/2': 'R5' };
+      assert.deepEqual(given.map(([range]) => range), sells[door].map((t) => at[t]), `${door}: each row that had none, or one another row has too`);
+      assert.equal(new Set(given.map(([, uid]) => uid)).size, given.length);
+      assert.ok(given.every(([, uid]) => /^BAL-\d{8}-77[13]-/.test(uid)), given.join());
+      // The record is written from the rows as this write leaves them.
+      const [about] = seen;
+      assert.deepEqual(about.applied.flatMap((x) => x.rows).map((r) => [`${r.packageNo}/${r.thanNo}`, r.baleUid, r.pricePerYard, r.status, r.updatedAt === about.at]),
+        sells[door].map((t, i) => [t, given[i][1], 1450, 'sold', true]), door);
+      assert.equal(updates.find((u) => u.range === `H${given[0][0].slice(1)}:P${given[0][0].slice(1)}`).values[0][8], about.at, 'its stamp');
+      if (door === 'markItemsSold') assert.deepEqual([about.applied.map((x) => x.item.packageNo), about.failed.map((x) => x.item.packageNo)], [['771', '773'], ['9999']]);
+    });
+    // Nothing to say, or it does not fit: the goods alone. An id that is a row's own stays.
+    await withInventory([invRow('771', 1, 'available', { wh: 'KANO OFFICE' }), invRow('773', 1, 'available', { wh: 'KANO OFFICE' })], async (calls) => {
+      await sell({ mark: () => null });
+      assert.deepEqual(calls.batch[0].updates.filter((u) => u.sheet || /^R/.test(u.range)), [], door);
+    });
+  }
+});
+
 test('QTA-2 markRowsAvailable: the rows an earlier run flipped go back in ONE write, logged as kind restart per warehouse; a row that changed under us, or named twice, is skipped', async () => {
   const sold = (pkg, t, wh) => invRow(pkg, t, 'sold', { soldTo: 'AYUBAL ANSARI', soldDate: '2026-09-25', wh });
   await withInventory([

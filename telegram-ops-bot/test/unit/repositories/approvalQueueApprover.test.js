@@ -79,3 +79,20 @@ test('readers carry the approver through, and legacy 7-column rows read as empty
   const one = await repo.getByRequestId('R-3');
   assert.equal(one.approver, 'Emin');
 });
+
+test('RET-9: a request\'s details as a range for a write to another sheet: merged into what stands there, or none', async () => {
+  const HEAD = ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'];
+  const row = (id, cell, status = 'pending') => [id, '555', cell, 'gate', status, '2026-09-01T08:00:00.000Z', '', ''];
+  setRows([HEAD, row('R-1', '{"action":"sale_bundle","customer":"A"}', 'approved'), row('R-1', '{"action":"sale_bundle","customer":"B"}'), row('R-2', 'not readable'), row('R-3', JSON.stringify({ long: 'x'.repeat(repo.ACTION_JSON_MAX - 60) }))]);
+  const before = JSON.stringify(rowsNow());
+  const put = await repo.detailsWriter('R-1');
+  assert.deepEqual(put({ sold: { at: 'T' } }), { sheet: 'ApprovalQueue', range: 'C3', values: [['{"action":"sale_bundle","customer":"B","sold":{"at":"T"}}']] }, 'the row that waits, when an id sits on two');
+  assert.deepEqual(JSON.parse(put({ customer: undefined }).values[0][0]), { action: 'sale_bundle' }, 'undefined takes a key out');
+  assert.equal((await repo.detailsWriter('R-2'))({ sold: {} }), null, 'one that cannot be read is never written over');
+  const long = await repo.detailsWriter('R-3');
+  assert.ok(long({ s: 1 }));
+  assert.equal(long({ s: 1 }, 2000), null, 'no room for it with that much to spare');
+  assert.equal(long({ s: 'y'.repeat(100) }), null, 'longer than a cell');
+  assert.equal((await repo.detailsWriter('R-9'))({ sold: {} }), null, 'not on the sheet');
+  assert.equal(JSON.stringify(rowsNow()), before, 'it writes nothing itself');
+});

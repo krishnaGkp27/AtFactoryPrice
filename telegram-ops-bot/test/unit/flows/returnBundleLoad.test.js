@@ -92,6 +92,12 @@ test('loadLine: a bale named again adds the thans it does not hold yet, in one l
   const named = loadLine([than('771', 2)], SHEET, more.bales);
   assert.deepEqual([list(named), named.notLoaded], [['771/1+2+3+5', '6189/5'], []]);
   assert.deepEqual(list(loadLine([than('771', 2, 4)], SHEET, more.bales)), ['771/1+2+3+4+5', '6189/5']);
+  // Also on a bale that was loaded whole.
+  const whole = loadLine([{ packageNo: '771' }], SHEET).bales;
+  whole[0].thans[1].picked = false;
+  assert.deepEqual(loadLine([{ packageNo: '771' }], SHEET, whole).notLoaded, [{ packageNo: '771', reason: 'already on the list' }]);
+  const again = loadLine([than('771', 2)], SHEET, whole);
+  assert.deepEqual([again.bales[0].whole, again.bales[0].thans.every((t) => t.picked), again.notLoaded], [true, true, []]);
   // One on the card that somebody else has brought back since is left out, and said.
   const since = SHEET.map((r) => (r.packageNo === '771' && r.thanNo === 1 ? { ...r, status: 'available', soldTo: '' } : r));
   const later = loadLine([than('771', 4)], since, loadLine([than('771', 1, 3)], SHEET).bales);

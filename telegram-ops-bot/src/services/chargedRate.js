@@ -179,7 +179,7 @@ function returnedThans(resolved) {
     const thans = aj.action === 'return_thans' ? aj.thanNos || [] : [aj.action === 'return_than' ? aj.thanNo : 0];
     const named = aj.action === 'return_bundle' ? aj.items || [] : thans.map((thanNo) => ({ packageNo: aj.packageNo, thanNo, warehouse: aj.warehouse }));
     const at = instantOf(r.resolvedAt || r.createdAt);
-    for (const x of listed ? aj.cameBack : named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: uidOf(x.baleUid), at: listed ? instantOf(x.at || r.resolvedAt || r.createdAt) : at, listed, ...(listed && x.container ? { container: str(x.container) } : {}) });
+    for (const x of listed ? aj.cameBack : named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: uidOf(x.baleUid), at: listed ? instantOf(x.at) : at, listed, ...(listed && x.container ? { container: str(x.container) } : {}) });
   }
   return out;
 }

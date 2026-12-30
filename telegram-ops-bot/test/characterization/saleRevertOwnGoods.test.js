@@ -268,13 +268,12 @@ test('goods it cannot find sold are named, never passed over in silence', async 
     redraw();
     return sale;
   };
-  // An older sale, and one whose thans have no id of their own to go by.
-  for (const o of [{ before: true }, { uid: '' }]) {
-    const sale = await world(o);
-    assert.equal((await revert(sale)).res.creditNote, '⚠️ Left as they are: 8802 (not found sold to Buyer One).');
-    assert.equal(credited(), 43500);
-  }
-  // By their own ids they are found, and go back where they are.
+  // An older sale goes by the store it names.
+  assert.equal((await revert(await world({ before: true }))).res.creditNote, '⚠️ Left as they are: 8802 (not found sold to Buyer One).');
+  assert.equal(credited(), 43500);
+  // By their own ids they are found, and go back where they are: also those that had none before they were sold.
+  await revert(await world({ uid: '' }));
+  assert.equal(credited(), 130500);
   const sale = await world();
   const { res } = await revert(sale);
   assert.deepEqual([res.creditNote, credited()], [null, 130500]);
@@ -284,6 +283,12 @@ test('goods it cannot find sold are named, never passed over in silence', async 
   assert.equal(none.res.ok, false);
   assert.equal(none.res.message, 'Nothing was reverted: 8801/1, 8802/1+2 (already returned).');
   assert.equal(credited(), 130500);
+  // Somebody typed over the ids on the sheet: the rows are not known for its goods any more.
+  const lost = await world();
+  ['8802/1', '8802/2'].forEach((t) => { cellsOf(t, 'Lagos Island')[17] = `typed-${t}`; });
+  redraw();
+  assert.equal((await revert(lost)).res.creditNote, '⚠️ Left as they are: 8802 (not found sold to Buyer One).');
+  assert.equal(credited(), 43500);
 });
 
 test('customers, or approved sales, that cannot be read: nothing goes back, and the next Approve does it', async () => {

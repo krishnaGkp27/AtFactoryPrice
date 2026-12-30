@@ -133,11 +133,17 @@ function returnKind(op, auth) {
  * no longer keeps this door away from a held bale. An approved request was
  * asked by the executor before it ran (baleSwitch.freezeProblem). A queue
  * that cannot be read is a refusal: nothing is un-sold on a guess.
+ * RET-9 — and the goods of a sale that stopped half-way and still waits stay
+ * where they are: its next Approve finishes it from its own list of them.
  */
 async function assertNotHeld(packageNo, opts, auth) {
   if (!auth || auth.approvalId) return;
   const held = await require('./baleSwitch').frozenProblem([packageNo], (opts && opts.warehouse) || '', { verb: 'reverted' });
   if (held) throw new Error(held.message);
+  const { soldBy } = require('./saleGoods').read(await require('../repositories/approvalQueueRepository').getAllWithRowIndex());
+  const sale = (await inventoryRepository.findByPackage(packageNo, { warehouse: opts && opts.warehouse }))
+    .map(soldBy).find((s) => s && s.status === 'pending' && s.action === 'sale_bundle'); // a single door has no second run
+  if (sale) throw new Error(`Nothing was reverted: ${require('./approvalCards').shortRequestRef(sale.id)} sold bale ${packageNo} and still waits. ✅ Approve finishes it; ↩️ Revert this sale undoes it after that.`);
 }
 
 async function returnThan(packageNo, thanNo, opts, auth) {

@@ -14,12 +14,16 @@ const SRC = path.join(__dirname, '..', '..', '..', 'src');
 const engine = require(path.join(SRC, 'services/stockEngine'));
 const inventoryRepository = require(path.join(SRC, 'repositories/inventoryRepository'));
 
-// EDB-4 — an admin's direct un-sell asks the open requests first (a bale in a
-// waiting bale switch or sale correction is held): these tests run on an empty queue.
+// EDB-4, RET-9 — an admin's direct un-sell asks the requests first (a bale in a
+// waiting bale switch or sale correction, or of a sale that still waits, is held):
+// these tests run on an empty queue.
 const approvalQueueRepository = require(path.join(SRC, 'repositories/approvalQueueRepository'));
-const realGetAllPending = approvalQueueRepository.getAllPending;
-test.before(() => { approvalQueueRepository.getAllPending = async () => []; });
-test.after(() => { approvalQueueRepository.getAllPending = realGetAllPending; });
+const real = { queue: { ...approvalQueueRepository }, findByPackage: inventoryRepository.findByPackage };
+test.before(() => {
+  Object.assign(approvalQueueRepository, { getAllPending: async () => [], getAllWithRowIndex: async () => [] });
+  inventoryRepository.findByPackage = async () => [];
+});
+test.after(() => { Object.assign(approvalQueueRepository, real.queue); inventoryRepository.findByPackage = real.findByPackage; });
 
 test('a mutation without event or authority is refused before any write', async () => {
   const calls = [];
@@ -109,6 +113,39 @@ test('QTA-2 restartSaleRows: authority event correction only, movement kind rest
     assert.deepEqual(events.map((e) => [e.n, e.meta.event, e.meta.authority, e.meta.approvalId, e.meta.customer]), [[1, 'correction', 'approval', 'R-1', 'AYUBAL'], [1, 'correction', 'approval', 'R-1', 'AYUBAL']]);
   } finally {
     inventoryRepository.markRowsAvailable = orig.mark; stockEventsRepository.record = orig.rec;
+  }
+});
+
+test('RET-9: a direct un-sell leaves the goods of a bundle sale that still waits; its own next Approve finishes it', async () => {
+  const at = '2026-12-01T10:00:00.000Z';
+  const sale = (status, action = 'sale_bundle') => ({ requestId: '4f72aaaa-0000-4000-8000-000000000001', status,
+    actionJSON: { action, sold: { at, to: 'Buyer One', goods: [['44200', 1450, [['U1#1', 30], ['U2#2', 30]]]] } } });
+  const row = (o) => ({ packageNo: '8801', thanNo: 1, baleUid: 'U1', status: 'sold', soldTo: 'Buyer One', updatedAt: at, warehouse: 'Lagos', ...o });
+  const calls = [];
+  const saved = { pkg: inventoryRepository.markPackageAvailable, one: inventoryRepository.markThanAvailable, find: inventoryRepository.findByPackage, queue: approvalQueueRepository.getAllWithRowIndex };
+  inventoryRepository.markPackageAvailable = async (...a) => { calls.push(a); return []; };
+  inventoryRepository.markThanAvailable = async (...a) => { calls.push(a); return null; };
+  const ask = async (requests, rows, auth = { event: 'correction', adminId: '777' }) => {
+    approvalQueueRepository.getAllWithRowIndex = async () => requests;
+    inventoryRepository.findByPackage = async (no, opts) => rows.filter((r) => r.packageNo === no && (!opts.warehouse || r.warehouse === opts.warehouse));
+    calls.length = 0;
+    try { await engine.returnPackage('8801', { warehouse: 'Lagos' }, auth); } catch (e) { return e.message; }
+    return calls.length;
+  };
+  try {
+    const held = 'Nothing was reverted: R-4F72 sold bale 8801 and still waits. ✅ Approve finishes it; ↩️ Revert this sale undoes it after that.';
+    assert.equal(await ask([sale('pending')], [row(), row({ thanNo: 2, baleUid: 'U2' })]), held);
+    await assert.rejects(() => engine.returnThan('8801', 1, {}, { event: 'return', adminId: '777' }), (e) => e.message === held);
+    // Closed, or of a door without a second run, or not its goods (any more): free.
+    assert.equal(await ask([sale('approved')], [row()]), 1);
+    assert.equal(await ask([sale('pending', 'sell_package')], [row()]), 1);
+    assert.equal(await ask([sale('pending')], [row({ baleUid: 'U9' })]), 1);
+    assert.equal(await ask([sale('pending')], [row({ status: 'available', soldTo: '' })]), 1);
+    assert.equal(await ask([sale('pending')], [row({ soldTo: 'Buyer Two', updatedAt: '2026-12-02T10:00:00.000Z' })]), 1);
+    assert.equal(await ask([sale('pending')], [row()], { event: 'return', approvalId: 'REQ-1' }), 1, 'an approved request is not asked');
+  } finally {
+    Object.assign(inventoryRepository, { markPackageAvailable: saved.pkg, markThanAvailable: saved.one, findByPackage: saved.find });
+    approvalQueueRepository.getAllWithRowIndex = saved.queue;
   }
 });
 

@@ -120,7 +120,9 @@ test('…and a comeback is seen under the number the bale carried then', async (
   assert.deepEqual(await charged(), ['Lagos 8831/1 1500', `Lagos 8831/2 ${CELL}`], 'the return lists the than that came back, by its own id');
   // A return from before that list names it by a number the bale does not carry any more.
   const { cameBack, ...older } = requestOf(back.id);
-  assert.deepEqual(cameBack, [{ packageNo: '8811', thanNo: 1, warehouse: 'Lagos', baleUid: 'UID-8801-1' }]);
+  const [{ at, ...one }, ...others] = cameBack;
+  assert.deepEqual([one, others], [{ packageNo: '8811', thanNo: 1, warehouse: 'Lagos', baleUid: 'UID-8801-1' }, []]);
+  assert.ok(Date.parse(at) < Date.parse(queueRow(back.id)[6]), 'each with the moment it was put back');
   queueRow(back.id)[2] = JSON.stringify(older);
   assert.deepEqual(await charged(), [`Lagos 8831/1 ${CELL}`, `Lagos 8831/2 ${CELL}`], 'which than came back is not known: the cells stand');
 });

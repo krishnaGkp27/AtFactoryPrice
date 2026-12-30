@@ -58,7 +58,7 @@ test('Snap Sale and the single-than sale write the charged rate in the write tha
   sheets.batchUpdateRanges = async (s, u) => { if (s === 'Inventory') writes.push(u.map((x) => x.range)); return orig(s, u); };
   try { await snapSale('8801', '44200', 1600, { to: 'Buyer Three', yards: 60, thans: 2 }); } finally { sheets.batchUpdateRanges = orig; }
   assert.deepEqual([1, 2, 3, 4, 5].map((t) => rateCell(`8801/${t}`)), [1450, 1500, 1600, 1600, 1600]);
-  assert.deepEqual(writes[0], ['H4:P4', 'H5:P5'], 'the sale itself');
+  assert.deepEqual(writes[0], ['H4:P4', 'H5:P5', 'C4'], 'the sale itself, and on its own request what it sold');
   assert.deepEqual(writes.slice(1), [['J6', 'P6']], 'then the one than still on the road');
   assert.deepEqual(w.book.debits.map((d) => d.pricePerYard), [1450, 1500, 1600]);
   // With no rate typed a than keeps the price it had.
@@ -177,13 +177,15 @@ test('…also when another request was closed in the middle of the return, and f
   w.inventoryRepository.markThanAvailable = async (...a) => { const back = await put(...a); await queue.updateStatus(other, 'rejected'); return back; };
   try { await w.approve(r.id, '888'); } finally { w.inventoryRepository.markThanAvailable = put; }
   assert.deepEqual([rateCell('8801/1'), rateCell('8802/1'), w.credited()], [1700, 1700, 87000]);
-  // The typed correction has read no request at all; and one that cannot be read stops nothing.
-  for (const [readable, rate] of [[true, 1700], [false, 1450]]) {
+  // The typed correction reads the requests before it moves anything; when they cannot be read nothing moves.
+  for (const [readable, after] of [[true, ['available', 1700]], [false, ['sold', 1450]]]) {
     await soldOut();
-    const read = queue.getResolved;
-    if (!readable) queue.getResolved = async () => { throw new Error('socket hang up'); };
-    try { await w.controller.handleMessage(w.createFakeBot(), w.message('/revert_packages 8801', '777')); } finally { queue.getResolved = read; }
-    assert.deepEqual([statusOf('8801/1'), rateCell('8801/1')], ['available', rate]);
+    const read = queue.getAllWithRowIndex;
+    if (!readable) queue.getAllWithRowIndex = async () => { throw new Error('socket hang up'); };
+    const bot = w.createFakeBot();
+    try { await w.controller.handleMessage(bot, w.message('/revert_packages 8801', '777')); } finally { queue.getAllWithRowIndex = read; }
+    assert.deepEqual([statusOf('8801/1'), rateCell('8801/1')], after);
+    assert.match(w.textsTo(bot, '777').pop(), readable ? /✅ 8801: 1 thans restored/ : /⚠️ 8801: socket hang up/);
   }
 });
 
