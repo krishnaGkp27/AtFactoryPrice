@@ -111,6 +111,7 @@ async function live(seed, { overwritten }) {
       const sold = w.fake._store.get('Inventory').slice(1).filter((r) => r[7] === 'sold' && next() < 0.4);
       sold.forEach((r) => w.writtenOver(r, 5000 + step));
       w.inventoryRepository.invalidateCache();
+      await tick(); // a sale in the same millisecond would read as one that did not write the row
     }
     const rows = await rowsNow();
     const x = next();
