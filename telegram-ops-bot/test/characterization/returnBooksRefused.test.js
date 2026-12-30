@@ -376,31 +376,43 @@ test('…and when it is not known whether the credit reached the ledger, it is n
   }
 });
 
-test('…nor by the undo of a sale; and a payment that is not known to be recorded is told as a request that still waits', async () => {
-  const sheets = w.req('repositories/sheetsClient');
-  /** The next entries land on the ledger, their answer is lost, and the ledger cannot be read. */
-  const ledgerSilent = async (work) => {
-    const { appendRows, readRange } = sheets;
-    let dark = false;
-    sheets.appendRows = async (sheet, ...x) => { await appendRows(sheet, ...x); if (sheet === 'Ledger_Entries') { dark = true; throw new Error('socket hang up'); } };
-    sheets.readRange = async (sheet, ...x) => { if (dark && sheet === 'Ledger_Entries') throw new Error('socket hang up'); return readRange(sheet, ...x); };
-    try { return await work(); } finally { Object.assign(sheets, { appendRows, readRange }); }
-  };
+test('…nor by the undo of a sale', async () => {
   const sale = await soldAsOne(['8801']);
   const { recordReturn } = books;
-  books.recordReturn = (d) => w.req('repositories/ledgerRepository').append({ entry_id: 'LE-9', txn_id: d.txnId, credit: d.yards * d.pricePerYard });
+  // It lands, its answer is lost, and the ledger cannot be read.
+  books.recordReturn = async () => { throw Object.assign(new Error('Google did not say'), { code: 'SHEETS_UNKNOWN' }); };
   try {
-    const undone = await ledgerSilent(() => revert(sale));
+    const undone = await revert(sale);
     assert.deepEqual(undone.res.erpFailures.map((f) => [f.stage, f.unknown]), [['sale reversal 44200, 87,000 may not be credited', true]]);
   } finally { books.recordReturn = recordReturn; }
-  // The real payment, its two rows and all.
-  reset([]);
-  const id = w.request({ action: 'record_payment', customer: 'Buyer One', customerId: 'CUS-1', amount: 50000, method: 'Cash' });
-  await approve(id, '777');
-  const { reply } = await ledgerSilent(() => approve(id, '888'));
-  assert.match(reply, /Google did not say whether the payment was recorded, and the ledger cannot be read now\. Look at the statement first: if the payment is there, ❌ Reject this request; if not, tap ✅ Approve again/);
-  assert.equal(queueRow(id)[4], 'pending');
-  assert.equal(w.fake._store.get('Ledger_Entries').filter((r) => String(r[1]).startsWith('PAY-')).length, 2, 'it was there');
+});
+
+test('a customer\'s payment approved again after an outage is booked once, wherever the first Approve stopped', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const pair = () => w.fake._store.get('Ledger_Entries').filter((r) => /-PAY$/.test(r[1])).map((r) => [Number(r[5]) || 0, Number(r[6]) || 0]);
+  const once = async (broken, said, there) => {
+    reset([]);
+    const id = w.request({ action: 'record_payment', customer: 'Buyer One', customerId: 'CUS-1', amount: 50000, method: 'Cash' });
+    await approve(id, '777');
+    const saved = { appendRows: sheets.appendRows, readRange: sheets.readRange, updateRange: sheets.updateRange };
+    Object.assign(sheets, broken(saved));
+    try { assert.match((await approve(id, '888')).reply, said); } finally { Object.assign(sheets, saved); }
+    assert.deepEqual([queueRow(id)[4], pair()], ['pending', there]);
+    await approve(id, '888');
+    assert.deepEqual([queueRow(id)[4], pair()], ['approved', BOTH]);
+  };
+  const BOTH = [[50000, 0], [0, 50000]];
+  const cut = () => { throw new Error('socket hang up'); };
+  // It landed, its answer was lost, and the ledger cannot be read.
+  let dark = false;
+  await once(({ appendRows, readRange }) => ({
+    appendRows: async (sheet, ...x) => { await appendRows(sheet, ...x); if (sheet === 'Ledger_Entries') { dark = true; cut(); } },
+    readRange: async (sheet, ...x) => (dark && sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)),
+  }), /Google did not say whether the payment was recorded\. Tap ✅ Approve again in a minute: a payment is booked once/, BOTH);
+  // It is there; the balance cell behind it was refused.
+  await once(({ updateRange }) => ({ updateRange: async (sheet, ...x) => (sheet === 'Customers' ? cut() : updateRange(sheet, ...x)) }), /socket hang up/, BOTH);
+  // The ledger cannot be read before anything is written.
+  await once(({ readRange }) => ({ readRange: async (sheet, ...x) => (sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)) }), /the ledger cannot be read now, nothing was recorded\. Tap ✅ Approve again/, []);
 });
 
 test('a bale edit whose closing write is refused says what it changed and how the request is closed, nothing about goods', async () => {

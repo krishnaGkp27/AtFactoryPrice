@@ -1680,12 +1680,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // first approving admin. A row that still has none is never booked.
     if (!(Number(aj.amount) > 0)) return { ok: false, message: 'This payment has no amount yet — nothing was recorded.' };
     const crmService = require('./crmService');
-    const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user })
-      .catch((e) => { // FIX-RETURNBOOKS — the request still waits: approved once more, a payment that is there would be booked twice
-        if (e.code !== 'SHEETS_UNKNOWN') throw e;
-        throw Object.assign(new Error('Google did not say whether the payment was recorded, and the ledger cannot be read now. Look at the statement first: if the payment is there, ❌ Reject this request; if not, tap ✅ Approve again'), { code: e.code, cause: e });
-      });
-    if (payRes.status !== 'completed') return { ok: false, message: payRes.message || 'Payment failed.' };
+    // FIX-PAYTWICE — the entry is keyed to the request, as a sale's payment is:
+    // approved again after an outage, one that is there is not booked again.
+    const txnId = `${requestId}-PAY`;
+    const again = (what, e) => Object.assign(new Error(`${what}. Tap ✅ Approve again in a minute: a payment is booked once`), { code: e.code, cause: e });
+    let ledger;
+    try { ledger = await require('../repositories/ledgerRepository').getAll(); } catch (e) { throw again('the ledger cannot be read now, nothing was recorded', e); }
+    if (!ledger.some((e) => e.txn_id === txnId)) {
+      const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user, txnId })
+        .catch((e) => { throw e.code === 'SHEETS_UNKNOWN' ? again('Google did not say whether the payment was recorded', e) : e; });
+      if (payRes.status !== 'completed') return { ok: false, message: payRes.message || 'Payment failed.' };
+    }
   } else if (aj.action === 'add_customer') {
     const crmService = require('./crmService');
     const addRes = await crmService.addCustomer({
