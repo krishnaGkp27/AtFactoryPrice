@@ -65,12 +65,36 @@ test('lookAgain: the sheet is read again while the connection is down; null when
     let fails = 2;
     assert.equal(await sheets.lookAgain(async () => { if (fails) { fails -= 1; throw new Error('socket hang up'); } return 'read'; }), 'read');
     assert.deepEqual(waits, [0, 2000, 5000]);
-    assert.equal(await sheets.lookAgain(async () => false), false, 'what was read, also when it says no');
+    // "Not there" counts only from the last look, and only when that one could read.
+    const looks = (...answers) => async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; };
+    const down = new Error('socket hang up');
+    waits.length = 0;
+    assert.equal(await sheets.lookAgain(looks(false, false, false, false)), false);
+    assert.deepEqual(waits, [0, 2000, 5000, 15000]);
+    assert.equal(await sheets.lookAgain(looks(false, false, true)), true, 'it landed a moment later');
+    assert.equal(await sheets.lookAgain(looks(false, false, false, down)), null, 'nobody knows what happened since');
+    assert.equal(await sheets.lookAgain(looks(down, down, down, false)), false);
+    // A write that is sent again anyway: the first look that can be read decides.
+    waits.length = 0;
+    assert.equal(await sheets.lookAgain(looks(false, true), 4000), false);
+    assert.equal(await sheets.lookAgain(looks(down, false, true), 4000), false);
+    assert.deepEqual(waits, [4000, 4000, 2000]);
     waits.length = 0;
     assert.equal(await sheets.lookAgain(async () => { throw new Error('socket hang up'); }), null);
     assert.deepEqual(waits, [0, 2000, 5000, 15000]);
     waits.length = 0;
     assert.equal(await sheets.lookAgain(async () => { clock += 600000; throw new Error('no answer'); }), null);
     assert.deepEqual(waits, [0], 'a read that itself took minutes is not repeated');
+    waits.length = 0;
+    assert.equal(await sheets.lookAgain(async () => { clock += 600000; return false; }), false, 'and what it read by then is final');
+    assert.deepEqual(waits, [0]);
   } finally { Object.assign(governor, { sleep, now }); }
+});
+
+test('pauseBefore: as long as the client itself waits before it sends a busy call again; nothing for another error, or after the last try', () => {
+  const busy = Object.assign(new Error('unavailable'), { code: 503 });
+  const seconds = [0, 1, 2, 3, 4, 5].map((n) => Math.floor(sheets.pauseBefore(busy, n) / 1000));
+  assert.deepEqual(seconds, [2, 4, 8, 16, 32, 0]);
+  assert.equal(sheets.pauseBefore(new Error('socket hang up'), 0), 0);
+  assert.equal(sheets.pauseBefore(Object.assign(new Error('Invalid value'), { code: 400 }), 0), 0);
 });

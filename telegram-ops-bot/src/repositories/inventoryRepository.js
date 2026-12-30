@@ -1049,20 +1049,23 @@ const inTurn = (fn) => (...args) => mutex.runExclusive('inventory-rates', () => 
  * whose answer was lost may have landed all the same: then the rows read
  * available under a new time stamp, and the goods ARE back. Taken for a failure,
  * they were on the shelf with nobody credited and no way to return them again.
+ * The error of a write that is not known to have landed carries its `rows`.
  */
 async function putBack(rows, send) {
   try { await send(); } catch (e) {
     if (sheets.wasRefused(e)) throw e;
-    const sheetNow = await sheets.lookAgain(() => getAll(true));
-    if (!sheetNow) {
-      throw Object.assign(new Error('Google did not say whether the goods are back, and the sheet cannot be read now. Look at the bale first: if it is on the shelf, credit the customer by hand and ❌ Reject this request; if not, tap ✅ Approve again'), { code: 'SHEETS_UNKNOWN', cause: e });
+    invalidateCache(); // it may have landed: nothing reads the rows from before it
+    const back = await sheets.lookAgain(async () => {
+      const live = new Map((await getAll(true)).map((r) => [r.rowIndex, r]));
+      return rows.every((was) => {
+        const now = live.get(was.rowIndex);
+        return !!now && now.packageNo === was.packageNo && now.thanNo === was.thanNo && now.status === 'available' && now.updatedAt !== was.updatedAt;
+      });
+    });
+    if (back === null) {
+      throw Object.assign(new Error('Google did not say whether the goods are back on the shelf, and the stock sheet cannot be read now'), { code: 'SHEETS_UNKNOWN', cause: e, rows });
     }
-    const live = new Map(sheetNow.map((r) => [r.rowIndex, r]));
-    const isBack = (was) => {
-      const now = live.get(was.rowIndex);
-      return !!now && now.packageNo === was.packageNo && now.thanNo === was.thanNo && now.status === 'available' && now.updatedAt !== was.updatedAt;
-    };
-    if (!rows.every(isBack)) throw e;
+    if (!back) throw e;
     logger.warn(`inventory: a write that put ${rows.length} than(s) back landed, its answer was lost: ${e.message}`);
   }
 }

@@ -168,27 +168,92 @@ async function connectionDown(fn, at, dark, work) {
   try { return await work(); } finally { Object.assign(sheets, { [fn]: write, readRange: read }); }
 }
 
-test('…also when the sheet cannot be read for a moment; when it stays unreadable the admin is told that it is not known', async () => {
+/** "Google did not say whether … is back": what the admin reads, told once here. */
+const notSaid = (goods, then) => `Google did not say whether ${goods} is back on the shelf, and the stock sheet cannot be read now. Look there first: ${then}`;
+
+test('…also when the sheet cannot be read for a moment; when it stays unreadable the admin is told that it is not known, what is owed and what to do', async () => {
   for (const [name, raise, named] of DOORS) {
-    const down = async (at, dark) => {
-      reset(bale('8801', 3));
-      await sellThans(['8801/1', '8801/2', '8801/3'], 1450);
+    const down = async (at, dark, n = 3) => {
+      reset(bale('8801', n));
+      await sellThans(Array.from({ length: n }, (_, i) => `8801/${i + 1}`), 1450);
       const r = await raise();
       await approve(r.id, '777');
       const { reply } = await connectionDown('updateRange', at, dark, () => approve(r.id, '888'));
-      return { reply, state: [queueRow(r.id)[4], credited()] };
+      return { r, reply, state: [queueRow(r.id)[4], credited()] };
     };
     assert.deepEqual((await down(1, 3)).state, ['approved', 130500], name);
+    // The first of three: the request waits. Credited by hand and approved again, it takes the other two and no more.
     const first = await down(1, 99);
     assert.deepEqual(first.state, ['pending', 0], name);
-    assert.match(first.reply, /Google did not say whether the goods are back.*if it is on the shelf, credit the customer by hand and ❌ Reject this request; if not, tap ✅ Approve again/, name);
+    assert.ok(first.reply.includes(notSaid('8801/1', 'if it is back, credit Buyer One 43,500 by hand and tap ✅ Approve again for the rest; if it is not, tap ✅ Approve again')), first.reply);
+    await approve(first.r.id, '888');
+    assert.deepEqual([queueRow(first.r.id)[4], credited()], ['approved', 87000], name);
+    // Alone on its request: there is no rest to approve.
+    const alone = await down(1, 99, 1);
+    assert.ok(alone.reply.includes(notSaid('8801/1', 'if it is back, credit Buyer One 43,500 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again')), alone.reply);
+    // In the middle: that than by itself, the one after it as not saved.
     const second = await down(2, 4);
     assert.deepEqual(second.state, ['approved', 43500], name);
-    assert.ok(second.reply.includes(`${named([2, 3])} (the write of the first of them was not answered: if it is on the shelf, credit it by hand; send another return for the others)`), second.reply);
+    assert.ok(second.reply.includes(`⚠️ Skipped: ${named([3])} (not saved, send another return for them) — nothing flipped, nothing credited for them.\n⚠️ ${notSaid('8801/2', 'if it is back, credit Buyer One 43,500 by hand; if it is not, send another return for it.')}`), second.reply);
+    const last = await down(3, 4);
+    assert.ok(last.reply.includes(`\n⚠️ ${notSaid('8801/3', 'if it is back, credit Buyer One 43,500 by hand; if it is not, send another return for it.')}`) && !/Skipped/.test(last.reply), last.reply);
   }
-  const sale = await soldAsOne(['8801', '8802', '8803']);
-  const undone = await connectionDown('batchUpdateRanges', 2, 4, () => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' }));
-  assert.equal(undone.res.creditNote, '⚠️ Left as they are: 8802 (its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods); 8803 (not saved, use ↩️ Return goods for them).');
+  // The two older request types: one than, and a whole bale in one write.
+  const still = async (raw, fn) => {
+    const id = w.request({ warehouse: 'Lagos', ...raw });
+    return connectionDown(fn, 1, 99, () => w.inventoryService.executeApprovedAction(id, '777')).then(() => 'went through', (e) => [e.message, e.code, queueRow(id)[4]]);
+  };
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  assert.deepEqual(await still({ action: 'return_than', packageNo: '8801', thanNo: 1 }, 'updateRange'),
+    [notSaid('8801/1', 'if it is back, credit Buyer One 43,500 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'), 'SHEETS_UNKNOWN', 'pending']);
+  reset(bale('8802', 2));
+  await sellBales(['8802'], { 44200: 1450 });
+  assert.deepEqual(await still({ action: 'return_package', packageNo: '8802' }, 'batchUpdateRanges'),
+    [notSaid('8802/1+2', 'if it is back, credit Buyer One 87,000 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'), 'SHEETS_UNKNOWN', 'pending']);
+});
+
+test('…the credit named is the one the return would have posted: the rate typed at approval, or none', async () => {
+  const gap = async (answer) => {
+    reset([1, 2].map((n) => than('8801', n, { status: 'sold', rate: 0 })));
+    const r = await typedReturn('Return 8801');
+    const aj = w.requestOf(r.id);
+    const rr = w.req('services/returnRate');
+    aj.rateFill = rr.buildFills(rr.gapsOf(aj), [answer]);
+    aj.rateFillBy = { id: '777', name: 'Admin A' };
+    aj.approvals = ['777'];
+    aj.signoffs = [{ id: '777', name: 'Admin A', ratePrint: rr.printOf(aj.rateFill) }];
+    queueRow(r.id)[2] = JSON.stringify(aj);
+    const err = await connectionDown('updateRange', 2, 4, () => w.inventoryService.executeApprovedAction(r.id, '888'));
+    return err.creditNote;
+  };
+  assert.ok((await gap({ rate: 1200 })).endsWith(notSaid('8801/2', 'if it is back, credit Buyer One 36,000 by hand; if it is not, send another return for it.')));
+  assert.ok((await gap({ noCredit: true })).endsWith(notSaid('8801/2', 'if it is not, send another return for it.')));
+});
+
+test('…and an undone sale says the same: the bale in doubt by itself, the ones after it as not saved', async () => {
+  const undo = async (numbers, at) => {
+    const sale = await soldAsOne(numbers);
+    const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+    const res = await connectionDown('batchUpdateRanges', at, 4, () => w.inventoryService.executeApprovedAction(id, '777')).catch((e) => ({ threw: e.message }));
+    return { id, res };
+  };
+  const middle = await undo(['8801', '8802', '8803'], 2);
+  assert.equal(middle.res.creditNote, `⚠️ Left as they are: 8803 (not saved, use ↩️ Return goods for them).\n⚠️ ${notSaid('8802/1+2', 'if it is back, credit Buyer One 87,000 by hand; if it is not, bring it back with ↩️ Return goods.')}`);
+  assert.equal(credited(), 87000);
+  assert.equal((await undo(['8801', '8802'], 2)).res.creditNote, `⚠️ ${notSaid('8802/1+2', 'if it is back, credit Buyer One 87,000 by hand; if it is not, bring it back with ↩️ Return goods.')}`);
+  // The first: the request waits, for the other bale or for this one alone.
+  const first = await undo(['8801', '8802'], 1);
+  assert.equal(first.res.threw, notSaid('8801/1+2', 'if it is back, credit Buyer One 87,000 by hand and tap ✅ Approve again for the rest; if it is not, tap ✅ Approve again'));
+  await w.inventoryService.executeApprovedAction(first.id, '777');
+  assert.deepEqual([queueRow(first.id)[4], credited(), statusOf('8802/1')], ['approved', 87000, 'available']);
+  assert.equal((await undo(['8801'], 1)).res.threw, notSaid('8801/1+2', 'if it is back, credit Buyer One 87,000 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'));
+  // A bale that goes back than by than, because another customer holds one of its thans.
+  const parted = await soldAsOne(['8801', '8802']);
+  const row = w.fake._store.get('Inventory').find((x) => x[0] === '8802' && x[5] === '2');
+  row[11] = 'Buyer Two';
+  const one = await connectionDown('updateRange', 1, 4, () => run({ action: 'revert_sale_bundle', saleRefId: parted.id, customer: 'Buyer One' }));
+  assert.equal(one.res.creditNote, `⚠️ Left as they are: 8802/2 (sold by another sale).\n⚠️ ${notSaid('8802/1', 'if it is back, credit Buyer One 43,500 by hand; if it is not, bring it back with ↩️ Return goods.')}`);
 });
 
 test('refused at the first than: nothing moved, the request waits, the next Approve does it all', async () => {
@@ -303,9 +368,39 @@ test('…and when it is not known whether the credit reached the ledger, it is n
     sheets.readRange = async (sheet, ...x) => { if (sheet === 'Ledger_Entries') throw new Error('socket hang up'); return readRange(sheet, ...x); };
     let reply;
     try { ({ reply } = await refusing(queueRepo, 'updateStatus', () => true, () => approve(r.id, '888'))); } finally { Object.assign(sheets, { appendRows, readRange }); books.recordReturn = recordReturn; }
-    assert.match(reply, /It is not known whether this is on the books: .*Buyer One is owed 87,000 \(2 thans, 60 yd\): Google did not say.*Look at the statement first; post it only if it is not there\./, name);
-    assert.doesNotMatch(reply, /NOT on the books/, name);
+    assert.match(reply, /It is not known whether this is on the books: .*not known whether 87,000 for Buyer One \(2 thans, 60 yd\) is on the ledger: Google did not say.*Look at the statement first; post it only if it is not there\./, name);
+    assert.doesNotMatch(reply, /NOT on the books|is owed/, name);
+    // Nor does the record of the return, once it is decided, or the undo of a sale.
+    const record = await w.req('services/approvalCards').buildCardFromActionJSON(w.requestOf(r.id), { decided: true });
+    assert.match(record, /Buyer One credit not known to be on the ledger — look at the statement \(approved for 87,000\)/, name);
   }
+});
+
+test('…nor by the undo of a sale; and a payment that is not known to be recorded is told as a request that still waits', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  /** The next entries land on the ledger, their answer is lost, and the ledger cannot be read. */
+  const ledgerSilent = async (work) => {
+    const { appendRows, readRange } = sheets;
+    let dark = false;
+    sheets.appendRows = async (sheet, ...x) => { await appendRows(sheet, ...x); if (sheet === 'Ledger_Entries') { dark = true; throw new Error('socket hang up'); } };
+    sheets.readRange = async (sheet, ...x) => { if (dark && sheet === 'Ledger_Entries') throw new Error('socket hang up'); return readRange(sheet, ...x); };
+    try { return await work(); } finally { Object.assign(sheets, { appendRows, readRange }); }
+  };
+  const sale = await soldAsOne(['8801']);
+  const { recordReturn } = books;
+  books.recordReturn = (d) => w.req('repositories/ledgerRepository').append({ entry_id: 'LE-9', txn_id: d.txnId, credit: d.yards * d.pricePerYard });
+  try {
+    const undone = await ledgerSilent(() => revert(sale));
+    assert.deepEqual(undone.res.erpFailures.map((f) => [f.stage, f.unknown]), [['sale reversal 44200, 87,000 may not be credited', true]]);
+  } finally { books.recordReturn = recordReturn; }
+  // The real payment, its two rows and all.
+  reset([]);
+  const id = w.request({ action: 'record_payment', customer: 'Buyer One', customerId: 'CUS-1', amount: 50000, method: 'Cash' });
+  await approve(id, '777');
+  const { reply } = await ledgerSilent(() => approve(id, '888'));
+  assert.match(reply, /Google did not say whether the payment was recorded, and the ledger cannot be read now\. Look at the statement first: if the payment is there, ❌ Reject this request; if not, tap ✅ Approve again/);
+  assert.equal(queueRow(id)[4], 'pending');
+  assert.equal(w.fake._store.get('Ledger_Entries').filter((r) => String(r[1]).startsWith('PAY-')).length, 2, 'it was there');
 });
 
 test('a bale edit whose closing write is refused says what it changed and how the request is closed, nothing about goods', async () => {

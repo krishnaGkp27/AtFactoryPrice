@@ -41,18 +41,21 @@ async function getAll() {
  * FIX-RETURNBOOKS — entries that are written once. A lost answer, or a 503, does
  * not say whether Google wrote them: they are looked for by the first one's id
  * before they are sent again, and before the write counts as failed. An entry
- * named as missing is posted by hand, and the customer got it twice.
+ * named as missing is posted by hand, and the customer got it twice. A busy
+ * Google is waited for as the client itself does.
  */
 async function writeOnce(rows) {
-  for (let sent = 1; ; sent += 1) {
+  const there = async () => (await getAll()).some((x) => x.entry_id === String(rows[0][0]));
+  for (let sent = 0; ; sent += 1) {
     try { return await sheets.appendRows(SHEET, rows, { retry503: false }); } catch (e) {
       if (sheets.wasRefused(e) || !rows[0][0]) throw e;
-      const there = await sheets.lookAgain(async () => (await getAll()).some((x) => x.entry_id === String(rows[0][0])));
-      if (there) return undefined;
-      if (there === null) {
+      const pause = sheets.pauseBefore(e, sent);
+      const landed = await sheets.lookAgain(there, pause);
+      if (landed) return undefined;
+      if (landed === null) {
         throw Object.assign(new Error('Google did not say whether the entry was written, and the ledger cannot be read now. Look at the statement first; post it only if it is not there'), { code: 'SHEETS_UNKNOWN', cause: e });
       }
-      if (sent === 3 || Number(e.code || (e.response && e.response.status)) !== 503) throw e;
+      if (!pause) throw e;
     }
   }
 }

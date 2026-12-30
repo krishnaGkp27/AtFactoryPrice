@@ -89,6 +89,36 @@ function perBale(items) {
 }
 
 /**
+ * FIX-RETURNBOOKS — Google did not say whether goods are back, and the stock
+ * sheet cannot be read: where the admin looks, what is owed when they are back,
+ * and what to do then.
+ * @param {Error} e with the `rows` whose write was not answered
+ * @param {string} buyer who is credited for them
+ * @param {number} amount what they are worth to him
+ * @param {{back?:string, ifNot:string}} then what follows when they are back, and when not
+ */
+function lookFirst(e, buyer, amount, { back = '', ifNot }) {
+  const owed = amount > 0 ? `credit ${buyer || 'the buyer'} ${require('./returnRate').amountText(amount)} by hand` : '';
+  const there = [owed, back].filter(Boolean).join(' and ');
+  return `Google did not say whether ${perBale(e.rows)} is back on the shelf, and the stock sheet cannot be read now. `
+    + `Look there first: ${there ? `if it is back, ${there}; ` : ''}if it is not, ${ifNot}`;
+}
+const isInDoubt = (e) => e.code === 'SHEETS_UNKNOWN' && Array.isArray(e.rows);
+/** The error of a request nothing of which is back yet: it still waits, for `more` goods or for these alone. */
+const stillWaits = (e, buyer, amount, more) => (!isInDoubt(e) ? e : Object.assign(new Error(lookFirst(e, buyer, amount, {
+  back: more ? 'tap ✅ Approve again for the rest' : '❌ Reject this request', ifNot: 'tap ✅ Approve again',
+})), { code: e.code, cause: e }));
+
+/** What a return did not take: the goods left as they are, each with its reason, and one whose write was not answered. */
+function skippedLines(skipped, tokOf) {
+  const left = skipped.filter((sk) => !sk.inDoubt);
+  return [
+    left.length ? `⚠️ Skipped: ${left.map((sk) => `${tokOf(sk)} (${sk.why})`).join(', ')} — nothing flipped, nothing credited for them.` : '',
+    ...skipped.filter((sk) => sk.inDoubt).map((sk) => `⚠️ ${sk.why}.`),
+  ].filter(Boolean).join('\n');
+}
+
+/**
  * RET-8 — the admins' line naming the rate entered for a return's gaps:
  * `✏️ solder madam · 44200 at 1,450/yd, entered by Musa` (one line per
  * fill used), or `… · 44200: no credit — chosen by Musa`. Null when no fill
@@ -1070,13 +1100,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   };
   // Thans go back one write at a time. When Google refuses one, the ones
   // before it are credited and the rest are named: they are still the customer's.
-  const notSaved = (e) => (e.code === 'SHEETS_UNKNOWN'
-    ? 'the write of the first of them was not answered: if it is on the shelf, credit it by hand; send another return for the others'
-    : 'not saved, send another return for them');
+  const NOT_SAVED = 'not saved, send another return for them';
   // RET-9 — a refused ledger entry names who is owed what: the credit is
   // posted by hand from this line, and an older card may show another figure.
-  const owedError = (e, buyer, amount, tally) => (amount > 0
-    ? Object.assign(new Error(`${buyer || 'the buyer'} is owed ${require('./returnRate').amountText(amount)} (${tally}): ${e.message}`), { code: e.code }) : e);
+  const owedError = (e, buyer, amount, tally) => {
+    if (!(amount > 0)) return e;
+    const [who, sum] = [buyer || 'the buyer', require('./returnRate').amountText(amount)];
+    return Object.assign(new Error(`${e.code === 'SHEETS_UNKNOWN' ? `not known whether ${sum} for ${who} (${tally}) is on the ledger` : `${who} is owed ${sum} (${tally})`}: ${e.message}`), { code: e.code });
+  };
+  const notPosted = (e) => ({ failed: true, ...(e && e.code === 'SHEETS_UNKNOWN' ? { unknown: true } : {}) });
   const thansTally = (n, yards) => `${n} than${n === 1 ? '' : 's'}, ${yards} yd`;
 
   if (aj.action === 'sell_than') {
@@ -1168,7 +1200,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // back (the return card's date step); absent, the movement is dated today.
     const charged = await chargedRatesFor([soldRow]); // RET-9 — read before the flip
     if (!charged) return notReturned(SALES_UNREAD);
-    const flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
+    let flipped;
+    try {
+      flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
+    } catch (e) { throw stillWaits(e, returnCust.name, returnCreditFor(aj, (e.rows || []).map(charged)).amount); }
     if (!flipped) return { ok: false, message: 'Than not found or already available.' };
     const result = charged(flipped);
     cameBack = [result];
@@ -1199,7 +1234,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // TRF-INT4 — return only in the request's warehouse (see sell_than note).
     const charged = await chargedRatesFor(soldRows); // RET-9 — read before the flip
     if (!charged) return notReturned(SALES_UNREAD);
-    const results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
+    let results;
+    try {
+      results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
+    } catch (e) { throw stillWaits(e, returnCust.name, returnCreditFor(aj, (e.rows || []).map(charged)).amount); }
     if (!results.length) return { ok: false, message: 'No sold thans to return.' };
     cameBack = results;
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
@@ -1300,6 +1338,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const returnCust = await resolveReturnCustomer((mine[0] && mine[0].soldTo) || aj.customer || '');
     const charged = await chargedRatesFor(mine); // RET-9 — read before the first flip
     if (!charged) return notReturned(SALES_UNREAD);
+    const retRate = require('./returnRate');
+    const storedRate = new Map((Array.isArray(aj.thanRates) ? aj.thanRates : []).map((t) => [String(t.thanNo), Number(t.rate) || 0]));
+    const onCard = (r) => (storedRate.size ? storedRate.get(String(r.thanNo)) : Number(aj.pricePerYard)) || 0;
+    const pricedOf = (rows) => retRate.priceRows(aj, rows, { customer: aj.customer, customerId: aj.customerId, design: aj.design }, onCard);
     const results = [];
     for (const [at, row] of mine.entries()) {
       // RET-3 — `on` carries the day the goods actually came back. `baleUid`
@@ -1311,9 +1353,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { warehouse: aj.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
           { event: 'return', approvalId: requestId, adminId: approvedBy });
       } catch (e) {
-        if (!results.length) throw e; // nothing is back yet: the request waits
+        const owed = returnCreditFor({}, pricedOf((e.rows || []).map(charged)).rows).amount;
+        if (!results.length) throw stillWaits(e, returnCust.name, owed, at < mine.length - 1);
         logger.error(`return_thans ${requestId}: stopped at than ${row.thanNo}, ${results.length} back: ${e.message}`);
-        skipped.push({ thanNo: mine.slice(at).map((m) => m.thanNo).join(', '), why: notSaved(e) });
+        if (isInDoubt(e)) skipped.push({ thanNo: String(row.thanNo), inDoubt: true, why: lookFirst(e, returnCust.name, owed, { ifNot: 'send another return for it' }) });
+        const rest = mine.slice(isInDoubt(e) ? at + 1 : at);
+        if (rest.length) skipped.push({ thanNo: rest.map((m) => m.thanNo).join(', '), why: NOT_SAVED });
         break;
       }
       // markThanAvailable hands back soldToPrior per than. Assert it still
@@ -1344,10 +1389,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // RET-8 — a than with no rate of its own is credited at the rate the
     // approving admin entered for this buyer and design; a recorded rate is
     // never replaced, and "no credit" leaves it at nothing, as before.
-    const retRate = require('./returnRate');
-    const storedRate = new Map((Array.isArray(aj.thanRates) ? aj.thanRates : []).map((t) => [String(t.thanNo), Number(t.rate) || 0]));
-    const onCard = (r) => (storedRate.size ? storedRate.get(String(r.thanNo)) : Number(aj.pricePerYard)) || 0;
-    const priced = retRate.priceRows(aj, results, { customer: aj.customer, customerId: aj.customerId, design: aj.design }, onCard);
+    const priced = pricedOf(results);
     const credit = returnCreditFor({}, priced.rows);
     rateNote = rateNoteFor(aj, priced.used);
     let thansDrift = () => null;
@@ -1377,6 +1419,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // return_than above). The request id makes two returns of the same bale
     // distinct, which `RT-`/`RP-` could not.
     let postedThans = false;
+    let whyNotPosted;
     try {
       await erpEmitAsync('return', { type: 'return_thans', packageNo: aj.packageNo, thanNos, yards: totalYards, pricePerYard: credit.rate, design: results[0]?.design, shade: results[0]?.shade, warehouse: aj.warehouse || results[0]?.warehouse, userId: item.user, txnId: `RN-${aj.packageNo}-${requestId}`, customer: returnCust.name, customerId: returnCust.id });
       postedThans = true;
@@ -1393,17 +1436,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         creditNote = `↩️ No credit to ${returnCust.name || 'the buyer'} for ${results.length} than${results.length === 1 ? '' : 's'}, ${totalYards} yds — ${priced.noCredit ? 'chosen at approval' : 'the sale charged nothing'}.`;
       }
       else await recordErpFailure('return credit (return_thans)', new Error(`no rate on record for Bale ${aj.packageNo} thans ${thanNos.join(', ')} — stock returned, credit NOT posted; post it manually`));
-    } catch (e) { await recordErpFailure('return credit (return_thans)', owedError(e, returnCust.name, credit.amount, thansTally(results.length, totalYards))); }
+    } catch (e) { whyNotPosted = e; await recordErpFailure('return credit (return_thans)', owedError(e, returnCust.name, credit.amount, thansTally(results.length, totalYards))); }
     if (postedThans) {
       const drift = thansDrift();
       if (drift) rateNote = rateNote ? `${rateNote}\n${drift}` : drift;
     }
     // Review 3 (R3-6) — stored as booked only when the ledger entry went through.
-    await storeBookedCredit(requestId, aj, [{ key: retRate.buyerKey({ customer: aj.customer, customerId: aj.customerId }), customer: returnCust.name || aj.customer || '', amount: postedThans ? retRate.round2(credit.amount) : 0, ...(postedThans ? {} : { failed: true }) }]);
-    if (skipped.length) {
-      creditNote = `${creditNote ? `${creditNote}\n` : ''}⚠️ Skipped: `
-        + `${skipped.map((sk) => `#${sk.thanNo} (${sk.why})`).join(', ')} — nothing flipped, nothing credited for them.`;
-    }
+    await storeBookedCredit(requestId, aj, [{ key: retRate.buyerKey({ customer: aj.customer, customerId: aj.customerId }), customer: returnCust.name || aj.customer || '', amount: postedThans ? retRate.round2(credit.amount) : 0, ...(postedThans ? {} : notPosted(whyNotPosted)) }]);
+    if (skipped.length) creditNote = `${creditNote ? `${creditNote}\n` : ''}${skippedLines(skipped, (sk) => `#${sk.thanNo}`)}`;
     await auditReturn('return_thans', {
       requestId, packageNo: aj.packageNo, warehouse: aj.warehouse, thanNos,
       arrivalBatch: aj.arrivalBatch || '',
@@ -1466,9 +1506,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           { warehouse: row.warehouse, on: aj.returnedOn || undefined, baleUid: row.baleUid },
           { event: 'return', approvalId: requestId, adminId: approvedBy });
       } catch (e) {
-        if (!flipped.length) throw e; // nothing is back yet: the request waits
+        const owed = returnCreditFor({}, require('./returnRate').priceRows(aj, (e.rows || []).map(charged), it, () => Number(it.pricePerYard) || 0).rows).amount;
+        const who = it.customer || row.soldTo;
+        if (!flipped.length) throw stillWaits(e, who, owed, at < items.length - 1);
         logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
-        skipped.push({ tok: perBale(items.slice(at)), why: notSaved(e) });
+        if (isInDoubt(e)) skipped.push({ tok, inDoubt: true, why: lookFirst(e, who, owed, { ifNot: 'send another return for it' }) });
+        const rest = items.slice(isInDoubt(e) ? at + 1 : at);
+        if (rest.length) skipped.push({ tok: perBale(rest), why: NOT_SAVED });
         break;
       }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
@@ -1525,6 +1569,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // Review 3 (R3-6) — the credit counts as booked only when the ledger
       // entry went through; a refused entry is stored as nothing posted.
       let posted = false;
+      let whyNotPosted;
       const tally = thansTally(g.rows.length, totalYards);
       try {
         await erpEmitAsync('return', { type: 'return_bundle', packageNo: pkgs.join(', '), thanNos: g.rows.map((t) => t.thanNo), yards: totalYards, pricePerYard: credit.rate, design: g.rows[0]?.design, shade: g.rows[0]?.shade, warehouse: g.rows[0]?.warehouse, userId: item.user, txnId: `RB-${requestId}-${idx}`, customer: returnCust.name, customerId: returnCust.id });
@@ -1540,18 +1585,18 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           await recordErpFailure('return credit (return_bundle)', new Error(`no rate on record for ${returnCust.name || g.name}: ${g.rows.map((t) => `${t.packageNo}/${t.thanNo}`).join(', ')} — stock returned, credit NOT posted; post it manually`));
           notes.push({ credited: false, text: `${returnCust.name || 'the buyer'}: no rate on record — NO credit posted` });
         }
-      } catch (e) { await recordErpFailure('return credit (return_bundle)', owedError(e, returnCust.name || g.name, credit.amount, tally)); }
+      } catch (e) { whyNotPosted = e; await recordErpFailure('return credit (return_bundle)', owedError(e, returnCust.name || g.name, credit.amount, tally)); }
       // Final review — the drift line only for a credit that posted; a
       // refused entry is named by the FAILED list, never as "credited".
       if (posted) {
         const drift = retRate.driftNote(aj, g.buyer, credit.amount, g.ownRate, g.soldAt);
         if (drift) drifts.push(drift);
       }
-      booked.push({ customer: returnCust.name, customerId: returnCust.id, thans: g.rows.length, yards: totalYards, amount: posted ? credit.amount : 0, rate: credit.rate, key: retRate.buyerKey(g.buyer), ...(posted ? {} : { failed: true }) });
+      booked.push({ customer: returnCust.name, customerId: returnCust.id, thans: g.rows.length, yards: totalYards, amount: posted ? credit.amount : 0, rate: credit.rate, key: retRate.buyerKey(g.buyer), ...(posted ? {} : notPosted(whyNotPosted)) });
     }
     // Review 3 (R3-5) — a buyer the approvals gave a credit for whose thans
     // were ALL skipped got nothing: stored as 0, so the record says so.
-    const stored = booked.map((b) => ({ key: b.key, customer: b.customer || '', amount: retRate.round2(b.amount), ...(b.failed ? { failed: true } : {}) }));
+    const stored = booked.map((b) => ({ key: b.key, customer: b.customer || '', amount: retRate.round2(b.amount), ...(b.failed ? { failed: true } : {}), ...(b.unknown ? { unknown: true } : {}) }));
     for (const b of retRate.creditByBuyer(aj)) {
       if (!stored.some((x) => String(x.key) === String(b.key))) stored.push({ key: b.key, customer: b.customer || '', amount: 0 });
     }
@@ -1564,11 +1609,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     else if (notes.length) creditNote = `↩️ ${notes.map((n) => (n.credited ? `Credited ${n.text}` : n.text)).join(' · ')}.`;
     else creditNote = null;
     if (drifts.length) rateNote = [rateNote, ...drifts].filter(Boolean).join('\n');
-    if (skipped.length) {
-      // With no credit line above (every ledger entry failed) the skipped
-      // thans are still named — on their own, never after a blank "null".
-      creditNote = `${creditNote ? `${creditNote}\n` : ''}⚠️ Skipped: ${skipped.map((sk) => `${sk.tok} (${sk.why})`).join(', ')} — nothing flipped, nothing credited for them.`;
-    }
+    // With no credit line above (every ledger entry failed) the skipped
+    // thans are still named — on their own, never after a blank "null".
+    if (skipped.length) creditNote = `${creditNote ? `${creditNote}\n` : ''}${skippedLines(skipped, (sk) => sk.tok)}`;
     await auditReturn('return_bundle', {
       requestId, returned: flipped.map((f) => `${f.it.packageNo}/${f.it.thanNo}`), skipped,
       yards: flipped.reduce((s, f) => s + (Number(f.r.yards) || 0), 0), byCustomer: booked,
@@ -1590,8 +1633,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (Array.isArray(result.skipped) && result.skipped.length) {
       creditNote = `⚠️ Left as they are: ${result.skipped.join('; ')}.`;
     }
+    if (result.inDoubt) creditNote = [creditNote, `⚠️ ${result.inDoubt}.`].filter(Boolean).join('\n');
     for (const f of result.failed || []) {
-      await recordErpFailure(`sale reversal ${f.design}, ${money.sale(f.amount)} not credited`, f.error);
+      await recordErpFailure(`sale reversal ${f.design}, ${money.sale(f.amount)} ${f.error.code === 'SHEETS_UNKNOWN' ? 'may not be credited' : 'not credited'}`, f.error);
     }
     if (aj.txnTimestamp && aj.txnUser && aj.txnAction) {
       try {
@@ -1636,7 +1680,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // first approving admin. A row that still has none is never booked.
     if (!(Number(aj.amount) > 0)) return { ok: false, message: 'This payment has no amount yet — nothing was recorded.' };
     const crmService = require('./crmService');
-    const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user });
+    const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user })
+      .catch((e) => { // FIX-RETURNBOOKS — the request still waits: approved once more, a payment that is there would be booked twice
+        if (e.code !== 'SHEETS_UNKNOWN') throw e;
+        throw Object.assign(new Error('Google did not say whether the payment was recorded, and the ledger cannot be read now. Look at the statement first: if the payment is there, ❌ Reject this request; if not, tap ✅ Approve again'), { code: e.code, cause: e });
+      });
     if (payRes.status !== 'completed') return { ok: false, message: payRes.message || 'Payment failed.' };
   } else if (aj.action === 'add_customer') {
     const crmService = require('./crmService');
@@ -3618,24 +3666,32 @@ async function revertSaleBundle(requestId, userId) {
   // on the way, what is already back is reversed below and the rest is named:
   // thrown away here, the customer stayed charged for goods on our shelf.
   // Refused at the first item, nothing has moved and the request waits.
+  let inDoubt = '';
   for (const [at, si] of aj.items.entries()) {
     try { await undoItem(si); } catch (e) {
-      if (!returnedThans.length) throw e;
+      const unsure = isInDoubt(e) ? e.rows : [];
+      if (!returnedThans.length && !unsure.length) throw e;
       logger.error(`revertSaleBundle ${requestId}: stopped at ${labelOf(si)}, ${returnedThans.length} than(s) back: ${e.message}`);
       // Of what it did not reach, only this sale's own goods are for ↩️ Return
       // goods to bring back: a bale can hold another buyer's or another sale's.
       const { coversRow } = require('./saleRestart');
+      const whyNot = (t) => (his.has(t.rowIndex) ? notOurs(t) || (olderSale(t) ? ANOTHER_DAY : '') : BY_ANOTHER);
+      const notReached = [];
       for (const x of aj.items.slice(at)) {
         const now = (await numberNow(x)).baleNo;
-        const rows = stock.filter((t) => !isBack(t) && [x.packageNo, now].some((packageNo) => coversRow({ ...x, packageNo }, aj, t)));
-        const whyNot = (t) => (his.has(t.rowIndex) ? notOurs(t) || (olderSale(t) ? ANOTHER_DAY : '') : BY_ANOTHER);
-        const mine = rows.filter((t) => !whyNot(t));
+        const all = stock.filter((t) => !isBack(t) && [x.packageNo, now].some((packageNo) => coversRow({ ...x, packageNo }, aj, t)));
+        const rows = all.filter((t) => !unsure.some((u) => u.rowIndex === t.rowIndex));
+        notReached.push({ x, now, all, rows, mine: rows.filter((t) => !whyNot(t)) });
+      }
+      if (unsure.length) {
+        const owed = returnCreditFor({}, unsure.map(asSold)).amount;
+        if (!returnedThans.length) throw stillWaits(e, who, owed, notReached.some((n) => n.mine.length));
+        inDoubt = lookFirst(e, who, owed, { ifNot: 'bring it back with ↩️ Return goods' });
+      }
+      for (const { x, now, all, rows, mine } of notReached) {
         rows.filter(whyNot).forEach((t) => leave(whyNot(t), [t]));
-        if (mine.length) {
-          leave(x === aj.items[at] && e.code === 'SHEETS_UNKNOWN'
-            ? 'its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods' : 'not saved, use ↩️ Return goods for them', mine.length === rows.length && now === String(x.packageNo) ? [x] : mine); // by the number it carries today
-        }
-        else if (!rows.length) leave(`not found sold to ${who}`, [x]);
+        if (mine.length) leave('not saved, use ↩️ Return goods for them', mine.length === all.length && now === String(x.packageNo) ? [x] : mine); // by the number it carries today
+        else if (!all.length) leave(`not found sold to ${who}`, [x]);
       }
       break;
     }
@@ -3665,7 +3721,7 @@ async function revertSaleBundle(requestId, userId) {
       }
     }
   }
-  return { ok: true, revertedThans: returnedThans.length, back: returnedThans, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}), ...(failed.length ? { failed } : {}) };
+  return { ok: true, revertedThans: returnedThans.length, back: returnedThans, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}), ...(inDoubt ? { inDoubt } : {}), ...(failed.length ? { failed } : {}) };
 }
 
 async function getWarehouses() {

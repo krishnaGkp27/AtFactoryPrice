@@ -104,20 +104,32 @@ async function withRetry(fn, label = 'sheets', kind = 'reads', opts = {}) {
 
 /**
  * RET-9 — did a write land whose answer does not say? `look` reads the sheet and
- * tells. The connection that lost the answer can still be down, so the read is
- * tried again for a while.
+ * tells. The connection that lost the answer can still be down, and the write can
+ * land a moment later: "there" counts at once, "not there" only from the last look.
  * @param {Function} look
+ * @param {number} [pause] the write is sent again when it is not there (`pauseBefore`):
+ *   wait this long, then the first look that can be read decides
  * @returns {Promise<*>} what `look` answered; null when the sheet could not be read
  */
-async function lookAgain(look) {
+async function lookAgain(look, pause = 0) {
   const since = _governor.now();
-  for (const wait of [0, 2000, 5000, 15000]) {
+  let seen = null;
+  for (const wait of [pause, 2000, 5000, 15000]) {
     if (_governor.now() - since > 60000) break;
     await _governor.sleep(wait);
-    try { return await look(); } catch (e) { logger.warn(`[sheets] not readable yet after a lost answer: ${e.message}`); }
+    try {
+      seen = await look();
+      if (seen || pause) return seen;
+    } catch (e) {
+      seen = null;
+      logger.warn(`[sheets] not readable yet after a lost answer: ${e.message}`);
+    }
   }
-  return null;
+  return seen;
 }
+
+/** RET-9 — how long withRetry waits before it sends a busy (503) call again; 0 when it does not. For a caller that looks in between. */
+const pauseBefore = (err, attempt) => (attempt < MAX_RETRIES && isRetryableError(err) ? BASE_DELAY_MS * Math.pow(2, attempt) + Math.random() * 1000 : 0);
 
 /* ── QTA-1: client-side write governor ─────────────────────────────────────
  * Google allows 60 WRITE requests per minute per user on the Sheets API, and
@@ -550,7 +562,7 @@ module.exports = {
   updateRange,
   findRowIndex,
   batchUpdateRanges,
-  atomicWrite, wasRefused, lookAgain,
+  atomicWrite, wasRefused, lookAgain, pauseBefore,
   getSheetNames,
   addSheet,
   columnLetter,

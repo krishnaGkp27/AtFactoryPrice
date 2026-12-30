@@ -20,26 +20,34 @@ const entry = { entry_id: 'E-1', txn_id: 'T-1', date: '2026-12-29', account_code
 const lost = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
 const refused = () => Object.assign(new Error('Invalid value'), { code: 400, response: { status: 400 } });
 const unavailable = () => Object.assign(new Error('The service is currently unavailable.'), { code: 503, response: { status: 503 } });
-sheets._internals.governor.sleep = async () => {}; // a sheet that cannot be read is asked again at once
+// A clock of its own: every wait is noted, in seconds, and passes at once.
+const { governor } = sheets._internals;
+let clock = 0;
+let waits = [];
+governor.now = () => clock;
+governor.sleep = async (ms) => { waits.push(Math.floor(ms / 1000)); clock += ms; };
 
 /**
  * One write on a sheet that takes the rows or not, answers or not, and can or
  * cannot be read: what came of it, the rows on the sheet, the reads. `lands` and
- * `error` by send when they are lists; `unreadable`: how many reads fail.
+ * `error` by send when they are lists; `unreadable`: how many reads fail;
+ * `after`: the rows are on the sheet only so many seconds later.
  */
-async function append(it, { lands, error, unreadable = 0 }, write = () => ledger.append(it)) {
+async function append(it, { lands, error, unreadable = 0, after = 0 }, write = () => ledger.append(it)) {
   const orig = { append: sheets.appendRows, read: sheets.readRange };
   const rows = [];
+  let due = 0;
   let sent = 0;
   let reads = 0;
+  waits = [];
   const nth = (v) => (Array.isArray(v) ? v[sent - 1] : v);
   sheets.appendRows = async (_sheet, list, opts) => {
     sent += 1;
     assert.deepEqual(opts, { retry503: false }, 'the client never repeats it by itself');
-    if (nth(lands)) rows.push(...list.map((r) => r.map(String)));
+    if (nth(lands)) { rows.push(...list.map((r) => r.map(String))); due = clock + after * 1000; }
     if (nth(error)) throw nth(error);
   };
-  sheets.readRange = async () => { reads += 1; if (reads <= unreadable) throw new Error('read refused'); return rows; };
+  sheets.readRange = async () => { reads += 1; if (reads <= unreadable) throw new Error('read refused'); return clock >= due ? rows : []; };
   try {
     const result = await write().then(() => 'saved', (e) => e.message);
     return [result, rows.length, reads];
@@ -64,8 +72,14 @@ test('an entry that landed although its answer was lost counts as saved', async 
   assert.deepEqual(await append(entry, { lands: true, error: lost() }), ['saved', 1, 1]);
 });
 
+test('…also when it lands a moment after the connection was cut: "there" counts at once, "not there" only from the last look', async () => {
+  assert.deepEqual(await append(entry, { lands: true, error: lost(), after: 1 }), ['saved', 1, 2]);
+  assert.deepEqual(await append(entry, { lands: true, error: lost(), after: 20 }), ['saved', 1, 4]);
+  assert.deepEqual(waits, [0, 2, 5, 15]);
+});
+
 test('one that did not land, or that Google refused, fails as before', async () => {
-  assert.deepEqual(await append(entry, { lands: false, error: lost() }), ['socket hang up', 0, 1]);
+  assert.deepEqual(await append(entry, { lands: false, error: lost() }), ['socket hang up', 0, 4], 'looked for until the last look');
   assert.deepEqual(await append(entry, { lands: false, error: refused() }), ['Invalid value', 0, 0], 'nothing to look for');
 });
 
@@ -78,12 +92,21 @@ test('the sheet is read again while the connection is down; when it stays down t
 
 test('a 503 is sent again only when the entry is not there: never two rows for one entry', async () => {
   assert.deepEqual(await append(entry, { lands: true, error: unavailable() }), ['saved', 1, 1], 'it had landed');
-  assert.deepEqual(await append(entry, { lands: [false, false, true], error: [unavailable(), unavailable(), null] }), ['saved', 1, 2]);
-  assert.deepEqual(await append(entry, { lands: false, error: unavailable() }), ['The service is currently unavailable.', 0, 3], 'three sends');
+  assert.deepEqual(await append(entry, { lands: [true, true], error: [unavailable(), null], after: 1 }), ['saved', 1, 1], 'it landed a second later');
   assert.deepEqual(await append(entry, { lands: [false, true], error: [unavailable(), lost()] }), ['saved', 1, 2]);
   const byStatus = Object.assign(new Error('unavailable'), { response: { status: 503 } });
   assert.deepEqual(await append(entry, { lands: [false, true], error: [byStatus, null] }), ['saved', 1, 1], 'known by the answer\'s status alone');
-  assert.deepEqual(await append(entry, { lands: false, error: new Error('no answer at all') }), ['no answer at all', 0, 1]);
+  assert.deepEqual(await append(entry, { lands: false, error: new Error('no answer at all') }), ['no answer at all', 0, 4]);
+});
+
+test('…and is waited for as long as the client itself waits for a busy Google: six sends in a minute', async () => {
+  assert.deepEqual(await append(entry, { lands: [false, false, false, false, false, true], error: [...Array(5).fill(unavailable()), null] }), ['saved', 1, 5]);
+  assert.deepEqual(waits, [2, 4, 8, 16, 32]);
+  assert.deepEqual(await append(entry, { lands: false, error: unavailable() }), ['The service is currently unavailable.', 0, 9], 'the sixth is the last');
+  assert.deepEqual(waits, [2, 4, 8, 16, 32, 0, 2, 5, 15]);
+  // While it is busy the ledger may not be readable either: read again, and sent again only once it was read.
+  assert.deepEqual(await append(entry, { lands: [false, true], error: [unavailable(), null], unreadable: 2 }), ['saved', 1, 3]);
+  assert.deepEqual(waits, [2, 2, 5]);
 });
 
 test('the two rows of a payment are written once in the same way', async () => {

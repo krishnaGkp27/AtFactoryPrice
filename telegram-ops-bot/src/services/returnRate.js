@@ -319,13 +319,16 @@ function bookedFor(aj, key) {
 }
 
 /**
- * Review 3 (R3-6) — true when the executor's ledger credit for this buyer
- * was refused (stored as `failed: true`, amount 0): nothing posted.
+ * Review 3 (R3-6) — what a record says of this buyer's credit when the
+ * executor's ledger entry did not go through (stored as `failed: true`,
+ * amount 0), or when Google did not say (`unknown: true` beside it); '' when
+ * it did.
  */
 function bookFailedFor(aj, key) {
-  if (!Array.isArray(aj && aj.creditBooked)) return false;
+  if (!Array.isArray(aj && aj.creditBooked)) return '';
   const hit = aj.creditBooked.find((b) => b && String(b.key) === String(key));
-  return !!(hit && hit.failed);
+  if (!hit || !hit.failed) return '';
+  return hit.unknown ? 'credit not known to be on the ledger — look at the statement' : 'credit not posted — the ledger entry failed';
 }
 
 /**

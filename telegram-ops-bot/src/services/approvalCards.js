@@ -992,9 +992,10 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
   const amount = booked !== null ? booked : signedAmount;
   const by = (aj.rateFillBy && (aj.rateFillBy.name || aj.rateFillBy.id)) || 'an admin';
   let text = '';
-  if (booked !== null && rr.bookFailedFor(aj, rr.buyerKey(gaps[0]))) {
+  const notBooked = booked !== null && rr.bookFailedFor(aj, rr.buyerKey(gaps[0]));
+  if (notBooked) {
     // Review 3 (R3-6) — the ledger refused the credit: nothing posted.
-    text += `${lead}credit not posted — the ledger entry failed (approved for ${rr.amountText(signedAmount)})`;
+    text += `${lead}${notBooked} (approved for ${rr.amountText(signedAmount)})`;
   } else if (booked !== null && Math.abs(booked - signedAmount) >= 0.01) {
     text += `${lead}${rr.amountText(booked)} credited (approved for ${rr.amountText(signedAmount)})`;
   } else if (amount > 0) {
@@ -1034,7 +1035,8 @@ function creditBookedInstead(aj, buyer) {
   const booked = rr.bookedFor(aj, key);
   if (booked === null) return '';
   const signed = (rr.creditByBuyer(aj).find((b) => b.key === key) || {}).total || 0;
-  if (rr.bookFailedFor(aj, key)) return `credit not posted — the ledger entry failed (approved for ${rr.amountText(signed)})`;
+  const notBooked = rr.bookFailedFor(aj, key);
+  if (notBooked) return `${notBooked} (approved for ${rr.amountText(signed)})`;
   return Math.abs(booked - signed) >= 0.011 ? `${rr.amountText(booked)} credited (approved for ${rr.amountText(signed)})` : '';
 }
 
