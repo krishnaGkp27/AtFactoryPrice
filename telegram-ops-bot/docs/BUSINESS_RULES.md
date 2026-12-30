@@ -932,18 +932,20 @@ inventory sheet. but you can add in different sheet."*
 - **An approved `return` credits the buyer at the booked rate (RET-3,
   02-Sep-2026; which rate that is: RET-9, 29-Dec-2026).** Goods that come
   back are credited at the rate THEIR OWN SALE charged; so is every than of
-  a sale undone as a whole. A sale approved since RET-9 leaves that rate on
-  the stock row (Inventory J) and says so on its request (`chargedOnRows`);
-  for an older one it is read from the approved sale's record, and the bale
-  history tells which sale sold the than. Nothing is guessed: when that sale
-  cannot be found, carries no rates (goods sold before 14-Jul-2026) or cannot
-  be told from another, the cell of the row stands. So does a rate put right
-  by hand on the sheet, until the bot writes that row again. A return and an
-  undo list on their own request the thans they really brought back
-  (`cameBack`); which sale a than belongs to is read from that list, not
-  from what a request merely names (a return from before RET-9 has no list:
-  a than it names counts as back when its row was written again since).
-  Records that cannot be read stop the return before anything moves.
+  a sale undone as a whole. **A sale says itself what it sold (30-Dec-2026):**
+  the write that marks the goods sold also lists them on the sale's own
+  request, each than by its row's own id, with the rate it is charged at
+  (`sold`); a return and an undo list on theirs what they really brought back
+  (`cameBack`). Which sale sold a than, at what rate, and where the goods of a
+  sale are now is read from these lists, never from a bale number, a day or
+  what a request merely names. For a sale from before the lists the rate is
+  read from the approved sale's record, and the bale history tells which sale
+  sold the than (a return from before RET-9 only names its thans: one of them
+  counts as back when its row was written again since). Nothing is guessed:
+  when that sale cannot be found, carries no rates (goods sold before
+  14-Jul-2026) or cannot be told from another, the cell of the row stands. So
+  does a rate put right by hand on the sheet, until the bot writes that row
+  again. Records that cannot be read stop the return before anything moves.
   **Goods already sold keep the rate their customer was charged:** no later
   sale of the same bale and no price update writes the rate cell of a sold
   than; 💲 Update Price changes goods on the shelf and on the road only. A
@@ -975,12 +977,15 @@ inventory sheet. but you can add in different sheet."*
   A request's `returnedOn` dates the movement.
   **Undoing a sale puts back only the goods that sale sold:** a than another
   sale sold, to anybody, on the same day too, stays sold and is named, and so
-  does one of which the records do not say which sale sold it. A sale approved
-  again after it stopped half way is debited for the yards of its own
-  Transactions row that are not on the ledger yet, never for what happens to
-  be sold today, and at the rates its first run charged. Where the records do
-  not tell what is missing or at which rate, nothing is written and the admin
-  is told what to compare.
+  does one of which the records do not say which sale sold it.
+  **A sale that stopped half-way** (its goods are out, its books are not all
+  written) is finished by the next ✅ Approve, from its own list: while nothing
+  of it is on the books and nothing came back it is sold afresh at what is
+  entered now, else what is missing is written once, at the rates of its first
+  run, whatever came back in between (that was credited). It cannot be rejected
+  while its goods are out, and the typed `/revert_packages` leaves them where
+  they are: approve it, then ↩️ Revert it. An approval is done when its request
+  is closed; the audit line after it is not part of it.
   **RET-8 (owner, 20-Nov-2026): a than with no rate on the sale record is
   asked of the admin who approves first.** For each buyer and design with
   such thans that admin types the rate the customer was charged (or taps the
@@ -2593,8 +2598,9 @@ Not a build yet. The owner, signing off the bale switch:
 | 29-Dec-2026 | Owner, on the layout of the supplies of one warehouse by design (SFS-2), of a button that led to the older list of every date: *"So what is the purpose of it than, I am already been shown the design followed by supplies made on all dates? Instead of this let us use date picker."* | **A long list of dates is narrowed with the date picker, never with a second list of the same facts.** `📆 Pick dates` is the Sales Report's two taps (start day, end day) wherever a report offers a duration (Sales Report, Attendance Report, Supply Details by warehouse); every chip, header and total on the screen then counts that duration, the header names it, and one tap (`All dates`) clears it. A screen that repeats what the drill already shows is removed, not kept beside it. |
 | 29-Dec-2026 | Found while drawing the rate for SFS-2 and shown to the owner with made-up figures: a return was credited at the rate cell of the stock row, and that cell was written again on goods already sold — by a later sale of another than of the same bale, and by every price update. A customer charged 43,500 for one than was credited 48,000 after a later sale and 54,000 after a price update. On the repair he was offered ("credit the rate of the original sale, and stop later changes from touching sold goods"): *"Deploy so that I can test immediately"*. | **§6d (RET-9).** A return is credited at the rate its own sale charged; goods already sold keep the rate their customer was charged; today's price is read from goods that are not sold. This also closes the ruling owed in `QTA-1` §6. |
 | 29-Dec-2026 | Found by the same work, reproduced on the live code (older than it): a write Google refused in the middle of an approved return, or of a whole-sale undo, threw the approval away with the earlier goods back on the shelf; the next Approve skipped them as "not sold", and the customer was never credited. A refused reversal of a sale was passed over in silence. | **§6d (FIX-RETURNBOOKS).** Whatever came back is credited; the rest is named and returned again; a refused book row is listed for posting by hand. |
-| 29-Dec-2026 | Found by the independent review of the same work, reproduced on the live code (older than it): ↩️ Revert this sale put back every sold than of the bale it named, another customer's too, with the credit on the wrong statement; a bundle sale whose first run stopped before the ledger was debited at its placeholder rate of 0 by the second Approve; after a corrected bale number or a renamed store, a sale approved again took another sale's than for its own, sold it afresh and charged it twice. | **FIX-REVERTGOODS, FIX-HALFBOOKED, FIX-COVERSROW.** Whose goods a row holds is read from the row's own id, its buyer, its day and the sales on record, never from the bale number alone; books are never written from a placeholder, nor for goods another sale sold. |
+| 29-Dec-2026 | Found by the independent review of the same work, reproduced on the live code (older than it): ↩️ Revert this sale put back every sold than of the bale it named, another customer's too, with the credit on the wrong statement; a bundle sale whose first run stopped before the ledger was debited at its placeholder rate of 0 by the second Approve; after a corrected bale number or a renamed store, a sale approved again took another sale's than for its own, sold it afresh and charged it twice. | **FIX-REVERTGOODS, FIX-HALFBOOKED.** Books are never written from a placeholder, nor for goods another sale sold. For a sale made since, whose goods a row holds is on record (the 30-Dec row on lists). |
 | 29-Dec-2026 | A deploy at 18:22 sent the morning's attendance reminder a second time to the five employees who had not marked. The attendance reminder, the morning digest, the evening expense report, Data Health and the Monday cold-customer alert kept "sent today" in memory only. | **FIX-DAILYRUN.** A message that goes out once a day is recorded in Postgres (`job_runs`) when it has gone out, and asked for there after a restart. A new once-a-day message uses `services/dailyRun`. |
 | 30-Dec-2026 | Found by the last independent look at the same work, reproduced on the live code (older than it): a customer's payment whose answer from Google was lost, or whose second step was refused, kept its request waiting, and the next ✅ Approve booked the same payment again. | **§6d (FIX-PAYTWICE).** A payment is keyed to its request and looked for on the ledger before it is written; one that is on the ledger is not told as failed and its request cannot be rejected. |
+| 30-Dec-2026 | Six reviews of the same work: every serious fault since the third sat in code that worked out AFTERWARDS what a sale had sold, from bale numbers, days, time stamps and the yards of a book row, and each repair of such a guess had its own next corner. | **§6d: a sale says itself what it sold.** The list is written in the one write that sells the goods. A new question about "whose goods are these" is answered from the lists (`services/saleGoods`), never by a new way of guessing. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
