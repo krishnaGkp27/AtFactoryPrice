@@ -1029,9 +1029,10 @@ async function getArrivalBatches(opts = {}) {
 /**
  * RET-9 — a than that comes back goes on the shelf at today's price. The row
  * handed back to the caller keeps the rate its customer was charged: a credit
- * is never read from the shelf price.
+ * is never read from the shelf price. A return has just read the decided
+ * requests for that rate; nothing more is read here.
  */
-const shelfPrice = (than, all) => require('../services/pricingService').shelfPriceOf(than, all);
+const shelfPrice = (than, all) => require('../services/pricingService').shelfPriceOf(than, all, require('./approvalQueueRepository').recentResolved());
 
 /**
  * RET-9 — the writers that put a rate on a stock row take turns, each deciding

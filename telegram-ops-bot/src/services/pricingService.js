@@ -101,23 +101,38 @@ function usualPrice(rows) {
   return rows.map((r) => r.pricePerYard).reduce((a, b) => (count.get(b) >= count.get(a) ? b : a));
 }
 
+const up = (v) => String(v == null ? '' : v).trim().toUpperCase();
+
+/** The last price approved for this than's design and shade since it came into stock, or 0. */
+function lastPriceSet(than, decided) {
+  const { instantOf } = require('./baleRenumber')._internals;
+  let last = { at: instantOf(than.addedAt) || 0, price: 0 };
+  for (const { status, actionJSON, resolvedAt, createdAt } of decided || []) {
+    const { action, filters: f = {}, price } = actionJSON || {};
+    if (action !== 'update_price' || up(status) !== 'APPROVED' || !(Number(price) > 0) || !f || f.packageNo || f.warehouse) continue;
+    if (up(f.design) !== up(than.design) || (f.shade && !sameShade(f.shade, than.shade))) continue;
+    const at = instantOf(resolvedAt || createdAt);
+    if (at >= last.at) last = { at, price: Number(price) };
+  }
+  return last.price;
+}
+
 /**
  * RET-9 — the price a than goes on the shelf at when it comes back, or is added
- * to a bale: the unsold thans of its shade in its bale decide, else the unsold
- * goods of its design and shade, else the whole design when all that is left of
- * it reads one price. The rate on the row given (what a customer was charged)
- * says nothing about today, and stands only when none of them answers.
+ * to a bale: the unsold thans of its shade in its bale decide, else the last
+ * price approved for its design and shade, else what most of their unsold goods
+ * carry. The rate on the row given (what a customer was charged) says nothing
+ * about today, and stands only when none of them answers.
  * @param {object} than the row (its bale number, store, design, shade and rate)
  * @param {Array<object>} all every Inventory row
+ * @param {Array<object>|null} [decided] the decided requests, where they have been read
  */
-function shelfPriceOf(than, all) {
-  const up = (v) => String(v == null ? '' : v).trim().toUpperCase();
+function shelfPriceOf(than, all, decided) {
   const { baleKey } = require('./baleIdentity');
-  const priced = (all || []).filter((r) => !isSold(r) && Number(r.pricePerYard) > 0 && up(r.design) === up(than.design));
-  const alike = priced.filter((r) => sameShade(r.shade, than.shade));
+  const alike = (all || []).filter((r) => !isSold(r) && Number(r.pricePerYard) > 0 && up(r.design) === up(than.design) && sameShade(r.shade, than.shade));
   const mates = alike.filter((r) => baleKey(r) === baleKey(than) && up(r.warehouse) === up(than.warehouse));
-  if (alike.length) return usualPrice(mates.length ? mates : alike);
-  return new Set(priced.map((r) => r.pricePerYard)).size === 1 ? priced[0].pricePerYard : than.pricePerYard;
+  if (mates.length) return usualPrice(mates);
+  return lastPriceSet(than, decided) || (alike.length ? usualPrice(alike) : than.pricePerYard);
 }
 
 /**

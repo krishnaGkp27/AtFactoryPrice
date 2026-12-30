@@ -118,14 +118,48 @@ test('the bale card reads the price of what is left of the bale, not the rate a 
 
 test('the shelf price of a than, as a table', () => {
   const at = (packageNo, pricePerYard, o = {}) => ({ packageNo, pricePerYard, design: '44200', shade: '1', warehouse: 'Lagos', arrivalBatch: 'Jul26', status: 'available', ...o });
-  const back = at('8801', 1450, { status: 'sold' });
+  const back = at('8801', 1450, { status: 'sold', addedAt: '2026-07-01T08:00:00.000Z' });
   const shelf = (...rows) => pricing.shelfPriceOf(back, rows);
   assert.equal(shelf(at('8802', 1000), at('8803', 1700), at('8804', 1700), at('8805', 1200)), 1700, 'the price most of them carry, wherever it stands');
   assert.equal(shelf(at('8802', 1000), at('8803', 1700)), 1700, 'two that are level: the one lower in the sheet');
-  assert.equal(shelf(at('8802', 1900, { shade: '2' })), 1900, 'one than left of the whole design, in another shade');
-  assert.equal(shelf(at('8802', 1900, { shade: '2' }), at('8803', 1700, { shade: '3' })), 1450, 'two shades priced apart say nothing about this one');
+  assert.equal(shelf(at('8802', 1900, { shade: '2' })), 1450, 'another shade says nothing about this one');
   assert.equal(shelf(at('8801', 1500), at('8802', 1700), at('8803', 1700)), 1500, 'the rest of its bale first');
   assert.equal(shelf(at('8802', 1700, { status: 'sold' }), at('8803', 0), at('8804', 1700, { design: '9006' })), 1450, 'sold goods, goods with no price, another design: no answer');
+  // The last price approved for its design and shade goes before the other bales, not before the rest of its own.
+  const set = (price, filters, on = '2026-11-01', o = {}) => ({ status: 'approved', resolvedAt: `${on}T10:00:00.000Z`, actionJSON: { action: 'update_price', filters: { design: '44200', ...filters }, price }, ...o });
+  const priced = (decided, ...rows) => pricing.shelfPriceOf(back, rows, decided);
+  assert.equal(priced([set(1700), set(1300, {}, '2026-10-01')], at('8802', 1000)), 1700, 'the last one, wherever it stands in the queue');
+  assert.equal(priced([set(1700)], at('8801', 1500)), 1500);
+  assert.equal(priced([set(1700, { shade: '1' }), set(1900, { shade: '2' }, '2026-12-01')]), 1700, 'for this shade');
+  assert.equal(priced([set(1700, { shade: '1' }), set(1900, {}, '2026-12-01')]), 1900, 'for the whole design since');
+  const none = [set(1700, { design: '9006' }), set(1700, { packageNo: '8801' }), set(1700, { warehouse: 'Lagos' }), set(1700, {}, '2026-06-30'), set(0), set(1700, {}, '2026-11-01', { status: 'rejected' }),
+    { status: 'approved', actionJSON: { action: 'update_price', price: 1700 } }, { status: 'approved', actionJSON: null }, { status: 'approved', resolvedAt: '2026-11-01', actionJSON: { action: 'sale_bundle' } }];
+  assert.equal(priced(none), 1450, 'another design, one bale or store only, before the goods came, no price, rejected, unreadable: none of them');
+  assert.equal(priced(none, at('8802', 1600)), 1600);
+});
+
+test('a returned bale of a shade priced apart, and one whose shade is left only in a bale sold at a special price: the last approved price', async () => {
+  // Two shades priced apart; the only white bale was sold and comes back.
+  reset([than('8801', 1, { shade: 'WHITE' }), than('8801', 2, { shade: 'WHITE' }), than('8802', 1, { shade: 'BLACK' })]);
+  await newPrice('44200', 2100, 'WHITE');
+  await newPrice('44200', 1500, 'BLACK');
+  await sellBales(['8801'], { 44200: 2000 });
+  const back = async (line) => { const r = await w.typedReturn(line); await w.approve(r.id, '777'); await w.approve(r.id, '888'); };
+  await back('Return 8801');
+  assert.deepEqual([rateCell('8801/1'), rateCell('8801/2'), w.credited()], [2100, 2100, 120000]);
+  // One than of 8801 went at a special price, which the sale stamps on the rest of that bale.
+  reset([...[1, 2, 3].map((t) => than('8801', t)), than('8802', 1)]);
+  await newPrice('44200', 1700);
+  await sellBales(['8802'], { 44200: 1700 });
+  await sellThans(['8801/1'], 1300, { to: 'Buyer Two' });
+  await back('Return 8802');
+  assert.deepEqual([rateCell('8801/2'), rateCell('8802/1'), w.credited()], [1300, 1700, 51000]);
+  // A price approved while the design was sold out is today's price of what comes back.
+  reset([than('8801', 1)]);
+  await sellBales(['8801'], { 44200: 1450 });
+  await newPrice('44200', 1800);
+  await back('Return 8801');
+  assert.deepEqual([rateCell('8801/1'), w.credited()], [1800, 43500]);
 });
 
 test('a than added with Edit Bale takes the bale\'s price, not the rate of a than sold earlier', async () => {
@@ -274,7 +308,7 @@ test('goods that come back take today\'s price on the shelf; the credit stays th
   const whole = await w.run({ action: 'return_package', packageNo: '8801', warehouse: 'Lagos' });
   assert.equal(whole.res.ok, true);
   assert.deepEqual([rateCell('8801/1'), rateCell('8801/2'), w.credited()], [1700, 1700, 87000]);
-  // …else, the shade sold out, the design's price when all that is left of it reads one.
+  // …else, the shade sold out, the last price approved for it.
   reset([than('8801', 1), than('8803', 1, { shade: '2' }), than('8804', 1, { shade: '3' }), than('8805', 1, { rate: 0 })]);
   await sellThans(['8801/1'], 1450);
   await newPrice('44200', 1700);

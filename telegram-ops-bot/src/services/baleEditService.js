@@ -561,7 +561,8 @@ async function priceOfAdded(tpl, plan, mates) {
     && (plan.header.shade || sameShade(r.shade, tpl.shade))); // a corrected shade is the whole bale's
   if (live) return live.pricePerYard;
   const as = { ...tpl, design: plan.header.design || tpl.design, shade: plan.header.shade || tpl.shade };
-  return shelfPriceOf(as, await inventoryRepository.getAll());
+  const decided = await require('../repositories/approvalQueueRepository').getResolved().catch(() => null); // unread: the goods on the shelf say it
+  return shelfPriceOf(as, await inventoryRepository.getAll(), decided);
 }
 
 /** A than appended by an edit: intake fields copied from its bale-mates; the price is `priceOfAdded`'s. */

@@ -123,21 +123,32 @@ function updateStatus(requestId, status, resolvedAt, approver, patch = null) {
         if (details.length <= ACTION_JSON_MAX) updates.push({ range: `C${rowIndex}`, values: [[details]] });
       } catch (_) { /* unreadable details are never written over */ }
     }
+    lastResolved = null;
     await sheets.batchUpdateRanges(SHEET, updates);
     return true;
   };
   return patch ? withDetails(requestId, write) : write();
 }
 
+let lastResolved = null; // what getResolved read last: { at, rows }
+
+/**
+ * RET-9 — the decided requests as they were read within the last minute, or
+ * null. For a figure on a screen only; never read for its own sake.
+ */
+const recentResolved = () => (lastResolved && Date.now() - lastResolved.at < 60000 ? lastResolved.rows : null);
+
 /** RPT-2 — resolved (non-pending) rows, for the Supplies browser. */
 async function getResolved() {
-  const rows = await sheets.readRange(SHEET, 'A2:H');
-  return rows
+  const at = Date.now();
+  const rows = (await sheets.readRange(SHEET, 'A2:H'))
     .filter((r) => (r[4] || '').toString().toLowerCase() !== 'pending')
     .map((r) => ({
       requestId: r[0], user: r[1], actionJSON: safeParse(r[2]),
       riskReason: r[3], status: r[4], createdAt: r[5], resolvedAt: r[6], approver: r[7] || '',
     }));
+  lastResolved = { at, rows };
+  return rows;
 }
 
 /**
@@ -319,6 +330,7 @@ function updateActionJSON(requestId, patch) {
 }
 
 module.exports = {
-  append, appendOnce, getAllPending, getResolved, updateStatus, updateActionJSON, actionJSONOp, withDetails, getByRequestId,
+  append, appendOnce, getAllPending, getResolved, recentResolved, updateStatus, updateActionJSON, actionJSONOp, withDetails, getByRequestId,
   getAllWithRowIndex, renameRequestIdAtRow, ensureHeader, ACTION_JSON_MAX, actionJSONLength,
+  _internals: { forget: () => { lastResolved = null; } }, // for tests that change the queue behind it
 };
