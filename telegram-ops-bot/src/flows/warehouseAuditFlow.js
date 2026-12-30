@@ -107,22 +107,30 @@ const MARK_MISSING = 'missing';
  *
  * @returns {Promise<string[]>} sorted display names
  */
-async function auditWarehouses({ includeRemoved = false } = {}) {
+async function auditWarehouses({ includeRemoved = false, strict = false } = {}) {
   const seen = new Map();
   const add = (name) => {
     const s = String(name || '').trim();
     if (s && !seen.has(s.toLowerCase())) seen.set(s.toLowerCase(), s);
   };
+  // AUD-P1 — `strict`: a sheet that cannot be read THROWS. The morning check
+  // of the final PDF closes what is owed for a store that is "not audited
+  // any more", and a store must never drop off this list because a read
+  // failed. A screen keeps the lenient reading (a name is shown, not lost).
   try { (await inventoryRepository.getWarehouses()).forEach(add); }
-  catch (e) { logger.warn(`auditWarehouses: Inventory unavailable — ${e.message}`); }
+  catch (e) {
+    if (strict) throw e;
+    logger.warn(`auditWarehouses: Inventory unavailable — ${e.message}`);
+  }
   try {
-    const all = await settingsRepository.getAll();
+    const all = strict ? await settingsRepository.getAllStrict() : await settingsRepository.getAll();
     String((all && all.WAREHOUSE_LIST) || '').split(',').forEach(add);
-  } catch (_) { /* Settings optional */ }
+  } catch (e) { if (strict) throw e; /* Settings optional */ }
   try { onboardingStock.stores().forEach(add); }
   catch (_) { /* dataset optional */ }
   const list = [...seen.values()].sort();
-  return includeRemoved ? list : whReg().pickable(list);
+  if (includeRemoved) return list;
+  return strict ? whReg().pickableIn(await whReg().removedSet('strict'), list) : whReg().pickable(list);
 }
 
 const whReg = () => require('../services/warehouseRegistry');
@@ -1783,9 +1791,15 @@ async function handleText(bot, msg) {
   // reply while the ➕ prompt was open stored the "AUDIT <wh>" header as a
   // design, dropped every "9032 = 12+5" line, and still reported success —
   // the physical counts vanished silently.
-  if (/^AUDIT\s+/i.test(text)) return handleBatchText(bot, msg);
+  if (/^AUDIT\s+/i.test(text)) {
+    const handled = await handleBatchText(bot, msg);
+    // AUD-P1 — the PDF step stays open under the results: its card comes back to the bottom.
+    if (session.step === 'await_pdf') await require('./auditFinalPdfFlow').redrawStep(bot, userId);
+    return handled;
+  }
 
-  // AUD-P1 — the PDF step is open: typed words are not read, the card says how to send the file.
+  // AUD-P1 — the PDF step is open: typed words are not the PDF (a line of the
+  // bot's own typed script is left to its own door).
   if (session.step === 'await_pdf') return require('./auditFinalPdfFlow').handleStepText(bot, msg);
 
   if (session.step === 'await_extra_designs') {

@@ -60,6 +60,18 @@ function sizeText(bytes) {
 
 const plural = (n, one, many) => (Number(n) === 1 ? one : many);
 
+/** One Telegram message holds 4,096 characters; the admins' card stays below this. */
+const ONE_MESSAGE = 3900;
+/** Room for the line that names the designs which did not fit, and for each closing line's list. */
+const MORE_ROOM = 300;
+const TAIL_ROOM = 200;
+
+/** A name cut to `n` characters (a store or a person's name never crowds a card out). */
+function clip(v, n) {
+  const t = String(v === undefined || v === null ? '' : v).replace(/[\r\n\t]+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
 /** `12 designs`, `1 design`. */
 function designsText(n) {
   const k = Number(n) || 0;
@@ -161,8 +173,8 @@ function adminCard({ store, location, byName, at, fileCount, designs, askedDay, 
   const total = list.length;
   const ok = list.filter((d) => d.done).length;
   const head = [
-    `📎 Audit final submission · ${store}${location ? ` (${location})` : ''}`,
-    `By ${byName} · ${when(at)} · ${fileCount} ${plural(fileCount, 'PDF', 'PDFs')}`,
+    `📎 Audit final submission · ${clip(store, 60)}${location ? ` (${clip(location, 40)})` : ''}`,
+    `By ${clip(byName, 60)} · ${when(at)} · ${fileCount} ${plural(fileCount, 'PDF', 'PDFs')}`,
     `${ok} of ${designsText(total)} reconciled${askedDay ? ` · asked ${fmtDate(askedDay)}` : ''}`,
     '',
   ];
@@ -174,8 +186,6 @@ function adminCard({ store, location, byName, at, fileCount, designs, askedDay, 
     const day = dayMon(finalPdf.rowDay(d.row));
     return `${no}. ${d.design}${fig ? ` · ${fig}` : ''}${day ? ` · ${day}` : ''}`;
   });
-  const body = fitLines(lines, list.map((d) => String(d.design)), { budget: 2400, moreBudget: 500 });
-
   const tally = new Map();
   for (const d of list) {
     if (!d.row) continue;
@@ -188,10 +198,17 @@ function adminCard({ store, location, byName, at, fileCount, designs, askedDay, 
   const recounted = list.filter((d) => d.matches && d.superseded).map((d) => String(d.design));
   const fresh = list.filter((d) => !d.row).map((d) => String(d.design));
   const tail = [];
-  if (counters.length) tail.push(`Counted by: ${joinWithin(counters, 300, ' · ')}`);
-  tail.push(`Figures changed since: ${changed.length ? joinWithin(changed, 300) : 'none'}`);
-  if (recounted.length) tail.push(`Counted again since, did not match: ${joinWithin(recounted, 300)}`);
-  if (fresh.length) tail.push(`New in the store since: ${joinWithin(fresh, 300)}`);
+  if (counters.length) tail.push(`Counted by: ${joinWithin(counters.map((c) => clip(c, 60)), TAIL_ROOM, ' · ')}`);
+  tail.push(`Figures changed since: ${changed.length ? joinWithin(changed, TAIL_ROOM) : 'none'}`);
+  if (recounted.length) tail.push(`Counted again since, did not match: ${joinWithin(recounted, TAIL_ROOM)}`);
+  if (fresh.length) tail.push(`New in the store since: ${joinWithin(fresh, TAIL_ROOM)}`);
+  // One message, whatever the store's size: the head and the closing lines
+  // are measured first and the designs get the room that is left. (Telegram
+  // refuses a message over 4,096 characters, and then no admin gets the card.)
+  const fixed = [...head, ...tail].join('\n').length + 2;
+  const body = fitLines(lines, list.map((d) => String(d.design)), {
+    budget: Math.max(0, ONE_MESSAGE - fixed - MORE_ROOM), moreBudget: MORE_ROOM,
+  });
   return {
     text: [...head, ...body, ...tail].join('\n'),
     keyboard: { inline_keyboard: [[{ text: '↩️ Ask for a new PDF', callback_data: `${CB}r:${subId}` }]] },
@@ -216,12 +233,21 @@ function adminKeyboard(subId) {
 /**
  * The admins' notice of a PDF that was not sent, or of a request nobody can
  * be asked for.
- * @param {{store: string, askedName?: string, sinceDay?: string, days?: number, requestId: string, n?: number}} a
+ * @param {{store: string, askedName?: string, gone?: boolean, unreached?: boolean, sinceDay?: string, days?: number, requestId: string, n?: number}} a
+ *   gone = the person asked can no longer use the bot; unreached = the card could not be delivered to them
  */
-function notSentCard({ store, askedName, sinceDay, days, requestId, n }) {
-  const text = askedName
-    ? `📎 ${store} · final PDF not sent\nAsked: ${askedName} · since ${fmtDate(sinceDay)} (${days} ${plural(days, 'day', 'days')})`
-    : `📎 ${store} · final PDF: nobody to ask\n${Number(n) > 1 ? `All ${n} designs are` : 'Every design is'} reconciled, and nobody who counted can be asked.`;
+function notSentCard({ store, askedName, gone = false, unreached = false, sinceDay, days, requestId, n }) {
+  let text;
+  if (askedName) {
+    const since = sinceDay ? ` · since ${fmtDate(sinceDay)}` : '';
+    const count = Number.isFinite(days) ? ` (${days} ${plural(days, 'day', 'days')})` : '';
+    let who = '';
+    if (gone) who = ', who can no longer use the bot';
+    else if (unreached) who = ', whom the bot could not reach';
+    text = `📎 ${store} · final PDF not sent\nAsked: ${askedName}${who}${since}${count}`;
+  } else {
+    text = `📎 ${store} · final PDF: nobody to ask\n${Number(n) > 1 ? `All ${n} designs are` : 'Every design is'} reconciled, and nobody who counted can be asked.`;
+  }
   return { text, keyboard: closeAsk(requestId) };
 }
 
@@ -256,15 +282,16 @@ async function retire(bot, chatId, messageId) {
 /**
  * Send the request card to the person's own chat: one live card per store
  * and person (the previous one is taken down). Sent past the navigation
- * guard: it is a standing card, never a flow screen.
+ * guard: it is a standing card, never a flow screen. `lead` = one line said
+ * above the card (a file that was not taken).
  * @returns {Promise<{sent: boolean, messageId?: number, error?: string}>}
  */
-async function sendRequestCard(bot, personId, card, { store }) {
+async function sendRequestCard(bot, personId, card, { store, lead = '' }) {
   const raw = navGuard.unwrap(bot);
   const key = liveKey(store, personId);
   const old = _live.get(key);
   try {
-    const m = await raw.sendMessage(personId, card.text, { reply_markup: card.keyboard });
+    const m = await raw.sendMessage(personId, lead ? `${lead}\n\n${card.text}` : card.text, { reply_markup: card.keyboard });
     if (m && m.message_id) _live.set(key, m.message_id);
     if (old) await retire(raw, personId, old);
     return { sent: true, messageId: m && m.message_id };

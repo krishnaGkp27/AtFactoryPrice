@@ -54,15 +54,35 @@ const config = require('../config');
 const R = stockTakesRepository.PDF_RESULTS;
 const MAX_FILES = 5;
 const NAME_MAX = 60;
+/** The morning check starts no earlier than 06:00 and no later than 17:00 (Lagos). */
+const FIRST_HOUR = 6;
+const LAST_HOUR = 17;
+
+/** Was the Users sheet read at least once in this process (so "may use the bot" means something)? */
+function usersWereRead() {
+  try { return auth._internals.lastRefresh() > 0; } catch (_) { return true; }
+}
+
+/**
+ * Who may still use the bot comes from the Users sheet, which is read in
+ * the background at the first question. Before a caller decides that a
+ * person can NOT be asked, the sheet must have been read once: this reads
+ * it now when it never was, and throws when it cannot be read.
+ */
+async function ensureUsersRead() {
+  if (usersWereRead()) return;
+  try { await auth.refresh(); } catch (_) { /* judged below */ }
+  if (!usersWereRead()) throw new Error('the Users sheet has not been read yet');
+}
 
 /** The audit flow, required when used (it requires this file too). */
 const flow = () => require('../flows/warehouseAuditFlow');
 
 /* ───────────────────────────── settings ───────────────────────────── */
 
-/** The whole number a cell starts with (`7`, `7 days`), else the default. */
+/** The whole number a cell starts with (`7`, `7 days`), else the default (`0.5` and `1,5` are not whole numbers). */
 function wholeOr(v, dflt, { min = 0, max = Infinity } = {}) {
-  const m = String(v === undefined || v === null ? '' : v).trim().match(/^(\d{1,6})/);
+  const m = String(v === undefined || v === null ? '' : v).trim().match(/^(\d{1,6})(?![.,\d])/);
   if (!m) return dflt;
   const n = parseInt(m[1], 10);
   return n >= min && n <= max ? n : dflt;
@@ -76,8 +96,10 @@ function parseSettings(map) {
   const m = map || {};
   const sw = String(m.AUDIT_FINAL_PDF === undefined || m.AUDIT_FINAL_PDF === null ? '' : m.AUDIT_FINAL_PDF).trim();
   return {
-    on: !/^(0+|off|no|none|false)$/i.test(sw),
-    hour: wholeOr(m.AUDIT_PDF_REMINDER_HOUR, 9, { max: 23 }),
+    // Off: a cell that starts with 0 (`0`, `0 (off)`) or with one of the words; anything else, an empty cell included, is on.
+    on: !/^(0+(?!\d)|(off|no|none|false|zero|disabled)\b)/i.test(sw),
+    // The check never runs at night: an hour outside 06:00 to 17:00 is 9.
+    hour: wholeOr(m.AUDIT_PDF_REMINDER_HOUR, 9, { min: FIRST_HOUR, max: LAST_HOUR }),
     everyDays: wholeOr(m.AUDIT_PDF_EVERY_DAYS, 7, { max: 366 }),
     freshDays: wholeOr(m.AUDIT_PDF_FRESH_DAYS, 14, { min: 1, max: 3660 }),
     tellDays: wholeOr(m.AUDIT_PDF_TELL_ADMINS_DAYS, 3, { max: 366 }),
@@ -93,10 +115,20 @@ async function readSettings({ strict = false } = {}) {
   return parseSettings(map);
 }
 
-/** Is the whole step switched on (the audit feature itself, and its Settings switch)? Never throws. */
+let _lastOn = null;
+
+/**
+ * Is the whole step switched on (the audit feature itself, and its Settings
+ * switch)? Never throws. The switch is read strictly (the 30-second Settings
+ * cache): a sheet that cannot be read keeps the last value read, and until
+ * it was read once in this process the step is off, so a step the owner
+ * switched off stays off through an outage (a lenient read would answer the
+ * in-code default, which is on).
+ */
 async function isOn() {
   if (!config.warehouseAudit || !config.warehouseAudit.enabled) return false;
-  try { return (await readSettings()).on; } catch (_) { return false; }
+  try { _lastOn = (await readSettings({ strict: true })).on; } catch (_) { /* the last value read stands */ }
+  return _lastOn === true;
 }
 
 /* ───────────────────────────── small helpers ───────────────────────────── */
@@ -163,7 +195,7 @@ function cmpRows(a, b) {
 /** Is this the id of a person the bot can ask (a Telegram id that may still use the bot)? */
 function usable(id) {
   const s = String(id === undefined || id === null ? '' : id).trim();
-  return /^\d{4,}$/.test(s) && auth.isAllowed(s);
+  return /^\d+$/.test(s) && auth.isAllowed(s);
 }
 
 /** The rows of one store, split into counts and PDF rows. */
@@ -236,8 +268,11 @@ function pdfState(pdfRows) {
  */
 function nextRequestDay(state, period, todayNo) {
   if (!state || !state.request || !(period >= 1)) return null;
+  // A request whose day cannot be read sets no floor: counted as "today" it
+  // would push the next request away for ever.
+  if (!rowDay(state.request)) return null;
   const opened = rowDayNo(state.request, todayNo);
-  const settled = state.settle ? Math.max(opened, rowDayNo(state.settle, todayNo)) : opened;
+  const settled = state.settle && rowDay(state.settle) ? Math.max(opened, rowDayNo(state.settle, todayNo)) : opened;
   return opened + period * (Math.floor((settled - opened) / period) + 1);
 }
 
@@ -260,6 +295,9 @@ function snapshot(list, counts) {
   for (const r of counts || []) {
     const k = designKey(r.design);
     if (!k) continue;
+    // A cleared flag is an admin's tap, not a count: it never makes a
+    // matched design open again (the flag card's button outlives the flag).
+    if (r.result === 'flag_cleared') continue;
     const a = newestAny.get(k);
     if (!a || cmpRows(r, a) > 0) newestAny.set(k, r);
     if (r.result === 'reconciled') {
@@ -294,39 +332,36 @@ function snapshot(list, counts) {
   };
 }
 
-/** The newest `reconciled` row of each design of the store: Map(DESIGN → row). */
-function latestMatches(counts) {
-  const map = new Map();
-  for (const r of counts || []) {
-    if (r.result !== 'reconciled') continue;
-    const k = designKey(r.design);
-    if (!k) continue;
-    const prev = map.get(k);
-    if (!prev || cmpRows(r, prev) > 0) map.set(k, r);
-  }
-  return map;
-}
-
 /**
- * Did this person send a count that still counts for the next PDF: a
- * design's latest matching count, newer than the store's last submission
- * that was not sent back?
+ * The people whose counts the store stands on: for each design on the
+ * store's list NOW, the sender of its newest matching count, unless a later
+ * count of that design did not match. A count of a design that left the
+ * store is nobody's any more; a count whose figure moved with a sale since
+ * still is its sender's.
+ * @param {{designs: Array}} snap `snapshot()`
+ * @returns {Set<string>}
  */
-function countedSince(userId, state, counts) {
-  const id = String(userId);
-  for (const r of latestMatches(counts).values()) {
-    if (String(r.auditor) !== id) continue;
-    if (!state.goodSub || cmpRows(r, state.goodSub) > 0) return true;
+function counters(snap) {
+  const out = new Set();
+  for (const d of (snap && snap.designs) || []) {
+    if (!d.row || d.superseded) continue;
+    const id = String(d.row.auditor || '').trim();
+    if (id) out.add(id);
   }
-  return false;
+  return out;
 }
 
-/** May this person send the PDF that is owed now? The person asked, and anyone whose count since the last PDF still stands. */
-function mayAttach(userId, state, counts) {
+/** Did this person send a count the store stands on? */
+function counted(userId, snap) {
+  return counters(snap).has(String(userId));
+}
+
+/** May this person send the PDF that is owed now? The person asked, and anyone whose count the store stands on. */
+function mayAttach(userId, state, snap) {
   if (!state || !state.owed) return false;
   const id = String(userId);
   if (state.asked && state.asked === id) return true;
-  return countedSince(id, state, counts);
+  return counted(id, snap);
 }
 
 /**
@@ -377,9 +412,14 @@ function decide({ settings, state, snap, today, canAsk }) {
 
 /* ───────────────────────────── reading a store ───────────────────────────── */
 
-/** The audit stores as the audit flow lists them (removed ones left out unless asked). */
-async function auditStores({ includeRemoved = false } = {}) {
-  return flow()._internals.auditWarehouses({ includeRemoved });
+/**
+ * The audit stores as the audit flow lists them (removed ones left out
+ * unless asked). `strict` throws when a sheet behind the list cannot be
+ * read: whoever CLOSES something for a store that is not on the list reads
+ * it that way.
+ */
+async function auditStores({ includeRemoved = false, strict = false } = {}) {
+  return flow()._internals.auditWarehouses({ includeRemoved, strict });
 }
 
 /** The audit store a name or key stands for, as the audit spells it; '' when it is not one. */
@@ -433,6 +473,10 @@ async function ensureRequest(store, { by = 'auto', today } = {}) {
     const name = await storeNamed(store);
     if (!name) return { opened: false, why: 'not_audited' };
     const ctx = await readStore(name, { fresh: true });
+    // Who may still use the bot comes from the Users sheet. Until it was
+    // read once in this process everybody but the Railway ids reads as "not
+    // allowed": a request written then would name nobody, for good.
+    await ensureUsersRead();
     const d = decide({ settings, state: ctx.state, snap: ctx.snap, today });
     if (!d.open) return { opened: false, why: d.why, next: d.next, store: name, state: ctx.state };
     const note = { pdf: 1, ask: d.ask, n: ctx.snap.designs.length, from: ctx.snap.from, to: ctx.snap.to };
@@ -466,7 +510,7 @@ async function submit({ store, userId, files, subId }) {
     const mine = ctx.pdf.find((r) => r.result === R.SUBMITTED && String(r.stocktake_id) === String(subId));
     if (mine) return { ok: true, row: mine, ctx, repeated: true };
     if (!ctx.state.owed) return { ok: false, why: 'not_owed', ctx };
-    if (!mayAttach(userId, ctx.state, ctx.counts)) return { ok: false, why: 'not_yours', ctx };
+    if (!mayAttach(userId, ctx.state, ctx.snap)) return { ok: false, why: 'not_yours', ctx };
     const note = {
       pdf: 1,
       req: String(ctx.state.request.stocktake_id),
@@ -508,7 +552,12 @@ async function sendBack({ subId, adminId, why }) {
     const sub = ctx.pdf.find((r) => r.result === R.SUBMITTED && String(r.stocktake_id) === String(subId));
     if (!sub) return { ok: false, why: 'gone' };
     const again = ctx.pdf.find((r) => r.result === R.RETURNED && String(noteOf(r).sub) === String(subId));
-    if (again) return { ok: false, why: 'already', by: String(again.auditor), store };
+    if (again) {
+      return {
+        ok: false, why: 'already', by: String(again.auditor), store, row: again, submitter: String(sub.auditor),
+        n: noteOf(ctx.state.request).n || ctx.snap.designs.length, code: String(noteOf(again).why || ''),
+      };
+    }
     if (!ctx.state.last || String(ctx.state.last.stocktake_id) !== String(subId)) return { ok: false, why: 'newer', store };
     const others = (config.access.adminIds || []).map(String).filter((a) => a !== String(adminId));
     if (String(sub.auditor) === String(adminId) && others.length) return { ok: false, why: 'own', store };
@@ -535,7 +584,12 @@ async function close({ requestId, by, why, auto = false }) {
     const all = await stockTakesRepository.getAllFresh();
     const state = pdfState(splitStore(all, store).pdf);
     if (!state.owed || !state.request || String(state.request.stocktake_id) !== String(requestId)) {
-      return { ok: false, why: 'settled', store, state };
+      const mine = state.rows.find((r) => r.result === R.CLOSED && String(noteOf(r).req) === String(requestId));
+      return {
+        ok: false, why: 'settled', store, state,
+        closedBy: mine ? String(mine.auditor) : '', code: mine ? String(noteOf(mine).why || '') : '',
+        asked: String(noteOf(found.row).ask || ''),
+      };
     }
     const row = await stockTakesRepository.appendConfirmed({
       ...(await baseRow(store)), result: R.CLOSED, auditor: auto ? 'auto' : String(by),
@@ -551,11 +605,13 @@ module.exports = {
   parseSettings, readSettings, isOn,
   // pure rules
   storeKey, storeTag, noteOf, instantOf, rowDay, rowDayNo, cmpRows, splitStore,
-  pdfState, nextRequestDay, snapshot, latestMatches, countedSince, mayAttach, personToAsk, decide, usable,
+  pdfState, nextRequestDay, snapshot, counters, counted, mayAttach, personToAsk, decide, usable,
   isEnvAdmin, fileRecord,
   // reading
   auditStores, storeNamed, storeByTag, readStore, findPdfRow,
   // writing
   ensureRequest, submit, sendBack, close,
-  _internals: { lockKey, wholeOr, isoOf },
+  FIRST_HOUR, LAST_HOUR,
+  ensureUsersRead,
+  _internals: { lockKey, wholeOr, isoOf, usersWereRead, forgetSwitch: () => { _lastOn = null; } },
 };
