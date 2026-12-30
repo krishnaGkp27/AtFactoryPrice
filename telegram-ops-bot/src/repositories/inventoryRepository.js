@@ -1029,10 +1029,15 @@ async function getArrivalBatches(opts = {}) {
 /**
  * RET-9 — a than that comes back goes on the shelf at today's price. The row
  * handed back to the caller keeps the rate its customer was charged: a credit
- * is never read from the shelf price. A return has just read the decided
- * requests for that rate; nothing more is read here.
+ * is never read from the shelf price. The decided requests hold the price last
+ * approved: as the return has just read them, or read again when that is over a
+ * minute old or one was closed since. Unread, they never stop a return.
  */
-const shelfPrice = (than, all) => require('../services/pricingService').shelfPriceOf(than, all, require('./approvalQueueRepository').recentResolved());
+const shelfPrice = (than, all, decided) => require('../services/pricingService').shelfPriceOf(than, all, decided);
+const decidedNow = async () => {
+  const queue = require('./approvalQueueRepository');
+  return queue.recentResolved() || queue.getResolved().catch(() => null);
+};
 
 /**
  * RET-9 — the writers that put a rate on a stock row take turns, each deciding
@@ -1085,6 +1090,7 @@ async function putBack(rows, send) {
  *          carrying the buyer the flip just cleared), or null.
  */
 async function markThanAvailable(packageNo, thanNo, opts = {}) {
+  const decided = await decidedNow(); // first: nothing is waited for between the row that is read and its write
   const than = await findThan(packageNo, thanNo, opts);
   // TRF-INT1 — a return may only resurrect a SOLD than. Anything else
   // (in_transit above all) must never be flipped back to available by a
@@ -1093,7 +1099,7 @@ async function markThanAvailable(packageNo, thanNo, opts = {}) {
   if (!than || than.status !== 'sold') return null;
   const now = new Date().toISOString();
   const movement = require('../services/baleMovementLog');
-  const cells = ['available', than.warehouse, shelfPrice(than, await getAll()), than.dateReceived, '', '', than.netMtrs, than.netWeight, now];
+  const cells = ['available', than.warehouse, shelfPrice(than, await getAll(), decided), than.dateReceived, '', '', than.netMtrs, than.netWeight, now];
   await putBack([than], () => sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [cells]));
   invalidateCache();
   await movement.record([than], {
@@ -1118,6 +1124,7 @@ async function markThanAvailable(packageNo, thanNo, opts = {}) {
  *          `soldToPrior` — the buyer the flip just cleared.
  */
 async function markPackageAvailable(packageNo, opts = {}) {
+  const decided = await decidedNow(); // see markThanAvailable
   const thans = await findByPackage(packageNo, { warehouse: opts.warehouse });
   const sold = thans.filter((t) => t.status === 'sold');
   if (!sold.length) return [];
@@ -1126,7 +1133,7 @@ async function markPackageAvailable(packageNo, opts = {}) {
   const all = await getAll();
   const updates = sold.map((than) => ({
     range: `H${than.rowIndex}:P${than.rowIndex}`,
-    values: [['available', than.warehouse, shelfPrice(than, all), than.dateReceived, '', '', than.netMtrs, than.netWeight, now]],
+    values: [['available', than.warehouse, shelfPrice(than, all, decided), than.dateReceived, '', '', than.netMtrs, than.netWeight, now]],
   }));
   await putBack(sold, () => sheets.batchUpdateRanges(SHEET, updates));
   invalidateCache();

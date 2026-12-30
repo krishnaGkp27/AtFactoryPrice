@@ -134,7 +134,8 @@ let lastResolved = null; // what getResolved read last: { at, rows }
 
 /**
  * RET-9 — the decided requests as they were read within the last minute, or
- * null. For a figure on a screen only; never read for its own sake.
+ * null once that is longer ago or one was closed since. For the price goods go
+ * on the shelf at; never to decide what a request may do.
  */
 const recentResolved = () => (lastResolved && Date.now() - lastResolved.at < 60000 ? lastResolved.rows : null);
 

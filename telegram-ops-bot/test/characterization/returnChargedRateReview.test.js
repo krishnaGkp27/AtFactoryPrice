@@ -442,6 +442,24 @@ test('one return, one than sold at 0 and one with no rate on record: the questio
   assert.match(tap.reply, /It is credited for all of them, those sold at 0 too\./);
 });
 
+test('a rate typed for some of the goods says for how many, wherever the credit is shown', async () => {
+  for (const raise of [() => typedReturn('Return 8801'), () => tileReturn('Buyer One', '8801')]) {
+    reset([than('8801', 1), than('8801', 2), than('8801', 3, { status: 'sold', rate: 0 })]); // the third has no rate on record
+    await sellThans(['8801/1', '8801/2'], 1450);
+    const r = await raise();
+    const aj = requestOf(r.id);
+    const rr = w.req('services/returnRate');
+    aj.rateFill = rr.buildFills(rr.gapsOf(aj), [{ rate: 1200 }]);
+    aj.rateFillBy = { id: '777', name: 'Admin A' };
+    const cards = w.req('services/approvalCards');
+    for (const decided of [false, true]) {
+      const card = await cards.buildCardFromActionJSON(aj, { decided });
+      assert.match(card, /123,000/);
+      assert.match(card, /\n {3}44200 · 1 than at 1,200\/yd — entered by Admin A/, 'not every than on the card is credited at it');
+    }
+  }
+});
+
 test('a refused ledger entry names who is owed what, on the reply and on the record', async () => {
   const refuse = async (work) => {
     const orig = accounting.recordReturn;

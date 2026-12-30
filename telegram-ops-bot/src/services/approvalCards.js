@@ -1015,7 +1015,9 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
     if (!filled) {
       text += `\n⚠️ ${rr.whyNoRate(g)}: ${who} · ${g.design || '—'} · ${thansWord(g.thans)}.${decided ? '' : ` The admin who approves first ${g.soldAtNothing >= g.thans ? 'decides the credit' : 'is asked for it'}.`}`;
     } else if (r > 0) {
-      text += `\n   ${g.design || '—'}${rr.atNothing(g) ? ` · ${thansWord(g.thans)}` : ''} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}${rr.atNothing(g)}`;
+      // RET-9 — a rate that is not every than's says for how many it is.
+      const some = rr.atNothing(g) || g.thans < rr.thansOf(aj).reduce((n, t) => n + (rr.gapKey(rr.buyerKey(t), t.design) === g.key ? t.thans : 0), 0);
+      text += `\n   ${g.design || '—'}${some ? ` · ${thansWord(g.thans)}` : ''} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}${rr.atNothing(g)}`;
     } else {
       text += `\n⚠️ ${who} · ${g.design || '—'} · ${thansWord(g.thans)}${rr.atNothing(g)}: no credit — chosen by ${by}`;
     }

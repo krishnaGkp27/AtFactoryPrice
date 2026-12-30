@@ -162,6 +162,31 @@ test('a returned bale of a shade priced apart, and one whose shade is left only 
   assert.deepEqual([rateCell('8801/1'), w.credited()], [1800, 43500]);
 });
 
+test('…also when another request was closed in the middle of the return, and for goods put back by /revert_packages', async () => {
+  const queue = w.req('repositories/approvalQueueRepository');
+  const soldOut = async () => {
+    reset([than('8801', 1), than('8802', 1, { shade: '2' })]);
+    await sellBales(['8801', '8802'], { 44200: 1450 });
+    await newPrice('44200', 1700);
+  };
+  await soldOut();
+  const other = w.request({ action: 'add_contact', name: 'X' });
+  const r = await w.typedReturn('Return 8801, 8802');
+  await w.approve(r.id, '777');
+  const put = w.inventoryRepository.markThanAvailable;
+  w.inventoryRepository.markThanAvailable = async (...a) => { const back = await put(...a); await queue.updateStatus(other, 'rejected'); return back; };
+  try { await w.approve(r.id, '888'); } finally { w.inventoryRepository.markThanAvailable = put; }
+  assert.deepEqual([rateCell('8801/1'), rateCell('8802/1'), w.credited()], [1700, 1700, 87000]);
+  // The typed correction has read no request at all; and one that cannot be read stops nothing.
+  for (const [readable, rate] of [[true, 1700], [false, 1450]]) {
+    await soldOut();
+    const read = queue.getResolved;
+    if (!readable) queue.getResolved = async () => { throw new Error('socket hang up'); };
+    try { await w.controller.handleMessage(w.createFakeBot(), w.message('/revert_packages 8801', '777')); } finally { queue.getResolved = read; }
+    assert.deepEqual([statusOf('8801/1'), rateCell('8801/1')], ['available', rate]);
+  }
+});
+
 test('a than added with Edit Bale takes the bale\'s price, not the rate of a than sold earlier', async () => {
   reset(bale());
   await sellThans(['8801/1'], 1450);
