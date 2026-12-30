@@ -348,8 +348,9 @@ Each is older than this repair and has its own commit and tests.
   everything it asked for; a return that was applied but could not be marked approved
   stays waiting until an admin rejects it (a sale has ✅ Mark as done; the message says so); a sale's
   rate is also stamped on an unsold bale of another container with the same number;
-  a whole-bale sale approved twice after its bale's number was corrected is still matched by the old
-  number (it names no row).
+  a whole-bale sale names no row, so it is matched by the number the bale had then: once that number was
+  corrected, a second sale of thans of that bale to the same customer with the same sale day takes the
+  first one's thans for its own and charges them again.
 - The OTHER signer of a return whose booked credit differs from the card is not told; the approving
   admin and the decided record are.
 - A once-a-day message that some of its people could not be sent counts as sent; those are not tried

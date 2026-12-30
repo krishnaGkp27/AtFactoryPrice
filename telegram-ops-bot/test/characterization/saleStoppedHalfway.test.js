@@ -46,6 +46,8 @@ test('FIX-HALFBOOKED: approved again, the ledger is debited at the rates typed n
 
 test('…and at the rates that run saved, when it got that far: what is typed now is not the record', async () => {
   const id = await stopped(rates({ 44200: 1450, 9006: 1200 }));
+  [1, 2].forEach((n) => { cellsOf(`8801/${n}`)[9] = '1500'; }); // nor is a cell somebody changed in between
+  w.inventoryRepository.invalidateCache();
   const res = await w.inventoryService.executeApprovedAction(id, '777', rates({ 44200: 9, 9006: 9 }));
   await tick();
   assert.equal(res.ok, true, res.message);
@@ -334,6 +336,28 @@ test('a booked sale whose goods all came back is not sold again, also when its r
   assert.deepEqual([(await again(id, { 44200: 1450 })).failures, debits()], [[], []]);
   assert.deepEqual([statusOf('8801/1'), statusOf('8802/1')], ['available', 'available']);
   assert.equal(w.fake._store.get('Transactions').filter((r) => r[2] === 'sale_bundle').length, 1);
+});
+
+test('…nor when it never got all it asked for', async () => {
+  reset([...bale('8801', 3), ...bale('8802', 2)]);
+  await sellThans(['8801/3', '8802/1', '8802/2'], 1450, { to: 'Buyer Two', on: '2026-11-20' });
+  const id = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450 });
+  postDebits();
+  await comesBack('8801', [1, 2]);
+  assert.deepEqual([(await again(id, { 44200: 1450 })).failures, debits()], [[], []]);
+  assert.deepEqual([1, 2, 3].map((n) => statusOf(`8801/${n}`)), ['available', 'available', 'sold']);
+});
+
+test('…and goods that are all another sale\'s are left to it, also when its own Transactions row is missing', async () => {
+  reset([...bale('8801', 3), ...bale('8802', 2)]);
+  await sellBales(['8801'], { 44200: 1450 });
+  const id = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450 });
+  w.fake._store.get('Transactions').splice(2);
+  postDebits();
+  await comesBack('8802', [1, 2]);
+  const { notApplied } = await again(id, { 44200: 1450 });
+  assert.match(notApplied.join('; '), /8801: already sold to Buyer One .* a duplicate.*8802: not sold to Buyer One now: it came back since/);
+  assert.deepEqual(debits(), []);
 });
 
 test('…nor when one of its bales was sold to somebody else since: that is his, and the other stays on the shelf', async () => {

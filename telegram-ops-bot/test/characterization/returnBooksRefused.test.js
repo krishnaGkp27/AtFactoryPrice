@@ -411,6 +411,12 @@ test('a customer\'s payment approved again after an outage is booked once, where
   }), /Google did not say whether the payment was recorded\. Tap ✅ Approve again in a minute: a payment is booked once/, BOTH);
   // It is there; the balance cell behind it was refused.
   await once(({ updateRange }) => ({ updateRange: async (sheet, ...x) => (sheet === 'Customers' ? cut() : updateRange(sheet, ...x)) }), /socket hang up/, BOTH);
+  // Somebody who is not on the customer list: nothing is written, the request waits.
+  reset([]);
+  const stranger = w.request({ action: 'record_payment', customer: 'Nobody Known', customerId: '', amount: 50000, method: 'Cash' });
+  await approve(stranger, '777');
+  assert.match((await approve(stranger, '888')).reply, /Customer "Nobody Known" not found/);
+  assert.deepEqual([queueRow(stranger)[4], pair()], ['pending', []]);
   // The ledger cannot be read before anything is written.
   await once(({ readRange }) => ({ readRange: async (sheet, ...x) => (sheet === 'Ledger_Entries' ? cut() : readRange(sheet, ...x)) }), /the ledger cannot be read now, nothing was recorded\. Tap ✅ Approve again/, []);
 });
