@@ -45,6 +45,8 @@ function setup({ stock, names = {} }) {
   // The look at the sheet after a Submit whose outcome is not known runs on a
   // timer in production; a test that wants it asks for it.
   src('flows/auditFinalPdfFlow')._internals.setFollowUpMs(0);
+  // A Users read that is on its way is waited for; in tests there is nothing to wait for.
+  src('services/auditFinalPdf')._internals.setUsersWaitMs(0);
 
   const { lagosDayPlus } = src('utils/dates');
 
@@ -69,6 +71,9 @@ function setup({ stock, names = {} }) {
       note,
     ]);
     stockTakesRepository.invalidateCache();
+    // A PDF seeded as history was sent on to the admins when it was made
+    // (the morning check sends on a recent one that never was): `unsent: true` leaves that out.
+    if (o.result === 'pdf_submitted' && !o.unsent) src('services/auditFinalPdfReminder').markTold(`sent:${id}`);
     return id;
   }
 
@@ -185,6 +190,21 @@ function setup({ stock, names = {} }) {
     resetMemory();
   }
 
+  /**
+   * A stand-in for Postgres `job_runs` (the tests have no database): what
+   * the morning check remembers across a restart. Returns the rows and a
+   * function that puts the real repository back.
+   */
+  function fakeJobRuns() {
+    const repo = src('repositories/jobRunsRepository');
+    const real = { record: repo.record, hasOk: repo.hasOk, latest: repo.latest };
+    const kept = [];
+    repo.record = async (job, day, status, detail = {}) => { kept.push({ job: String(job), day: String(day), status, detail }); return kept.length; };
+    repo.hasOk = async (job, day) => kept.some((r) => r.job === String(job) && r.day === String(day) && r.status === 'ok');
+    repo.latest = async (job, statuses = ['ok', 'manual']) => [...kept].reverse().find((r) => r.job === String(job) && statuses.includes(r.status)) || null;
+    return { rows: kept, restore: () => Object.assign(repo, real) };
+  }
+
   function resetMemory() {
     for (const id of ['4242', '4343', '5555', '777', '888']) src('utils/sessionStore').clear(id);
     src('flows/auditFinalPdfFlow')._internals._reset();
@@ -193,7 +213,7 @@ function setup({ stock, names = {} }) {
 
   return {
     src, fake, controller, world, ago, dayAgo, seed, setting, rows, pdfRows, makeBot,
-    tap, tapLabel, sendDoc, sendPhoto, say, openStore, padCount, resetMemory, wipe,
+    tap, tapLabel, sendDoc, sendPhoto, say, openStore, padCount, resetMemory, wipe, fakeJobRuns,
     stockTakesRepository, settingsRepository, usersRepository, inventoryRepository,
     sheets: src('repositories/sheetsClient'), auth: src('middlewares/auth'),
     finalPdf: src('services/auditFinalPdf'), cards: src('services/auditFinalPdfCards'),

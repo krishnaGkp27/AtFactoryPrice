@@ -122,8 +122,13 @@ test('a list that was lost: the card that lists the next file says the earlier o
   w.sessionStore.clear('4242'); // the hour passed, or a tile was tapped
   await w.sendDoc(bot, '4242', { id: 'C', name: 'c.pdf' });
   const step = bot.last('4242');
-  assert.match(step.text, /\n\n1\. c\.pdf · 14 MB\n\nSend another PDF to add it, or submit\.\n\n⚠️ Taken as the PDF of the pictures of Kano office\. Another document\? Tap ❌ Cancel\. The files you sent before were not kept\. Send the PDF again\.$/);
+  const LEAD = '⚠️ Taken as the PDF of the pictures of Kano office. Another document? Tap ❌ Cancel. Only this file is on the list: the files you sent before were not kept.';
+  assert.ok(step.text.endsWith(`\n\n1. c.pdf · 14 MB\n\nSend another PDF to add it, or submit.\n\n${LEAD}`), step.text);
   assert.equal(w.sessionStore.get('4242').fs.files.length, 1);
+  // the line stays on the card while the step is open: the next file's card, which replaces this one, carries it too
+  await w.sendDoc(bot, '4242', { id: 'D', name: 'd.pdf' });
+  assert.ok(bot.last('4242').text.endsWith(LEAD), bot.last('4242').text);
+  assert.equal(w.sessionStore.get('4242').fs.files.length, 2);
 });
 
 test('a file that reached the list is never answered "could not be taken"', async () => {
@@ -194,12 +199,28 @@ test('↩ Not now on a request card is answered from where the store stands', as
 test('typed words during the step: cancel closes it, a script line goes to its own door, a group is left alone', async () => {
   owedKano();
   const bot = w.makeBot();
-  await stepWithFile(bot);
   const msg = (text, chat = '4242') => ({ from: { id: '4242' }, chat: { id: chat }, text });
-  // the bot's own typed script is not the step's
-  for (const line of ['Stock 9006', 'Sell 771, 779 to Abba', 'Bale 1112', 'help', 'Transfer 832 to kano', 'please stock 9006']) {
-    assert.equal(await flow.handleStepText(bot, msg(line)), false, `released: ${line}`);
+  const SCRIPT = ['Stock 9006', 'Sell 771, 779 to Abba', 'Bale 1112', 'help', 'Transfer 832 to kano', 'please stock 9006'];
+  // no file on the list yet: the bot's own typed script is not the step's
+  await w.tap(bot, `wai:fs:a:${TAG}`, '4242', 9000);
+  for (const line of SCRIPT) assert.equal(await flow.handleStepText(bot, msg(line)), false, `released: ${line}`);
+  // "I am finished" words are the step's, though `done` and `send` are script words too
+  for (const line of ['Done', 'send', 'ok', 'Submit.']) {
+    assert.equal(await flow.handleStepText(bot, msg(line)), true, `kept: ${line}`);
+    assert.match(bot.last('4242').text, /⚠️ Send the PDF first, as a file \(📎 → File\)\.$/);
   }
+  // a file is on the list: a script line would open another screen and drop
+  // the file without a word, so it is kept and the card says what to do
+  await w.sendDoc(bot, '4242', { id: 'F1', name: 'kano.pdf' });
+  for (const line of SCRIPT) {
+    assert.equal(await flow.handleStepText(bot, msg(line)), true, `kept with a file on the list: ${line}`);
+    assert.match(bot.last('4242').text, /⚠️ Typed lines are not read while a PDF is on the list\. Tap ✅ Submit, or ❌ Cancel first\./);
+  }
+  for (const line of ['Done', 'send']) {
+    assert.equal(await flow.handleStepText(bot, msg(line)), true);
+    assert.match(bot.last('4242').text, /⚠️ Tap ✅ Submit to send it\./);
+  }
+  assert.equal(w.sessionStore.get('4242').fs.files.length, 1, 'the file is still on the list');
   // a bare number, a name, a sentence: the step keeps them and says how the PDF is sent
   for (const line of ['12', '1112', 'here it is', 'Kano office']) {
     assert.equal(await flow.handleStepText(bot, msg(line)), true, `kept: ${line}`);
@@ -301,7 +322,7 @@ test('a Submit whose answer was lost: the sheet is looked at again, and the admi
   assert.equal(w.sessionStore.get('4242'), null);
   const receipt = bot.shown('4242').filter((x) => /^✅ Final submission sent · Kano office\n2 designs · 1 PDF · /.test(x.text));
   assert.equal(receipt.length, 1, 'the step\'s card became the receipt');
-  assert.deepEqual(receipt[0].kb, [MENU]);
+  assert.deepEqual(receipt[0].kb, [], 'a receipt carries no button');
   assert.deepEqual(flow._internals.pendingFollowUps(), []);
   // a second look, or a late tap on Submit, sends nothing more
   assert.equal(await flow._internals.settleUnclear(bot, subId), 'done');
@@ -318,9 +339,14 @@ test('a Submit whose answer was lost, tapped again: the admins get the files on 
   const stepId = await stepWithFile(bot, '4242', { id: 'A', name: 'a.pdf' });
   const restore = unclearAppend(1);
   try { await w.tap(bot, 'wai:fs:s', '4242', stepId); } finally { restore(); }
-  // the list is unlocked again: the person adds a file and taps Submit once more
+  // the first Submit may be on record with the list as it is: the list
+  // cannot be changed until a Submit answers
   await w.sendDoc(bot, '4242', { id: 'B', name: 'b.pdf' });
-  assert.equal(w.sessionStore.get('4242').fs.files.length, 2);
+  assert.equal(w.sessionStore.get('4242').fs.files.length, 1, 'no file is added');
+  assert.match(bot.last('4242').text, /⚠️ A Submit is being checked, so the list cannot be changed now\. Tap ✅ Submit again\./);
+  await w.tap(bot, 'wai:fs:d', '4242', w.sessionStore.get('4242').flowMessageId);
+  assert.equal(bot.toasts().pop(), 'A Submit is being checked, so the list cannot be changed now. Tap ✅ Submit again.');
+  assert.equal(w.sessionStore.get('4242').fs.files.length, 1, 'no file is removed');
   await w.tap(bot, 'wai:fs:s', '4242', w.sessionStore.get('4242').flowMessageId);
   const rows = (await w.pdfRows(KANO)).filter((x) => x.result === 'pdf_submitted');
   assert.equal(rows.length, 1, 'recorded once');
@@ -484,6 +510,9 @@ test('nobody to ask: the admins\' notice counts only when it reached somebody, a
   const got = cardsTo(again, '4343');
   assert.equal(got.length, 1);
   assert.match(got[0].args.text, /^📎 Kano office · final step\nAll 2 designs reconciled · asked /);
+  // counting the next design does not send the card a second time
+  await w.say(again, '4343', 'AUDIT Kano office\n9018 = 0+1');
+  assert.equal(cardsTo(again, '4343').length, 1, 'one card, however many designs they count');
   // and the checklist gives them the button
   await w.openStore(again, '4343', KANO);
   assert.ok(again.last('4343').kb.some((b) => b.text === '📎 Attach the PDF'));
