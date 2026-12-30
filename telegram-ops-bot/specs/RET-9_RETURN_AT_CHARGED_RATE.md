@@ -73,7 +73,7 @@ What asks them:
 - **↩️ Revert this sale:** the goods of the list its customer still has go back in ONE write, all of them
   or none, each reversed at its rate; the rest is named with the reason;
 - **a second ✅ Approve** of a sale that stopped half-way, and ❌ Reject of it (below);
-- **the admin's typed `/revert_packages`:** goods of a sale that still waits stay where they are
+- **the admin's typed `/revert_packages`:** goods of a sale that lists them and still waits stay where they are
   (`Nothing was reverted: R-4F72 sold bale 8801 and still waits. ✅ Approve finishes it; ↩️ Revert this
   sale undoes it after that.`).
 
@@ -201,7 +201,17 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   their sale had charged them they stay charged, as before; if it had stopped before its books they are
   simply not part of it, and its next Approve sells the whole request afresh.
 - **A length corrected with ✏️ Edit Bale between two Approves of a stopped sale.** Finished, the sale is
-  debited for the yards it sold; sold afresh, for the yards of today.
+  debited for the yards it sold; sold afresh, for the yards of today. A return or an undo credits the
+  yards on the row at that moment, so after a corrected length of a SOLD than the two differ by the
+  correction (as for any completed sale; Edit Bale says so: `the customer was billed for the old figure`).
+- **Two admins at the same moment:** a stopped sale approved by one admin during the few closing writes of
+  a return of its goods that the other admin is approving is sold afresh in full, the returned goods
+  included (the return says what it brought back only in its closing write). Before and after that moment
+  it is right. One admin decides such a pair.
+- **A waiting sale WITHOUT a list** (stopped before the deploy, or too large for one) is not protected from
+  the typed `/revert_packages`: its goods are put back, and its next Approve sells and charges it again, as
+  on the live bot. And `/movement` prints no hint for a waiting sale that lists its goods, also in the rare
+  state where a second stop has left them on the shelf in the book.
 - **A return the admin closed with ❌ Reject after a full outage, as the message says**, and a return that
   needed two Approves (its list holds what the second run brought back). Later steps do not know, or not of
   all, that those goods came back. A sale that says what it sold still loses none of its own goods to this;
@@ -222,9 +232,10 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
 - **A return of so many thans that its list does not fit the request's cell.** It is kept without the
   list and read by the thans it names, as one from before the repair.
 - **A write Google carries out seconds after it answered `busy`** can be on the ledger twice, as before.
-- **✅ Mark as done** (`approvalEvents.js`, not touched) does not ask whether goods are out. It is not
-  offered for a bundle sale that says what it sold; 📸 Snap Sale and the single-than door have no second
-  run and keep it.
+- **✅ Mark as done** (`approvalEvents.js`, not touched) does not ask whether goods are out. For a bundle
+  sale that says what it sold it is not offered before the wizard; it is offered after an Approve that
+  found nothing left to sell (its goods were put back and all sold to somebody else since). 📸 Snap Sale
+  and the single-than door have no second run and keep it.
 
 **For goods sold before this repair** (their sale has no list):
 
