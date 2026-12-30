@@ -9,6 +9,12 @@
  *
  * The loader's rejection propagates to the caller on a cold cache — wrap
  * fallbacks inside the loader itself when a degraded value is preferred.
+ *
+ * A load that was already on its way when `invalidate()` was called may be
+ * older than the write that caused the invalidate. Its caller still gets
+ * it, but the cache does not keep it: the next `get()` loads again. (Before
+ * 30-Dec-2026 such a load could come back last and leave the cache without
+ * a row that had just been written, for a whole TTL.)
  */
 
 /**
@@ -21,15 +27,21 @@ function ttlCache(ttlMs, loader) {
   let value;
   let loadedAt = 0;
   let has = false;
+  let generation = 0; // counts invalidations
   return {
     async get() {
       if (has && Date.now() - loadedAt < ttlMs) return value;
-      value = await loader();
-      loadedAt = Date.now();
-      has = true;
-      return value;
+      const mine = generation;
+      const loaded = await loader();
+      if (mine === generation) {
+        value = loaded;
+        loadedAt = Date.now();
+        has = true;
+      }
+      return loaded;
     },
     invalidate() {
+      generation += 1;
       value = undefined;
       loadedAt = 0;
       has = false;

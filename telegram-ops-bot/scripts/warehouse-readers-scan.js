@@ -145,6 +145,9 @@ const TABLE = {
   'services/approvalCards.js': {
     GW: { n: 1, classes: ['OTHER'], why: 'Add Warehouse card context (card text)' },
   },
+  'services/auditFinalPdf.js': {
+    AW: { n: 1, classes: ['OTHER'], why: 'AUD-P1: a pass-through to the audit\'s own store list, filtered where it is defined (a removed store is asked for no PDF; the PDF it owes is closed by the morning check, which reads the list strictly)' },
+  },
   'services/branchOpsService.js': {
     UI: { n: 3, classes: ['OTHER'], why: 'the branch of a person (its first store)' },
   },

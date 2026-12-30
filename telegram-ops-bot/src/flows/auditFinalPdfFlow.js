@@ -19,12 +19,13 @@
  * The step lives in the audit's OWN session type (`wh_audit_flow`, step
  * `await_pdf`), so typed words stay inside the audit as they do during a
  * count. Its card is the session's flow message and is drawn again BELOW
- * each file. The standing request card is never a flow message.
+ * each file. The standing request card is never a flow message. A card that
+ * ENDS the step (the receipt, a refusal) carries the way to the main menu.
  *
  * Callbacks, all `wai:fs:` and all served before the audit's session guard:
  *   a:<tag>            📎 Attach the PDF            (no session needed)
  *   n:<tag>            ↩ Not now on the request card (no session needed)
- *   s · d · x          ✅ Submit · 🗑 Remove last · ↩ Not now / ❌ Cancel (the step)
+ *   s · d · x          Submit · Remove last · leave the step (only the step's newest card answers)
  *   v:<submission>     📎 Show the PDF              (admins and the sender)
  *   r:<submission>     ↩️ Ask for a new PDF → the reasons; rb = ⬅ Back; rw:<submission>:<code> writes
  *   c:<request>        ✖ Close without a PDF → the reasons; cb = ⬅ Back; cw:<request>:<code> writes
@@ -40,6 +41,7 @@ const { dayNo, isoOf } = require('../utils/dateRange');
 const { joinWithin } = require('../utils/textBudget');
 const fmtDate = require('../utils/formatDate');
 const logger = require('../utils/logger');
+const typedRouter = require('../utils/typedRouter');
 const finalPdf = require('../services/auditFinalPdf');
 const cards = require('../services/auditFinalPdfCards');
 const stockTakesRepository = require('../repositories/stockTakesRepository');
@@ -48,6 +50,11 @@ const SESSION_TYPE = 'wh_audit_flow';
 const STEP = 'await_pdf';
 const HOUR_MS = 60 * 60 * 1000;
 const R = finalPdf.R;
+/** The way to the main menu on a card that ends the step. */
+const MENU_ROW = [{ text: '🏠 Menu', callback_data: 'act:__back__' }];
+const CANCEL_RE = /^(cancel|stop|exit|quit)$/i;
+/** After a Submit whose outcome is not known, the sheet is looked at again this much later (and twice more). */
+let _followUpMs = 60 * 1000;
 
 const flow = () => require('./warehouseAuditFlow');
 const userLock = (userId) => `audit-final-pdf-user:${userId}`;
@@ -55,6 +62,12 @@ const userLock = (userId) => `audit-final-pdf-user:${userId}`;
 /** userId|store → true while that person had files on an unsent list (memory only). */
 const _unsent = new Map();
 const unsentKey = (userId, store) => `${userId}|${finalPdf.storeKey(store)}`;
+/** Submissions this process has sent to the admins (so no path sends one twice). */
+const _fanned = new Set();
+/** Admin taps this process has finished: `r:<submission>:<admin>` · `c:<request>:<admin>`. */
+const _doneTaps = new Set();
+/** submission id → the timer of its follow-up look. */
+const _followUps = new Map();
 
 /** Is this session the PDF step? */
 function stepOpen(session) {
@@ -67,6 +80,16 @@ async function nameOf(id, bot) {
   if (!s) return '';
   if (s === 'auto') return 'the bot';
   try { return await require('../services/approvalCards').resolveUserLabel(s, bot); } catch (_) { return s; }
+}
+
+/** How long a file nobody claimed waits for the audit's records before the controller's own sentence. */
+const READ_WAIT_MS = 4000;
+
+/** A promise, or a rejection when it has not settled after `ms`. */
+function within(ms, promise) {
+  let t;
+  const slow = new Promise((_, reject) => { t = setTimeout(() => reject(new Error('the records answered too slowly')), ms); if (t.unref) t.unref(); });
+  return Promise.race([promise, slow]).finally(() => clearTimeout(t));
 }
 
 /** Is this document a PDF (by its type, or by its name)? */
@@ -89,8 +112,10 @@ async function announce(bot, out) {
       return await cards.sendRequestCard(bot, out.ask,
         cards.requestCard({ store: out.store, n: out.n, askedDay }), { store: out.store });
     }
-    await cards.tellAdmins(bot, cards.notSentCard({ store: out.store, requestId: out.row.stocktake_id, n: out.n }));
-    return { sent: false, nobody: true };
+    const res = await cards.tellAdmins(bot, cards.notSentCard({ store: out.store, requestId: out.row.stocktake_id, n: out.n }));
+    // The notice counts as given only when it reached somebody; else the morning check gives it.
+    if (res.sent) await require('../services/auditFinalPdfReminder').markTold(String(out.row.stocktake_id), { store: out.store });
+    return { sent: false, nobody: true, told: res.sent };
   } catch (e) {
     logger.warn(`auditFinalPdf: a request for ${out && out.store} could not be announced: ${e.message}`);
     return { sent: false, error: e.message };
@@ -108,13 +133,55 @@ async function afterCount(bot, { warehouse, by }) {
     if (!(await finalPdf.isOn())) return null;
     const ctx = await finalPdf.readStore(warehouse);
     const settings = await finalPdf.readSettings();
-    if (!finalPdf.decide({ settings, state: ctx.state, snap: ctx.snap }).open) return null;
+    const d = finalPdf.decide({ settings, state: ctx.state, snap: ctx.snap });
+    if (!d.open) {
+      if (d.why === 'owed') await askInstead(bot, ctx, by);
+      return null;
+    }
     const out = await finalPdf.ensureRequest(warehouse, { by });
     if (out.opened) await announce(bot, out);
     return out;
   } catch (e) {
     logger.warn(`auditFinalPdf: the check after a count of ${warehouse} failed: ${e.message}`);
+    if (e && e.unclear) await recoverRequest(bot, warehouse);
     return null;
+  }
+}
+
+/**
+ * A PDF is owed and the request names nobody who can be asked (nobody who
+ * counted could use the bot when it was opened, or that person left): a
+ * person who has just counted, and so may send it, is given the card.
+ * Never throws.
+ */
+async function askInstead(bot, ctx, by) {
+  try {
+    const st = ctx.state;
+    const id = String(by || '');
+    if (!st.owed || (st.asked && finalPdf.usable(st.asked))) return false;
+    if (!finalPdf.usable(id) || !finalPdf.mayAttach(id, st, ctx.snap)) return false;
+    const sent = await cards.sendRequestCard(bot, id, await requestCardFor(bot, ctx.store, st), { store: ctx.store });
+    return !!sent.sent;
+  } catch (e) {
+    logger.warn(`auditFinalPdf: the card for ${ctx && ctx.store} could not be sent to ${by}: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * A request was being written and its answer was lost: when the row IS on
+ * the sheet it is announced now; when that cannot be seen either, the
+ * morning check is told to announce it. Never throws.
+ */
+async function recoverRequest(bot, store) {
+  const reminder = require('../services/auditFinalPdfReminder');
+  try {
+    const ctx = await finalPdf.readStore(store, { fresh: true });
+    const st = ctx.state;
+    if (!st.owed || !st.request || st.owedBy !== st.request || finalPdf.rowDay(st.request) !== todayInLagos()) return;
+    await announce(bot, { row: st.request, ask: st.asked, n: finalPdf.noteOf(st.request).n, store: ctx.store });
+  } catch (_) {
+    reminder.noteUnannounced(store);
   }
 }
 
@@ -134,7 +201,7 @@ async function checklistPart(bot, { warehouse, userId, chatId, list, done }) {
   try {
     if (!(await finalPdf.isOn())) return null;
     const settings = await finalPdf.readSettings();
-    const { state, snap, counts } = await finalPdf.readStore(warehouse, { list });
+    const { state, snap } = await finalPdf.readStore(warehouse, { list });
     const uid = String(userId);
     const own = String(chatId) === uid;
     const attach = own
@@ -142,7 +209,7 @@ async function checklistPart(bot, { warehouse, userId, chatId, list, done }) {
       : { lines: ['📎 Final step: send the PDF in your own chat with the bot'], topRows: [], rows: [] };
 
     if (state.owed) {
-      if (finalPdf.mayAttach(uid, state, counts)) return attach;
+      if (finalPdf.mayAttach(uid, state, snap)) return attach;
       const who = state.asked ? await nameOf(state.asked, bot) : '';
       const since = cards.dayMon(finalPdf.rowDay(state.owedBy));
       return { lines: [`📎 Final PDF: waiting for ${who || 'an admin (nobody who counted can be asked)'}${since ? ` since ${since}` : ''}`], topRows: [], rows: [] };
@@ -151,7 +218,7 @@ async function checklistPart(bot, { warehouse, userId, chatId, list, done }) {
     const today = todayInLagos();
     const d = finalPdf.decide({ settings, state, snap, today });
     if (d.open) {
-      if ((d.ask && d.ask === uid) || finalPdf.countedSince(uid, state, counts)) return attach;
+      if ((d.ask && d.ask === uid) || finalPdf.counted(uid, snap)) return attach;
       const who = d.ask ? await nameOf(d.ask, bot) : '';
       return { lines: [who ? `📎 Final PDF: waiting for ${who}` : '📎 Final PDF: nobody who counted can be asked'], topRows: [], rows: [] };
     }
@@ -213,18 +280,30 @@ async function drawStep(bot, userId, { note = '', below = false } = {}) {
   if (old && (!m || old !== m.message_id)) await cards.retire(raw, userId, old);
 }
 
+/** The step's card comes back to the bottom (after a typed count sheet answered above it). Never throws. */
+async function redrawStep(bot, userId) {
+  try { await drawStep(bot, userId, { below: true }); } catch (e) {
+    logger.warn(`auditFinalPdf: the step card could not be drawn: ${e.message}`);
+  }
+}
+
 /**
  * Open the step for a store (the person may attach: checked by the caller).
- * @param {{tappedId?: number}} [opts] the message whose button was tapped
+ *
+ * @param {{tappedId?: number, viaFile?: boolean}} [opts]
+ *   tappedId = the message whose button was tapped; viaFile = a PDF opened
+ *   the step: nothing is drawn here, the file's own draw follows
+ * @returns {Promise<string>} one line to say on the card ('' = nothing): the
+ *   files of an earlier list were not kept
  */
-async function openStep(bot, userId, store, ctx, { tappedId = null } = {}) {
+async function openStep(bot, userId, store, ctx, { tappedId = null, viaFile = false } = {}) {
   const prev = sessionStore.get(userId);
   const sameStore = (s) => finalPdf.storeKey(s) === finalPdf.storeKey(store);
 
   // The same step is open already: its card comes back to the bottom, its files are kept.
   if (stepOpen(prev) && sameStore(prev.fs.store)) {
-    await drawStep(bot, userId, { below: true });
-    return;
+    if (!viaFile) await drawStep(bot, userId, { below: true });
+    return '';
   }
 
   const fs = {
@@ -235,18 +314,20 @@ async function openStep(bot, userId, store, ctx, { tappedId = null } = {}) {
     ? 'The files you sent before were not kept. Send the PDF again.' : '';
   _unsent.delete(unsentKey(userId, store));
 
-  // Tapped on the checklist of this very store: the audit stays open and the
-  // card becomes the step; ↩ Not now returns to the checklist.
-  if (prev && prev.type === SESSION_TYPE && !stepOpen(prev) && tappedId
-      && String(prev.flowMessageId) === String(tappedId) && sameStore(prev.warehouse)) {
+  // On the checklist of this very store (its Attach button was tapped, or a
+  // PDF arrived while it was open): the audit stays open and the card
+  // becomes the step; leaving the step returns to the checklist.
+  const onChecklist = !!prev && prev.type === SESSION_TYPE && !stepOpen(prev) && sameStore(prev.warehouse)
+    && ((tappedId && String(prev.flowMessageId) === String(tappedId)) || (viaFile && prev.step === 'checklist'));
+  if (onChecklist) {
     prev.step = STEP;
     prev.ttlMs = HOUR_MS;
     prev.fs = { ...fs, fromChecklist: true };
     delete prev.countDesign;
     delete prev.padDraft;
     sessionStore.set(userId, prev);
-    await drawStep(bot, userId, { note: lost });
-    return;
+    if (!viaFile) await drawStep(bot, userId, { note: lost });
+    return viaFile ? lost : '';
   }
 
   // Any other screen the person had open is ended, as a tile tap ends it.
@@ -266,10 +347,11 @@ async function openStep(bot, userId, store, ctx, { tappedId = null } = {}) {
     _locations: [], _warehouses: [], _checklist: [], _checked: {}, _designs: [], _shades: [], _bales: [],
     fs,
   });
-  await drawStep(bot, userId, { note: lost });
+  if (!viaFile) await drawStep(bot, userId, { note: lost });
+  return viaFile ? lost : '';
 }
 
-/** End the step and put a closing text on its card (no buttons). */
+/** End the step and put a closing text on its card, with the way to the menu. */
 async function endStep(bot, userId, text, outcome) {
   const raw = navGuard.unwrap(bot);
   const session = sessionStore.get(userId);
@@ -277,13 +359,64 @@ async function endStep(bot, userId, text, outcome) {
   _unsent.delete(unsentKey(userId, session.fs.store));
   const id = session.flowMessageId;
   sessionStore.clear(userId, outcome || 'cancelled');
+  const markup = { inline_keyboard: [MENU_ROW] };
   if (id) {
     try {
-      await raw.editMessageText(text, { chat_id: userId, message_id: id, reply_markup: { inline_keyboard: [] } });
+      await raw.editMessageText(text, { chat_id: userId, message_id: id, reply_markup: markup });
       return;
     } catch (e) { if (isNotModified(e)) return; }
   }
-  try { await raw.sendMessage(userId, text); } catch (_) { /* nothing more to try */ }
+  try { await raw.sendMessage(userId, text, { reply_markup: markup }); } catch (_) { /* nothing more to try */ }
+}
+
+/**
+ * Leave the step without sending: ↩ Not now, ❌ Cancel, a typed cancel, or an
+ * audit button tapped meanwhile.
+ *
+ * Refused while a Submit is being written. When a Submit was tried before
+ * and its outcome is not known to this step, the sheet is looked at once:
+ * a PDF that IS on record is finished (the admins get it), never dropped
+ * with the words "not sent".
+ *
+ * @param {{toChecklist?: boolean, chatId?: any}} [opts]
+ * @returns {Promise<{left: boolean, say: string, completed?: boolean, had?: number}>}
+ */
+async function leaveStep(bot, userId, { toChecklist = false, chatId } = {}) {
+  const first = sessionStore.get(userId);
+  if (!stepOpen(first)) return { left: false, say: 'That step is already closed.' };
+  if (first._submitting) return { left: false, say: 'The PDF is being sent. Wait a moment.' };
+  const subId = first.fs.subId;
+  if (subId) {
+    let found;
+    try { found = await finalPdf.findPdfRow(subId); } catch (_) {
+      return { left: false, say: 'The audit records cannot be read just now. Try again in a moment.' };
+    }
+    if (found && found.row.result === R.SUBMITTED) {
+      try { await completeSubmission(bot, found.row); } catch (e) {
+        logger.warn(`auditFinalPdf: submission ${subId} is on record but could not be sent on: ${e.message}`);
+        scheduleFollowUp(bot, subId);
+      }
+      return { left: true, completed: true, say: 'The PDF was recorded and sent.' };
+    }
+  }
+  const session = sessionStore.get(userId);
+  if (!stepOpen(session) || session.fs.subId !== subId) return { left: false, say: 'That step is already closed.' };
+  if (session._submitting) return { left: false, say: 'The PDF is being sent. Wait a moment.' };
+  const had = (session.fs.files || []).length;
+  _unsent.delete(unsentKey(userId, session.fs.store));
+  cancelFollowUp(subId);
+  if (toChecklist || session.fs.fromChecklist) {
+    session.step = 'checklist';
+    delete session.fs;
+    delete session._submitting;
+    sessionStore.set(userId, session);
+    await flow()._internals.renderChecklist(bot, chatId || userId, userId);
+  } else {
+    const id = session.flowMessageId;
+    sessionStore.clear(userId, 'cancelled');
+    await cards.retire(navGuard.unwrap(bot), userId, id);
+  }
+  return { left: true, had, say: had ? 'Closed. The files were not sent.' : '' };
 }
 
 /**
@@ -293,27 +426,21 @@ async function endStep(bot, userId, text, outcome) {
 async function backToChecklist(bot, query) {
   const userId = String(query.from.id);
   const chatId = query.message && query.message.chat && query.message.chat.id;
-  const session = sessionStore.get(userId);
-  if (!stepOpen(session)) return false;
-  const had = (session.fs.files || []).length;
-  try {
-    await bot.answerCallbackQuery(query.id, {
-      text: had ? 'The PDF step was closed. The files were not sent.' : 'The PDF step was closed.',
-    });
-  } catch (_) { /* stale */ }
-  _unsent.delete(unsentKey(userId, session.fs.store));
-  session.step = 'checklist';
-  delete session.fs;
-  delete session._submitting;
-  sessionStore.set(userId, session);
-  await flow()._internals.renderChecklist(bot, chatId, userId);
+  if (!stepOpen(sessionStore.get(userId))) return false;
+  const res = await leaveStep(bot, userId, { toChecklist: true, chatId });
+  let text = res.say;
+  if (res.left && !res.completed) text = res.had ? 'The PDF step was closed. The files were not sent.' : 'The PDF step was closed.';
+  try { await bot.answerCallbackQuery(query.id, { text }); } catch (_) { /* stale */ }
   return true;
 }
 
 /* ───────────────────────────── files ───────────────────────────── */
 
-/** One message of the person, with the step open (inside their lock). */
-async function takeFile(bot, userId, msg) {
+/**
+ * One message of the person, with the step open (inside their lock).
+ * @param {{also?: string}} [opts] one more line for the card (the files of an earlier list were not kept)
+ */
+async function takeFile(bot, userId, msg, { also = '' } = {}) {
   const session = sessionStore.get(userId);
   if (!stepOpen(session)) return false;
   const fs = session.fs;
@@ -334,16 +461,17 @@ async function takeFile(bot, userId, msg) {
     }
   }
   sessionStore.set(userId, session); // renews the hour
-  await drawStep(bot, userId, { note, below: true });
+  await drawStep(bot, userId, { note: [note, also].filter(Boolean).join(' '), below: true });
   return true;
 }
 
 /**
- * The stores for which a PDF is owed and this person may send it, from the
- * cached records. Throws when the records cannot be read.
+ * The stores for which a PDF is owed and this person may send it. Throws
+ * when the records cannot be read.
  * @returns {Promise<Array<{store: string, state: object}>>}
  */
 async function owedFor(userId) {
+  const id = String(userId);
   const all = await stockTakesRepository.getAll();
   const stores = new Map();
   for (const r of all) {
@@ -353,11 +481,15 @@ async function owedFor(userId) {
   }
   const out = [];
   for (const name of stores.values()) {
-    const { counts, pdf } = finalPdf.splitStore(all, name);
-    const state = finalPdf.pdfState(pdf);
-    if (!state.owed || !finalPdf.mayAttach(userId, state, counts)) continue;
+    const state = finalPdf.pdfState(finalPdf.splitStore(all, name).pdf);
+    if (!state.owed) continue;
     const store = await finalPdf.storeNamed(name);
-    if (store) out.push({ store, state });
+    if (!store) continue;
+    if (state.asked !== id) {
+      const ctx = await finalPdf.readStore(store);
+      if (!finalPdf.mayAttach(id, ctx.state, ctx.snap)) continue;
+    }
+    out.push({ store, state });
   }
   return out;
 }
@@ -395,41 +527,203 @@ async function handleFile(bot, msg) {
     if (open) return await runExclusive(userLock(userId), () => takeFile(bot, userId, msg));
 
     if (!isPdf(msg.document)) return false;
-    if (!(await finalPdf.isOn())) return false;
     let owed;
-    try { owed = await owedFor(userId); } catch (_) { return false; }
+    try {
+      owed = await within(READ_WAIT_MS, (async () => ((await finalPdf.isOn()) ? owedFor(userId) : []))());
+    } catch (_) { return false; }
     if (!owed.length) return false;
 
-    // Another screen is open, or several stores wait: the request card(s); nothing is taken.
-    if (session || owed.length > 1) {
-      for (const o of owed) {
-        await cards.sendRequestCard(bot, userId, await requestCardFor(bot, o.store, o.state), { store: o.store });
+    // The audit's own screen (a store list, a checklist, a count pad) is not
+    // "another screen": the PDF is what the person came for. Any other open
+    // screen, or several stores waiting: the request card(s) come back and
+    // say that the file was not taken.
+    const ownAudit = !!session && session.type === SESSION_TYPE;
+    if ((session && !ownAudit) || owed.length > 1) {
+      const lead = owed.length > 1
+        ? '⚠️ That file was not taken: a PDF is asked for more than one store. Tap 📎 Attach the PDF on the store it is for, then send it.'
+        : '⚠️ That file was not taken: another screen is open. Tap 📎 Attach the PDF, then send it.';
+      for (let i = 0; i < owed.length; i += 1) {
+        const o = owed[i];
+        await cards.sendRequestCard(bot, userId, await requestCardFor(bot, o.store, o.state), { store: o.store, lead: i === 0 ? lead : '' });
       }
       return true;
     }
 
-    // Exactly one store and no screen open: the step opens with this file.
+    // Exactly one store: the step opens with this file, and the card says
+    // where the file went (it may have been meant for something else).
     const ctx = await finalPdf.readStore(owed[0].store);
     return await runExclusive(userLock(userId), async () => {
-      await openStep(bot, userId, owed[0].store, ctx, {});
-      return takeFile(bot, userId, msg);
+      const lost = await openStep(bot, userId, owed[0].store, ctx, { viaFile: true });
+      const taken = `Taken as the PDF of the pictures of ${owed[0].store}. Another document? Tap ❌ Cancel.`;
+      return takeFile(bot, userId, msg, { also: [taken, lost].filter(Boolean).join(' ') });
     });
   } catch (e) {
     logger.warn(`auditFinalPdf: a file from ${userId} could not be handled: ${e.message}`);
-    if (!open) return false;
-    try { await navGuard.unwrap(bot).sendMessage(userId, '⚠️ That file could not be taken. Send it again.'); } catch (_) { /* nothing more */ }
+    if (!open && !stepOpen(sessionStore.get(userId))) return false;
+    // The step is open: the file may already be on its list, so the list is
+    // shown again; only when that fails too is the person told how to see it.
+    try { await drawStep(bot, userId, { below: true }); return true; } catch (_) { /* said below */ }
+    try {
+      await navGuard.unwrap(bot).sendMessage(userId, '⚠️ The list could not be shown just now. Tap 📎 Attach the PDF to see it before you submit.');
+    } catch (_) { /* nothing more */ }
     return true;
   }
 }
 
-/** Typed words while the step is open: the card comes back with one line. Called by the audit flow. */
+/**
+ * Is this typed line one of the bot's own script lines, by its first word
+ * (`Stock 9006`, `Sell 771, 779`, `Bale 1112`, `help`)? A bare number is
+ * NOT released: typed into this step it is far more likely a count typed
+ * in the wrong place than a question about a bale.
+ */
+function isScriptLine(text) {
+  try { return typedRouter.localIntent(text) !== null; } catch (_) { return false; }
+}
+
+/**
+ * Typed words while the step is open. Called by the audit flow.
+ *
+ *   - in another chat (a group): not the step's (false);
+ *   - `cancel`: the step closes, as its button closes it;
+ *   - a line of the bot's own typed script: left to its own door (false);
+ *   - anything else: the card comes back with one line.
+ */
 async function handleStepText(bot, msg) {
   const userId = String(msg.from.id);
+  const chatId = msg.chat && msg.chat.id;
+  if (String(chatId) !== userId) return false;
   if (!stepOpen(sessionStore.get(userId))) return false;
+  const text = String(msg.text || '').trim();
+  if (!CANCEL_RE.test(text) && isScriptLine(text)) return false;
+  return runExclusive(userLock(userId), () => stepText(bot, userId, chatId, text));
+}
+
+async function stepText(bot, userId, chatId, text) {
+  if (!stepOpen(sessionStore.get(userId))) return true;
   try {
+    if (CANCEL_RE.test(text)) {
+      const res = await leaveStep(bot, userId, { chatId });
+      if (!res.left) await drawStep(bot, userId, { note: res.say, below: true });
+      else if (!res.completed && !sessionStore.get(userId)) {
+        await navGuard.unwrap(bot).sendMessage(userId,
+          res.had ? '📎 The PDF step was closed. The files were not sent.' : '📎 The PDF step was closed.',
+          { reply_markup: { inline_keyboard: [MENU_ROW] } });
+      }
+      return true;
+    }
     await drawStep(bot, userId, { note: 'Typed words are not read here. Send the PDF as a file (📎 → File).', below: true });
   } catch (e) { logger.warn(`auditFinalPdf: the step card could not be drawn: ${e.message}`); }
   return true;
+}
+
+/* ───────────────────────────── a submission is on record ───────────────────────────── */
+
+function cancelFollowUp(subId) {
+  const t = _followUps.get(String(subId));
+  if (t) clearTimeout(t);
+  _followUps.delete(String(subId));
+}
+
+/**
+ * After a Submit whose outcome is not known (or a PDF that is on record
+ * but could not be sent on): look at the sheet again later, up to three
+ * times, and finish what the Submit would have done.
+ */
+function scheduleFollowUp(bot, subId, attempt = 1) {
+  const id = String(subId);
+  cancelFollowUp(id);
+  if (!(_followUpMs > 0) || attempt > 3) return;
+  const t = setTimeout(() => {
+    _followUps.delete(id);
+    settleUnclear(bot, id).then((res) => {
+      if (res === 'unread') scheduleFollowUp(bot, id, attempt + 1);
+    }).catch(() => { /* logged inside */ });
+  }, _followUpMs * attempt);
+  if (t.unref) t.unref();
+  _followUps.set(id, t);
+}
+
+/**
+ * Is that submission on the sheet? Then the admins get it and the person
+ * their receipt, exactly as after a Submit that answered.
+ * @returns {Promise<'sent'|'done'|'absent'|'unread'>}
+ */
+async function settleUnclear(bot, subId) {
+  let found;
+  try { found = await finalPdf.findPdfRow(subId); } catch (_) { return 'unread'; }
+  if (!found || found.row.result !== R.SUBMITTED) return 'absent';
+  try { return (await completeSubmission(bot, found.row)) ? 'sent' : 'done'; } catch (e) {
+    logger.warn(`auditFinalPdf: submission ${subId} is on record but could not be sent on: ${e.message}`);
+    return 'unread';
+  }
+}
+
+/**
+ * A submission is on record: every admin but the sender gets each PDF and
+ * the card, the sender gets the receipt, the request cards are settled.
+ * The admins are sent it ONCE in this process, whichever path gets here
+ * first (the Submit itself, a second tap, the follow-up look, leaving the
+ * step). The files are the ones on the RECORD, never a list on screen.
+ *
+ * @param {object} row the pdf_submitted row
+ * @param {object} [ctx] `readStore` of its store (read afresh when absent; a failed read throws)
+ * @returns {Promise<boolean>} true = this call sent it on
+ */
+async function completeSubmission(bot, row, ctx) {
+  const subId = String(row.stocktake_id);
+  const first = !_fanned.has(subId);
+  _fanned.add(subId);
+  cancelFollowUp(subId);
+  const sender = String(row.auditor);
+  const note = finalPdf.noteOf(row);
+  const files = Array.isArray(note.files) ? note.files : [];
+  let c = ctx;
+  try {
+    if (!c) c = await finalPdf.readStore(row.warehouse, { fresh: true });
+  } catch (e) {
+    if (first) _fanned.delete(subId);
+    throw e;
+  }
+  const store = c.store || row.warehouse;
+  const designs = c.snap.designs;
+  const request = (c.pdf || []).find((r) => r.result === R.REQUESTED && String(r.stocktake_id) === String(note.req)) || null;
+  const asked = request ? String(finalPdf.noteOf(request).ask || '') : '';
+  const byName = await nameOf(sender, bot);
+
+  let reachNote = '';
+  if (first) {
+    const names = {};
+    for (const d of designs) {
+      const id = d.row ? String(d.row.auditor || '') : '';
+      if (id && !(id in names)) names[id] = await nameOf(id, bot);
+    }
+    let location = '';
+    try { location = await flow()._internals.locationOf(store); } catch (_) { /* optional */ }
+    const card = cards.adminCard({
+      store, location, byName, at: row.audited_at, fileCount: files.length, designs,
+      askedDay: request ? finalPdf.rowDay(request) : '', names, subId,
+    });
+    const sent = await cards.fanOut(bot, { store, byName, files, card, except: [sender] });
+    if (sent.asked && !sent.reached) {
+      reachNote = 'No admin could be reached just now. It is on record, and an admin can open it from the store\'s audit list.';
+    }
+  }
+
+  // The sender: the step's card becomes the receipt; with no step open the receipt is a message of its own.
+  const text = cards.sentCard({ store, n: designs.length, files, at: row.audited_at, note: reachNote });
+  const cur = sessionStore.get(sender);
+  if (stepOpen(cur) && cur.fs.subId === subId) await endStep(bot, sender, text, 'completed');
+  else if (first) {
+    try { await navGuard.unwrap(bot).sendMessage(sender, text, { reply_markup: { inline_keyboard: [MENU_ROW] } }); } catch (_) { /* nothing more */ }
+  }
+
+  if (first) {
+    // The standing request cards of this store are settled: the sender's own, and the asked person's.
+    const done = `📎 ${store} · final step\n✅ Sent by ${byName} · ${cards.when(row.audited_at)}`;
+    await cards.settleRequestCard(bot, sender, store, done);
+    if (asked && asked !== sender) await cards.settleRequestCard(bot, asked, store, done);
+  }
+  return first;
 }
 
 /* ───────────────────────────── taps ───────────────────────────── */
@@ -443,6 +737,12 @@ async function notOwedText(bot, state, settings) {
     return `Already sent by ${await nameOf(state.settle.auditor, bot)} on ${cards.dayMon(finalPdf.rowDay(state.settle))}.${floor}`;
   }
   return `The PDF is not asked for now.${floor}`;
+}
+
+/** Who is asked, for a person who is not: one sentence. */
+async function notYoursText(bot, state) {
+  const who = state.asked ? await nameOf(state.asked, bot) : '';
+  return who ? `The PDF is asked from ${who}.` : 'Only a person who counted this store can send the PDF.';
 }
 
 /** 📎 Attach the PDF. */
@@ -462,7 +762,7 @@ async function onAttach(bot, query, userId, tag, answer) {
     if (!ctx.state.owed) {
       // A person who may send it opens the request by this tap.
       const d = finalPdf.decide({ settings, state: ctx.state, snap: ctx.snap });
-      if (d.open && ((d.ask && d.ask === userId) || finalPdf.countedSince(userId, ctx.state, ctx.counts))) {
+      if (d.open && ((d.ask && d.ask === userId) || finalPdf.counted(userId, ctx.snap))) {
         const out = await finalPdf.ensureRequest(store, { by: userId });
         if (out.opened && out.ask !== userId) await announce(bot, out);
         ctx = await finalPdf.readStore(store);
@@ -475,11 +775,7 @@ async function onAttach(bot, query, userId, tag, answer) {
   }
 
   if (!ctx.state.owed) { await answer(await notOwedText(bot, ctx.state, settings), true); return; }
-  if (!finalPdf.mayAttach(userId, ctx.state, ctx.counts)) {
-    const who = ctx.state.asked ? await nameOf(ctx.state.asked, bot) : '';
-    await answer(who ? `The PDF is asked from ${who}.` : 'Only a person who counted this store can send the PDF.', true);
-    return;
-  }
+  if (!finalPdf.mayAttach(userId, ctx.state, ctx.snap)) { await answer(await notYoursText(bot, ctx.state), true); return; }
   await answer();
   // A request card the person tapped is their live card from now on.
   if (!(sessionStore.get(userId) && String(sessionStore.get(userId).flowMessageId) === String(tappedId))) {
@@ -488,25 +784,33 @@ async function onAttach(bot, query, userId, tag, answer) {
   await runExclusive(userLock(userId), () => openStep(bot, userId, store, ctx, { tappedId }));
 }
 
-/** ↩ Not now / ❌ Cancel on the step's card. */
-async function onLeaveStep(bot, query, userId, answer) {
-  const chatId = query.message && query.message.chat && query.message.chat.id;
-  const session = sessionStore.get(userId);
-  if (!stepOpen(session)) { await answer('That step is already closed.'); return; }
-  const had = (session.fs.files || []).length;
-  await answer(had ? 'Closed. The files were not sent.' : undefined);
-  _unsent.delete(unsentKey(userId, session.fs.store));
-  if (session.fs.fromChecklist) {
-    session.step = 'checklist';
-    delete session.fs;
-    delete session._submitting;
-    sessionStore.set(userId, session);
-    await flow()._internals.renderChecklist(bot, chatId, userId);
+/** ↩ Not now on a request card: answered from where the store stands. */
+async function onNotNow(bot, query, userId, tag, answer) {
+  const later = 'OK. You will be reminded on the next working morning.';
+  let store = '';
+  try { store = await finalPdf.storeByTag(tag, { includeRemoved: false }); } catch (_) { /* answered below */ }
+  if (!store) {
+    await answer('This store is not audited any more.', true);
+    await setKeyboard(bot, query, { inline_keyboard: [] });
     return;
   }
-  const id = session.flowMessageId;
-  sessionStore.clear(userId, 'cancelled');
-  await cards.retire(navGuard.unwrap(bot), userId, id);
+  let ctx;
+  let settings;
+  try {
+    settings = await finalPdf.readSettings();
+    ctx = await finalPdf.readStore(store);
+  } catch (_) { await answer(later); return; }
+  if (ctx.state.owed && finalPdf.mayAttach(userId, ctx.state, ctx.snap)) { await answer(later); return; }
+  await answer(ctx.state.owed ? await notYoursText(bot, ctx.state) : await notOwedText(bot, ctx.state, settings), true);
+  // The card asks for nothing any more (or never asked this person): its buttons go.
+  await setKeyboard(bot, query, { inline_keyboard: [] });
+}
+
+/** ↩ Not now / Cancel on the step's card. */
+async function onLeaveStep(bot, query, userId, answer) {
+  const chatId = query.message && query.message.chat && query.message.chat.id;
+  const res = await leaveStep(bot, userId, { chatId });
+  await answer(res.say || undefined);
 }
 
 /** 🗑 Remove last. */
@@ -526,16 +830,14 @@ async function onSubmit(bot, query, userId, answer) {
   const session = sessionStore.get(userId);
   if (!stepOpen(session)) { await answer('That step is closed. Tap 📎 Attach the PDF again.', true); return; }
   if (!session.fs.files.length) { await answer('Send the PDF first.'); return; }
+  // The id of this submission is minted before the first write and kept, so
+  // a second tap after an unclear answer can never record it twice.
+  if (!session.fs.subId) session.fs.subId = stockTakesRepository.mintId(3);
   if (!beginSubmit(session, userId)) { await answer('Sending…'); return; }
   await answer('Sending…');
-  const fs = session.fs;
-  if (!fs.subId) {
-    fs.subId = stockTakesRepository.mintId(3);
-    sessionStore.set(userId, session);
-  }
-  const store = fs.store;
-  const files = fs.files.slice();
-  const subId = fs.subId;
+  const store = session.fs.store;
+  const files = session.fs.files.slice();
+  const subId = session.fs.subId;
   const mine = () => {
     const cur = sessionStore.get(userId);
     return stepOpen(cur) && cur.fs.subId === subId ? cur : null;
@@ -546,6 +848,8 @@ async function onSubmit(bot, query, userId, answer) {
     out = await finalPdf.submit({ store, userId, files, subId });
   } catch (e) {
     logger.warn(`auditFinalPdf: the submission for ${store} by ${userId} failed: ${e.message}`);
+    // Not known whether it was written: the sheet is looked at again by itself.
+    if (e.unclear) scheduleFollowUp(bot, subId);
     const cur = mine();
     if (cur) {
       endSubmit(cur, userId);
@@ -562,10 +866,8 @@ async function onSubmit(bot, query, userId, answer) {
   const state = out.ctx.state;
   if (!out.ok) {
     let why;
-    if (out.why === 'not_yours') {
-      const who = state.asked ? await nameOf(state.asked, bot) : '';
-      why = who ? `The PDF is asked from ${who}.` : 'Only a person who counted this store can send the PDF.';
-    } else if (state.settle && state.settle.result === R.SUBMITTED) {
+    if (out.why === 'not_yours') why = await notYoursText(bot, state);
+    else if (state.settle && state.settle.result === R.SUBMITTED) {
       why = `Already sent by ${await nameOf(state.settle.auditor, bot)} at ${cards.when(state.settle.audited_at)}.`;
     } else {
       why = 'The PDF is not asked for any more.';
@@ -574,33 +876,18 @@ async function onSubmit(bot, query, userId, answer) {
     return;
   }
 
-  // Recorded. Every admin but the sender gets the PDF and the card.
-  const row = out.row;
-  const designs = out.ctx.snap.designs;
-  const byName = await nameOf(userId, bot);
-  const names = {};
-  for (const d of designs) {
-    const id = d.row ? String(d.row.auditor || '') : '';
-    if (id && !(id in names)) names[id] = await nameOf(id, bot);
+  // Recorded. A row that was already on the sheet (`repeated`) is read
+  // afresh, so the admins are sent what is on the record.
+  try {
+    await completeSubmission(bot, out.row, out.repeated ? null : out.ctx);
+  } catch (e) {
+    logger.warn(`auditFinalPdf: submission ${subId} is on record but could not be sent on: ${e.message}`);
+    scheduleFollowUp(bot, subId);
+    if (mine()) {
+      await endStep(bot, userId,
+        `✅ Final submission recorded · ${store}\nThe admins will be sent it in a moment.`, 'completed');
+    }
   }
-  let location = '';
-  try { location = await flow()._internals.locationOf(store); } catch (_) { /* optional */ }
-  const card = cards.adminCard({
-    store, location, byName, at: row.audited_at, fileCount: files.length, designs,
-    askedDay: finalPdf.rowDay(state.request), names, subId: String(row.stocktake_id),
-  });
-  const sent = await cards.fanOut(bot, { store, byName, files, card, except: [userId] });
-  const note = sent.asked && !sent.reached
-    ? 'No admin could be reached just now. It is on record, and an admin can open it from the store\'s audit list.'
-    : '';
-  const text = cards.sentCard({ store, n: designs.length, files, at: row.audited_at, note });
-  if (mine()) await endStep(bot, userId, text, 'completed');
-  else { try { await navGuard.unwrap(bot).sendMessage(userId, text); } catch (_) { /* nothing more */ } }
-
-  // The standing request cards of this store are settled: the sender's own, and the asked person's.
-  const done = `📎 ${store} · final step\n✅ Sent by ${byName} · ${cards.when(row.audited_at)}`;
-  await cards.settleRequestCard(bot, userId, store, done);
-  if (state.asked && state.asked !== userId) await cards.settleRequestCard(bot, state.asked, store, done);
 }
 
 /** 📎 Show the PDF: the files of a submission, to an admin or to the person who sent them. */
@@ -659,11 +946,15 @@ async function onReturn(bot, query, adminId, subId, code, answer) {
   try { out = await finalPdf.sendBack({ subId, adminId, why: reason.code }); } catch (e) {
     logger.warn(`auditFinalPdf: a new PDF for ${subId} could not be asked: ${e.message}`);
     await answer(e.unclear
-      ? 'It is not known whether it was saved. Open the store\'s audit list before you ask again.'
+      ? 'It is not known whether it was saved. Tap the reason again in a minute: nothing is saved twice.'
       : 'It could not be saved just now. Try again in a moment.', true);
     return;
   }
-  if (!out.ok) {
+  // This admin's own request is on the sheet, yet was never finished here
+  // (its answer was lost): it is finished now, with the reason on record.
+  const tapKey = `r:${subId}:${adminId}`;
+  const resumed = !out.ok && out.why === 'already' && out.by === String(adminId) && !_doneTaps.has(tapKey);
+  if (!out.ok && !resumed) {
     const say = {
       not_admin: 'Only admins can ask for a new PDF.',
       gone: 'That submission is not on record.',
@@ -675,11 +966,13 @@ async function onReturn(bot, query, adminId, subId, code, answer) {
     if (out.why === 'already' || out.why === 'newer' || out.why === 'gone') await setKeyboard(bot, query, { inline_keyboard: [] });
     return;
   }
+  const used = resumed ? (cards.reasonOf(cards.RETURN_REASONS, out.code) || reason) : reason;
+  _doneTaps.add(tapKey);
   await answer('Asked.');
   const adminName = await nameOf(adminId, bot);
-  await sealCard(bot, query, `↩️ New PDF asked by ${adminName} · ${reason.label}`);
+  await sealCard(bot, query, `↩️ New PDF asked by ${adminName} · ${used.label}`);
   await cards.sendRequestCard(bot, out.submitter,
-    cards.requestCard({ store: out.store, n: out.n, reason: { by: adminName, text: reason.text } }), { store: out.store });
+    cards.requestCard({ store: out.store, n: out.n, reason: { by: adminName, text: used.text } }), { store: out.store });
 }
 
 /** An admin closes a request without a PDF. */
@@ -690,11 +983,14 @@ async function onClose(bot, query, adminId, requestId, code, answer) {
   try { out = await finalPdf.close({ requestId, by: adminId, why: reason.code }); } catch (e) {
     logger.warn(`auditFinalPdf: request ${requestId} could not be closed: ${e.message}`);
     await answer(e.unclear
-      ? 'It is not known whether it was saved. Open the store\'s audit list before you close it again.'
+      ? 'It is not known whether it was saved. Tap the reason again in a minute: nothing is saved twice.'
       : 'It could not be saved just now. Try again in a moment.', true);
     return;
   }
-  if (!out.ok) {
+  // This admin's own closing is on the sheet, yet was never finished here: it is finished now.
+  const tapKey = `c:${requestId}:${adminId}`;
+  const resumed = !out.ok && out.why === 'settled' && out.closedBy === String(adminId) && !_doneTaps.has(tapKey);
+  if (!out.ok && !resumed) {
     const say = {
       not_admin: 'Only admins can close it.',
       gone: 'That request is not on record.',
@@ -704,14 +1000,38 @@ async function onClose(bot, query, adminId, requestId, code, answer) {
     if (out.why !== 'not_admin') await setKeyboard(bot, query, { inline_keyboard: [] });
     return;
   }
+  const used = resumed ? (cards.reasonOf(cards.CLOSE_REASONS, out.code) || reason) : reason;
+  _doneTaps.add(tapKey);
   await answer('Closed.');
   const adminName = await nameOf(adminId, bot);
-  await sealCard(bot, query, `✖ Closed without a PDF by ${adminName} · ${reason.label}`);
+  await sealCard(bot, query, `✖ Closed without a PDF by ${adminName} · ${used.label}`);
   if (out.asked) {
-    const text = `📎 ${out.store} · final step\nThe PDF is no longer asked (closed by ${adminName}: ${reason.text}).`;
+    const text = `📎 ${out.store} · final step\nThe PDF is no longer asked (closed by ${adminName}: ${used.text}).`;
     const edited = await cards.settleRequestCard(bot, out.asked, out.store, text);
     if (!edited) { try { await navGuard.unwrap(bot).sendMessage(out.asked, text); } catch (_) { /* nothing more */ } }
   }
+}
+
+/**
+ * A button of the step's card: only the step's NEWEST card answers. A card
+ * of a step that is closed, or an older card of the open one, says so and
+ * loses its buttons.
+ * @returns {Promise<boolean>} true = the tap may act
+ */
+async function liveStepCard(bot, query, userId, verb, answer) {
+  const session = sessionStore.get(userId);
+  const tapped = query.message && query.message.message_id;
+  if (!stepOpen(session)) {
+    await answer(verb === 's' ? 'That step is closed. Tap 📎 Attach the PDF again.' : 'That step is already closed.', verb === 's');
+    await setKeyboard(bot, query, { inline_keyboard: [] });
+    return false;
+  }
+  if (tapped && session.flowMessageId && String(session.flowMessageId) !== String(tapped)) {
+    await answer('That card is out of date. Use the card at the bottom.', true);
+    await setKeyboard(bot, query, { inline_keyboard: [] });
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -732,11 +1052,14 @@ async function handleCallback(bot, query) {
   };
   try {
     if (verb === 'a') await onAttach(bot, query, userId, parts[1], answer);
-    else if (verb === 'n') await answer('OK. You will be reminded on the next working morning.');
-    else if (verb === 's') await onSubmit(bot, query, userId, answer);
-    else if (verb === 'd') await onRemoveLast(bot, userId, answer);
-    else if (verb === 'x') await onLeaveStep(bot, query, userId, answer);
-    else if (verb === 'v') await onShow(bot, query, userId, parts[1], answer);
+    else if (verb === 'n') await onNotNow(bot, query, userId, parts[1], answer);
+    else if (verb === 's' || verb === 'd' || verb === 'x') {
+      if (await liveStepCard(bot, query, userId, verb, answer)) {
+        if (verb === 's') await onSubmit(bot, query, userId, answer);
+        else if (verb === 'd') await onRemoveLast(bot, userId, answer);
+        else await onLeaveStep(bot, query, userId, answer);
+      }
+    } else if (verb === 'v') await onShow(bot, query, userId, parts[1], answer);
     else if (verb === 'r' || verb === 'rb' || verb === 'rw') {
       if (!finalPdf.isEnvAdmin(userId)) await answer('Only admins can ask for a new PDF.', true);
       else if (verb === 'r') { await answer(); await setKeyboard(bot, query, cards.returnKeyboard(parts[1])); }
@@ -756,11 +1079,21 @@ async function handleCallback(bot, query) {
   return true;
 }
 
-function _reset() { _unsent.clear(); cards._reset(); }
+function _reset() {
+  _unsent.clear(); _fanned.clear(); _doneTaps.clear();
+  for (const t of _followUps.values()) clearTimeout(t);
+  _followUps.clear();
+  cards._reset();
+}
 
 module.exports = {
   STEP, SESSION_TYPE,
-  handleCallback, handleFile, handleStepText, backToChecklist,
-  afterCount, announce, checklistPart, requestCardFor, owedFor, nameOf,
-  _internals: { stepOpen, isPdf, drawStep, openStep, takeFile, _reset },
+  handleCallback, handleFile, handleStepText, backToChecklist, redrawStep,
+  afterCount, askInstead, announce, checklistPart, requestCardFor, owedFor, nameOf,
+  _internals: {
+    stepOpen, isPdf, isScriptLine, drawStep, openStep, takeFile, leaveStep, completeSubmission, settleUnclear,
+    setFollowUpMs: (ms) => { _followUpMs = ms; },
+    pendingFollowUps: () => [..._followUps.keys()],
+    _reset,
+  },
 };
