@@ -305,8 +305,8 @@ async function findThan(packageNo, thanNo, opts = {}) {
  * about to be written and answers the range of the request's own details
  * (approvalQueueRepository.detailsWriter), or null when they cannot hold it.
  */
-const withMark = (updates, opts, about) => {
-  const mark = opts.mark && opts.mark(about);
+const withMark = async (updates, opts, about) => {
+  const mark = opts.mark && await opts.mark(about);
   return mark ? [...updates, mark] : updates;
 };
 
@@ -355,7 +355,7 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
   const movement = require('../services/baleMovementLog');
   const ids = ownIds(await getAll());
   const sold = { ...ids.own(than), status: 'sold', soldTo: customer, soldDate, pricePerYard, updatedAt: now };
-  await sheets.batchUpdateRanges(SHEET, withMark([{
+  await sheets.batchUpdateRanges(SHEET, await withMark([{
     range: `H${than.rowIndex}:P${than.rowIndex}`,
     values: [['sold', than.warehouse, pricePerYard, than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
   }, ...ids.cells], opts, { applied: [{ rows: [sold] }], at: now }));
@@ -385,7 +385,7 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
   }));
   const ids = ownIds(await getAll());
   const sold = available.map((than) => ({ ...ids.own(than), status: 'sold', soldTo: customer, soldDate, pricePerYard: rateOf(than), updatedAt: now }));
-  await sheets.batchUpdateRanges(SHEET, withMark([...updates, ...ids.cells], opts, { applied: [{ rows: sold }], at: now }));
+  await sheets.batchUpdateRanges(SHEET, await withMark([...updates, ...ids.cells], opts, { applied: [{ rows: sold }], at: now }));
   invalidateCache();
   // No toWarehouse override: each bale logs at ITS OWN warehouse. The
   // unscoped path (findByPackage with no warehouse) can span two stores.
@@ -507,7 +507,7 @@ async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
       }
     }
   }
-  await sheets.batchUpdateRanges(SHEET, withMark([...updates, ...ids.cells], opts, { applied, failed, at: now }));
+  await sheets.batchUpdateRanges(SHEET, await withMark([...updates, ...ids.cells], opts, { applied, failed, at: now }));
   invalidateCache();
   const movement = require('../services/baleMovementLog');
   // One append per WAREHOUSE: the log keys a call's rows by bale identity
