@@ -565,6 +565,11 @@ async function renderChecklist(bot, chatId, userId) {
   session._checklist = list.map((d) => ({ design: d.design, fullBales: d.fullBales, looseThans: d.looseThans, yards: d.yards, reconciled: d.reconciled }));
   sessionStore.set(userId, session);
   const done = list.filter((d) => d.reconciled).length;
+  // AUD-P1 — the audit's final step: what the store's PDF needs now (null =
+  // nothing to say, and the card reads exactly as before).
+  const pdf = await require('./auditFinalPdfFlow').checklistPart(bot, {
+    warehouse: session.warehouse, userId, chatId, list, done,
+  });
   const rows = list.map((d, i) => {
     const s = state.get(String(d.design).toUpperCase()) || {};
     if (d.reconciled) return [{ text: doneChipLabel(d, auth.isAdmin(userId)), callback_data: 'wai:noop' }];
@@ -572,6 +577,10 @@ async function renderChecklist(bot, chatId, userId) {
     const icon = s.mismatches ? '🔁' : '⬜';
     return [{ text: `${icon} ${d.design}`, callback_data: `wai:ck:${i}` }];
   });
+  // 📎 Attach the PDF leads the card (a chip's own index is unchanged: it
+  // rides the chip); 📎 Show the PDF follows the designs.
+  if (pdf && pdf.topRows.length) rows.unshift(...pdf.topRows);
+  if (pdf && pdf.rows.length) rows.push(...pdf.rows);
   if (onboardingPending) {
     rows.push([{ text: `\u{1F4E5} Add old-stock list (${onboardingPending})`, callback_data: 'wai:onb' }]);
   }
@@ -588,7 +597,8 @@ async function renderChecklist(bot, chatId, userId) {
   rows.push(closeRow());
   await render(bot, chatId, userId,
     `🔍 ${session.warehouse} — ${session.location}\n`
-    + `Reconciled ${done}/${list.length} designs\n\n`
+    + `Reconciled ${done}/${list.length} designs\n`
+    + `${pdf && pdf.lines.length ? `${pdf.lines.join('\n')}\n` : ''}\n`
     + 'Tap a design and enter what you PHYSICALLY count.\n'
     + 'Poor network in the store? Use 📄 Offline count sheet.', rows);
 }
@@ -894,6 +904,9 @@ async function commitPadCount(bot, chatId, userId, query) {
     delete session.countDesign; delete session.padDraft;
     sessionStore.set(userId, session);
     await renderChecklist(bot, chatId, userId);
+    // AUD-P1 — the store may be complete now: its final PDF is asked. After
+    // the count's own reply; it never fails the count.
+    await require('./auditFinalPdfFlow').afterCount(bot, { warehouse: session.warehouse, by: userId });
     return;
   }
   if (out.status === 'recount') {
@@ -1098,6 +1111,11 @@ async function handleBatchText(bot, msg) {
   if (parsed.errors.length) reply += `\n⚠️ ${parsed.errors.join('\n⚠️ ')}`;
   if (!parsed.entries.length) reply += '\nNo counts were filled in — fill the lines like: 9032 = 12+5';
   await bot.sendMessage(chatId, reply);
+  // AUD-P1 — ONCE after the whole sheet (never per line): when the store is
+  // complete its final PDF is asked, in the person's own chat.
+  if (parsed.entries.length) {
+    await require('./auditFinalPdfFlow').afterCount(bot, { warehouse: parsed.warehouse, by: userId });
+  }
   return true;
 }
 
@@ -1673,6 +1691,10 @@ async function handleCallback(bot, query) {
   if (data.startsWith('wai:aclr:')) return handleFlagClear(bot, query);
   // AUD-D1 — the delta card's view chip: an admin's DM, no audit session.
   if (data.startsWith('wai:dv:')) return require('../services/auditDeltaViews').handleViewTap(bot, query);
+  // AUD-P1 — the final PDF's buttons: a request card, an admin's card, the
+  // step itself. Each re-checks who taps and what is owed; none needs an
+  // audit session to be open.
+  if (data.startsWith('wai:fs:')) return require('./auditFinalPdfFlow').handleCallback(bot, query);
 
   const session = sessionStore.get(userId);
   if (!session || session.type !== SESSION_TYPE) {
@@ -1687,6 +1709,12 @@ async function handleCallback(bot, query) {
     } catch (_) { /* stale query id */ }
     await start(bot, chatId, userId, query.message && query.message.message_id);
     return true;
+  }
+
+  // AUD-P1 — an audit button tapped while the PDF step is open: that step
+  // closes and the store's checklist is drawn (✖ Close still closes the audit).
+  if (session.step === 'await_pdf' && data !== 'wai:close') {
+    return require('./auditFinalPdfFlow').backToChecklist(bot, query);
   }
 
   // Pad taps answer their own callback (they often need toast text).
@@ -1959,6 +1987,9 @@ async function handleText(bot, msg) {
   // design, dropped every "9032 = 12+5" line, and still reported success —
   // the physical counts vanished silently.
   if (/^AUDIT\s+/i.test(text)) return handleBatchText(bot, msg);
+
+  // AUD-P1 — the PDF step is open: typed words are not read, the card says how to send the file.
+  if (session.step === 'await_pdf') return require('./auditFinalPdfFlow').handleStepText(bot, msg);
 
   if (session.step === 'await_extra_designs') {
     // A token carrying '=' is a count, never a design name.

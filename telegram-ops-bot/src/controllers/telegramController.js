@@ -3887,6 +3887,13 @@ async function handleFileMessage(bot, msg) {
     if (handled) return;
   }
 
+  // AUD-P1 — the PDF of a store's pictures that ends a warehouse audit: taken
+  // only from a person who has that step open or may send an owed PDF.
+  {
+    const handled = await require('../flows/auditFinalPdfFlow').handleFile(bot, msg);
+    if (handled) return;
+  }
+
   await bot.sendMessage(chatId, 'To upload a receipt, first type "Upload receipt" to start the process.\nFor a supply request, tap "Supply Request" from the menu.');
 }
 
