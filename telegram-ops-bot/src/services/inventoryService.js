@@ -2720,10 +2720,12 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           message: `no item could be applied — every bale/than in this request is already sold or not found:\n${lines}`,
         };
       }
-      // A whole bale sold but for the thans that are left to another request:
-      // those are named one by one, they are on no book of this sale.
+      // Restarted, a whole bale can be sold but for thans its first run had sold
+      // and that are left to another request now: those are named one by one,
+      // they are on no book of this sale. (On a first run the rest of a bale is
+      // sold whole every day after one than of it: that is no news.)
       const refused = new Set(sold.failed.map((f) => f.item));
-      for (const { row, otherRequestId } of plan ? plan.items.filter((x) => !refused.has(x.item)).flatMap((x) => x.duplicate) : []) {
+      for (const { row, otherRequestId } of restarted ? plan.items.filter((x) => !refused.has(x.item)).flatMap((x) => x.duplicate) : []) {
         failedItems.push(shape({ type: 'than', packageNo: row.packageNo, thanNo: row.thanNo },
           `already sold to ${aj.customer} on ${aj.salesDate} under request ${shortRef(otherRequestId)} — a duplicate, not sold again`));
       }

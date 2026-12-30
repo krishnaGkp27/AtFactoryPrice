@@ -651,6 +651,29 @@ test('goods written again after that run for another reason say nothing about wh
   onlyDebited('9006');
   editedSince('8801/1', '8801/2', '8801/3', '8802/1', '8802/2');
   assert.deepEqual((await finish(all, map)).debits, [['44200', 90, 1700]]);
+  // One came back and the other was edited after that, whichever single book of it landed: goods are missing, and that is told.
+  const onlyBook = {
+    'one debit': () => onlyDebited('9006'),
+    'the invoice': (ref) => {
+      book.debits = [];
+      const row = Object.fromEntries(req('repositories/invoicesRepository').HEADERS.map((h) => [h, '']));
+      w.fake._store.set('Invoices', [Object.keys(row), Object.values({ ...row, invoice_no: 'INV-1', token: 't', request_id: ref, created_at: new Date().toISOString() })]);
+    },
+  };
+  for (const [name, landed] of Object.entries(onlyBook)) {
+    reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
+    const one = await savedNothing([whole('8801'), whole('8802')], map);
+    noTransactionsRow(one);
+    landed(one);
+    await new Promise((r) => { setTimeout(r, 5); });
+    await comesBack('8801', [1, 2, 3]);
+    await new Promise((r) => { setTimeout(r, 5); });
+    editedSince('8802/1', '8802/2');
+    const done = await finish(one, map);
+    assert.match(done.told[0] || '', /^not written — this request has no Transactions row and its goods have changed since/, name);
+    assert.deepEqual(done.debits, [], name);
+    w.fake._store.delete('Invoices');
+  }
 });
 
 test('the rate of its only design is read off its own Transactions row when no goods of it can tell', async () => {
@@ -688,14 +711,18 @@ test('the rate of its only design is read off its own Transactions row when no g
   theirs.forEach((t) => onTheRoad(t, false));
   const wholly = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450, 9006: 2000 });
   book.debits = [];
+  const row = w.fake._store.get('Transactions').find((r) => r[14] === wholly);
+  row[0] = new Date(Date.parse(row[0]) + 30000).toISOString(); // Google was slow: half a minute after the goods
   assert.deepEqual((await finish(wholly, { 44200: 1500, 9006: 2050 })).debits, [['44200', 90, 1450], ['9006', 60, 2000]]);
   // …but not the stamp of goods that older sale did sell, before this one ran.
-  reset([...bale('8801', 3), ...bale('8803', 2)]);
-  await sellBales(['8803'], { 44200: 1300 });
-  await tick();
-  const part = await savedNothing([whole('8801'), whole('8803')], { 44200: 1450 });
+  reset([...bale('8801', 3), ...bale('8802', 2), ...bale('8803', 2), ...bale('8810', 1)]);
+  ['8802/1', '8802/2'].forEach((t) => onTheRoad(t, true));
+  await sellBales(['8810', '8802', '8803'], { 44200: 1300 });
+  ['8802/1', '8802/2'].forEach((t) => onTheRoad(t, false));
+  await new Promise((r) => { setTimeout(r, 5); });
+  const part = await savedNothing(['8801', '8802', '8803'].map(whole), { 44200: 1450 });
   book.debits = [];
-  assert.deepEqual((await finish(part, { 44200: 1500 })).debits, [['44200', 90, 1450]]);
+  assert.deepEqual((await finish(part, { 44200: 1500 })).debits, [['44200', 150, 1450]]);
   // Of two designs the row carries one rate and does not say whose: the ones typed now.
   reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
   const two = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450, 9006: 2000 });
@@ -784,8 +811,19 @@ test('a whole bale sold but for one than that is left to another request: that t
   const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1700 }));
   assert.deepEqual(debits(), [['44200', 60, 1700]]);
   assert.deepEqual(res.bundleReport.failedItems, [{ packageNo: '8803', thanNo: 1, type: 'than', reason: `already sold to Buyer One on 2026-12-01 under request R-${first.id.slice(0, 4).toUpperCase()} — a duplicate, not sold again` }]);
+  // The rest of a bale sold whole, after one than of it went to him the same day: nothing is wrong, and nothing is said.
+  reset(bale('8803', 3));
+  await sellThans(['8803/1'], 1450);
+  const rest = await sellBales(['8803'], { 44200: 1450 });
+  assert.deepEqual([rest.res.bundleReport.appliedThans, rest.res.bundleReport.failedItems], [2, []]);
   // A list of thans names it once, as the item it is.
-  const named = await run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: [1, 2, 3].map((thanNo) => ({ type: 'than', packageNo: thanNo === 2 ? '8804' : '8803', thanNo: thanNo === 2 ? 1 : thanNo, warehouse: 'Lagos' })) }, rates({ 44200: 1700 }));
-  assert.equal(named.res.ok, true, named.res.message);
-  assert.deepEqual(named.res.bundleReport.failedItems.map((f) => `${f.packageNo}/${f.thanNo}`), ['8803/1', '8803/3']);
+  reset([...bale('8803', 3), ...bale('8804', 2)]);
+  onTheRoad('8803/1', true);
+  await sellThans(['8804/2', '8803/1'], 1700);
+  onTheRoad('8803/1', false);
+  const thans = [1, 2].map((thanNo) => ({ type: 'than', packageNo: '8803', thanNo, warehouse: 'Lagos' }));
+  const listed = request({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: thans });
+  await stockEngine.sellItems(thans, 'Buyer One', '2026-12-01', { rateFor: () => 1700 }, { event: 'sale', approvalId: listed, adminId: '777' });
+  const again2 = await w.inventoryService.executeApprovedAction(listed, '888', rates({ 44200: 1700 }));
+  assert.deepEqual([again2.bundleReport.restartedThans, again2.bundleReport.failedItems.map((f) => `${f.packageNo}/${f.thanNo}`)], [1, ['8803/1']]);
 });
