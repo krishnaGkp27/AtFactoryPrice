@@ -413,6 +413,13 @@ test('…and a than of another sale is not taken for one of its own that came ba
   const { failures, notApplied } = await again(id, { 44200: 2000, 9006: 1450 });
   assert.deepEqual([failures, debits()], [['sale ledger and invoice (bundle)'], []]);
   assert.match(notApplied.join('; '), /8803: already sold to Buyer One .* a duplicate/);
+  // The same when one than of a bale came back, and the other sale's one than makes up the number.
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8803', 1)]);
+  await sellBales(['8803'], { 44200: 1300 });
+  const other = await savedNothing(['8801', '8802', '8803'].map(whole), { 44200: 2000, 9006: 1450 });
+  book.debits = [];
+  await comesBack('8802', [2]);
+  assert.deepEqual([(await again(other, { 44200: 2000, 9006: 1450 })).failures, debits()], [['sale ledger and invoice (bundle)'], []]);
 });
 
 test('the yards of its Transactions row are read as the sheet shows them: with a thousands sign, or rounded', async () => {
@@ -433,19 +440,23 @@ test('the yards of its Transactions row are read as the sheet shows them: with a
 });
 
 test('a design corrected since takes the rate stamped on its own goods, never the first one of the list; without any the missing entry is named', async () => {
-  const corrected = async (comeBack) => {
+  const corrected = async (comeBack, charged = { 44200: 1450, 9006: 2000 }) => {
     reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
-    const id = await closingRefused([whole('8801'), whole('8802')], { 44200: 1450, 9006: 2000 });
+    const id = await closingRefused([whole('8801'), whole('8802')], charged);
     book.debits = book.debits.filter((d) => d.design === '9006');
     postDebits();
     if (comeBack) await comesBack('8801', [1, 2, 3]);
     [1, 2, 3].forEach((n) => { cellsOf(`8801/${n}`)[3] = '44201'; });
     inventoryRepo.invalidateCache();
-    const { failures } = await again(id, { 44200: 1450, 9006: 2000 });
+    const { failures } = await again(id, charged);
     return [failures, debits()];
   };
   assert.deepEqual(await corrected(false), [[], [['44201', 90, 1450]]]);
   assert.deepEqual(await corrected(true), [['sale ledger and invoice (bundle)'], []]);
+  // It charged nothing for one of its designs: the list price on those goods is no rate of this sale.
+  assert.deepEqual(await corrected(false, { 44200: 0, 9006: 2000 }), [['sale ledger and invoice (bundle)'], []]);
+  // One rate for all of it: there is nothing to tell apart.
+  assert.deepEqual(await corrected(true, { 44200: 1450, 9006: 1450 }), [[], [['44201', 90, 1450]]]);
 });
 
 test('…and when its Transactions row was refused as well, goods that are not what they were are no measure: nothing is written, and it is told', async () => {
@@ -466,6 +477,9 @@ test('…and when its Transactions row was refused as well, goods that are not w
   // One than of a bale came back, whose entry is missing: how many it sold is not known.
   const part = await noRow(async () => { book.debits = book.debits.filter((d) => d.design === '9006'); postDebits(); await comesBack('8801', [3]); });
   assert.deepEqual(part.slice(0, 3), [['sale ledger and invoice (bundle)'], [], 0]);
+  // A bale whose entry is missing is not found any more: its number was corrected.
+  const gone = await noRow(async () => { book.debits = book.debits.filter((d) => d.design === '9006'); postDebits(); [1, 2, 3].forEach((n) => { cellsOf(`8801/${n}`)[0] = '8810'; }); });
+  assert.deepEqual(gone.slice(0, 3), [['sale ledger and invoice (bundle)'], [], 0]);
   // Nothing changed: the goods say it all.
   assert.deepEqual((await noRow(async () => { book.debits = book.debits.filter((d) => d.design === '9006'); postDebits(); })).slice(0, 3), [[], [['44200', 90, 1450]], 1]);
 });
