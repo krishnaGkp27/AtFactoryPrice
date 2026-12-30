@@ -1,0 +1,71 @@
+RET-9, the one line of the main controller and its test. Waits for the owner's word (asked 29-Dec-2026):
+apply with  git apply telegram-ops-bot/specs/RET-9_controller_line.patch  on the build line, then delete this file.
+
+diff --git a/telegram-ops-bot/src/controllers/telegramController.js b/telegram-ops-bot/src/controllers/telegramController.js
+index 0e84d76f..b88fdf40 100644
+--- a/telegram-ops-bot/src/controllers/telegramController.js
++++ b/telegram-ops-bot/src/controllers/telegramController.js
+@@ -2494,8 +2494,7 @@ async function showUpdatePriceNudgePicker(bot, chatId, userId) {
+     if (session.shade !== '__all__' && String(r.shade || '').trim().toUpperCase() !== String(session.shade).toUpperCase()) return false;
+     return true;
+   });
+-  const prices = matches.map((r) => Number(r.pricePerYard)).filter((n) => Number.isFinite(n) && n > 0);
+-  const currentPrice = prices.length ? prices[prices.length - 1] : 0;
++  const currentPrice = pricingService.resolveSalePrice(matches, session.design).price; // RET-9 — goods not sold decide
+   session.currentPrice = currentPrice;
+   sessionStore.set(userId, session);
+ 
+diff --git a/telegram-ops-bot/test/characterization/updatePriceCurrent.test.js b/telegram-ops-bot/test/characterization/updatePriceCurrent.test.js
+new file mode 100644
+index 00000000..b065ba6b
+--- /dev/null
++++ b/telegram-ops-bot/test/characterization/updatePriceCurrent.test.js
+@@ -0,0 +1,48 @@
++'use strict';
++
++/**
++ * RET-9 — 💲 Update Price reads its "Current price" from goods that are not
++ * sold: sold ones keep the rate their customer was charged, and the last row
++ * of the sheet may be one of those. The +5 / −5 chips start from that figure.
++ */
++
++process.env.ADMIN_IDS = '777,888';
++process.env.EMPLOYEE_IDS = '555';
++
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const w = require('../helpers/saleWorld');
++const { lastKb } = require('../helpers/charFixture');
++
++const { than, reset, createFakeBot, cb, controller, textsTo } = w;
++
++/** 💲 Update Price → the design → a shade (or all): the card with the current price and its chips. */
++async function currentPrice(shade = '__all__') {
++  const bot = createFakeBot();
++  await controller.handleCallbackQuery(bot, cb('act:update_price', '777', 40));
++  const tap = async (re) => {
++    const s = w.sessionStore.get('777');
++    const chip = lastKb(bot).find((b) => re.test(b.callback_data));
++    await controller.handleCallbackQuery(bot, cb(chip.callback_data, '777', s.flowMessageId || 40));
++  };
++  await tap(/^upd:44200/);
++  await tap(shade === '__all__' ? /^ups:__all__/ : new RegExp(`^ups:${shade}$`));
++  const text = textsTo(bot, '777').pop();
++  return { price: (/Current price: \*([^*]+)\*/.exec(text) || [])[1], plus5: lastKb(bot).find((b) => b.text === '+5').callback_data };
++}
++
++test('goods on the shelf decide the current price, wherever the sold rows sit in the sheet', async () => {
++  const sold = than('8801', 1, { status: 'sold', rate: 1450 });
++  const shelf = than('8802', 1, { rate: 1700 });
++  for (const rows of [[shelf, sold], [sold, shelf]]) {
++    reset(rows);
++    assert.deepEqual(await currentPrice(), { price: '1,700/yd', plus5: 'upn:1705' });
++  }
++});
++
++test('a design sold out shows the last rate it was sold at, one never priced a dash', async () => {
++  reset([than('8801', 1, { status: 'sold', rate: 1450 })]);
++  assert.equal((await currentPrice()).price, '1,450/yd');
++  reset([than('8801', 1, { rate: 0 })]);
++  assert.deepEqual(await currentPrice(), { price: '—/yd', plus5: 'upn:1005' });
++});
