@@ -82,10 +82,10 @@ function perBale(items) {
   const bales = new Map();
   for (const it of items) {
     const p = String(it.packageNo);
-    if (!bales.has(p)) bales.set(p, []);
-    if (it.thanNo) bales.get(p).push(it.thanNo);
+    const thans = bales.has(p) ? bales.get(p) : [];
+    bales.set(p, thans && it.thanNo ? [...thans, it.thanNo] : null); // named whole once: the whole bale
   }
-  return [...bales].map(([p, thans]) => (thans.length ? `${p}/${thans.join('+')}` : p)).join(', ');
+  return [...bales].map(([p, thans]) => (thans ? `${p}/${thans.join('+')}` : p)).join(', ');
 }
 
 /**

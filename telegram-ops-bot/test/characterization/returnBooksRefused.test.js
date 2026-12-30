@@ -358,6 +358,17 @@ test('a whole sale undone, refused at the second bale: the first is reversed, th
   }
 });
 
+test('…a bale the sale lists whole, and by one of its thans as well, is named whole', async () => {
+  for (const twice of [[{}, { thanNo: 2 }], [{ thanNo: 2 }, {}]]) {
+    const sale = await soldAsOne(['8801', '8802']);
+    const aj = JSON.parse(queueRow(sale.id)[2]);
+    aj.items = [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }, ...twice.map((x) => ({ type: x.thanNo ? 'than' : 'package', packageNo: '8802', warehouse: 'Lagos', ...x }))];
+    queueRow(sale.id)[2] = JSON.stringify(aj);
+    const undone = await refusing(inventory, 'findByPackage', (n) => n >= 2, () => refusing(inventory, 'markThanAvailable', () => true, () => revert(sale)));
+    assert.equal(undone.res.creditNote, '⚠️ Left as they are: 8802 (not saved, use ↩️ Return goods for them).');
+  }
+});
+
 test('…refused at the first bale: nothing moved and the request waits', async () => {
   const sale = await soldAsOne(['8801', '8802']);
   const id = w.request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
