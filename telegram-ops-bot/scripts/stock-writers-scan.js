@@ -36,7 +36,7 @@ const path = require('path');
 
 /** stockEngine's stock-changing functions. */
 const ENGINE_CHANGERS = [
-  'sellThan', 'sellPackage', 'sellItems', 'returnThan', 'returnPackage', 'restartSaleRows',
+  'sellThan', 'sellPackage', 'sellItems', 'returnThan', 'returnPackage', 'returnRows', 'restartSaleRows',
   'transition', 'intakeBale', 'intakeThans', 'renameWarehouse',
 ];
 
