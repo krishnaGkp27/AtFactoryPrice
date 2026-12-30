@@ -545,12 +545,13 @@ async function buildSaleCard(p) {
   if (noStock && ownSale === noStock) {
     // QTA-2 — every ⚠️ item is this request's own earlier, half-done run.
     foot.push(`⚠️ ${noStock} of ${items.length} item(s) marked ⚠️ are sold to ${p.customer || 'this customer'}`
-      + `${p.salesDate ? ` on ${fmtDate(p.salesDate)}` : ''} — this request's own half-done run. Approve restarts it: they are put back and the whole request is sold afresh; nothing is charged twice (a than another approved sale covers is refused as a duplicate).`);
+      + `${p.salesDate ? ` on ${fmtDate(p.salesDate)}` : ''} — this request's own half-done run. ${p.listsGoods ? 'Approve finishes it; nothing is sold or charged twice.' // RET-9
+        : 'Approve restarts it: they are put back and the whole request is sold afresh; nothing is charged twice (a than another approved sale covers is refused as a duplicate).'}`);
   } else if (noStock && noStock === items.length) {
     foot.push('🚨 NOTHING in this request is available — it may already be executed, or duplicate another sale. Approving will NOT sell or charge anything.');
   } else if (noStock) {
     foot.push(`⚠️ ${noStock} of ${items.length} item(s) marked ⚠️ have no available stock — check before approving.`
-      + (ownSale ? ` ${ownSale} of them are this request's own half-done run: put back and sold afresh on Approve.` : ''));
+      + (ownSale ? ` ${ownSale} of them are this request's own half-done run: ${p.listsGoods ? 'Approve finishes it' : 'put back and sold afresh on Approve'}.` : ''));
   }
   // CARD-4 (owner 23-Aug) — the backdated banner belongs to the SHARED
   // builder, not to each door. Every sale path used to word it its own way
@@ -1455,6 +1456,7 @@ async function buildSaleBundleCard(aj, opts = {}) {
     daysBack: aj.daysBack,
     requester: opts.requester, // CARD-6
     docVerify: aj.docVerify, marksOffAbovePct: pct, // VRF-5
+    listsGoods: Boolean(aj.sold), // RET-9
   });
   // When enrichment could not price a single item (Sheets down, or every
   // number ambiguous), the computed total reads 0 — the queue row's own

@@ -105,7 +105,7 @@ function judge({ queue, inventory, txns, ledger }) {
       + (stillPending && aj.action === 'sale_bundle'
         ? ' The request still reads pending: tap Approve once — the bot sees the books and only closes it (issuing the invoice if that run never did). Post nothing by hand.'
         : '');
-  } else if (flippedItems === items.length && !booked && txnsSameDay.length) {
+  } else if (flippedItems === items.length && !booked && txnsSameDay.length && !aj.sold) { // RET-9 — one that lists what it sold is nobody's duplicate
     verdict = 'DUPLICATE?';
     reading = `Every item is sold to ${aj.customer} on ${saleDay}, but the money rows carry OTHER request id(s): ${[...new Set(txnsSameDay.map(refOf))].join(', ')}. This request looks like a duplicate of that sale — reject it; do NOT post its money side.`;
   } else if ((flippedItems || mixedItems) && !booked) {

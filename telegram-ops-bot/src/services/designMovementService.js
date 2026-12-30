@@ -802,6 +802,7 @@ async function buildHints({ take, D, W, movements, countDay, baleYards, roster, 
       const aj = p.actionJSON || {};
       const action = str(aj.action);
       if (!['sale_bundle', 'sell_package', 'sell_than', 'sell_batch'].includes(action)) continue;
+      if (aj.sold) continue; // RET-9 — its goods are off the book already, only the request is still open
       const queuedDay = normDay(aj.salesDate) || normDay(p.createdAt) || '';
       if (!queuedDay || (countDay && queuedDay > countDay)) continue;
       const items = action === 'sale_bundle'

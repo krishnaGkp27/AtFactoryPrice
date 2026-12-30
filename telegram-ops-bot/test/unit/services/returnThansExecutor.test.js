@@ -40,6 +40,9 @@ const NAMES = {
   CHIMA: { name: 'CHIMA', customer_id: 'CUS-CHIMA' },
 };
 customerEntity.resolve = async ({ name }) => NAMES[name] || null;
+// RET-9 — no sale on record says what it sold: the row's own cell is the rate.
+approvalQueueRepository.getAllWithRowIndex = async () => [];
+require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
 
 const ROW = {
   packageNo: '9037', warehouse: 'Kano office', design: 'Cashmere', shade: 'Blue',

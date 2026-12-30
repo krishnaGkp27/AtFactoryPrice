@@ -272,20 +272,21 @@ test('…and before the bale history was kept: written over after the first of t
   assert.deepEqual(await chargedAt('8801/1', '8820/1'), [1450, 1450]);
 });
 
-/* ── the mark that says "the cell is the rate charged" ─────────────────── */
+/* ── a sale that runs twice: its list is the one of the last run ─────────── */
 
-test('the mark goes when a later run of the same request charges nothing', async () => {
+test('a sale that starts afresh with 0 typed for the rate: its list says 0, whatever its stock row reads', async () => {
   reset(bale('8801', 2));
   const sold = await sellThans(['8801/1'], 1450);
-  assert.equal(requestOf(sold.id).chargedOnRows, true);
-  // Its closing write was refused, the goods came back while it waited, and it
-  // is approved again with 0 typed for the rate.
+  assert.deepEqual(requestOf(sold.id).sold.goods, [['44200', 1450, [['UID-8801-1#1', 30]]]]);
+  // Its closing write was refused and nothing of it is on the books; it is
+  // approved again, and 0 is typed for the rate this time.
   queueRow(sold.id)[4] = 'pending';
-  await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
   w.fake._store.set('Transactions', [['Timestamp']]);
+  await w.tick();
   const res = await w.inventoryService.executeApprovedAction(sold.id, '777', w.rates({ 44200: 0 }));
   assert.equal(res.ok, true, res.message);
-  assert.equal('chargedOnRows' in requestOf(sold.id), false);
+  assert.deepEqual(requestOf(sold.id).sold.goods, [['44200', 0, [['UID-8801-1#1', 30, 1450]]]], 'sold afresh, at nothing; its cell reads what the shelf does');
+  assert.deepEqual(await chargedAt('8801/1'), [0]);
 });
 
 /* ── one number on two bales in one store (the last look, 30-Dec-2026) ── */

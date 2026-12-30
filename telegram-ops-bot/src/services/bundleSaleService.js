@@ -222,6 +222,7 @@ async function reconcileWithLive(cart) {
     const k1 = r.baleUid ? `${r.baleUid}|${r.thanNo}` : null;
     const k2 = `pkg:${r.packageNo}|${r.thanNo}`;
     if (k1) byKey.set(k1, r);
+    byKey.set(`BAL-LEGACY-${r.rowIndex}|${r.thanNo}`, r); // RET-9 — a line loaded before the row was sold and got its id
     byKey.set(k2, r);
   }
   const stillValid = [];

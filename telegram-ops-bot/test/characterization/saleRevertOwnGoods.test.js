@@ -6,8 +6,10 @@
  *
  * A bale can leave in two parts: one than to one customer, the rest to
  * another. Undoing the second sale put the first customer's than back on the
- * shelf too, with its credit on the wrong statement. Real executors over
- * in-memory sheets; made-up names and numbers.
+ * shelf too, with its credit on the wrong statement. A sale approved since
+ * RET-9 lists what it sold (services/saleGoods) and that goes back; an older one
+ * (`asOlderSales`) is read item by item, and what is not its own is named. Real
+ * executors over in-memory sheets; made-up names and numbers.
  */
 
 process.env.ADMIN_IDS = '777,888';
@@ -41,13 +43,23 @@ test('a whole bale sold after one than of it had gone to somebody else: that tha
 });
 
 test('the approving admin is told which goods were left', async () => {
+  const undone = async (sale) => {
+    const id = request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
+    await approve(id, '777');
+    return (await approve(id, '888')).reply;
+  };
+  // A than that had come back before: it was credited then.
+  reset(bale('8801', 2));
+  const sale = await sellBales(['8801'], { 44200: 1450 });
+  assert.equal((await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' })).res.ok, true);
+  assert.match(await undone(sale), /Left as they are: 8801\/1 \(already returned\)/);
+  assert.equal(credited(), 87000, 'each of the two once');
+  // Of an older sale, what another sale has of its bale.
   reset(bale('8801', 2));
   await sellThans(['8801/1'], 1400, { to: 'Buyer Two' });
-  const sale = await sellBales(['8801'], { 44200: 1450 });
-  const id = request({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer One' });
-  await approve(id, '777');
-  const last = await approve(id, '888');
-  assert.match(last.reply, /Left as they are: 8801\/1 \(sold by another sale\)/);
+  const before = await sellBales(['8801'], { 44200: 1450 });
+  asOlderSales();
+  assert.match(await undone(before), /Left as they are: 8801\/1 \(sold by another sale\)/);
   assert.equal(credited(), 43500);
 });
 
@@ -125,9 +137,10 @@ test('…and when the number was corrected since: of a bale sold in two parts, t
   }
 });
 
-test('an undo Google stops half way: a bale is named by the number it carries today, and one that had come back, or a than bought before the bot kept requests, is not for a return', async () => {
+test('the undo of an older sale that Google stops half way: a bale is named by the number it carries today, and one that had come back, or a than bought before the bot kept requests, is not for a return', async () => {
   reset([...['8801', '8802', '8803', '8804'].flatMap((no) => bale(no, 2)), than('8805', 1, { status: 'sold', to: 'Buyer One', on: '2026-02-07' }), than('8805', 2)]);
   const sale = await sellBales(['8801', '8802', '8803', '8804', '8805'], { 44200: 1450 });
+  asOlderSales(); // one that lists its goods puts them back in one write: returnBooksRefused
   await renumber('8803', '9603');
   assert.equal((await run({ action: 'return_package', packageNo: '8804', warehouse: 'Lagos' })).res.ok, true);
   const sheets = w.req('repositories/sheetsClient');
@@ -157,7 +170,7 @@ test('a sold row with no buyer on it goes back, as before', async () => {
 const redraw = () => w.inventoryRepository.invalidateCache();
 const older = w.overwriteRate; // sold before the repair, and written over since
 
-test('the same customer, the same day: undoing one sale leaves and names what the other sold, and credits its own rate', async () => {
+test('the same customer, the same day: undoing one sale leaves what the other sold, and credits its own rate', async () => {
   for (const before of [false, true]) { // sales from before the repair, their cells written over since
     reset([...bale('8801', 3), ...bale('8802', 2)]);
     await sellThans(['8801/1', '8801/2'], 1450);
@@ -166,24 +179,27 @@ test('the same customer, the same day: undoing one sale leaves and names what th
     const { res } = await revert(second);
     assert.equal(res.ok, true, res.message);
     assert.deepEqual(states('8801/1', '8801/2', '8801/3', '8802/2'), ['8801/1 sold', '8801/2 sold', '8801/3 available', '8802/2 available']);
-    assert.equal(res.creditNote, '⚠️ Left as they are: 8801/1+2 (sold by another sale).');
+    assert.equal(res.creditNote, before ? '⚠️ Left as they are: 8801/1+2 (sold by another sale).' : null, 'not on its list: nothing to say');
     assert.equal(credited(), 135000, 'three thans at 1,500');
   }
 });
 
 test('…a list sent twice: undoing the second puts back only what the second sold', async () => {
-  reset([...bale('8801', 1), ...bale('8803', 1, { design: '9006' })]);
-  await sellThans(['8801/1'], 1450);
-  const again = await sellThans(['8801/1', '8803/1'], { 44200: 1600, 9006: 1200 });
-  assert.match(again.res.bundleReport.failedItems[0].reason, /a duplicate, not sold again/);
-  const { res } = await revert(again);
-  assert.deepEqual(states('8801/1', '8803/1'), ['8801/1 sold', '8803/1 available']);
-  assert.equal(res.creditNote, '⚠️ Left as they are: 8801/1 (sold by another sale).');
-  assert.equal(credited(), 36000);
+  for (const before of [false, true]) {
+    reset([...bale('8801', 1), ...bale('8803', 1, { design: '9006' })]);
+    await sellThans(['8801/1'], 1450);
+    const again = await sellThans(['8801/1', '8803/1'], { 44200: 1600, 9006: 1200 });
+    assert.match(again.res.bundleReport.failedItems[0].reason, /a duplicate, not sold again/);
+    if (before) asOlderSales();
+    const { res } = await revert(again);
+    assert.deepEqual(states('8801/1', '8803/1'), ['8801/1 sold', '8803/1 available']);
+    assert.equal(res.creditNote, before ? '⚠️ Left as they are: 8801/1 (sold by another sale).' : null);
+    assert.equal(credited(), 36000);
+  }
 });
 
-test('…two sales name the same thans and each sold only one of them: the rate on the row tells; at one rate nothing does, and they stay and are named', async () => {
-  const world = async (rate) => {
+test('…two sales name the same thans and each sold only one of them: each says which; of older ones nothing does, and they stay and are named', async () => {
+  const world = async (rate, before) => {
     reset([...bale('8801', 2), ...bale('8802', 1)]);
     cellsOf('8801/2')[7] = 'in_transit';
     redraw();
@@ -191,16 +207,20 @@ test('…two sales name the same thans and each sold only one of them: the rate 
     cellsOf('8801/2')[7] = 'available';
     redraw();
     const second = await sellThans(['8801/1', '8801/2', '8802/1'], rate); // sold /2 and 8802/1
+    if (before) asOlderSales();
     return (await revert(second)).res;
   };
-  const told = await world(1500);
-  assert.deepEqual(states('8801/1', '8801/2', '8802/1'), ['8801/1 sold', '8801/2 available', '8802/1 available']);
-  assert.equal(told.creditNote, '⚠️ Left as they are: 8801/1 (sold by another sale).');
-  assert.equal(credited(), 90000);
-  const untold = await world(1450);
-  assert.deepEqual(states('8801/1', '8801/2', '8802/1'), ['8801/1 sold', '8801/2 sold', '8802/1 available']);
-  assert.equal(untold.creditNote, '⚠️ Left as they are: 8801/1+2 (the records do not say which sale sold them: if they came back, use ↩️ Return goods).');
-  assert.equal(credited(), 43500);
+  for (const [rate, credit] of [[1500, 90000], [1450, 87000]]) {
+    const said = await world(rate);
+    assert.deepEqual(states('8801/1', '8801/2', '8802/1'), ['8801/1 sold', '8801/2 available', '8802/1 available']);
+    assert.deepEqual([said.creditNote, credited()], [null, credit]);
+  }
+  for (const rate of [1500, 1450]) {
+    const untold = await world(rate, true);
+    assert.deepEqual(states('8801/1', '8801/2', '8802/1'), ['8801/1 sold', '8801/2 sold', '8802/1 available']);
+    assert.equal(untold.creditNote, '⚠️ Left as they are: 8801/1+2 (the records do not say which sale sold them: if they came back, use ↩️ Return goods).');
+    assert.equal(credited(), 30 * rate);
+  }
 });
 
 /* ── a sold date, a store, a customer that changed on the sheet ───────── */
@@ -212,7 +232,7 @@ test('a sold date put right by hand does not make goods another sale\'s; a than 
   redraw();
   const { res } = await revert(sale);
   assert.deepEqual(states('8801/1', '8801/2', '8801/3'), ['8801/1 available', '8801/2 available', '8801/3 sold']);
-  assert.equal(res.creditNote, '⚠️ Left as they are: 8801/3 (sold on another day).');
+  assert.equal(res.creditNote, null);
   assert.equal(credited(), 87000);
   // From before the repair a price update wrote on every sold row, so a row's last change says nothing: only its day does.
   reset(bale('8801', 2));
@@ -240,20 +260,34 @@ test('a customer renamed since the sale: the id on the request finds the goods',
 });
 
 test('goods it cannot find sold are named, never passed over in silence', async () => {
-  reset([...bale('8801', 1), ...bale('8802', 2)]);
-  const sale = await sellBales(['8801', '8802'], { 44200: 1450 });
-  ['8802/1', '8802/2'].forEach((t) => { cellsOf(t)[8] = 'Lagos Island'; });
-  redraw();
+  const world = async (o = {}) => {
+    reset([...bale('8801', 1, o), ...bale('8802', 2, o)]);
+    const sale = await sellBales(['8801', '8802'], { 44200: 1450 });
+    if (o.before) asOlderSales();
+    ['8802/1', '8802/2'].forEach((t) => { cellsOf(t)[8] = 'Lagos Island'; }); // another store typed on the sheet
+    redraw();
+    return sale;
+  };
+  // An older sale, and one whose thans have no id of their own to go by.
+  for (const o of [{ before: true }, { uid: '' }]) {
+    const sale = await world(o);
+    assert.equal((await revert(sale)).res.creditNote, '⚠️ Left as they are: 8802 (not found sold to Buyer One).');
+    assert.equal(credited(), 43500);
+  }
+  // By their own ids they are found, and go back where they are.
+  const sale = await world();
   const { res } = await revert(sale);
-  assert.equal(res.creditNote, '⚠️ Left as they are: 8802 (not found sold to Buyer One).');
-  assert.equal(credited(), 43500);
+  assert.deepEqual([res.creditNote, credited()], [null, 130500]);
+  assert.deepEqual(['8802/1', '8802/2'].map((t) => statusOf(t, 'Lagos Island')), ['available', 'available']);
+  // Undone once more: nothing is left of it.
   const none = await revert(sale);
   assert.equal(none.res.ok, false);
-  assert.equal(none.res.message, 'Nothing was reverted: 8801, 8802 (not found sold to Buyer One).');
+  assert.equal(none.res.message, 'Nothing was reverted: 8801/1, 8802/1+2 (already returned).');
+  assert.equal(credited(), 130500);
 });
 
 test('customers, or approved sales, that cannot be read: nothing goes back, and the next Approve does it', async () => {
-  for (const [repo, fn] of [['customersRepository', 'getAll'], ['approvalQueueRepository', 'getResolved']]) {
+  for (const [repo, fn] of [['customersRepository', 'getAll'], ['approvalQueueRepository', 'getAllWithRowIndex']]) {
     reset(bale('8801', 2));
     const sale = await sellBales(['8801'], { 44200: 1450 }, { to: 'Buyer Two' });
     cellsOf('8801/2')[11] = 'Byer Two'; // its other registered spelling

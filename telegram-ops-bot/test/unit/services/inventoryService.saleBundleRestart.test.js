@@ -33,6 +33,8 @@ const invoiceService = require('../../../src/services/invoiceService');
 const crmService = require('../../../src/services/crmService');
 const customerEntity = require('../../../src/services/customerEntity');
 const stockEventsRepository = require('../../../src/repositories/stockEventsRepository');
+// RET-9 — the queue's own cell, which a sale's list goes out with: these sheets hold none.
+approvalQueueRepository.detailsWriter = async () => () => null;
 
 auditService.log = async () => true;
 stockEventsRepository.record = async () => 0;

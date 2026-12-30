@@ -282,28 +282,33 @@ async function actionJSONOp(requestId, patch) {
   return { sheet: SHEET, row: idx + 2, col: 3, values: [[JSON.stringify({ ...existing, ...patch })]] };
 }
 
-/** A request's details cell with `patch` merged in; null when it cannot be read (it is never written over) or would not fit the cell. */
-function detailsWith(cell, patch) {
+/**
+ * A request's details cell with `patch` merged in; null when it cannot be read
+ * (it is never written over) or would not fit the cell with `room` to spare.
+ */
+function detailsWith(cell, patch, room = 0) {
   try {
     const details = JSON.stringify({ ...JSON.parse(cell || '{}'), ...patch });
-    return details.length <= ACTION_JSON_MAX ? details : null;
+    return details.length <= ACTION_JSON_MAX - room ? details : null;
   } catch (_) { return null; }
 }
 
 /**
- * RET-9 — the range that merges `patch` into a request's details, for ONE
- * request to Google together with the rows of another sheet
- * (sheetsClient.batchUpdateRanges): a sale's record of what it sold goes out
- * with the goods. Reads the row afresh: call it, and send the batch, inside
- * {@link withDetails}. Null when the request is not on the sheet, or
- * {@link detailsWith} says so: the goods go out without it then.
- * @returns {Promise<{sheet:string, range:string, values:Array<Array>}|null>}
+ * RET-9 — read a waiting request's details now, and answer the function that
+ * makes the range which merges a patch into them, for ONE request to Google
+ * together with the rows of another sheet (sheetsClient.batchUpdateRanges): a
+ * sale's record of what it sold goes out with the goods. Call it, and send the
+ * batch, inside {@link withDetails}: nobody writes the cell in between.
+ * @returns {Promise<(patch:object, room?:number)=>({sheet:string, range:string, values:Array<Array>}|null)>}
+ *   it answers null when the request is not on the sheet, or {@link detailsWith} says so
  */
-async function detailsRange(requestId, patch) {
+async function detailsWriter(requestId) {
   const rows = await sheets.readRange(SHEET, 'A2:H');
-  const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
-  const details = idx === -1 ? null : detailsWith(rows[idx][2], patch);
-  return details && { sheet: SHEET, range: `C${idx + 2}`, values: [[details]] };
+  const at = rows.findIndex((r) => String(r[0]) === String(requestId) && (r[4] || '').toString().toLowerCase() === 'pending'); // the row the executor works on
+  return (patch, room) => {
+    const details = at === -1 ? null : detailsWith(rows[at][2], patch, room);
+    return details && { sheet: SHEET, range: `C${at + 2}`, values: [[details]] };
+  };
 }
 
 /**
@@ -353,7 +358,7 @@ function updateActionJSON(requestId, patch) {
 }
 
 module.exports = {
-  append, appendOnce, getAllPending, getResolved, recentResolved, updateStatus, updateActionJSON, actionJSONOp, detailsRange, withDetails, getByRequestId,
+  append, appendOnce, getAllPending, getResolved, recentResolved, updateStatus, updateActionJSON, actionJSONOp, detailsWriter, withDetails, getByRequestId,
   getAllWithRowIndex, renameRequestIdAtRow, ensureHeader, ACTION_JSON_MAX, actionJSONLength,
   _internals: { forget: () => { lastResolved = null; } }, // for tests that change the queue behind it
 };

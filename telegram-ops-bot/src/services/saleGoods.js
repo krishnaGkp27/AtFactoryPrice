@@ -19,8 +19,11 @@
  *          (`cell`: the rate its row carries, when that is another one). Null
  *          for an item it could not sell.
  *
- * A return or an undo lists what it brought back the same way (`cameBack` on ITS
- * request, each than with the stamp of the write that put it back).
+ * A than goes by its row's own id (`<bale_uid>#<than>`; a row without one gets it
+ * in the same write, inventoryRepository.ownIds): a bale number corrected since, a
+ * renamed store or a sale moved to another bale changes nothing. A return or an
+ * undo lists what it brought back on ITS request (`cameBack`, each than with the
+ * stamp of the write that put it back).
  *
  * So two questions have one exact answer: who sold a row (`soldBy` of
  * {@link read}), and where the goods of a sale are now ({@link whereabouts}).
@@ -31,19 +34,11 @@
  */
 
 const { instantOf } = require('./baleRenumber')._internals;
-const { str, num, upper, norm } = require('../utils/text');
+const { uidOf } = require('../utils/rowId');
+const { str, num, norm } = require('../utils/text');
 
-/** A stock row's own id, or ''. `BAL-LEGACY-<row>` is the sheet position of a row that has none. */
-function uidOf(v) {
-  const u = str(v);
-  return u.startsWith('BAL-LEGACY-') ? '' : u;
-}
-
-/** The names of a than: its own id, and where it sits (all that a row without an id has). A record holds the first. */
-function namesOf({ baleUid, packageNo, arrivalBatch, warehouse, thanNo }) {
-  const place = [packageNo, arrivalBatch, warehouse, num(thanNo)].map(upper).join('|');
-  return uidOf(baleUid) ? [`${uidOf(baleUid)}#${num(thanNo)}`, place] : [place];
-}
+/** The name a than goes by; '' for a row without an id of its own. */
+const nameOf = ({ baleUid, thanNo }) => (uidOf(baleUid) ? `${uidOf(baleUid)}#${num(thanNo)}` : '');
 
 /**
  * The record of a sale, from what its stock write is about to do.
@@ -58,68 +53,59 @@ function recordOf({ applied, at }, { customer, items = [undefined], rateOf }) {
     if (!rows) return null;
     const design = str(rows[0].design); // an item is debited at the design of its first row
     const rate = rateOf(design);
-    return [design, rate, rows.map((r) => [namesOf(r)[0], num(r.yards), ...(num(r.pricePerYard) === rate ? [] : [num(r.pricePerYard)])])];
+    return [design, rate, rows.map((r) => [nameOf(r), num(r.yards), ...(num(r.pricePerYard) === rate ? [] : [num(r.pricePerYard)])])];
   });
   return { at, to: str(customer), goods };
 }
 
-/**
- * Every than of a sale's record: `{ item, name, yards, design, rate, cell }`
- * (`item`: its position in the request's list).
- * @param {object} sold
- * @param {(m:object)=>{baleNo:string}} [today] baleRenumber.resolver: a than known
- *   by its place follows the number its bale was corrected to since
- */
-function thansOf(sold, today) {
-  const nameNow = (name, design) => {
-    if (!today || !name.includes('|')) return name;
-    const [baleNo, container, warehouse, than] = name.split('|');
-    const now = today({ baleNo, container, warehouse, design, timestamp: sold.at, forSale: true });
-    return [upper(now.baleNo), container, warehouse, than].join('|');
-  };
-  return ((sold && sold.goods) || []).flatMap((g, item) => (g ? g[2].map(([name, yards, cell = g[1]]) => ({
-    item, name: nameNow(name, g[0]), yards, design: g[0], rate: g[1], cell,
-  })) : []));
-}
+/** Every than of a sale's record: `{ item, name, yards, design, rate, cell }` (`item`: its position in the request's list). */
+const thansOf = (sold) => ((sold && sold.goods) || []).flatMap((g, item) => (g
+  ? g[2].map(([name, yards, cell = g[1]]) => ({ item, name, yards, design: g[0], rate: g[1], cell })) : []));
 
 /**
  * The requests' own records, read once.
  * @param {Array<object>} queue every request, whatever its status
- * @param {(m:object)=>{baleNo:string}} [today] see {@link thansOf}
- * @returns {{soldBy:(row:object)=>({id:string, status:string, rate:number|null, cell:number|null}|null), backSince:(names:Array<string>, at:number)=>boolean}}
+ * @returns {{soldBy:(row:object)=>({id:string, status:string, at:number, rate:number|null, cell:number|null}|null), backSince:(name:string, at:number)=>boolean}}
  *   `soldBy` — the sale that sold this row: the one whose stamp it carries, else
  *   the last that lists it, while the row is still sold to that customer. Null
  *   when no record lists it, or the than came back since.
  */
-function read(queue, today) {
+function read(queue) {
   const sales = new Map(); // than → the sales that list it, the last one first
   const backs = new Map(); // than → the last time it came back
   for (const r of queue || []) {
     const { sold, cameBack } = r.actionJSON || {};
-    for (const t of thansOf(sold, today)) {
+    for (const t of thansOf(sold)) {
       const hit = { id: String(r.requestId), status: norm(r.status), at: instantOf(sold.at), to: norm(sold.to), rate: t.rate, cell: t.cell };
       sales.set(t.name, [...(sales.get(t.name) || []), hit].sort((a, b) => b.at - a.at));
     }
     for (const x of Array.isArray(cameBack) ? cameBack : []) {
-      const [name] = namesOf({ ...x, arrivalBatch: x.container });
+      const name = nameOf(x);
       const at = instantOf(x.at || r.resolvedAt);
-      if (!(backs.get(name) >= at)) backs.set(name, at);
+      if (name && !(backs.get(name) >= at)) backs.set(name, at);
     }
   }
-  const backSince = (names, at) => names.some((n) => backs.get(n) > at);
+  const backSince = (name, at) => backs.get(name) > at;
   const soldBy = (row) => {
     if (norm(row.status) !== 'sold') return null;
-    const names = namesOf(row);
+    const name = nameOf(row);
     const written = instantOf(row.updatedAt);
-    const hits = names.map((n) => sales.get(n)).find(Boolean) || [];
+    const hits = sales.get(name) || [];
     const hit = hits.find((h) => h.at === written) || hits.find((h) => h.to === norm(row.soldTo));
-    return hit && !backSince(names, hit.at) ? hit : null;
+    return hit && !backSince(name, hit.at) ? hit : null;
   };
   return { soldBy, backSince };
 }
 
-/** The rate a than is credited at: the one its sale charged. Null = the row's own cell: no rate is on the record, or the cell was changed by hand since. */
-const chargedFor = (row, { rate, cell }) => (Number(row.pricePerYard) === cell ? rate : null);
+/** Can the sheet be showing this figure as that one? A cell reads as it is displayed, so possibly rounded. */
+const reads = (shown, figure) => Math.abs(shown - figure) <= 0.5 * 10 ** -(String(shown).split('.')[1] || '').length + 1e-9;
+
+/**
+ * The rate a than is credited at: the one its sale charged. Null = the row's own
+ * cell: no rate is on the record, or somebody put another figure there by hand.
+ * That leaves the sale's time stamp as it is; anything the bot writes does not.
+ */
+const chargedFor = (row, { at, rate, cell }) => (instantOf(row.updatedAt) === at && !reads(num(row.pricePerYard), cell) ? null : rate);
 
 /**
  * Where the goods of a sale's record are now, one entry a than ({@link thansOf}
@@ -127,34 +113,35 @@ const chargedFor = (row, { rate, cell }) => (Number(row.pricePerYard) === cell ?
  *   back  a return or an undo brought it back: it was credited, whatever its row says now;
  *   here  still sold to its customer;
  *   gone  put back on the shelf with no credit (an admin's /revert_packages, a
- *         cell changed by hand), or another sale's since: this one has not got it;
- *   lost  no row goes by that name any more (a store or a number changed by hand
- *         on a row with no id of its own).
+ *         restart that could not sell it again, a cell changed by hand), or
+ *         another sale's since: this one has not got it;
+ *   lost  no row carries its id any more (the sheet was changed by hand).
  * @param {string} requestId
  * @param {object} sold the request's record
  * @param {Array<object>} inventory every stock row
- * @param {{records:ReturnType<typeof read>, isHis:(row:object)=>boolean, today?:Function}} by
+ * @param {{records:ReturnType<typeof read>, isHis:(row:object)=>boolean}} by
  *   `isHis`: is the row sold to the customer the record names, under any of his spellings?
- * @returns {Array<{item:number, name:string, yards:number, design:string, rate:number|null, cell:number|null, row:object|null, state:'back'|'here'|'gone'|'lost'}>}
+ * @returns {Array<{item:number, name:string, yards:number, design:string, at:number, rate:number|null, cell:number|null, row:object|null, state:'back'|'here'|'gone'|'lost'}>}
  */
-function whereabouts(requestId, sold, inventory, { records, isHis, today }) {
+function whereabouts(requestId, sold, inventory, { records, isHis }) {
   const at = instantOf(sold.at);
-  const byName = new Map();
-  for (const row of inventory) for (const n of namesOf(row)) byName.set(n, [...(byName.get(n) || []), row]);
-  const taken = new Set();
-  return thansOf(sold, today).map((t) => {
-    // Two rows without an id can go by one name: the one it sold and nothing has
-    // touched since, else one its customer has.
-    const rows = (byName.get(t.name) || []).filter((r) => !taken.has(r));
-    const held = rows.filter((r) => norm(r.status) === 'sold' && isHis(r));
-    const row = held.find((r) => instantOf(r.updatedAt) === at) || held[0] || rows[0] || null;
-    if (row) taken.add(row);
-    if (records.backSince(row ? [t.name, ...namesOf(row)] : [t.name], at)) return { ...t, row, state: 'back' };
-    if (!row) return { ...t, row, state: 'lost' };
-    const seller = records.soldBy(row);
-    const here = norm(row.status) === 'sold' && isHis(row) && (!seller || seller.id === String(requestId));
-    return { ...t, row, state: here ? 'here' : 'gone' };
+  const byName = new Map(inventory.map((row) => [nameOf(row), row]));
+  return thansOf(sold).map((t) => {
+    const row = byName.get(t.name) || null;
+    const seller = row && records.soldBy(row);
+    const here = row && norm(row.status) === 'sold' && isHis(row) && (!seller || seller.id === String(requestId));
+    const state = (records.backSince(t.name, at) && 'back') || (!row && 'lost') || (here ? 'here' : 'gone');
+    return { ...t, at, row, state };
   });
 }
 
-module.exports = { uidOf, namesOf, recordOf, thansOf, read, chargedFor, whereabouts };
+/**
+ * The thans of a sale's record that read sold to its customer: what a card or a
+ * nightly check says is out. Whether another sale has them since is not asked.
+ */
+function stillOut(sold, inventory) {
+  const his = new Set((inventory || []).filter((r) => norm(r.status) === 'sold' && norm(r.soldTo) === norm(sold.to)).map(nameOf));
+  return thansOf(sold).filter((t) => his.has(t.name));
+}
+
+module.exports = { recordOf, thansOf, read, chargedFor, whereabouts, stillOut };

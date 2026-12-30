@@ -80,11 +80,13 @@ function than(pkg, no, o = {}) {
     o.uid == null ? `UID-${pkg}-${no}` : o.uid, o.added || '2026-07-01T08:00:00.000Z', '', '', o.batch || 'Jul26', ''];
 }
 
+let idsAtFirst = []; // column R of each row as the world began
 let n = 0;
 const newId = () => { n += 1; return `c0de0000-0000-4000-8000-${String(n).padStart(12, '0')}`; };
 
 function reset(rows) {
   fake._store.set('Inventory', [INV, ...rows]);
+  idsAtFirst = rows.map((r) => r[17]);
   fake._store.set('ApprovalQueue', [QUEUE]);
   fake._store.set('BaleMovements', [MOVES]);
   fake._store.set('Transactions', [['Timestamp']]);
@@ -163,7 +165,7 @@ const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Numbe
 const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
 /**
  * Every sale approved so far becomes one from before RET-9: its request does
- * not say what it sold.
+ * not say what it sold, and a row without an id of its own did not get one.
  */
 const asOlderSales = () => {
   queue().slice(1).forEach((r) => {
@@ -171,6 +173,8 @@ const asOlderSales = () => {
     delete aj.sold;
     r[2] = JSON.stringify(aj);
   });
+  idsAtFirst.forEach((id, i) => { fake._store.get('Inventory')[i + 1][17] = id; });
+  inventoryRepository.invalidateCache();
 };
 /** What a later sale and a price update did to a sold row until RET-9: another rate, and the row stamped. */
 const writtenOver = (cells, rate) => Object.assign(cells, { 9: String(rate), 15: new Date().toISOString() });

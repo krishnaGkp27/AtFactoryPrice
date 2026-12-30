@@ -58,7 +58,8 @@ test('itemRows resolves rows the way the writer does: a package = its rows in th
   assert.deepEqual(R.itemRows({ type: 'package', packageNo: '771' }, AJ, inv).map((r) => r.rowIndex), [kanoA.rowIndex, kanoB.rowIndex, inv[3].rowIndex], 'scoped to the bundle store');
   assert.deepEqual(R.itemRows({ type: 'package', packageNo: '771', warehouse: 'IDUMOTA' }, AJ, inv).map((r) => r.rowIndex), [idu.rowIndex]);
   assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 1, baleUid: 'BAL-B' }, AJ, inv).map((r) => r.rowIndex), [kanoB.rowIndex], 'the uid pins');
-  assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 1, baleUid: 'BAL-LEGACY-9' }, AJ, inv).map((r) => r.rowIndex), [kanoA.rowIndex], 'a stale uid falls back to the first match');
+  assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 1, baleUid: 'BAL-LEGACY-999' }, AJ, inv).map((r) => r.rowIndex), [kanoA.rowIndex], 'a stale uid falls back to the first match');
+  assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 1, baleUid: `BAL-LEGACY-${kanoB.rowIndex}` }, AJ, inv).map((r) => r.rowIndex), [kanoB.rowIndex], 'RET-9 — named by its place before it had an id: the same row after it got one');
   assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 1 }, AJ, inv).map((r) => r.rowIndex), [kanoA.rowIndex]);
   assert.deepEqual(R.itemRows({ type: 'than', packageNo: '771', thanNo: 9 }, AJ, inv), []);
   assert.deepEqual(R.itemRows({ type: 'bale', packageNo: '771' }, AJ, inv), []);

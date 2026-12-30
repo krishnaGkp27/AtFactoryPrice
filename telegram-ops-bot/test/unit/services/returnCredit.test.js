@@ -28,6 +28,9 @@ const ledgerRepo = require('../../../src/repositories/ledgerRepository');
 const stockEngine = require('../../../src/services/stockEngine');
 
 auditService.log = async () => true;
+// RET-9 — no sale on record says what it sold: the row's own cell is the rate.
+approvalQueueRepository.getAllWithRowIndex = async () => [];
+require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
 customerEntity.resolve = async ({ name }) => (name === 'ABBA' ? { name: 'ABBA', customer_id: 'CUS-ABBA' } : null);
 // The stock_events shadow is fail-open in prod; keep it inert here.
 if (stockEngine._internals && stockEngine._internals.shadow) stockEngine._internals.shadow = async () => {};

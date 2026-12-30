@@ -21,6 +21,8 @@ const crmService = require('../../../src/services/crmService');
 const accountingService = require('../../../src/services/accountingService');
 const auditService = require('../../../src/services/auditService');
 const invoiceService = require('../../../src/services/invoiceService');
+// RET-9 — the queue's own cell, which a sale's list goes out with: these sheets hold none.
+approvalQueueRepository.detailsWriter = async () => () => null;
 
 // INV-1a issues an invoice on every approved sale; this suite pins the
 // LEDGER-hook surfacing contract, so keep invoicing inert here.

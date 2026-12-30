@@ -19,6 +19,8 @@ const transactionsRepository = require('../../../src/repositories/transactionsRe
 const accountingService = require('../../../src/services/accountingService');
 const auditService = require('../../../src/services/auditService');
 const invoiceService = require('../../../src/services/invoiceService');
+// RET-9 — the queue's own cell, which a sale's list goes out with: these sheets hold none.
+approvalQueueRepository.detailsWriter = async () => () => null;
 
 // Keep every ledger/invoice hook inert — this suite pins only the warehouse
 // argument on the inventory mutators.
@@ -44,6 +46,7 @@ function harness(item) {
   // unreadable history refuses the revert). No correction on record here.
   require('../../../src/repositories/baleMovementsRepository').getAllStrict = async () => [];
   approvalQueueRepository.getResolved = async () => [];
+  approvalQueueRepository.getAllWithRowIndex = async () => [];
   // RET-9 — …and the customers, whose spellings say which goods are the buyer's.
   require('../../../src/repositories/customersRepository').getAll = async () => [];
   inventoryRepository.markPackageSold = async (packageNo, customer, salesDate, opts) => {

@@ -48,6 +48,7 @@
  */
 
 const { normalizeSalesDate } = require('../utils/dates');
+const { isRow } = require('../utils/rowId');
 
 const str = (v) => (v == null ? '' : v).toString().trim();
 const upper = (v) => str(v).toUpperCase();
@@ -127,7 +128,7 @@ function itemRows(item, aj, inventoryRows) {
     const t = num(item.thanNo);
     const uid = item.baleUid ? str(item.baleUid) : null;
     const same = (x) => str(x.packageNo) === p && num(x.thanNo) === t && inWh(x);
-    const r = (uid && all.find((x) => same(x) && str(x.baleUid) === uid)) || all.find(same);
+    const r = (uid && all.find((x) => same(x) && isRow(x, uid))) || all.find(same);
     return r ? [r] : [];
   }
   if (item.type === 'package') return all.filter((r) => str(r.packageNo) === p && inWh(r));
@@ -140,8 +141,9 @@ function ownRows(item, aj, inventoryRows, names) {
 }
 
 function hasOwnRows(item, aj, inventoryRows, names) {
-  if (aj && aj.sold) { // RET-9 — it lists what it sold, wherever that is now
-    return itemsOf(aj).some((it, n) => aj.sold.goods[n] && it.type === item.type && str(it.packageNo) === str(item.packageNo) && num(it.thanNo) === num(item.thanNo));
+  if (aj && aj.sold) { // RET-9 — it lists what it sold
+    const at = itemsOf(aj).findIndex((it) => it.type === item.type && str(it.packageNo) === str(item.packageNo) && num(it.thanNo) === num(item.thanNo));
+    return require('./saleGoods').stillOut(aj.sold, inventoryRows).some((t) => t.item === at);
   }
   return ownRows(item, aj, inventoryRows, names).length > 0;
 }
@@ -271,7 +273,7 @@ function claimsRow(r, row, ctx) {
  *   items: Array<{item:object, rows:Array<object>, revert:Array<object>, duplicate:Array<{row:object, otherRequestId:string}>}>,
  *   revert: Array<object>,
  *   duplicates: Array<{row:object, otherRequestId:string}>,
- *   blockedBy: Array<{row:object, otherRequestId:string, otherBooked:boolean, otherSold?:boolean}>,
+ *   blockedBy: Array<{row:object, otherRequestId:string, otherBooked:boolean}>,
  *   stranded: Array<object>,
  * }}
  */
@@ -282,16 +284,21 @@ function planRestart({ aj, requestId, own, foreign, resolved, pending, names, ha
   };
   const queue = [...(pending || []), ...(resolved || [])];
   const { soldBy } = require('./saleGoods').read(queue);
+  // RET-9 — the request that says it sold this very row. A rejected one only when
+  // it is on the books: a Snap Sale can be rejected with its goods out.
+  const told = (row) => {
+    const sale = soldBy(row);
+    return sale && (sale.status !== 'rejected' || hasSaleBooks(sale.id)) ? { requestId: sale.id } : null;
+  };
   const find = (row, kind) => queue.find((r) => claimsRow(r, row, { ...ctx, kind }));
   const items = []; const revert = []; const duplicates = []; const blockedBy = [];
   for (const { item, rows } of own || []) {
     const entry = { item, rows, revert: [], duplicate: [] };
     for (const row of rows) {
-      const told = soldBy(row); // RET-9 — another request says it sold this very row
-      if (told && told.status === 'pending') { blockedBy.push({ row, otherRequestId: told.id, otherBooked: false, otherSold: true }); continue; }
-      const pend = !told && find(row, 'pending');
+      const seller = told(row);
+      const pend = !seller && find(row, 'pending');
       if (pend) { blockedBy.push({ row, otherRequestId: String(pend.requestId), otherBooked: hasSaleBooks(String(pend.requestId)) }); continue; }
-      const done = told ? { requestId: told.id } : find(row, 'booked');
+      const done = seller || find(row, 'booked');
       if (done) {
         const d = { row, otherRequestId: String(done.requestId) };
         entry.duplicate.push(d); duplicates.push(d);
@@ -301,7 +308,7 @@ function planRestart({ aj, requestId, own, foreign, resolved, pending, names, ha
     }
     items.push(entry);
   }
-  const stranded = (foreign || []).filter((row) => !soldBy(row) && !find(row, 'any'));
+  const stranded = (foreign || []).filter((row) => !told(row) && !find(row, 'any'));
   return { items, revert, duplicates, blockedBy, stranded };
 }
 

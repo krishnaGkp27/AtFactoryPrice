@@ -48,9 +48,8 @@ const { SALE_ACTIONS, dayOf, itemsOf, spellingsOf } = require('./saleRestart');
 const saleGoods = require('./saleGoods');
 const baleRenumber = require('./baleRenumber');
 const { normDay } = require('../utils/dates');
+const { uidOf } = require('../utils/rowId');
 const { str, num, upper, norm } = require('../utils/text');
-
-const { uidOf } = saleGoods;
 
 const { numKey, instantOf, SALE_RUN_WINDOW_MS } = baleRenumber._internals;
 
@@ -326,7 +325,7 @@ async function lookUp(list) {
   const queue = await require('../repositories/approvalQueueRepository').getAllWithRowIndex();
   const moves = await require('../repositories/baleMovementsRepository').getAllStrict();
   const history = { moves, today: baleRenumber.resolver(moves) };
-  const { soldBy } = saleGoods.read(queue, history.today);
+  const { soldBy } = saleGoods.read(queue);
   const told = list.map((row) => soldBy(row));
   const dayOfRow = (r) => (r && norm(r.status) === 'sold' && str(r.soldTo) ? dayOf(r.soldDate) : '');
   const days = new Set(list.filter((r, i) => !told[i]).map(dayOfRow).filter(Boolean));

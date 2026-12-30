@@ -40,6 +40,8 @@ const approvalQueueRepository = require('../../../src/repositories/approvalQueue
 const auditLogRepository = require('../../../src/repositories/auditLogRepository');
 const inventoryRepository = require('../../../src/repositories/inventoryRepository');
 const auditService = require('../../../src/services/auditService');
+// RET-9 — the queue's own cell, which a sale's list goes out with: these sheets hold none.
+approvalQueueRepository.detailsWriter = async () => () => null;
 
 const {
   pendingEnrichment, wizKey, lastTouchedWizard, sendMultiplierStep, parseTypedMultiplier,

@@ -24,6 +24,8 @@ const transactionsRepository = require('../../../src/repositories/transactionsRe
 const accountingService = require('../../../src/services/accountingService');
 const auditService = require('../../../src/services/auditService');
 const invoiceService = require('../../../src/services/invoiceService');
+// RET-9 — the queue's own cell, which a sale's list goes out with: these sheets hold none.
+approvalQueueRepository.detailsWriter = async () => () => null;
 
 invoiceService.createForSale = async () => null;
 accountingService.recordSale = async () => true;
