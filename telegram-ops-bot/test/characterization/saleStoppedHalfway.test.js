@@ -280,11 +280,25 @@ test('his own thans are told from the other sale\'s where they can be: the first
 });
 
 test('a missing book entry is written at the rates the first run stamped on its rows, whatever is typed the second time', async () => {
-  const id = await stopped({ ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 });
-  const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1500, 9006: 1300 }));
-  await tick();
-  assert.equal(res.ok, true, res.message);
-  assert.deepEqual(debits(), [['44200', 60, 1450], ['9006', 60, 1200]]);
+  const notice = w.req('services/adminNotice');
+  const again = async (map) => {
+    const id = await stopped({ ratePerUnitByDesign: { 44200: 0 }, paymentMode: '', amountPaid: 0 });
+    const bot = w.createFakeBot();
+    notice.bind(bot);
+    try {
+      const res = await w.inventoryService.executeApprovedAction(id, '888', rates(map));
+      await tick();
+      assert.equal(res.ok, true, res.message);
+    } finally { notice.bind(null); }
+    assert.deepEqual(debits(), [['44200', 60, 1450], ['9006', 60, 1200]]);
+    assert.deepEqual(w.textsTo(bot, '777'), [], 'nobody else is told');
+    return w.textsTo(bot, '888').map((t) => t.replace(/R-\w+/, 'R'));
+  };
+  // Whoever typed another rate now is told that it was not used.
+  const kept = (what) => [`ℹ️ R keeps the rates of its first Approve: ${what}. To charge another rate, ↩️ Revert this sale and sell again.`];
+  assert.deepEqual(await again({ 44200: 1500, 9006: 1300 }), kept('9006 at 1,200/yd, not the 1,300/yd typed now · 44200 at 1,450/yd, not the 1,500/yd typed now'));
+  assert.deepEqual(await again({ 44200: 1500.5, 9006: 1200 }), kept('44200 at 1,450/yd, not the 1,500.50/yd typed now'));
+  assert.deepEqual(await again({ 44200: 1450, 9006: 1200 }), []);
 });
 
 test('…but the stamp is not the rate charged when the first run charged nothing, or the rows of a design carry two rates', async () => {
