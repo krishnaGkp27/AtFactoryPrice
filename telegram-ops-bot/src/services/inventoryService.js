@@ -3490,7 +3490,7 @@ async function revertSaleBundle(requestId, userId) {
   const notOurs = (t) => {
     const s = sellers.get(t.rowIndex);
     if (!s || s.id === String(requestId)) return '';
-    return s.id ? BY_ANOTHER : 'the records do not say which sale sold them, use ↩️ Return goods';
+    return s.id ? BY_ANOTHER : 'the records do not say which sale sold them: if they came back, use ↩️ Return goods';
   };
   const auth = { event: 'return', approvalId: requestId, adminId: userId };
   const { normalizeSalesDate } = require('../utils/dates');
@@ -3526,7 +3526,11 @@ async function revertSaleBundle(requestId, userId) {
   // EDB-2 — the items left as they are, each with its reason:
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const left = new Map(); // reason → the goods
-  const leave = (why, goods) => left.set(why, [...(left.get(why) || []), ...goods]);
+  const leave = (why, goods) => { // a than is named once
+    const named = new Set([...left.values()].flat().map((t) => t.rowIndex));
+    const more = goods.filter((t) => !t.rowIndex || !named.has(t.rowIndex));
+    if (more.length) left.set(why, [...(left.get(why) || []), ...more]);
+  };
   const isBack = (t) => returnedThans.some((x) => x.rowIndex === t.rowIndex);
   const who = customer || 'the customer';
   const labelOf = (si) => (si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo));

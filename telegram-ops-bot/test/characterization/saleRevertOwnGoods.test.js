@@ -199,7 +199,7 @@ test('…two sales name the same thans and each sold only one of them: the rate 
   assert.equal(credited(), 90000);
   const untold = await world(1450);
   assert.deepEqual(states('8801/1', '8801/2', '8802/1'), ['8801/1 sold', '8801/2 sold', '8802/1 available']);
-  assert.equal(untold.creditNote, '⚠️ Left as they are: 8801/1+2 (the records do not say which sale sold them, use ↩️ Return goods).');
+  assert.equal(untold.creditNote, '⚠️ Left as they are: 8801/1+2 (the records do not say which sale sold them: if they came back, use ↩️ Return goods).');
   assert.equal(credited(), 43500);
 });
 

@@ -170,7 +170,7 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
 - **A half-booked sale of which two designs or more are missing on the ledger, after its goods came
   back.** Nothing is guessed: the admin is told how many yards the request sold and what to compare.
 - **Undoing one of two sales that both name a than**, when the records do not say which sold it: the
-  than stays sold, is named (`the records do not say which sale sold them, use ↩️ Return goods`) and
+  than stays sold, is named (`the records do not say which sale sold them: if they came back, use ↩️ Return goods`) and
   comes back through a return.
 - **A renamed store, a buyer spelled in a way no customer carries, a bale whose design was corrected
   on its own and its number after that.** The sale is not found and the cell stands; if an earlier
@@ -217,7 +217,7 @@ Each is older than this repair and has its own commit and tests.
   parts, one than to one customer and the rest to another. ↩️ Revert this sale on the second put the
   first customer's than back too, credited to the wrong statement. A than another sale sold, to somebody
   else or to the same customer on the same day, now stays sold and is named (`8801/1+2 (sold by another
-  sale)`, `sold on another day`, `the records do not say which sale sold them, use ↩️ Return goods`); on
+  sale)`, `sold on another day`, `the records do not say which sale sold them: if they came back, use ↩️ Return goods`); on
   a number that sits on two bales the item's own row goes back. Goods it cannot find sold are named
   instead of passed over. When Google stops it half way, only this sale's own goods are for ↩️ Return
   goods to bring back; the others keep their own reason. When the approved sales or the customers cannot
