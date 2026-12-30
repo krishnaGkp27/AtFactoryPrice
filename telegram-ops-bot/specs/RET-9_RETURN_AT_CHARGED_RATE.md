@@ -50,7 +50,10 @@ worked out on a copy from before a sale wrote over the rate that sale had just c
 call Google never answers cannot hold them all until a restart, a call to Google Sheets without an
 answer is given up after 200 seconds, the sign-in too (`sheetsClient.CALL_TIMEOUT_MS`; Google ends a
 request itself after 180). Google's library sends a read, and the write of a single row, up to three
-times, so the longest wait is about ten minutes. The admin then reads `Google Sheets did not answer`.
+times: such a call ends after about ten minutes at the latest, and the admin reads `Google Sheets did
+not answer`. Goods put back and ledger entries are looked for on the sheet after that (§6), so the
+longest wait there is about twenty minutes and about thirteen, and the admin reads `Google did not say
+whether …`.
 
 **Sales approved from now on.** When every row a sale took carries exactly the rate its ledger
 debit used, the executor saves `chargedOnRows: true` with the rates on the request: the row's own
@@ -176,7 +179,21 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   on its own and its number after that.** The sale is not found and the cell stands; if an earlier
   sale of the same than to the same buyer on the same day is found, that one answers.
 - **A price that was never approved in the bot.** A shade sold out, with no 💲 Update Price for it since
-  its goods came in, comes back at the rate it was sold at.
+  its goods came in, comes back at the rate it was sold at. Where an opened bale of the shade is left that
+  a customer bought from at a special price, that price is on the rest of its bale, and goods of the shade
+  come back at it. The credit is not touched by either.
+- **An older sale and a price update approved within the same seconds**, between the sale's stock write and
+  its closing write. The row is then not known to have been written again, and the cell stands.
+- **A return of so many thans that its list does not fit the request's cell.** It is kept without the
+  list and read by the thans it names, as one from before the repair.
+- **A sale stopped by an outage from the ledger on, whose goods all came back and were sold to somebody
+  else, or to the same customer on another day, before it is approved again.** The card says `already sold
+  or gone` and offers `✅ Mark as done` or `❌ Reject`; that its debit is missing is not said, as before the
+  repair. While such goods are back on the shelf, the waiting sale's card also reads like a fresh one.
+- **A return the admin closed with ❌ Reject after a full outage, as the message says.** Later steps do not
+  know its goods came back. If they are sold to the same customer again the same day and THAT sale stops
+  before its books, approving it again answers `a duplicate`: reject it, bring the goods back and sell again.
+- **A write Google carries out seconds after it answered `busy`** can be on the ledger twice, as before.
 
 ## 5. The one line in the main controller (the owner's word needed)
 
@@ -205,14 +222,25 @@ Each is older than this repair and has its own commit and tests.
   owed what (`Buyer One is owed 130,500 (3 thans, 90 yd)`) and says that ❌ Reject closes it: never
   ✅ Approve again, because by then the goods can be sold to the same customer once more and a second run
   would bring those back. The same for ↩️ Revert this sale, whose refused reversal was passed over in
-  silence. A write whose ANSWER was lost may have landed: the sheet is read again for up to a minute
-  before it counts as failed (`sheetsClient.lookAgain`): a than put back
-  (`inventoryRepository.putBack`), else the goods were on the shelf with nobody credited and no return
-  could name them; a ledger entry, by its own id (`ledgerRepository`), else it was named as missing and
-  credited twice. A ledger entry Google refused as busy is sent again only when the sheet shows that it
-  is not there. When nothing can be read either, the admin reads that it is not known, and what to look
-  at, never that the entry is missing. (Putting the thans back in ONE write, as a sale does since QTA-1,
-  is still owed.)
+  silence. (Putting the thans back in ONE write, as a sale does since QTA-1, is still owed.)
+  - *A write whose ANSWER was lost* may have landed. The sheet is looked at again, at once and after 2, 7
+    and 22 seconds (`sheetsClient.lookAgain`; it gives up after a minute): "it is there" counts at once,
+    "it is not there" only from the last look, because a write can land a moment after its connection was
+    cut. This holds for a than put back (`inventoryRepository.putBack`), else the goods were on the shelf
+    with nobody credited and no return could name them; and for a ledger entry, by its own id
+    (`ledgerRepository.writeOnce`), else it was named as missing and credited twice.
+  - *A busy Google* (503) is waited for as the client always did, six tries in about a minute; the ledger
+    is looked at before each new try, so an entry is not written twice.
+  - *When nothing can be read either*, the admin reads that it is not known, where to look, what is owed
+    and what to tap, never that something is missing: `Google did not say whether 8801/1 is back on the
+    shelf, and the stock sheet cannot be read now. Look there first: if it is back, credit Buyer One 43,500
+    by hand and tap ✅ Approve again for the rest; if it is not, tap ✅ Approve again`. The decided record
+    then reads `credit not known to be on the ledger — look at the statement`.
+- **FIX-PAYTWICE — a customer's payment approved again after an outage is booked once.** The entry had a
+  fresh key on every run and nothing looked for an earlier one: when its answer was lost, or the balance
+  cell behind it was refused, the request kept waiting and the second Approve booked the payment again. It
+  is keyed to its request now (`<request>-PAY`, as a sale's payment has been since QTA-2) and looked for
+  before it is written; with an unreadable ledger nothing is recorded and the admin is told to tap again.
 - **FIX-REVERTGOODS — undoing a sale puts back only that sale's own goods.** A bale can leave in two
   parts, one than to one customer and the rest to another. ↩️ Revert this sale on the second put the
   first customer's than back too, credited to the wrong statement. A than another sale sold, to somebody
@@ -228,9 +256,14 @@ Each is older than this repair and has its own commit and tests.
   charged, and only what is missing: the yards of its own Transactions row less the yards its ledger
   entries already hold, each read from the entry itself. So it stays right when some of the goods came
   back in between (their return is credited, so their sale has to be debited), when another sale of the
-  same customer and day sold a bale of the list, and when all of them came back: then the request is
-  closed, and nothing is sold or charged again. The invoice is issued from the same yards. When it cannot
-  be told of which design the missing yards are, nothing is written and the admin is told what to compare.
+  same customer and day sold a bale of the list, when a design was corrected, and when all of them came
+  back: then the request is closed, and nothing is sold or charged again. That it ran before is known
+  from the rates saved on it, or from its goods' rows, written after it was raised. The invoice is issued
+  from the same yards. When it cannot be told of which design or at which rate the missing yards are, or
+  its Transactions row is missing too and its goods have changed since, nothing is written and the admin
+  is told what to compare. A rate typed at the second Approve that is not the one the first run charged is
+  not used, and whoever typed it is told: `ℹ️ R-4F72 keeps the rates of its first Approve: 44200 at
+  1,450/yd, not the 1,700/yd typed now. To charge another rate, ↩️ Revert this sale and sell again.`
 - **FIX-COVERSROW — a than is not sold twice because its label changed.** A sale approved again
   takes back the thans its own stopped run had sold and leaves another sale's. After a corrected
   bale number or a renamed store it took the other sale's than for its own, and charged it again; so it
@@ -247,8 +280,8 @@ Each is older than this repair and has its own commit and tests.
   A pass that reached somebody is now also recorded in Postgres `job_runs` (`services/dailyRun`), and
   so are a morning with nobody missing and a Data Health night with nothing wrong. One that Telegram
   refused, or a digest or expense report that had nothing to send yet, is not: a restart tries it. The
-  Monday cold-customer alert (`server.js`) had the same fault. Without a database, or with one that
-  does not answer in ten seconds, they go by memory, as before.
+  Monday cold-customer alert (`server.js`) had the same fault and is the fifth. Without a database, or
+  with one that does not answer in ten seconds, they go by memory, as before.
 
 ## 7. Checks
 
@@ -281,15 +314,15 @@ Each is older than this repair and has its own commit and tests.
   new code's own sales right, also with Google refusing or losing answers); a write refused at every
   possible step of every kind of return and of the undo, 2,475 runs, each credited exactly once; 1,332
   sales stopped half way and approved again, each booked once.
-- **Planted faults:** about 300 single faults in the lines changed since the first round, to test the
-  tests; a test was written for each one that could change an outcome.
+- **Planted faults:** about 300 single faults in the lines changed since the first round and 242 in
+  those of the third, to test the tests; a test was written for each one that could change an outcome.
 - **Not run:** a phone, live Telegram, the live sheet.
 
 ## 8. The owner's live check
 
 1. Until it is live: before approving a return, compare the credit on its card with what the
-   customer was charged. (The deploy goes out between midnight and 09:00 Lagos: the day's messages are
-   on record only from their first pass under this version.)
+   customer was charged. (The deploy goes out between midnight and 09:00 Lagos and not on a Monday: the
+   day's messages, and the Monday alert, are on record only from their first pass under this version.)
 2. After the deploy: pick a bale of which two thans were sold at two different rates (or sell one
    than, then approve a price update for that design). Type `Return <bale>/<than>` for the first
    one: the card's credit must be the rate of THAT sale.
@@ -307,7 +340,9 @@ Each is older than this repair and has its own commit and tests.
 - `scripts/list-uncredited-returns.js` prices past returns from today's cells and does not know
   the typed return's ledger entries.
 - Older faults met and left: the invoice prints 0 for a design whose rate was typed in another
-  letter case (`invoiceService.rateFor`); a return that was applied but could not be marked approved
+  letter case (`invoiceService.rateFor`); the invoice of a sale that applied only in part bills
+  everything it asked for; `Return 8802/1, 8802/2` loads one than and says the other is on the list
+  already (`Return 8802/1+2` loads both); a return that was applied but could not be marked approved
   stays waiting until an admin rejects it (a sale has ✅ Mark as done; the message says so); a sale's
   rate is also stamped on an unsold bale of another container with the same number;
   a whole-bale sale approved twice after its bale's number was corrected is still matched by the old

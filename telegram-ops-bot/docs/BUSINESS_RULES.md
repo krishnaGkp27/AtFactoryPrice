@@ -940,9 +940,10 @@ inventory sheet. but you can add in different sheet."*
   be told from another, the cell of the row stands. So does a rate put right
   by hand on the sheet, until the bot writes that row again. A return and an
   undo list on their own request the thans they really brought back
-  (`cameBack`); which sale a than belongs to is read from that list, never
-  from what a request merely names. Records that cannot be read stop the
-  return before anything moves.
+  (`cameBack`); which sale a than belongs to is read from that list, not
+  from what a request merely names (a return from before RET-9 has no list:
+  a than it names counts as back when its row was written again since).
+  Records that cannot be read stop the return before anything moves.
   **Goods already sold keep the rate their customer was charged:** no later
   sale of the same bale and no price update writes the rate cell of a sold
   than; 💲 Update Price changes goods on the shelf and on the road only. A
@@ -952,7 +953,8 @@ inventory sheet. but you can add in different sheet."*
   their bale carries, else the last price approved for their design and shade
   since they came into stock, else what most unsold goods of that design and
   shade carry; at the rate they were sold at only when none of these answers.
-  A card prints a rate per yard only when every than on it carries that rate.
+  A card prints a rate per yard only when every than on it carries that rate;
+  a rate typed for some of them says for how many.
   When the credit booked is not the credit on the card (a return raised
   before RET-9), the approving admin's reply and the decided record name both
   figures.
@@ -963,16 +965,21 @@ inventory sheet. but you can add in different sheet."*
   are on the same return, the employee's card counts both as without a rate.
   Once goods are back on the shelf nothing stops their credit: a than Google
   refuses to write ends the run there, what came back is credited, and the
-  rest is named for another return. A ledger entry is never written twice:
-  when Google does not say whether it was written, the sheet is looked at
-  first, and where it cannot be read the admin is told that it is not known.
+  rest is named for another return. A ledger entry is written once: when
+  Google does not say whether it was written, the sheet is looked at before
+  it is sent again or called missing, and where the sheet cannot be read the
+  admin is told that it is not known, where to look and what to tap. A
+  customer's payment is keyed to its request, so approving it again after an
+  outage never books it a second time.
   A request's `returnedOn` dates the movement.
   **Undoing a sale puts back only the goods that sale sold:** a than another
   sale sold, to anybody, on the same day too, stays sold and is named, and so
   does one of which the records do not say which sale sold it. A sale approved
   again after it stopped half way is debited for the yards of its own
   Transactions row that are not on the ledger yet, never for what happens to
-  be sold today.
+  be sold today, and at the rates its first run charged. Where the records do
+  not tell what is missing or at which rate, nothing is written and the admin
+  is told what to compare.
   **RET-8 (owner, 20-Nov-2026): a than with no rate on the sale record is
   asked of the admin who approves first.** For each buyer and design with
   such thans that admin types the rate the customer was charged (or taps the
@@ -2586,6 +2593,7 @@ Not a build yet. The owner, signing off the bale switch:
 | 29-Dec-2026 | Found while drawing the rate for SFS-2 and shown to the owner with made-up figures: a return was credited at the rate cell of the stock row, and that cell was written again on goods already sold — by a later sale of another than of the same bale, and by every price update. A customer charged 43,500 for one than was credited 48,000 after a later sale and 54,000 after a price update. On the repair he was offered ("credit the rate of the original sale, and stop later changes from touching sold goods"): *"Deploy so that I can test immediately"*. | **§6d (RET-9).** A return is credited at the rate its own sale charged; goods already sold keep the rate their customer was charged; today's price is read from goods that are not sold. This also closes the ruling owed in `QTA-1` §6. |
 | 29-Dec-2026 | Found by the same work, reproduced on the live code (older than it): a write Google refused in the middle of an approved return, or of a whole-sale undo, threw the approval away with the earlier goods back on the shelf; the next Approve skipped them as "not sold", and the customer was never credited. A refused reversal of a sale was passed over in silence. | **§6d (FIX-RETURNBOOKS).** Whatever came back is credited; the rest is named and returned again; a refused book row is listed for posting by hand. |
 | 29-Dec-2026 | Found by the independent review of the same work, reproduced on the live code (older than it): ↩️ Revert this sale put back every sold than of the bale it named, another customer's too, with the credit on the wrong statement; a bundle sale whose first run stopped before the ledger was debited at its placeholder rate of 0 by the second Approve; after a corrected bale number or a renamed store, a sale approved again took another sale's than for its own, sold it afresh and charged it twice. | **FIX-REVERTGOODS, FIX-HALFBOOKED, FIX-COVERSROW.** Whose goods a row holds is read from the row's own id, its buyer, its day and the sales on record, never from the bale number alone; books are never written from a placeholder, nor for goods another sale sold. |
-| 29-Dec-2026 | A deploy at 18:22 sent the morning's attendance reminder a second time to the five employees who had not marked. The attendance reminder, the morning digest, the evening expense report and Data Health kept "sent today" in memory only. | **FIX-DAILYRUN.** A message that goes out once a day is recorded in Postgres (`job_runs`) when it has gone out, and asked for there after a restart. A new once-a-day message uses `services/dailyRun`. |
+| 29-Dec-2026 | A deploy at 18:22 sent the morning's attendance reminder a second time to the five employees who had not marked. The attendance reminder, the morning digest, the evening expense report, Data Health and the Monday cold-customer alert kept "sent today" in memory only. | **FIX-DAILYRUN.** A message that goes out once a day is recorded in Postgres (`job_runs`) when it has gone out, and asked for there after a restart. A new once-a-day message uses `services/dailyRun`. |
+| 30-Dec-2026 | Found by the last independent look at the same work, reproduced on the live code (older than it): a customer's payment whose answer from Google was lost, or whose second step was refused, kept its request waiting, and the next ✅ Approve booked the same payment again. | **§6d (FIX-PAYTWICE).** A payment is keyed to its request and looked for on the ledger before it is written. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.

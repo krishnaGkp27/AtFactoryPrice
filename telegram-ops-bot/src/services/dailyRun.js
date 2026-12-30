@@ -3,14 +3,15 @@
 /**
  * dailyRun — "did today's pass already happen?", answered across restarts.
  *
- * Four jobs write to people once a day: the morning digest, the attendance
- * reminder, the evening expense report and Data Health. Each kept the day in
- * memory only, so a restart after the hour sent it again: on 29-Dec-2026 a
- * deploy at 18:22 gave five employees the morning's attendance reminder a
- * second time. A finished pass is now also recorded in Postgres (`job_runs`),
- * as the backup and the photo-work card do it. A pass Telegram refused, or one
- * with nothing to send yet, is not recorded: a restart tries it. A morning with
- * nobody missing and a night with nothing wrong are finished passes.
+ * The morning digest, the attendance reminder, the evening expense report and
+ * Data Health write to people once a day, the cold-customer alert once every
+ * Monday. Each kept the day in memory only, so a restart after the hour sent it
+ * again: on 29-Dec-2026 a deploy at 18:22 gave five employees the morning's
+ * attendance reminder a second time. A finished pass is now also recorded in
+ * Postgres (`job_runs`), as the backup and the photo-work card do it. A pass
+ * Telegram refused, or one with nothing to send yet, is not recorded: a restart
+ * tries it. A morning with nobody missing and a night with nothing wrong are
+ * finished passes.
  *
  * Neither function throws or waits long. Without a database, or with one that
  * does not answer, the jobs go by memory alone, as before: a message sent
