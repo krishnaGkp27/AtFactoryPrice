@@ -99,6 +99,8 @@ function forgetSnapshot(userId) { _snapshots.delete(String(userId)); }
 /* ── load the typed items against the sheet (pure — unit-tested) ────────── */
 
 /**
+ * A bale named again adds the thans it does not hold yet (`8802/1, 8802/2` is
+ * one bale with both), or all of them when it is named bare.
  * @param {Array<{packageNo:string, thans?:number[], count?:number}>} items parsed tokens
  * @param {Array<object>} rows the whole Inventory
  * @param {Array<object>} [existing] bales already on the list (➕ Add more)
@@ -113,14 +115,20 @@ function loadLine(items, rows, existing = []) {
     byPkg.get(k).push(r);
   }
   const bales = (existing || []).slice();
-  const have = new Set(bales.map((b) => pkgKey(b.packageNo)));
   const notLoaded = [];
   for (const it of items || []) {
     const raw = String((it && it.packageNo) || '').trim();
     const k = pkgKey(raw);
     if (!k) continue;
-    if (have.has(k)) { notLoaded.push({ packageNo: raw, reason: 'already on the list' }); continue; }
-    if (bales.length >= MAX_BALES) {
+    const typed = Array.isArray(it.thans) ? it.thans.map(String) : [];
+    const on = bales.findIndex((b) => pkgKey(b.packageNo) === k);
+    const had = on >= 0 ? bales[on] : null;
+    const holds = (n) => had.thans.some((t) => t.thanNo === n);
+    if (had && (had.whole || had.needPick || it.count || (typed.length && typed.every(holds)))) {
+      notLoaded.push({ packageNo: raw, reason: 'already on the list' });
+      continue;
+    }
+    if (!had && bales.length >= MAX_BALES) {
       notLoaded.push({ packageNo: raw, reason: `the list holds ${MAX_BALES} bales — raise the rest as a second return` });
       continue;
     }
@@ -145,10 +153,10 @@ function loadLine(items, rows, existing = []) {
     let picked = sold;
     let whole = true;
     let needPick = 0;
-    if (Array.isArray(it.thans) && it.thans.length) {
+    if (typed.length) {
       whole = false;
-      const want = it.thans.map(String);
-      picked = sold.filter((r) => want.includes(String(r.thanNo)));
+      const want = typed;
+      picked = sold.filter((r) => want.includes(String(r.thanNo)) || (had && holds(String(r.thanNo))));
       const missing = want.filter((n) => !sold.some((r) => String(r.thanNo) === n));
       if (!picked.length) {
         notLoaded.push({
@@ -163,7 +171,8 @@ function loadLine(items, rows, existing = []) {
       needPick = Number(it.count) || 0;
     }
     const first = sold[0];
-    bales.push({
+    const dropped = (n) => had && had.thans.some((t) => t.thanNo === n && !t.picked); // unticked by hand: stays so
+    const bale = {
       packageNo: String(first.packageNo).trim(),
       warehouse: String(first.warehouse || '').trim(),
       design: String(first.design || '').trim(),
@@ -180,10 +189,10 @@ function loadLine(items, rows, existing = []) {
         soldTo: String(r.soldTo || '').trim(), rate: Number(r.pricePerYard) || 0,
         ...(r.chargedNothing ? { chargedNothing: true } : {}),
         soldOn: String(r.soldDate || '').trim().slice(0, 10),
-        baleUid: String(r.baleUid || ''), picked: !needPick, customer: '', customerId: '',
+        baleUid: String(r.baleUid || ''), picked: !needPick && !dropped(String(r.thanNo)), customer: '', customerId: '',
       })),
-    });
-    have.add(k);
+    };
+    if (had) bales[on] = bale; else bales.push(bale);
   }
   return { bales, notLoaded };
 }
@@ -907,13 +916,15 @@ async function handleText(bot, msg) {
     const { rows } = await snapshotFor(userId);
     const { bales, notLoaded } = loadLine(parsed.items, rows, session.bales || []);
     const added = bales.length - (session.bales || []).length;
+    const thansIn = (list) => (list || []).reduce((n, b) => n + b.thans.length, 0);
+    const more = thansIn(bales) - thansIn(session.bales);
     await resolveBuyers(bales);
     session.bales = bales;
     session.notLoaded = notLoaded;   // the earlier "not loaded" list is superseded by this line's
     session.bad = (parsed.bad || []).slice(0, 6);
     sessionStore.set(userId, session);
     await dropBelow(bot, chatId, userId, session);
-    await showReview(bot, chatId, userId, { note: added ? `➕ Added ${plural(added, 'bale')}.` : '_Nothing new was added._' });
+    await showReview(bot, chatId, userId, { note: added ? `➕ Added ${plural(added, 'bale')}.` : (more > 0 ? `➕ Added ${plural(more, 'than')}.` : '_Nothing new was added._') });
     return true;
   }
   // RET-7 — a Return line typed while this return is past its list (date,

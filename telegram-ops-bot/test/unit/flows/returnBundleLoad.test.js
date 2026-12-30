@@ -66,6 +66,26 @@ test('loadLine: `771 x3` opens the bale unticked; a than that is not sold is ref
   assert.deepEqual(b.notLoaded, [{ packageNo: '779/5+7', reason: 'than 5 is not sold, than 7 does not exist' }]);
 });
 
+test('loadLine: a bale named again adds the thans it does not hold yet, in one line or with ➕ Add more', () => {
+  const list = ({ bales }) => bales.map((b) => `${b.packageNo}${b.whole ? '' : `/${b.thans.map((t) => t.thanNo + (t.picked ? '' : '-')).join('+')}`}`);
+  const than = (packageNo, ...thans) => ({ packageNo, thans });
+  const one = loadLine([than('771', 1), than('6189', 5), than('771', 3, 2)], SHEET);
+  assert.deepEqual([list(one), one.notLoaded], [['771/1+2+3', '6189/5'], []], 'in its place on the list');
+  assert.deepEqual(list(loadLine([than('771', 1), { packageNo: '771' }], SHEET)), ['771'], 'named bare afterwards: every sold than');
+  const partly = loadLine([than('779', 1), than('779', 2, 5)], SHEET);
+  assert.deepEqual([list(partly), partly.notLoaded], [['779/1+2'], [{ packageNo: '779/5', reason: 'not sold — left out' }]]);
+  // Nothing new in it, or a count beside thans: said, as before.
+  for (const line of [[than('771', 1), than('771', 1)], [{ packageNo: '771' }, than('771', 2)], [than('771', 1), { packageNo: '771', count: 2 }], [{ packageNo: '771', count: 2 }, than('771', 1)]]) {
+    const { bales, notLoaded } = loadLine(line, SHEET);
+    assert.deepEqual([bales.length, notLoaded], [1, [{ packageNo: '771', reason: 'already on the list' }]]);
+  }
+  // ➕ Add more: a than he unticked stays unticked, and the bales on the card before are left as they were.
+  one.bales[0].thans[1].picked = false;
+  const more = loadLine([than('771', 5), than('6189', 6)], SHEET, one.bales);
+  assert.deepEqual([list(more), list(one)], [['771/1+2-+3+5', '6189/5'], ['771/1+2-+3', '6189/5']]);
+  assert.deepEqual(more.notLoaded, [{ packageNo: '6189/6', reason: 'not sold — left out' }]);
+});
+
 test('buildActionJSON groups by buyer, marks whole bales, credits at each than\'s own rate', async () => {
   const { bales } = loadLine([{ packageNo: '771' }, { packageNo: '779' }, { packageNo: '6189', thans: [5] }, { packageNo: '9300' }], SHEET);
   for (const b of bales) for (const t of b.thans) { t.customer = t.soldTo; t.customerId = t.soldTo === 'Kafaya' ? 'c1' : (t.soldTo === 'ABBA' ? 'c2' : ''); }

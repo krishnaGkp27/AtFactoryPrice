@@ -271,6 +271,10 @@ Each is older than this repair and has its own commit and tests.
   the same day were refused as "a duplicate" and never booked. A than is taken from the sale that sold
   it only when a return LISTS it as back; one that a return from before this repair merely names can
   still be that sale's.
+- **FIX-TWOTHANS — two thans of one bale typed apart.** `Return 8802/1, 8802/2` loaded one than and
+  said `8802 — already on the list`; so did `8802/2` typed on the open card. The goods, and the credit,
+  were short by a than unless the employee read that line. A bale named again now adds the thans it does
+  not hold yet (`➕ Added 1 than.`), or all of them when it is named bare.
 - **FIX-LASTPAID — the "last paid" chip.** RET-8 gave the admin who enters a missing rate a chip
   with the rate this customer last paid. It never appeared: the step asked a module for a function
   under the wrong name, and the tests had put their stand-in at that same wrong name.
@@ -341,8 +345,7 @@ Each is older than this repair and has its own commit and tests.
   the typed return's ledger entries.
 - Older faults met and left: the invoice prints 0 for a design whose rate was typed in another
   letter case (`invoiceService.rateFor`); the invoice of a sale that applied only in part bills
-  everything it asked for; `Return 8802/1, 8802/2` loads one than and says the other is on the list
-  already (`Return 8802/1+2` loads both); a return that was applied but could not be marked approved
+  everything it asked for; a return that was applied but could not be marked approved
   stays waiting until an admin rejects it (a sale has ✅ Mark as done; the message says so); a sale's
   rate is also stamped on an unsold bale of another container with the same number;
   a whole-bale sale approved twice after its bale's number was corrected is still matched by the old
