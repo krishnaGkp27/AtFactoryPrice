@@ -38,10 +38,10 @@ const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i
 /** Every sold row's charged rate, by the row's own id. */
 const byId = async () => Object.fromEntries((await atChargedRates(await w.inventoryRepository.getAll(true)))
   .filter((r) => r.status === 'sold').map((r) => [r.baleUid, r.pricePerYard]));
-/** Every sold row's rate cell written over. */
+/** Every sold row's rate written over. */
 const spoil = () => {
   w.asOlderSales();
-  w.fake._store.get('Inventory').slice(1).forEach((r) => { if (r[7] === 'sold') r[9] = String(WRONG); });
+  w.fake._store.get('Inventory').slice(1).forEach((r) => { if (r[7] === 'sold') w.writtenOver(r, WRONG); });
   w.inventoryRepository.invalidateCache();
 };
 
@@ -337,8 +337,8 @@ test('a twin rejected while the sale was running does not take the sale\'s line'
   w.cellsOf('8801/1')[15] = iso(0);
   w.queueRow(sale.id)[6] = iso(20);
   request({ ...requestOf(sale.id), enrichment: { ratePerUnitByDesign: { 44200: 0 } } }, { status: 'rejected', at: iso(5) });
-  // Nor does a return of the same buyer and day that names the bale.
-  request({ ...requestOf(sale.id), action: 'return_bundle', enrichment: undefined }, { status: 'approved', at: iso(6) });
+  // Nor does a return of the same buyer and day that names another than of the bale.
+  request({ ...requestOf(sale.id), action: 'return_bundle', items: [{ packageNo: '8801', thanNo: 2 }], enrichment: undefined }, { status: 'approved', at: iso(6) });
   spoil();
   assert.deepEqual(await charged('8801/1'), [1450]);
 });

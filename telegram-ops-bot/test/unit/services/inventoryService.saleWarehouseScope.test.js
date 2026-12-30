@@ -64,7 +64,7 @@ function harness(item) {
   };
   inventoryRepository.findByPackage = async (packageNo, opts) => {
     calls.findByPackage.push({ packageNo, opts: opts || {} });
-    return [{ packageNo, status: 'sold', soldTo: '', yards: 30 }];
+    return [{ packageNo, thanNo: 2, status: 'sold', soldTo: '', yards: 30 }];
   };
   inventoryRepository.findThan = async (packageNo, thanNo, opts) => {
     calls.findThan.push({ packageNo, thanNo, opts: opts || {} });
@@ -178,7 +178,7 @@ test('revertSaleBundle undoes each item in ITS warehouse (per-item, bundle fallb
   assert.equal(res.ok, true);
   assert.equal(calls.findByPackage[0].opts.warehouse, 'IDUMOTA', 'package item looked up in its own warehouse');
   assert.equal(calls.markPackageAvailable[0].opts.warehouse, 'IDUMOTA');
-  assert.equal(calls.findThan[0].opts.warehouse, 'KANO OFFICE', 'than item falls back to the bundle warehouse');
+  assert.equal((calls.findByPackage.find((c) => c.packageNo === 'C3') || {}).opts?.warehouse, 'KANO OFFICE', 'than item falls back to the bundle warehouse');
   assert.equal(calls.markThanAvailable[0].opts.warehouse, 'KANO OFFICE');
 });
 

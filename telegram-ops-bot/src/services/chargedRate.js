@@ -6,8 +6,8 @@
  *
  * SALES APPROVED SINCE THEN — the sale writes its rate on the stock rows it
  * sells (Inventory column J), nothing writes over it while they are sold, and
- * the request says so (`actionJSON.chargedOnRows`). The row's cell IS the rate
- * charged: nothing is looked up.
+ * the request says so (`actionJSON.chargedOnRows`): the row's cell IS the rate
+ * charged.
  *
  * OLDER SALES — a later sale of another than of the same bale, and every price
  * update, wrote over the cell: a customer charged 1,450 was credited 1,600.
@@ -17,10 +17,9 @@
  *
  *   which sale     one to the row's buyer (any registered spelling) on the
  *                  row's sale day that names this than: by the row's own
- *                  `bale_uid`, else by number and than. Not one whose than an
- *                  approved return (or an admin's typed un-sell) brought back:
- *                  it was sold again since. One undone since only when the row
- *                  was not written after the undo, which then left this than;
+ *                  `bale_uid`, else by number and than. Not one whose than came
+ *                  back since (an approved return or undo, an admin's typed
+ *                  un-sell): it was sold again;
  *   did it sell it a sale writes a line in the bale history for every bale it
  *                  sells, moments before its request is closed: a line belongs
  *                  to the first sale closed after it. Where the bale has lines
@@ -29,9 +28,10 @@
  *                  counts every than it named of the bale sold them all;
  *   which rate     the one of the design on that line. ✏️ Edit Bale may have
  *                  corrected the bale's design while the sale waited, or since;
- *   is it needed   the cell gives way only when something on record can have
- *                  written over it since that sale: a later sale of the bale,
- *                  or a price update. A rate put right by hand stands.
+ *   is it needed   the cell gives way only when its row was written again
+ *                  after that sale was closed: every sale and price update
+ *                  that wrote over a rate stamped the row. A rate put right by
+ *                  hand leaves the stamp as it was, and stands.
  *
  * No sale found, or no telling between two: the cell stands, as before.
  *
@@ -46,7 +46,6 @@ const { SALE_ACTIONS, dayOf, itemsOf, undoneSales, returnedThans, cameBackAfter,
 const baleRenumber = require('./baleRenumber');
 const { normDay } = require('../utils/dates');
 const { str, norm } = require('../utils/text');
-const { sameShade } = require('../utils/shadeWords');
 
 const { numKey, instantOf, SALE_RUN_WINDOW_MS } = baleRenumber._internals;
 
@@ -199,40 +198,11 @@ function fileSales(days, resolved, { moves, today }) {
 /** When a sale sold what it names of a bale: its last line there, else the moment it was closed. */
 const soldAt = (hit) => (hit.lines.length ? Math.max(...hit.lines.map((m) => instantOf(m.timestamp))) : hit.at);
 
-/**
- * What wrote over the rate cells of sold goods until RET-9: the last sale from
- * each bale number (every row of that number took its rate), by the history and
- * by the requests, and every approved price update.
- */
-function writersOf(resolved, { moves, today }) {
-  const lines = new Map();
-  const requests = new Map();
-  const note = (map, no, t) => { const k = numKey(no); if (k && !(map.get(k) >= t)) map.set(k, t); };
-  for (const m of moves) {
-    if (norm(m.kind) !== 'sale') continue;
-    for (const no of [m.baleNo, today(m).baleNo]) note(lines, no, instantOf(m.timestamp));
-  }
-  const prices = [];
-  for (const r of resolved) {
-    if (norm(r.status) !== 'approved') continue;
-    const aj = r.actionJSON || {};
-    const at = instantOf(r.resolvedAt || r.createdAt);
-    if (aj.action === 'update_price') prices.push({ at, f: aj.filters || {} });
-    for (const item of itemsOf(aj)) note(requests, item && item.packageNo, at);
-  }
-  return { lines, requests, prices };
-}
-
-/** Can the row's cell hold another figure than the rate this sale charged for it, by anything on record? */
-function writtenOver(row, hit, rate, { lines, requests, prices }) {
+/** Can the row's cell hold another figure than the rate this sale charged for it? */
+function writtenOver(row, hit, rate) {
+  if (instantOf(row.updatedAt) > hit.at) return true;
   // The sale's own doing: a whole-bale item is debited at the design of its first row, and each row got the rate of its own.
-  if (hit.aj.action === 'sale_bundle' && require('./inventoryService')._internals.getPricePerYard(hit.aj.enrichment, str(row.design)) !== rate) return true;
-  const since = soldAt(hit);
-  const numbers = [row.packageNo, hit.item.packageNo].map(numKey);
-  const designs = [row, hit.item, ...hit.lines].map((x) => norm(x.design));
-  return numbers.some((no) => lines.get(no) > since || (!hit.lines.length && requests.get(no) > since)) // no line of its own: older than the history
-    || prices.some(({ at, f }) => at > since && (!f.packageNo || numbers.includes(numKey(f.packageNo)))
-      && (!f.design || designs.includes(norm(f.design))) && (!f.shade || sameShade(f.shade, row.shade)));
+  return hit.aj.action === 'sale_bundle' && require('./inventoryService')._internals.getPricePerYard(hit.aj.enrichment, str(row.design)) !== rate;
 }
 
 /** Did sold goods of a bale of one of these numbers (then, or today) come back after one sale closed and before the other did? */
@@ -279,7 +249,7 @@ function sellerAmong(hits, row, history) {
   };
   const sale = same('id') && same('rate') ? last : told();
   const rate = same('rate') ? last.rate : (sale ? sale.rate : null);
-  const stands = rate > 0 && rate !== row.pricePerYard && !writtenOver(row, sale || rated[0], rate, history.writers);
+  const stands = rate > 0 && rate !== row.pricePerYard && !writtenOver(row, sale || rated[0], rate);
   return { id: same('id') ? last.id : (sale ? sale.id : ''), rate: stands ? null : rate };
 }
 
@@ -291,7 +261,6 @@ async function lookUp(list) {
   const resolved = await require('../repositories/approvalQueueRepository').getResolved();
   const moves = await require('../repositories/baleMovementsRepository').getAllStrict();
   const history = { moves, today: baleRenumber.resolver(moves) };
-  history.writers = writersOf(resolved, history);
   // `/revert_packages` un-sells every sold than of a bale with no request: its line in the history says so.
   const returned = [...returnedThans(resolved), ...moves.filter((m) => norm(m.kind) === 'correction')
     .map((m) => ({ packageNo: str(m.baleNo), thanNo: 0, warehouse: storeOf(m), at: instantOf(m.timestamp) }))];

@@ -109,7 +109,7 @@ async function live(seed, { overwritten }) {
     if (overwritten && next() < 0.5) {
       w.asOlderSales();
       const sold = w.fake._store.get('Inventory').slice(1).filter((r) => r[7] === 'sold' && next() < 0.4);
-      sold.forEach((r) => { r[9] = String(5000 + step); });
+      sold.forEach((r) => w.writtenOver(r, 5000 + step));
       w.inventoryRepository.invalidateCache();
     }
     const rows = await rowsNow();

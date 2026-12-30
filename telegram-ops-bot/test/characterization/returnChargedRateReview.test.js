@@ -33,7 +33,7 @@ const CELL = 8888;
 const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
 const spoil = () => {
   w.asOlderSales();
-  w.fake._store.get('Inventory').slice(1).forEach((r) => { if (r[7] === 'sold') r[9] = String(CELL); });
+  w.fake._store.get('Inventory').slice(1).forEach((r) => { if (r[7] === 'sold') w.writtenOver(r, CELL); });
   w.inventoryRepository.invalidateCache();
 };
 /** `store bale/than rate` of every row, at the charged rates. */
@@ -111,12 +111,18 @@ test('…and a comeback is seen under the number the bale carried then', async (
     await w.tick();
   };
   await renumber('8801', '8811');
-  assert.equal((await run({ action: 'return_than', packageNo: '8811', thanNo: 1, warehouse: 'Lagos' })).res.ok, true);
+  const back = await run({ action: 'return_than', packageNo: '8811', thanNo: 1, warehouse: 'Lagos' });
+  assert.equal(back.res.ok, true);
   await renumber('8811', '8821');
   await bales(['8821'], 'Lagos', { 44200: 1500 }, { 44200: 30 }); // sells than 1 again; the bale is all it names
   await renumber('8821', '8831');
   spoil();
-  assert.deepEqual(await charged(), [`Lagos 8831/1 ${CELL}`, `Lagos 8831/2 ${CELL}`], 'which than came back is not on that line: the cells stand');
+  assert.deepEqual(await charged(), ['Lagos 8831/1 1500', `Lagos 8831/2 ${CELL}`], 'the return lists the than that came back, by its own id');
+  // A return from before that list names it by a number the bale does not carry any more.
+  const { cameBack, ...older } = requestOf(back.id);
+  assert.deepEqual(cameBack, [{ packageNo: '8811', thanNo: 1, warehouse: 'Lagos', baleUid: 'UID-8801-1' }]);
+  queueRow(back.id)[2] = JSON.stringify(older);
+  assert.deepEqual(await charged(), [`Lagos 8831/1 ${CELL}`, `Lagos 8831/2 ${CELL}`], 'which than came back is not known: the cells stand');
 });
 
 test('corrected numbers: rows without an id in two stores, and two bales of one number bought on two days', async () => {
@@ -145,9 +151,9 @@ test('a bale number with a letter; a sale dated "today" just after midnight in L
   spoil();
   assert.deepEqual(await charged(), ['Lagos P6016/1 1450']);
   // 23:10 UTC on the 1st is the 2nd in Lagos (a sale from before the bale history: no line).
-  reset(bale('8801', 1, { status: 'sold', on: '2026-12-02', rate: CELL }));
+  reset(bale('8801', 1, { status: 'sold', on: '2026-12-02', rate: 1450 }));
   request({ ...head, salesDate: 'today', items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }], enrichment: rates({ 44200: 1450 }) }, { status: 'approved', at: '2026-12-01T23:10:00.000Z' });
-  request({ action: 'update_price', filters: { design: '44200' }, price: CELL }, { status: 'approved', at: '2026-12-02T09:00:00.000Z' });
+  spoil();
   assert.deepEqual(await charged(), ['Lagos 8801/1 1450']);
   reset(bale('8801', 1));
   await run({ ...head, salesDate: 'Yesterday', items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }] }, rates({ 44200: 1450 }));

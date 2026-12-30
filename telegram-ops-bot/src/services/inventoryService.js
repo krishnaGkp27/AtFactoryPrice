@@ -1034,6 +1034,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // admin is told once the request is closed. Empty for every other action.
   const backTo = [];
   let backRows = null; // the restart's rows: only these count as having stayed
+  // RET-9 — the thans a return or an undo really brought back: written on its
+  // request with the closing write, and nothing else says which sale is over.
+  let cameBack = null;
   // EDB-3 — for an executor whose second run changes nothing: what the
   // approving admin is told when the action was applied but the request
   // could not be marked approved (a plain Approve finishes it). Null for
@@ -1166,6 +1169,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
     if (!flipped) return { ok: false, message: 'Than not found or already available.' };
     const result = charged(flipped);
+    cameBack = [result];
     backTo.push(result.warehouse || aj.warehouse);
     const credit = returnCreditFor(aj, result);
     await bookReturn({
@@ -1195,6 +1199,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     if (!charged) return notReturned(SALES_UNREAD);
     const results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
     if (!results.length) return { ok: false, message: 'No sold thans to return.' };
+    cameBack = results;
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
     const totalYards = results.reduce((s, t) => s + t.yards, 0);
     const credit = returnCreditFor(aj, results);
@@ -1322,6 +1327,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           + `${skipped.length ? ` (${skipped.map((sk) => `#${sk.thanNo}: ${sk.why}`).join('; ')})` : ''}.`,
       };
     }
+    cameBack = results;
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
     const totalYards = results.reduce((sum, t) => sum + (Number(t.yards) || 0), 0);
     // RET-3 rate order, deliberately WITHOUT the request override. The return
@@ -1473,6 +1479,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           + `${skipped.length ? ` (${skipped.map((sk) => `${sk.tok}: ${sk.why}`).join('; ')})` : ''}.`,
       };
     }
+    cameBack = flipped.map((f) => f.r);
     backTo.push(...flipped.map((f) => (f.r && f.r.warehouse) || (f.it && f.it.warehouse)));
     // RET-8 — each flipped than priced: its own rate when the row has one
     // (always), else the fill the approving admin entered for its buyer and
@@ -1574,6 +1581,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     // status='reverted' so reports/audits can see the trail.
     const result = await revertSaleBundle(aj.saleRefId, item.user);
     if (!result.ok) return { ok: false, message: result.message || 'Revert failed.' };
+    cameBack = result.back;
     backTo.push(...(result.stores || []));
     // EDB-2 — an item a bale-number correction touched, found sold to nobody
     // of this sale under either number, is left as it is and said so.
@@ -3033,8 +3041,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       await require('./warehouseRemoval').tellGoodsBack({ key: requestId, requestId, action: aj.action, stores: backTo, ...(backRows ? { rows: backRows } : {}) });
     } catch (e) { logger.warn(`WH-R1 goods-back notice for ${requestId} failed: ${e.message}`); }
   };
+  const said = cameBack && { cameBack: cameBack.map(({ packageNo, thanNo, warehouse, baleUid }) => ({ packageNo, thanNo, warehouse, baleUid })) };
   try {
-    await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel);
+    await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel, said);
   } catch (e) {
     // EDB-3 — a write can land although its answer was lost. Then the
     // request IS closed: "tap Approve again" would only answer "already
@@ -3599,7 +3608,7 @@ async function revertSaleBundle(requestId, userId) {
       }
     }
   }
-  return { ok: true, revertedThans: returnedThans.length, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}), ...(failed.length ? { failed } : {}) };
+  return { ok: true, revertedThans: returnedThans.length, back: returnedThans, stores: [...new Set(returnedThans.map((t) => t && t.warehouse).filter(Boolean))], ...(skipped.length ? { skipped, customer } : {}), ...(failed.length ? { failed } : {}) };
 }
 
 async function getWarehouses() {

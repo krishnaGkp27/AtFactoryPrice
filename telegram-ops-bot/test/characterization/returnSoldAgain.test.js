@@ -1,9 +1,8 @@
 'use strict';
 
 /**
- * RET-9 — the stock cell stands unless something on record can have written
- * over it, and the sale that answers for a than is the one it is sold under
- * NOW.
+ * RET-9 — the stock cell stands unless its row was written again since the
+ * sale, and the sale that answers for a than is the one it is sold under NOW.
  *
  * A than that came back and was sold again to the same buyer on the same sale
  * day carries the second sale's rate. That sale can be hard to see: still
@@ -36,7 +35,9 @@ const chargedAt = async (...tokens) => {
 };
 /** Take the last history line of a kind away: its append was refused, which stops no sale and no return. */
 const loseLine = (kind) => { const h = history(); h.splice(h.findLastIndex((r) => r[9] === kind), 1); };
-const write = (token, rate) => { cellsOf(token)[9] = String(rate); w.inventoryRepository.invalidateCache(); };
+/** Another figure on a sold row: by a later sale or a price update of before the repair, or by hand on the sheet. */
+const write = (token, rate) => { w.writtenOver(cellsOf(token), rate); w.inventoryRepository.invalidateCache(); };
+const byHand = (token, rate) => { cellsOf(token)[9] = String(rate); w.inventoryRepository.invalidateCache(); };
 
 /* ── sold, back, and sold again on one day ─────────────────────────────── */
 
@@ -59,11 +60,11 @@ test('a than that came back and was sold again the same day comes back at the SE
       for (const whichBot of ['both sales from before the repair', 'the second sale by the repaired bot']) {
         reset(bale('8801', 3));
         const first = await sellThans(['8801/1'], 1450);
-        asOlderSales({ priced: false });
+        asOlderSales();
         await comeBack(first);
         const again = await sellThans(['8801/1'], 1300);
         assert.equal(again.res.ok, true, again.res.message);
-        if (whichBot.startsWith('both')) asOlderSales({ priced: false });
+        if (whichBot.startsWith('both')) asOlderSales();
         second(again.id);
         assert.deepEqual(await chargedAt('8801/1'), [1300], `${how} · ${what} · ${whichBot}`);
       }
@@ -77,7 +78,7 @@ test('…and so does a whole bale, when the RETURN\'s own history line was refus
   await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
   loseLine('return');
   await sellBales(['8801'], { 44200: 1300 });
-  asOlderSales({ priced: false });
+  asOlderSales();
   assert.deepEqual(await chargedAt('8801/1', '8801/2', '8801/3'), [1300, 1300, 1300]);
 });
 
@@ -86,10 +87,8 @@ test('…only the than that came back: its neighbour is still the first sale\'s,
   await sellThans(['8801/1', '8801/2'], 1450);
   await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' });
   await sellThans(['8801/1'], 1300);
-  asOlderSales({ priced: false });
+  asOlderSales();
   write('8801/2', 1300); // as every sale of the bale did before the repair
-  cellsOf('8801/2')[15] = new Date().toISOString();
-  w.inventoryRepository.invalidateCache();
   assert.deepEqual(await chargedAt('8801/1', '8801/2'), [1300, 1450]);
 });
 
@@ -120,7 +119,7 @@ test('a bale re-described between a sale and the same list sent again: the than 
 test('through the doors: the card, the ledger and the reply all say the second sale\'s 39,000', async () => {
   reset(bale('8801', 1));
   await sellThans(['8801/1'], 1450);
-  asOlderSales({ priced: false });
+  asOlderSales();
   await CAME_BACK['an approved return']();
   const again = await sellThans(['8801/1'], 1300);
   SECOND_SALE['left waiting: Google refused the write that closes it'](again.id);
@@ -166,69 +165,44 @@ test('an undo that stopped half way: what it left sold comes back at that sale\'
   await tick();
   await run({ action: 'return_package', packageNo: '8802', warehouse: 'Lagos' });
   await sellBales(['8802'], { 44200: 1300 });
-  asOlderSales({ priced: false });
+  asOlderSales();
   assert.deepEqual(await chargedAt('8802/1', '8803/2'), [1300, 1450], '8802 is the next sale\'s now');
 });
 
-/* ── a cell nothing on record wrote over ───────────────────────────────── */
+/* ── a cell nothing wrote over ─────────────────────────────────────────── */
 
-test('a rate put right by hand on the sheet stands; a later sale of the bale, or a price update of these goods, makes it give way', async () => {
-  const world = async (then) => {
-    reset([...bale('8801', 3), ...bale('8802', 1), ...bale('8803', 1, { design: '9006' })]);
+test('a rate put right by hand on the sheet stands until the bot writes over it', async () => {
+  const world = async (then, { kept = true } = {}) => {
+    reset([...bale('8801', 3), ...bale('8802', 1)]);
     await sellThans(['8801/1'], 14500); // a nought too many, typed at the approval
-    asOlderSales({ priced: false });
+    if (!kept) w.fake._store.set('BaleMovements', [w.MOVES]); // a sale from before the bale history was kept
+    asOlderSales();
+    byHand('8801/1', 1450); // put right on the sheet, as the ledger was
     await then();
-    asOlderSales({ priced: false });
-    write('8801/1', 1450); // put right on the sheet, as the ledger was
+    asOlderSales();
     return (await chargedAt('8801/1'))[0];
   };
-  const price = (filters, o) => async () => { request({ action: 'update_price', filters, price: 1600 }, { status: 'approved', ...o }); };
-  assert.equal(await world(async () => {}), 1450, 'nothing on record since');
-  assert.equal(await world(() => sellThans(['8802/1'], 1300)), 1450, 'a sale of another bale');
-  assert.equal(await world(price({ design: '9006' })), 1450, 'a price update of another design');
-  assert.equal(await world(price({ design: '44200', shade: '7' })), 1450, '…of another shade');
-  assert.equal(await world(price({ packageNo: '8802' })), 1450, '…of another bale');
-  assert.equal(await world(price({ design: '44200' }, { status: 'rejected' })), 1450, 'a price update that was turned down');
-  assert.equal(await world(async () => {
-    await run({ action: 'return_than', packageNo: '8801', thanNo: 2, warehouse: 'Lagos' }).catch(() => {});
-    history().push([new Date().toISOString(), '2026-12-30', '8801', '44200', '1', 'Jul26', '2', 'available @ Lagos', 'in_transit @ Kano', 'transfer', 'T', 'x', '']);
-  }), 1450, 'the rest of the bale moved: no sale, no price');
-  assert.equal(await world(() => sellThans(['8801/2'], 1300)), 14500, 'a later sale of the bale wrote its rate on every than of it');
-  assert.equal(await world(price({ design: '44200' })), 14500, 'a price update of the design wrote on sold goods too');
-  assert.equal(await world(price({ packageNo: '8801' })), 14500);
-  assert.equal(await world(async () => {
-    await price({ design: '44200' })();
-    const last = w.fake._store.get('ApprovalQueue').at(-1);
-    last[5] = '2026-11-01T08:00:00.000Z';
-  }), 14500, 'raised before the sale, approved after it: the approval wrote');
-  assert.equal(await world(async () => {
-    await sellThans(['8801/2'], 1300);
-    const h = history();
-    h.push(...h.splice(1).reverse());
-  }), 14500, 'whatever the order of the history\'s rows');
-  assert.equal(await world(async () => {
-    await baleRenumber.record({ from: '8801', to: '8811', design: '44200', container: 'Jul26', shade: '1', thans: 3, state: 'sold @ Lagos', user: 'admin:777', stores: ['Lagos'] });
-    w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === '8801').forEach((r) => { r[0] = '8811'; });
-    w.inventoryRepository.invalidateCache();
-    await tick();
-    await sellThans(['8811/2'], 1300);
-    w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === '8811').forEach((r) => { r[0] = '8801'; });
-    w.fake._store.get('BaleMovements').splice(w.fake._store.get('BaleMovements').findIndex((r) => r[9] === 'renumber'), 1);
-  }), 1450, 'a later sale under a number this bale never had, as far as anyone can tell');
+  for (const kept of [true, false]) {
+    assert.equal(await world(async () => {}, { kept }), 1450, 'nothing since');
+    assert.equal(await world(() => sellThans(['8802/1'], 1300), { kept }), 1450, 'a sale of another bale');
+    // The repaired bot writes no sold row, whatever its records say.
+    assert.equal(await world(() => sellThans(['8801/2'], 1300), { kept }), 1450, 'a later sale of the same bale');
+    assert.equal(await world(() => w.newPrice('44200', 1600), { kept }), 1450, 'a price update of the design');
+    // The bot of before wrote over it: what was put right by hand is gone, and the credit is what the sale charged.
+    assert.equal(await world(async () => write('8801/1', 1600), { kept }), 14500);
+  }
 });
 
-test('…a sale from before the bale history was kept: its own request is no reason, a later sale\'s is', async () => {
-  const world = async (later) => {
-    reset(bale('8801', 2));
-    await sellThans(['8801/1'], 14500);
-    if (later) await sellThans(['8801/2'], 1300);
-    w.fake._store.set('BaleMovements', [w.MOVES]);
-    asOlderSales({ priced: false });
-    write('8801/1', 1450);
-    return (await chargedAt('8801/1'))[0];
-  };
-  assert.equal(await world(false), 1450, 'put right by hand, and nothing since');
-  assert.equal(await world(true), 14500);
+test('…and a rate written over is known by the row alone: its writer may have left nothing on record', async () => {
+  // A later sale whose history line Google refused; a price update that wrote and was never closed; one bale
+  // sold in shade 1, priced by shade, and re-described as shade 5 since.
+  reset(bale('8801', 3));
+  await sellThans(['8801/1'], 1450);
+  asOlderSales();
+  write('8801/1', 1600);
+  assert.deepEqual(await chargedAt('8801/1'), [1450]);
+  cellsOf('8801/1')[4] = '5';
+  assert.deepEqual(await chargedAt('8801/1'), [1450]);
 });
 
 test('…and a later sale under the bale\'s corrected number', async () => {
@@ -240,7 +214,7 @@ test('…and a later sale under the bale\'s corrected number', async () => {
   w.inventoryRepository.invalidateCache();
   await tick();
   await sellThans(['8811/2'], 1300);
-  asOlderSales({ priced: false });
+  asOlderSales();
   write('8811/1', 1300);
   assert.deepEqual(await chargedAt('8811/1', '8811/2'), [1450, 1300]);
 });
@@ -256,7 +230,9 @@ test('two approvals at once: a request closed while another ran does not lend it
   lines[1][0] = '2026-12-01T10:00:12.000Z';
   queueRow(a.id)[6] = '2026-12-01T10:00:44.000Z';
   queueRow(b.id)[6] = '2026-12-01T10:00:15.000Z';
-  asOlderSales({ priced: false });
+  cellsOf('8801/1')[15] = '2026-12-01T10:00:02.000Z';
+  cellsOf('8820/1')[15] = '2026-12-01T10:00:11.000Z';
+  asOlderSales();
   assert.deepEqual(await chargedAt('8801/1', '8820/1'), [1450, 1600]);
 });
 

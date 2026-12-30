@@ -197,20 +197,36 @@ test('returnedThans: every than an approved return names, by the moment it was c
     r({ action: 'return_than', packageNo: '776', thanNo: 1 }, { status: 'rejected' }),
     r({ action: 'sell_than', packageNo: '777', thanNo: 1 }), r({ action: 'return_thans_note', packageNo: '778' }),
   ]);
+  const named = { baleUid: '', at: T, listed: false };
   assert.deepEqual(got, [
-    { packageNo: '771', thanNo: 2, warehouse: 'Lagos', baleUid: undefined, at: T },
-    { packageNo: '772', thanNo: 0, warehouse: 'Lagos', baleUid: undefined, at: T },
-    { packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: undefined, at: T },
-    { packageNo: '773', thanNo: 3, warehouse: 'Lagos', baleUid: undefined, at: T },
-    { packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', baleUid: 'U1', at: T },
+    { packageNo: '771', thanNo: 2, warehouse: 'Lagos', ...named },
+    { packageNo: '772', thanNo: 0, warehouse: 'Lagos', ...named },
+    { packageNo: '773', thanNo: 1, warehouse: 'Lagos', ...named },
+    { packageNo: '773', thanNo: 3, warehouse: 'Lagos', ...named },
+    { packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', ...named, baleUid: 'U1' },
   ]);
   assert.deepEqual([...R.undoneSales([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })])], [['S1', T]], 'an undo by the moment it was closed too');
+});
+
+test('…a return or an undo that lists what came back is read by its list, whatever it names', () => {
+  const at = '2026-12-05T10:00:00.000Z';
+  const T = Date.parse(at);
+  const r = (actionJSON) => ({ requestId: 'x', status: 'approved', createdAt: at, resolvedAt: at, actionJSON });
+  const cameBack = [{ packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1' }, { packageNo: '773', thanNo: 2, warehouse: 'Lagos', baleUid: 'BAL-LEGACY-9' }];
+  const listed = { warehouse: 'Lagos', at: T, listed: true };
+  const want = [{ packageNo: '773', thanNo: 1, baleUid: 'U1', ...listed }, { packageNo: '773', thanNo: 2, baleUid: '', ...listed }];
+  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1, 2, 3], warehouse: 'Lagos', cameBack })]), want);
+  const undo = r({ action: 'revert_sale_bundle', saleRefId: 'S1', cameBack });
+  assert.deepEqual(R.returnedThans([undo]), want);
+  assert.deepEqual([...R.undoneSales([undo])], [], 'it did not undo the sale as a whole');
+  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1], cameBack: [] })]), [], 'nothing came back');
+  assert.deepEqual(R.returnedThans([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })]), [], 'an older undo is read by undoneSales');
 });
 
 test('cameBackAfter: this than, in this store, after the sale, and written again since', () => {
   const day = (n) => Date.parse(`2026-12-0${n}T10:00:00.000Z`);
   const r = { packageNo: '801', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1', updatedAt: '2026-12-08T10:00:00.000Z' };
-  const back = { packageNo: '771', thanNo: 1, warehouse: 'lagos', at: day(5) };
+  const back = { packageNo: '771', thanNo: 1, warehouse: 'lagos', baleUid: '', at: day(5) };
   const ask = (x, o = {}, since = day(3)) => R.cameBackAfter(since, { ...r, ...o }, ['801', '771'], [{ ...back, ...x }]);
   assert.equal(ask({}), true, 'under a number the bale went by then');
   assert.equal(ask({ thanNo: 0 }), true, 'the whole bale');
@@ -221,6 +237,8 @@ test('cameBackAfter: this than, in this store, after the sale, and written again
   assert.equal(ask({ warehouse: 'IDUMOTA' }), false, 'the same number in another store');
   assert.equal(ask({}, {}, day(6)), false, 'before the sale');
   assert.equal(ask({}, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'named, and left where it was');
+  assert.equal(ask({ listed: true }, { updatedAt: '' }), true, 'listed: it came back, whatever wrote the row since');
+  assert.equal(ask({ listed: true }, {}, day(6)), false, '…but before the sale');
   assert.equal(ask({ baleUid: 'U1', packageNo: '900' }), true, 'one id is one row, whatever its number');
   assert.equal(ask({ baleUid: 'U2' }), false, 'and two ids are two');
   assert.equal(ask({ baleUid: 'U2' }, { baleUid: 'BAL-LEGACY-7' }), true, 'a sheet position is no id');

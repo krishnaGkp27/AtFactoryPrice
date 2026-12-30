@@ -34,6 +34,7 @@ const fake = createFakeSheets({
   Transactions: [['Timestamp']],
 });
 installFakeSheets(fake);
+require(path.join(SRC, 'repositories/sheetsClient'))._internals.governor.sleep = async () => {}; // a sheet that cannot be read is asked again at once
 installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
 const controller = loadController();
 const req = (p) => require(path.join(SRC, p));
@@ -54,6 +55,14 @@ const sessionStore = req('utils/sessionStore');
 
 /** What reached the ledger, the audit log, since the last reset. */
 const book = { debits: [], credits: [], audit: [] };
+/** The debits noted so far as rows of the Ledger sheet, worded as `recordSale` words them; the note starts afresh. */
+function postDebits() {
+  if (!fake._store.has('Ledger_Entries')) fake._store.set('Ledger_Entries', [['entry_id']]);
+  for (const d of book.debits.splice(0)) {
+    fake._store.get('Ledger_Entries').push([`LE-${fake._store.get('Ledger_Entries').length}`, d.txnId, '2026-12-01', '1100', 'Customer Receivable', d.yards * d.pricePerYard, 0,
+      `Sale: ${d.yards} yds ${d.design || ''}  pkg  to ${d.customer} | Not yet paid`, '555', '', d.customerId]);
+  }
+}
 const accounting = req('services/accountingService');
 accounting.recordSale = async (d) => { book.debits.push(d); return {}; };
 accounting.recordReturn = async (d) => { if (d.yards * d.pricePerYard > 0) book.credits.push(d); };
@@ -78,10 +87,12 @@ function reset(rows) {
   fake._store.set('ApprovalQueue', [QUEUE]);
   fake._store.set('BaleMovements', [MOVES]);
   fake._store.set('Transactions', [['Timestamp']]);
+  fake._store.set('Ledger_Entries', [['entry_id']]);
   ['555', '777', '888'].forEach((id) => sessionStore.clear(id));
   try { req('services/approvalGate')._internals.recent.clear(); } catch (_) { /* no memory to clear */ }
   Object.assign(book, { debits: [], credits: [], audit: [] });
   inventoryRepository.invalidateCache();
+  req('repositories/approvalQueueRepository')._internals.forget();
 }
 
 const queue = () => fake._store.get('ApprovalQueue');
@@ -151,21 +162,21 @@ const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Numbe
 const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
 /**
  * Every sale approved so far becomes one from before RET-9: its request does
- * not say that its rows carry the rate it charged, and a price update is on
- * record since, which wrote over them.
+ * not say that its rows carry the rate it charged.
  */
-const asOlderSales = ({ priced = true } = {}) => {
+const asOlderSales = () => {
   queue().slice(1).forEach((r) => {
     const aj = JSON.parse(r[2]);
     delete aj.chargedOnRows;
     r[2] = JSON.stringify(aj);
   });
-  if (priced) request({ action: 'update_price', filters: {}, price: 1 }, { status: 'approved' });
 };
-/** Write over the rate cell of sold thans, as a later sale or a price update did until RET-9. */
+/** What a later sale and a price update did to a sold row until RET-9: another rate, and the row stamped. */
+const writtenOver = (cells, rate) => Object.assign(cells, { 9: String(rate), 15: new Date().toISOString() });
+/** The same for these thans, sold before RET-9. */
 const overwriteRate = (tokens, rate, wh) => {
   asOlderSales();
-  tokens.forEach((t) => { cellsOf(t, wh)[9] = String(rate); });
+  tokens.forEach((t) => writtenOver(cellsOf(t, wh), rate));
   inventoryRepository.invalidateCache();
 };
 const credited = () => book.credits.reduce((s, c) => s + c.yards * c.pricePerYard, 0);
@@ -227,6 +238,6 @@ async function approve(id, uid) {
 module.exports = {
   fake, req, controller, inventoryRepository, inventoryService, sessionStore, book, INV, MOVES, createFakeBot, cb,
   than, reset, request, run, rates, queueRow, requestOf, tick, newId,
-  sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, asOlderSales, overwriteRate, credited,
-  typedReturn, tileReturn, approve, message, textsTo, plain,
+  sellThans, sellBales, snapSale, sellOneThan, newPrice, cellsOf, rateCell, statusOf, asOlderSales, writtenOver, overwriteRate, credited,
+  typedReturn, tileReturn, approve, message, textsTo, plain, postDebits,
 };

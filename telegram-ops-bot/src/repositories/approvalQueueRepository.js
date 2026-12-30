@@ -101,20 +101,32 @@ async function getAllPending() {
  * @param {string} [approver] already-resolved display label — see
  *   `approverStamp.labelFor()`. Omitted leaves H untouched, never blanked.
  */
-async function updateStatus(requestId, status, resolvedAt, approver) {
-  const rows = await sheets.readRange(SHEET, 'A2:H');
-  const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
-  if (idx === -1) return false;
-  const rowIndex = idx + 2;
-  const updates = [{ range: `E${rowIndex}`, values: [[status]] }];
-  const stamp = resolvedAt || new Date().toISOString();
-  if (approver) {
-    updates.push({ range: `G${rowIndex}:H${rowIndex}`, values: [[stamp, String(approver)]] });
-  } else {
-    updates.push({ range: `G${rowIndex}`, values: [[stamp]] });
-  }
-  await sheets.batchUpdateRanges(SHEET, updates);
-  return true;
+function updateStatus(requestId, status, resolvedAt, approver, patch = null) {
+  const write = async () => {
+    const rows = await sheets.readRange(SHEET, 'A2:H');
+    const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
+    if (idx === -1) return false;
+    const rowIndex = idx + 2;
+    const updates = [{ range: `E${rowIndex}`, values: [[status]] }];
+    const stamp = resolvedAt || new Date().toISOString();
+    if (approver) {
+      updates.push({ range: `G${rowIndex}:H${rowIndex}`, values: [[stamp, String(approver)]] });
+    } else {
+      updates.push({ range: `G${rowIndex}`, values: [[stamp]] });
+    }
+    // RET-9 — what the executor did, in the SAME write: a request marked
+    // approved says it for itself, or not at all. One that does not fit the
+    // cell, or a cell that cannot be read, is left out; the status is not.
+    if (patch) {
+      try {
+        const details = JSON.stringify({ ...JSON.parse(rows[idx][2] || '{}'), ...patch });
+        if (details.length <= ACTION_JSON_MAX) updates.push({ range: `C${rowIndex}`, values: [[details]] });
+      } catch (_) { /* unreadable details are never written over */ }
+    }
+    await sheets.batchUpdateRanges(SHEET, updates);
+    return true;
+  };
+  return patch ? withDetails(requestId, write) : write();
 }
 
 /** RPT-2 — resolved (non-pending) rows, for the Supplies browser. */
