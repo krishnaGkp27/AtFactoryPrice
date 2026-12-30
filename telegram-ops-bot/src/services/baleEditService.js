@@ -33,6 +33,7 @@ const { baleKey } = require('./baleIdentity');
 const idGenerator = require('../utils/idGenerator');
 const logger = require('../utils/logger');
 const { upper } = require('../utils/text');
+const { isRow } = require('../utils/rowId');
 const mutex = require('../utils/asyncMutex');
 const stockImport = require('./stockImportService');
 const { shelfPriceOf } = require('./pricingService');
@@ -174,7 +175,7 @@ async function verifySnapshot(aj, rows = null) {
     const l = live.find((r) => String(r.rowIndex) === String(s.rowIndex));
     if (!l) return { ok: false, reason: `than ${s.thanNo} is no longer on row ${s.rowIndex}`, live };
     if (l.thanNo !== s.thanNo || l.yards !== s.yards || l.status !== s.status || upper(l.packageNo) !== upper(s.packageNo)
-      || (s.baleUid && l.baleUid !== s.baleUid)) {
+      || (s.baleUid && !isRow(l, s.baleUid))) { // RET-9 — a row from before ids got one when a than of it was sold
       return { ok: false, reason: `than ${s.thanNo} changed (${s.status} ${s.yards} yd → ${l.status} ${l.yards} yd)`, live };
     }
   }
@@ -602,7 +603,7 @@ function alreadyRenamed(aj, fresh, from, to) {
     const l = byIndex.get(String(rec.rowIndex));
     if (!l || numKey(l.packageNo) === numKey(from) || numKey(l.packageNo) !== numKey(to)) return null;
     if ((Number(l.thanNo) || 0) !== (Number(rec.thanNo) || 0)) return null;
-    if (str(rec.baleUid) && str(l.baleUid) !== str(rec.baleUid)) return null;
+    if (str(rec.baleUid) && !isRow(l, rec.baleUid)) return null;
     live.push(l);
   }
   return live;
@@ -686,7 +687,7 @@ async function applyNumber(aj, approvedBy, opts = {}) {
   else {
     for (const rec of recorded) {
       const l = extra.find((r) => String(r.rowIndex) === String(rec.rowIndex));
-      if (!l || upper(l.packageNo) !== upper(rec.packageNo) || (str(rec.baleUid) && str(l.baleUid) !== str(rec.baleUid))) {
+      if (!l || upper(l.packageNo) !== upper(rec.packageNo) || (str(rec.baleUid) && !isRow(l, rec.baleUid))) {
         scopeReason = `the than on row ${rec.rowIndex} is no longer the one it was`;
         break;
       }

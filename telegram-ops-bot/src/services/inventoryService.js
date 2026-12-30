@@ -1014,11 +1014,24 @@ async function executeApprovedAction(requestId, approvedBy, enrichment) {
   }
 }
 
-async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
+/**
+ * RET-9 — one at a time, each from its first read to its closing write: a
+ * return, an undo, and the second ✅ Approve or the ❌ Reject of a sale that
+ * lists its goods. A return says what it brought back only in its closing
+ * write, and works from what it read at its start: decided while a return of
+ * its goods was still running, a stopped sale took them for put back by hand.
+ * Taken inside the request's own lock; nothing that holds it takes another
+ * request's.
+ */
+const GOODS_TURN = 'goods-back';
+const takesGoodsTurn = (aj) => ['return_than', 'return_package', 'return_thans', 'return_bundle', 'revert_sale_bundle'].includes(aj.action) || !!aj.sold;
+
+async function executeApprovedActionInner(requestId, approvedBy, enrichment, inTurn = false) {
   const pending = await approvalQueueRepository.getAllPending();
   const item = pending.find((p) => p.requestId === requestId);
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   const aj = item.actionJSON || {};
+  if (!inTurn && takesGoodsTurn(aj)) return mutex.runExclusive(GOODS_TURN, () => executeApprovedActionInner(requestId, approvedBy, enrichment, true)); // read again in its turn
   // EDB-3 — while a bale switch waits, both its bales are frozen: a request
   // that names either of them changes nothing until the switch is decided.
   // Checked once, here, on the waiting list just read, before any action
@@ -3316,12 +3329,13 @@ async function rejectApproval(requestId, rejectedBy) {
   return mutex.runExclusive(requestId, () => rejectApprovalInner(requestId, rejectedBy));
 }
 
-async function rejectApprovalInner(requestId, rejectedBy) {
+async function rejectApprovalInner(requestId, rejectedBy, inTurn = false) {
   const pending = await approvalQueueRepository.getAllPending();
   const item = pending.find((p) => p.requestId === requestId);
   if (!item) return { ok: false, message: 'Request not found or already resolved.' };
   // Type-specific cleanup before marking rejected.
   const aj = item.actionJSON || {};
+  if (!inTurn && takesGoodsTurn(aj)) return mutex.runExclusive(GOODS_TURN, () => rejectApprovalInner(requestId, rejectedBy, true)); // RET-9 — see GOODS_TURN
   // CAT-E1 — a catalogue entry an approval has already SAVED (only the
   // request itself stayed open) cannot be rejected: ✅ Approve closes it.
   if (aj.action === 'catalog_entry') {

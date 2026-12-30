@@ -384,6 +384,38 @@ test('goods on the shelf again, sold to ANOTHER customer by a sale that could no
   }
 });
 
+test('decided while a return of its goods is still running: the sale waits its turn, and then knows what came back', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const one = { items: [whole('8802')], yardsByDesign: { 9006: 60 } };
+  for (const decide of ['approve', 'reject']) {
+    stock();
+    const { id } = await stopped('BaleMovements', { aj: one });
+    const back = request({ action: 'return_package', packageNo: '8802', warehouse: 'Lagos', customer: 'Buyer One' });
+    // The other admin taps while the return has put the goods back and has not written its books yet.
+    const { appendRows } = sheets;
+    let crossing = null;
+    sheets.appendRows = async (...a) => {
+      if (a[0] === 'Transactions' && !crossing) {
+        crossing = (decide === 'approve' ? executeApprovedAction(id, '888', rates(RATES, PAID)) : rejectApproval(id, '888')).catch((e) => ({ threw: e.message }));
+        await new Promise((r) => { setTimeout(r, 150); });
+        assert.equal(queueRow(id)[4], 'pending', 'it waits for the return');
+      }
+      return appendRows(...a);
+    };
+    let res;
+    try { assert.equal((await executeApprovedAction(back, '777')).ok, true); res = await crossing; } finally { sheets.appendRows = appendRows; }
+    redraw();
+    if (decide === 'reject') {
+      assert.match(res.message, /left the shelf at an earlier ✅ Approve, so it cannot be rejected/);
+      assert.equal(queueRow(id)[4], 'pending');
+    } else {
+      // Finished from its list: debited once against the credit, the goods stay on the shelf.
+      assert.equal(res.ok, true, res.message || res.threw);
+      assert.deepEqual([states('8802/1', '8802/2'), booked(id), owes('Buyer One'), queueRow(id)[4]], [['available', 'available'], { 9006: 120000, PAY: -50000 }, -50000, 'approved']);
+    }
+  }
+});
+
 test('a store renamed between the two Approves: its goods are sold again from where they stand now', async () => {
   stock();
   const { id } = await stopped('BaleMovements');

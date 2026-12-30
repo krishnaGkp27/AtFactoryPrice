@@ -121,6 +121,26 @@ test('apply refuses when the bale moved since the edit was proposed', async () =
   assert.equal(String(than3[6]), '25', 'nothing written');
 });
 
+test('RET-9: a row from before ids that got its id since (a than of the bale was sold and came back) is still the row the edit named', async () => {
+  const sheet = sheets._store.get('Inventory');
+  await bale();
+  sheet.filter((x) => x[0] === '6061').forEach((x) => { x[17] = ''; }); // no ids: each row is read under its place on the sheet
+  inventoryRepository.invalidateCache();
+  const rows = (await inventoryRepository.getAll()).filter((r) => r.packageNo === '6061');
+  const snap = svc.snapshotOf(rows);
+  assert.match(String(snap[0].baleUid), /^BAL-LEGACY-/);
+  const aj = { action: 'edit_bale', packageNo: '6061', warehouse: 'Kano office', baleKey: baleKey(rows[0]), snapshot: snap, edits: { yards: { [snap[2].rowIndex]: 26 } } };
+  sheet.find((x) => x[0] === '6061' && x[5] === '1')[17] = 'BAL-20261201-6061-AB12';
+  inventoryRepository.invalidateCache();
+  const r = await svc.apply(aj, '888');
+  assert.equal(r.ok, true, r.message);
+  // Another row under that place is not it.
+  sheet.find((x) => x[0] === '6061' && x[5] === '2')[17] = 'BAL-20261201-6061-CD34';
+  inventoryRepository.invalidateCache();
+  const other = await svc.apply({ ...aj, snapshot: snap.map((x, i) => (i === 1 ? { ...x, baleUid: 'BAL-20261201-6061-ZZ99' } : x)) }, '888');
+  assert.equal(other.ok, false);
+});
+
 /* ── EDB-2: the bale number itself ───────────────────────────────────── */
 
 const AQ_HEADER = ['requestId', 'user', 'actionJSON', 'riskReason', 'status', 'createdAt', 'resolvedAt'];

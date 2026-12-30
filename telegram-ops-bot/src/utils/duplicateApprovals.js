@@ -44,6 +44,9 @@ const VOLATILE_KEYS = new Set([
   // RET-8 review 1 — the rate an admin entered for a return's gap, and who
   // entered it, are what was decided at approval, never what was asked.
   'rateFill', 'rateFillBy',
+  // RET-9 — what an approval that stopped half-way wrote on a waiting request:
+  // the goods it sold, the figures entered, what a return brought back.
+  'sold', 'enrichment', 'cameBack',
   'stage', 'dispatchedAt', 'bales', 'dispatched', 'short',
   'createdAt', 'created_at', 'timestamp', 'ts', 'updatedAt',
   'sale_doc_file_id', 'sale_doc_file_unique_id',

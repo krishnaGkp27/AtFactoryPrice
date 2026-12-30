@@ -37,6 +37,14 @@ test('four identical submissions seconds apart are one duplicate group', () => {
   assert.deepEqual(groups[0].map((r) => r.requestId), ['A', 'B', 'C', 'D']);
 });
 
+test('RET-9: what an approval that stopped half-way wrote on one copy does not hide the duplicate', () => {
+  const rows = [
+    row('A', '111', 'sale_bundle', { customer: 'CJE', items: [{ type: 'package', packageNo: '5801' }], sold: { at: 'x', to: 'CJE', goods: [] }, enrichment: { ratePerUnitByDesign: { 9006: 1450 } } }, 0),
+    row('B', '111', 'sale_bundle', { customer: 'CJE', items: [{ type: 'package', packageNo: '5801' }] }, 3),
+  ];
+  assert.deepEqual(findDuplicateGroups(rows).map((g) => g.map((r) => r.requestId)), [['A', 'B']]);
+});
+
 test('key order and whitespace do not hide a duplicate', () => {
   const rows = [
     row('A', '111', 'sale_bundle', { customer: 'CJE', rate: 1200 }, 0),

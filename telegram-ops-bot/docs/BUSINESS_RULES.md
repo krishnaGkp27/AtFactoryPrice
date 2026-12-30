@@ -936,7 +936,9 @@ inventory sheet. but you can add in different sheet."*
   the write that marks the goods sold also lists them on the sale's own
   request, each than by its row's own id, with the rate it is charged at
   (`sold`); a return and an undo list on theirs what they really brought back
-  (`cameBack`). Which sale sold a than, at what rate, and where the goods of a
+  and from which buyer (`cameBack`). Returns, undos, and the second Approve
+  or the Reject of a sale that stopped half-way run one at a time. Which sale
+  sold a than, at what rate, and where the goods of a
   sale are now is read from these lists, never from a bale number, a day or
   what a request merely names. For a sale from before the lists the rate is
   read from the approved sale's record, and the bale history tells which sale

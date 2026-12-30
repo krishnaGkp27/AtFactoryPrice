@@ -72,7 +72,10 @@ What asks them:
   decimals shows 3.2 as 3) is read as it is stored before it is called another figure;
 - **↩️ Revert this sale:** the goods of the list its customer still has go back in ONE write, all of them
   or none, each reversed at its rate; the rest is named with the reason;
-- **a second ✅ Approve** of a sale that stopped half-way, and ❌ Reject of it (below);
+- **a second ✅ Approve** of a sale that stopped half-way, and ❌ Reject of it (below). These two, every
+  return and every undo run ONE AT A TIME, each from its first read to its closing write (one lock,
+  `goods-back`): a return says what it brought back only when it closes, so a sale decided while a return
+  of its goods was still running would take them for put back by hand;
 - **the admin's typed `/revert_packages`:** goods of a sale that lists them and still waits stay where they are
   (`Nothing was reverted: R-4F72 sold bale 8801 and still waits. ✅ Approve finishes it; ↩️ Revert this
   sale undoes it after that.`).
@@ -204,10 +207,10 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   debited for the yards it sold; sold afresh, for the yards of today. A return or an undo credits the
   yards on the row at that moment, so after a corrected length of a SOLD than the two differ by the
   correction (as for any completed sale; Edit Bale says so: `the customer was billed for the old figure`).
-- **Two admins at the same moment:** a stopped sale approved by one admin during the few closing writes of
-  a return of its goods that the other admin is approving is sold afresh in full, the returned goods
-  included (the return says what it brought back only in its closing write). Before and after that moment
-  it is right. One admin decides such a pair.
+- **The bot restarted in the middle of a return or an undo** (a deploy while it runs): goods it had already
+  put back are on the shelf and its next Approve finds them `not sold`, so they are not credited, as on the
+  live bot. The message names them; credit them by hand (or sell and return them again). Do not deploy
+  while a return is being approved.
 - **A waiting sale WITHOUT a list** (stopped before the deploy, or too large for one) is not protected from
   the typed `/revert_packages`: its goods are put back, and its next Approve sells and charges it again, as
   on the live bot. And `/movement` prints no hint for a waiting sale that lists its goods, also in the rare
@@ -442,8 +445,10 @@ Each is older than this repair and has its own tests.
   the whole bale takes the first one's thans for its own and charges them again (as on the live bot;
   impossible between two sales that say what they sold, and for a first sale that named its thans by
   their row ids).
-- Putting the thans of a return back in ONE write, as a sale is made and undone. Until then a return can
-  stop between two thans; what came back is credited and the rest is named.
+- Putting the thans of a return back in ONE write, together with the list of what came back, as a sale
+  is made and undone. Until then a return can stop between two thans: when Google refuses a write, what
+  came back is credited and the rest is named; when the bot is restarted at that moment, what came back
+  is not credited (§4).
 - The OTHER signer of a return whose booked credit differs from the card is not told; the approving
   admin and the decided record are.
 - A once-a-day message that some of its people could not be sent counts as sent; those are not tried
