@@ -90,6 +90,8 @@ function backdatedStamp(record) {
   return days >= 2 ? `BACKDATED-${days}d` : '';
 }
 
+const numberOf = (v) => parseFloat(String(v == null ? '' : v).replace(/,/g, '')) || 0; // the sheet may show 1,020
+
 /** Parse a Transactions row (A=0) to object. */
 function parseRow(r) {
   return {
@@ -98,7 +100,7 @@ function parseRow(r) {
     action: (r[2] || '').toString(),
     design: (r[3] || '').toString(),
     color: (r[4] || '').toString(),
-    qty: parseFloat(String(r[5] == null ? '' : r[5]).replace(/,/g, '')) || 0, // the sheet may show 1,020
+    qty: numberOf(r[5]),
     before: (r[6] || '').toString(),
     after: (r[7] || '').toString(),
     status: (r[8] || '').toString(),
@@ -110,8 +112,8 @@ function parseRow(r) {
     salesPerson: (r[12] || '').toString(),
     paymentMode: (r[13] || '').toString(),
     saleRefId: (r[14] || '').toString(),
-    pricePerYard: parseFloat(r[15]) || 0,
-    amountPaid: parseFloat(r[16]) || 0,
+    pricePerYard: numberOf(r[15]),
+    amountPaid: numberOf(r[16]),
     backdated: (r[17] || '').toString(),
     customerId: (r[18] || '').toString(),
   };

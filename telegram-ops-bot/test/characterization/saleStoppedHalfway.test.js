@@ -517,3 +517,190 @@ test('goods an undo left sold stay on the undone sale\'s books: a waiting twin d
   assert.deepEqual(debits(), [['44200', 60, 1450]], '8803 alone');
   assert.match(twin.res.bundleReport.failedItems[0].reason, /already sold to Buyer One .* a duplicate, not sold again/);
 });
+
+/* ── the last look, 30-Dec-2026: a first Approve that got only a part of the list ── */
+
+/** Approve it again and note what the invoice is asked for: yards and rates by design. */
+async function finish(id, map) {
+  const invoices = req('services/invoiceService');
+  const orig = invoices.createForSale;
+  const bills = [];
+  invoices.createForSale = async ({ item, enrichment }) => {
+    bills.push(Object.entries(item.actionJSON.yardsByDesign).map(([design, yards]) => [design, yards, enrichment.ratePerUnitByDesign[design]]).sort());
+    return null;
+  };
+  try {
+    const { res } = { res: await w.inventoryService.executeApprovedAction(id, '888', rates(map)) };
+    await tick();
+    assert.equal(res.ok, true, res.message);
+    return { told: res.erpFailures.map((f) => f.error), debits: debits(), bills, rows: w.fake._store.get('Transactions').slice(1).filter((r) => r[14] === id).map((r) => Number(r[5])) };
+  } finally { invoices.createForSale = orig; }
+}
+const onlyDebited = (...designs) => { book.debits = book.debits.filter((d) => designs.includes(d.design)); postDebits(); };
+const noTransactionsRow = (id) => { const t = w.fake._store.get('Transactions'); t.splice(0, t.length, ...t.filter((r) => r[14] !== id)); };
+
+test('a bale that was gone before the first Approve was never part of the sale: what is missing is written, without its Transactions row too', async () => {
+  const map = { 44200: 1700, 9006: 1450 };
+  for (const owner of ['Buyer Two', 'Buyer One']) { // his own earlier sale of the day: a list sent again with more bales
+    for (const row of [true, false]) {
+      reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8803', 2)]);
+      await sellBales(['8803'], { 44200: 1700 }, { to: owner });
+      book.debits = [];
+      const id = await savedNothing(['8801', '8802', '8803'].map(whole), map);
+      if (!row) noTransactionsRow(id);
+      onlyDebited('9006');
+      const done = await finish(id, map);
+      assert.deepEqual(done, { told: [], debits: [['44200', 90, 1700]], bills: [[['44200', 90, 1700], ['9006', 60, 1450]]], rows: [150] }, `${owner}, row ${row}`);
+    }
+  }
+  // It was the only goods of its design: nothing is missing, and nobody is sent to look for it.
+  reset([...bale('8802', 2, { design: '9006' }), ...bale('8803', 1)]);
+  await sellBales(['8803'], { 44200: 1700 }, { to: 'Buyer Two' });
+  const id = await savedNothing([whole('8802'), whole('8803')], map);
+  noTransactionsRow(id);
+  book.debits = book.debits.filter((d) => d.customer === 'Buyer One');
+  postDebits();
+  assert.deepEqual(await finish(id, map), { told: [], debits: [], bills: [[['9006', 60, 1450]]], rows: [60] });
+});
+
+test('…nor is a than sold weeks ago out of a bale that is now sold whole', async () => {
+  const map = { 44200: 1700, 9006: 1450 };
+  const opened = async () => {
+    reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8810', 1)]);
+    await sellThans(['8801/1'], 1700, { to: 'Buyer Two', on: '2026-11-20' });
+    book.debits = [];
+  };
+  await opened();
+  const id = await savedNothing([whole('8801'), whole('8802')], map);
+  noTransactionsRow(id);
+  onlyDebited('9006');
+  assert.deepEqual(await finish(id, map), { told: [], debits: [['44200', 60, 1700]], bills: [[['44200', 60, 1700], ['9006', 60, 1450]]], rows: [120] });
+  // Beside goods another sale of the day names too, and never sold: they are this sale's.
+  await opened();
+  onTheRoad('8802/1', true);
+  await sellThans(['8810/1', '8802/1'], map);
+  onTheRoad('8802/1', false);
+  book.debits = [];
+  const other = await savedNothing([whole('8801'), whole('8802')], map);
+  book.debits = [];
+  assert.deepEqual(await finish(other, map), { told: [], debits: [['44200', 60, 1700], ['9006', 60, 1450]], bills: [[['44200', 60, 1700], ['9006', 60, 1450]]], rows: [120] });
+});
+
+test('…but goods that were written since are not taken for such: they are told, also when another sale names all that is left', async () => {
+  const map = { 44200: 1700, 9006: 1450 };
+  const told = /^not written — this request has no Transactions row and its goods have changed since/;
+  // The bale nobody debited came back since.
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
+  const id = await savedNothing([whole('8801'), whole('8802')], map);
+  noTransactionsRow(id);
+  onlyDebited('9006');
+  await comesBack('8801', [1, 2, 3]);
+  const back = await finish(id, map);
+  assert.match(back.told[0], told);
+  assert.deepEqual([back.debits, back.rows], [[], []]);
+  // Every row of it is named by an older approved sale that found them on the road.
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8810', 1)]);
+  const all = ['8801/1', '8801/2', '8801/3', '8802/1', '8802/2'];
+  all.forEach((t) => onTheRoad(t, true));
+  await sellBales(['8810', '8801', '8802'], map);
+  all.forEach((t) => onTheRoad(t, false));
+  book.debits = [];
+  const named = await savedNothing([whole('8801'), whole('8802')], map);
+  noTransactionsRow(named);
+  onlyDebited('9006');
+  const left = await finish(named, map);
+  assert.match(left.told[0], told);
+  assert.deepEqual([left.debits, left.rows], [[], []]);
+});
+
+test('the rate of its only design is read off its own Transactions row when no goods of it can tell', async () => {
+  const typed = { 44200: 1500 };
+  // Everything came back.
+  reset([...bale('8801', 3), ...bale('8802', 2)]);
+  const id = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450 });
+  book.debits = [];
+  await comesBack('8801', [1, 2, 3]);
+  await comesBack('8802', [1, 2]);
+  assert.deepEqual((await finish(id, typed)).debits, [['44200', 150, 1450]]);
+  // The goods are his, but an older sale of the day names them too; the figure is shown with a thousands sign.
+  reset([...bale('8801', 2), ...bale('8810', 1)]);
+  ['8801/1', '8801/2'].forEach((t) => onTheRoad(t, true));
+  await sellBales(['8810', '8801'], { 44200: 1300 });
+  ['8801/1', '8801/2'].forEach((t) => onTheRoad(t, false));
+  book.debits = [];
+  const other = await savedNothing([whole('8801')], { 44200: 1450 });
+  book.debits = [];
+  w.fake._store.get('Transactions').find((r) => r[14] === other)[15] = '1,450';
+  assert.deepEqual((await finish(other, typed)).debits, [['44200', 60, 1450]]);
+  // Two designs, one of them named by that older sale: the stamp is this sale's, which wrote the rows.
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8810', 1)]);
+  ['8802/1', '8802/2'].forEach((t) => onTheRoad(t, true));
+  await sellBales(['8810', '8802'], { 44200: 1300, 9006: 1900 });
+  ['8802/1', '8802/2'].forEach((t) => onTheRoad(t, false));
+  const both = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450, 9006: 2000 });
+  book.debits = [];
+  assert.deepEqual((await finish(both, { 44200: 1450, 9006: 2050 })).debits, [['44200', 90, 1450], ['9006', 60, 2000]]);
+  // Of two designs the row carries one rate and does not say whose: the ones typed now.
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
+  const two = await savedNothing([whole('8801'), whole('8802')], { 44200: 1450, 9006: 2000 });
+  onlyDebited('9006');
+  await comesBack('8801', [1, 2, 3]);
+  assert.deepEqual((await finish(two, { 44200: 1500, 9006: 2000 })).debits, [['44200', 90, 1500]]);
+});
+
+test('an invoice issued by the second Approve carries the rates its ledger entries were written at', async () => {
+  const sold = async (change, typed, first = { 44200: 1700, 9006: 2000 }) => {
+    reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
+    const id = await savedNothing([whole('8801'), whole('8802')], first);
+    postDebits();
+    await change();
+    inventoryRepo.invalidateCache();
+    const { told, debits: written, bills } = await finish(id, typed);
+    assert.deepEqual([told, written], [[], []]);
+    return bills[0];
+  };
+  assert.deepEqual(await sold(() => comesBack('8802', [1, 2]), { 44200: 1700, 9006: 2100 }), [['44200', 90, 1700], ['9006', 60, 2000]]);
+  assert.deepEqual(await sold(() => [1, 2].forEach((n) => { cellsOf(`8802/${n}`)[3] = '9007'; }), { 44200: 1700, 9007: 2000 }), [['44200', 90, 1700], ['9006', 60, 2000]]);
+  assert.deepEqual(await sold(() => {}, { 44200: 1700, 9006: 2000 }, { 44200: 1234.56, 9006: 3.2 }), [['44200', 90, 1234.56], ['9006', 60, 3.2]]);
+});
+
+test('a debited design none of its goods carries any more was corrected: its yards never make up for those that are missing', async () => {
+  reset([...bale('8801', 3), ...bale('8802', 2, { design: '9006' })]);
+  const id = await savedNothing([whole('8801'), whole('8802')], { 44200: 1700, 9006: 2000 });
+  onlyDebited('9006');
+  [1, 2].forEach((n) => { cellsOf(`8802/${n}`)[3] = '9007'; cellsOf(`8802/${n}`)[15] = new Date().toISOString(); });
+  await comesBack('8801', [1, 2]); // as many yards as the corrected bale holds
+  const { told, debits: written } = await finish(id, { 44200: 1700, 9007: 2000 });
+  assert.match(told[0], /^not written — this request sold 150 yds by its own Transactions row, they are not all on the ledger/);
+  assert.deepEqual(written, []);
+});
+
+test('a figure the sheet shows without decimals leaves a rest that is its rounding, not goods', async () => {
+  const shownAs = async (third) => {
+    reset([than('8801', 1, { yards: 30.5 }), than('8801', 2), than('8801', 3), ...bale('8802', 2, { design: '9006' }), ...bale('8804', 1, { design: '9010' })]);
+    if (third) await sellBales(['8804'], { 9010: 2500 }, { to: 'Buyer Two' });
+    book.debits = [];
+    const id = await savedNothing(['8801', '8802', ...(third ? ['8804'] : [])].map(whole), { 44200: 1700, 9006: 2000, 9010: 2500 });
+    postDebits();
+    w.fake._store.get('Transactions').find((r) => r[14] === id)[5] = '151';
+    await comesBack('8802', [1, 2]);
+    const { told, debits: written } = await finish(id, { 44200: 1700, 9006: 2000, 9010: 2500 });
+    return [told, written];
+  };
+  assert.deepEqual(await shownAs(false), [[], []]);
+  assert.deepEqual(await shownAs(true), [[], []], 'nor is it debited as a design he never got');
+});
+
+test('a whole bale sold but for one than that is left to another request: that than is named', async () => {
+  reset([...bale('8803', 3), ...bale('8804', 2)]);
+  onTheRoad('8803/1', true);
+  const first = await sellThans(['8804/2', '8803/1'], 1700);
+  onTheRoad('8803/1', false);
+  const id = request({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: [whole('8803')] });
+  await stockEngine.sellItems([whole('8803')], 'Buyer One', '2026-12-01', { rateFor: () => 1700 }, { event: 'sale', approvalId: id, adminId: '777' });
+  await tick();
+  book.debits = [];
+  const res = await w.inventoryService.executeApprovedAction(id, '888', rates({ 44200: 1700 }));
+  assert.deepEqual(debits(), [['44200', 60, 1700]]);
+  assert.deepEqual(res.bundleReport.failedItems, [{ packageNo: '8803', thanNo: 1, type: 'than', reason: `already sold to Buyer One on 2026-12-01 under request R-${first.id.slice(0, 4).toUpperCase()} — a duplicate, not sold again` }]);
+});

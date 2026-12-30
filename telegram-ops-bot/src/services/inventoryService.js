@@ -2423,13 +2423,15 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const theirs = new Map(); // row → the other sale that sold it
     const claimed = new Map(); // row → another sale on the books that names it as well
     let bookedThans = 0;
+    let since = () => true; // was this row written after the first run began?
+    let byRun = () => false; // was it that run that wrote it last?
     let restarted = null;
     let skipPayment = false;
     // A sale can be on the books although none of its goods is sold to its
     // customer today: they came back since, and may be sold to somebody else. A
     // run that got there saved the rates it charged, or at the least wrote the
     // rows of its goods after the request was raised.
-    const { instantOf } = require('./baleRenumber')._internals;
+    const { instantOf, SALE_RUN_WINDOW_MS } = require('./baleRenumber')._internals;
     const ranBefore = !!require('./chargedRate').chargedWith(aj)
       || items.some((it) => saleRestart.itemRows(it, reqAj, inv).some((r) => instantOf(r.updatedAt) > instantOf(item.createdAt)));
     if (own.length || foreign.length || ranBefore) {
@@ -2461,8 +2463,19 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         bookedThans = parseInt(String((mine.transactions[0] || {}).before || ''), 10) || 0;
         const others = saleRestart.planRestart({ aj: reqAj, requestId, own, foreign: [], resolved, pending: pending.filter((r) => books.hasSaleBooks(r.requestId)), names, hasSaleBooks: books.hasSaleBooks });
         for (const d of [...others.duplicates, ...others.blockedBy]) claimed.set(d.row.rowIndex, d.otherRequestId);
+        // That run wrote its goods in one go, then its books. Goods it did not
+        // take, because they were sold or on the road by then, were last
+        // written before that: they are not missing, they were never part of it.
+        const books1st = Math.min(...[...mine.transactions.map((t) => t.timestamp), ...mine.ledgerSale.map((e) => e.created_at), mine.invoice && mine.invoice.createdAt]
+          .map(instantOf).filter(Number.isFinite));
+        const itsGoods = own.flatMap((x) => x.rows).filter((r) => !claimed.has(r.rowIndex)).map((r) => instantOf(r.updatedAt)).filter((t) => t <= books1st);
+        const began = itsGoods.length ? Math.min(...itsGoods) : books1st - SALE_RUN_WINDOW_MS;
+        if (Number.isFinite(began)) {
+          since = (r) => !(instantOf(r.updatedAt) < began);
+          byRun = (r) => instantOf(r.updatedAt) >= began && instantOf(r.updatedAt) <= books1st;
+        }
         const here = new Set(own.flatMap((x) => x.rows).map((r) => r.rowIndex));
-        const missing = items.some((it) => saleRestart.itemRows(it, reqAj, inv).some((r) => !here.has(r.rowIndex)));
+        const missing = items.some((it) => saleRestart.itemRows(it, reqAj, inv).some((r) => !here.has(r.rowIndex) && since(r)));
         if (!bookedThans || ownThans > bookedThans ? ownThans - claimed.size >= bookedThans : missing) claimed.forEach((other, row) => theirs.set(row, other));
       } else {
         plan = planned;
@@ -2530,49 +2543,61 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           ? `already sold to ${aj.customer} on ${aj.salesDate} under request ${shortRef(theirs.get(dup.rows[0].rowIndex))} — a duplicate, not sold again`
           : `not sold to ${aj.customer} now: it came back since, or was never part of the sale booked under this request`));
       }
-      // The rates that run charged: saved on the request, else (or for a design
-      // corrected since) as it stamped them on the rows it sold; the ones typed
-      // now where neither says. Never the stamp of a row another sale may have
-      // sold, nor the door's placeholder (a rate of 0), which debited the
-      // missing book rows at nothing.
+      // The goods it sold, by the design they carry today; '?' for one that is
+      // not found any more and does not name its own.
+      const here = new Set(ran.flatMap((x) => x.rows).map((r) => r.rowIndex));
+      const designs = new Set(items.flatMap((it) => {
+        const rows = saleRestart.itemRows(it, reqAj, inv);
+        return rows.length ? rows.filter((r) => here.has(r.rowIndex) || since(r)).map((r) => r.design) : [it.design || '?'];
+      }));
+      const debited = new Map(booked.ledgerSale.map((e) => [String(e.txn_id).slice(requestId.length + 1), Number((/^Sale: ([\d.]+) yds/.exec(e.narration) || [])[1])]));
+      // The rates that run charged: as its ledger entries have them, as saved on
+      // the request, else (or for a design corrected since) as it stamped them
+      // on the rows it sold, or wrote the one of its only design on its
+      // Transactions row; the ones typed now where none of these says. Never
+      // the stamp of a row another sale names, unless this one wrote it, nor the
+      // door's placeholder (a rate of 0), which debited the missing book rows at nothing.
       const saved = require('./chargedRate').chargedWith(aj);
       const charging = saved || enrichment;
+      const onRowRate = enrichment && Object.keys(enrichment.ratePerUnitByDesign || {}).length === 1 && booked.transactions.length ? Number(booked.transactions[0].pricePerYard) || 0 : 0;
       const stamped = {};
-      for (const design of charging ? Object.keys(byDesign) : []) {
+      for (const design of charging ? new Set([...Object.keys(byDesign), ...designs]) : []) {
         if (saved && Object.keys(saved.ratePerUnitByDesign).some((k) => k.trim() === design.trim())) continue;
-        const on = new Set(ran.flatMap((x) => x.rows).filter((r) => r.design === design && !claimed.has(r.rowIndex)).map((r) => Number(r.pricePerYard) || 0));
+        const on = new Set(ran.flatMap((x) => x.rows).filter((r) => r.design === design && (!claimed.has(r.rowIndex) || byRun(r))).map((r) => Number(r.pricePerYard) || 0));
+        if (!on.size && onRowRate) on.add(onRowRate);
         const priced = saved ? Object.values(saved.ratePerUnitByDesign).every((v) => Number(v) > 0) : getPricePerYard(enrichment, design) > 0;
         if (on.size === 1 && !on.has(0) && priced) [stamped[design]] = on;
       }
-      const bookEnrich = charging ? { ...charging, ratePerUnitByDesign: { ...charging.ratePerUnitByDesign, ...stamped } } : aj.enrichment;
+      const onLedger = Object.fromEntries(booked.ledgerSale.map((e) => [String(e.txn_id).slice(requestId.length + 1), e]).filter(([design, e]) => design !== 'sale' && e.debit > 0 && debited.get(design) > 0)
+        .map(([design, e]) => [design, Math.round((e.debit / debited.get(design)) * 100) / 100]));
+      const bookEnrich = charging ? { ...charging, ratePerUnitByDesign: { ...charging.ratePerUnitByDesign, ...stamped, ...onLedger } } : aj.enrichment;
       // Its yards by design: those on the ledger, each as its entry says, and
       // those still owed to it — what its Transactions row holds more, whatever
       // is sold today: goods came back since, or their design was corrected. Of
       // which design is told by the rows found, or when only one is left that the
       // request names; else nothing is guessed. (Its invoice is no measure: that
       // of a partly applied sale bills everything asked for.)
-      const near = (a, b) => Math.abs(a - b) < 0.01;
+      const near = (a, b, by = 0.01) => Math.abs(a - b) < by;
       const sum = (map) => [...map.values()].reduce((a, b) => a + b, 0);
-      const debited = new Map(booked.ledgerSale.map((e) => [String(e.txn_id).slice(requestId.length + 1), Number((/^Sale: ([\d.]+) yds/.exec(e.narration) || [])[1])]));
       const owed = new Map(debited.has('sale') ? [] : (Object.keys(byDesign).length ? Object.entries(byDesign) : [['', totalYards]])
         .filter(([design, yards]) => yards > 0 && !debited.has(design || 'sale')));
       let onRow = booked.transactions.length ? booked.transactions[0].qty : 0;
       const shown = (String(onRow).split('.')[1] || '').length; // the sheet can show the figure rounded: 91 for 90.5
       if (totalThans === bookedThans && Number(totalYards.toFixed(shown)) === onRow) onRow = totalYards;
       const rest = onRow - sum(debited);
-      const named = new Set(items.flatMap((it) => {
-        const rows = saleRestart.itemRows(it, reqAj, inv);
-        return rows.length ? rows.map((r) => r.design) : [it.design || '?'];
-      }).filter((design) => !debited.has(design)));
+      const rounding = Math.max(0.01, 0.51 / 10 ** shown); // a rest below that is the rounding, not goods
+      const named = [...designs].filter((design) => !debited.has(design));
+      // A debited design none of its goods carries any more was corrected: what
+      // it is called now reads as not debited, and its yards can make up the sum.
+      const corrected = !designs.has('?') && [...debited.keys()].some((design) => design !== 'sale' && !designs.has(design));
       let unsure = false;
-      if (onRow > 0 && !near(rest, sum(owed))) {
+      if (onRow > 0 && (!near(rest, sum(owed), rounding) || (corrected && owed.size))) {
         owed.clear();
-        if (rest >= 0.01 && named.size === 1 && !named.has('?')) owed.set([...named][0], rest);
-        else unsure = !(rest < 0.01);
-      } else if (!(onRow > 0) && named.size) {
+        if (rest >= rounding && named.length === 1 && named[0] !== '?') owed.set(named[0], rest);
+        else unsure = !(rest < rounding);
+      } else if (!(onRow > 0) && named.length) {
         // No row says what was sold: its goods do, while all of them are as it left them.
-        const here = new Set(ran.flatMap((x) => x.rows).map((r) => r.rowIndex));
-        unsure = failedItems.length > 0 || items.some((it) => saleRestart.itemRows(it, reqAj, inv).some((r) => !here.has(r.rowIndex)))
+        unsure = items.map((it) => saleRestart.itemRows(it, reqAj, inv)).some((rows) => !rows.length || rows.some((r) => !here.has(r.rowIndex) && since(r)))
           || [...debited].some(([design, yards]) => !near(yards, design === 'sale' ? totalYards : byDesign[design] || 0));
         if (unsure) owed.clear();
       }
@@ -2694,6 +2719,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           ok: false, allItemsFailed: true,
           message: `no item could be applied — every bale/than in this request is already sold or not found:\n${lines}`,
         };
+      }
+      // A whole bale sold but for the thans that are left to another request:
+      // those are named one by one, they are on no book of this sale.
+      const refused = new Set(sold.failed.map((f) => f.item));
+      for (const { row, otherRequestId } of plan ? plan.items.filter((x) => !refused.has(x.item)).flatMap((x) => x.duplicate) : []) {
+        failedItems.push(shape({ type: 'than', packageNo: row.packageNo, thanNo: row.thanNo },
+          `already sold to ${aj.customer} on ${aj.salesDate} under request ${shortRef(otherRequestId)} — a duplicate, not sold again`));
       }
       bundleReport = {
         requestedItems: items.length,

@@ -55,16 +55,17 @@ const sessionStore = req('utils/sessionStore');
 
 /** What reached the ledger, the audit log, since the last reset. */
 const book = { debits: [], credits: [], audit: [] };
+const writtenAt = new WeakMap(); // a debit → when it was written
 /** The debits noted so far as rows of the Ledger sheet, worded as `recordSale` words them; the note starts afresh. */
 function postDebits() {
   if (!fake._store.has('Ledger_Entries')) fake._store.set('Ledger_Entries', [['entry_id']]);
   for (const d of book.debits.splice(0)) {
     fake._store.get('Ledger_Entries').push([`LE-${fake._store.get('Ledger_Entries').length}`, d.txnId, '2026-12-01', '1100', 'Customer Receivable', d.yards * d.pricePerYard, 0,
-      `Sale: ${d.yards} yds ${d.design || ''}  pkg  to ${d.customer} | Not yet paid`, '555', '', d.customerId]);
+      `Sale: ${d.yards} yds ${d.design || ''}  pkg  to ${d.customer} | Not yet paid`, '555', writtenAt.get(d) || '', d.customerId]);
   }
 }
 const accounting = req('services/accountingService');
-accounting.recordSale = async (d) => { book.debits.push(d); return {}; };
+accounting.recordSale = async (d) => { writtenAt.set(d, new Date().toISOString()); book.debits.push(d); return {}; };
 accounting.recordReturn = async (d) => { if (d.yards * d.pricePerYard > 0) book.credits.push(d); };
 accounting.recordPayment = async () => ({});
 accounting.getCustomerLedger = async () => ({ outstandingAsOfToday: 1000000 });
