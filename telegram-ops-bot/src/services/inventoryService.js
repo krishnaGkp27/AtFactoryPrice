@@ -1385,7 +1385,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       // this line carries the credit, as before RET-8.
       if (credit.amount > 0) {
         creditNote = `↩️ Credited ${retRate.amountText(credit.amount)} to ${returnCust.name || 'the buyer'} (${results.length} than${results.length === 1 ? '' : 's'}, ${totalYards} yds`
-          + `${priced.used.length ? '' : ` × ${money.saleRate(credit.rate)}`}).`;
+          + `${priced.used.length ? '' : retRate.perYard(priced.rows.map((r) => r.pricePerYard), credit.rate)}).`;
       }
       else if (retRate.noCreditChosen(priced)) {
         // Review 2 (R2-2) — the admins chose no credit for these thans and

@@ -466,6 +466,25 @@ test('a refused ledger entry names who is owed what, on the reply and on the rec
   }
 });
 
+test('the tile prints a rate per yard only when every than carries it: an average is a figure nobody was charged', async () => {
+  const sold = async (last) => {
+    reset(bale('8801', 3));
+    await sellThans(['8801/1', '8801/2'], 1450);
+    await sellThans(['8801/3'], last);
+    const r = await tileReturn('Buyer One', '8801');
+    return { ...r, reply: await both(r.id), record: await record(r.id) };
+  };
+  const two = await sold(1500);
+  assert.match(two.confirm, /Credits Buyer One \*132,000\* \(90 yds, at the rates charged\)/);
+  assert.match(two.adminCard, /Credits Buyer One 132,000 \(90 yd, at the rates charged\)/);
+  assert.match(two.reply, /Credited 132,000 to Buyer One \(3 thans, 90 yds, at the rates charged\)/);
+  assert.match(two.record, /Credits Buyer One 132,000 \(90 yd, at the rates charged\)/);
+  const one = await sold(1450);
+  assert.match(one.confirm, /\*130,500\* \(90 yds × 1,450\/yd\)/);
+  assert.match(one.adminCard, /130,500 \(90 yd × 1,450\/yd\)/);
+  assert.match(one.reply, /130,500 to Buyer One \(3 thans, 90 yds × 1,450\/yd\)/);
+});
+
 test('the tile: a than skipped at approval is not said to be re-priced; a request without its thans\' rates is compared at its own', async () => {
   reset(bale('8801', 3));
   await sellThans(['8801/1', '8801/2'], 1450);

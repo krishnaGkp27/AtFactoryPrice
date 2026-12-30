@@ -545,7 +545,7 @@ async function showConfirm(bot, chatId, userId, opts = {}) {
   if (session.photoFileId) lines.push('📎 Photo attached');
   if (credit.rate > 0 && credit.yards > 0) {
     lines.push(`💰 Credits ${mdEscape(session.customer)} *${money.sale(credit.amount)}* `
-      + `(${fmtQty(credit.yards)} yds × ${money.saleRate(credit.rate)})`);
+      + `(${fmtQty(credit.yards)} yds${require('../services/returnRate').perYard(rows.map((t) => t.pricePerYard), credit.rate)})`);
   }
   // RET-8 — the approving admin is asked for a missing rate. RET-9 — goods the
   // sale charged nothing for are said to be that.

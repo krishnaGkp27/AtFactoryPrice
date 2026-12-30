@@ -795,7 +795,7 @@ async function buildReturnThansCard(aj, opts = {}) {
   } else if (rate > 0 && yards > 0) {
     const amount = Math.round(rate * yards);
     // CUR-1 C3 — a sale reversed at the booked Inventory rate: side B, bare.
-    const credit = `${money.sale(amount)} (${fmtQty(yards)} yd × ${money.saleRate(Math.round(rate))})`;
+    const credit = `${money.sale(amount)} (${fmtQty(yards)} yd${rr.perYard((Array.isArray(aj.thanRates) ? aj.thanRates : []).map((t) => t && t.rate), Math.round(rate))})`;
     text += `\n💰 Credits ${aj.customer || 'the buyer'} ${(opts.decided && creditBookedInstead(aj, aj)) || credit}`;
     // Final review — a decided record never projects the live balance: the
     // ledger already holds the credit, so the arrow would subtract it twice.
@@ -1014,7 +1014,7 @@ async function returnRateLines(aj, customer, gaps, lead, outstandingJoin = '\nOu
     if (!filled) {
       text += `\n⚠️ ${rr.whyNoRate(g)}: ${who} · ${g.design || '—'} · ${thansWord(g.thans)}.${decided ? '' : ` The admin who approves first ${g.soldAtNothing >= g.thans ? 'decides the credit' : 'is asked for it'}.`}`;
     } else if (r > 0) {
-      text += `\n   ${g.design || '—'} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}${rr.atNothing(g)}`;
+      text += `\n   ${g.design || '—'}${rr.atNothing(g) ? ` · ${thansWord(g.thans)}` : ''} at ${money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 })} — entered by ${by}${rr.atNothing(g)}`;
     } else {
       text += `\n⚠️ ${who} · ${g.design || '—'} · ${thansWord(g.thans)}${rr.atNothing(g)}: no credit — chosen by ${by}`;
     }

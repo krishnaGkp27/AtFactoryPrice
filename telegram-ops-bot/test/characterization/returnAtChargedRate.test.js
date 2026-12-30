@@ -180,13 +180,13 @@ test('…and a rate the admin types for them is what is credited, once the other
     await tapOn(first.bot, '777', /^rb:ry:/);
     assert.equal(credited(), 0);
     // The admin who checks the rate reads that the sale charged nothing: on his card, and on the check.
-    assert.match(w.textsTo(first.bot, '888').pop(), /44200 at 1,200\/yd — entered by .* · sold at 0/);
+    assert.match(w.textsTo(first.bot, '888').pop(), /44200 · 1 than at 1,200\/yd — entered by .* · sold at 0/);
     const second = await approve(r.id, '888');
     assert.match(second.reply, /Buyer One · 44200 · 1 than · 30 yd · sold at 0\n1,200\/yd → credit 36,000/);
     await tapOn(second.bot, '888', /^rb:rk:/);
     assert.equal(queueRow(r.id)[4], 'approved');
     assert.equal(credited(), 36000);
-    assert.match(await approvalCards.buildCardFromActionJSON(requestOf(r.id), { decided: true }), /44200 at 1,200\/yd — entered by .* · sold at 0/);
+    assert.match(await approvalCards.buildCardFromActionJSON(requestOf(r.id), { decided: true }), /44200 · 1 than at 1,200\/yd — entered by .* · sold at 0/);
   }
 });
 

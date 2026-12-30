@@ -91,6 +91,15 @@ function amountText(n) {
   return money.sale(v, { fraction: Number.isInteger(v) ? 0 : 2 });
 }
 
+/**
+ * RET-9 — ` × 1,450/yd` behind the yards of a credit, when every than carries
+ * that one rate. Several rates have an average nobody was charged: it is not
+ * printed.
+ */
+function perYard(rates, rate) {
+  return new Set((rates || []).map((r) => Number(r) || 0)).size > 1 ? ', at the rates charged' : ` × ${money.saleRate(rate)}`;
+}
+
 /** The gaps of a request, in the cards' order (buyer A–Z, then design). */
 function gapsOf(aj) {
   if (!isReturn(aj)) return [];
@@ -398,6 +407,7 @@ module.exports = {
   bookedDiffers,
   stepState,
   amountText,
+  perYard,
   round2,
   driftNote,
   buyerKey,
