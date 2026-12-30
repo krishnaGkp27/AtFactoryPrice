@@ -216,6 +216,8 @@ test('…a return or an undo that lists what came back is read by its list, what
   const listed = { warehouse: 'Lagos', at: T, listed: true };
   const want = [{ packageNo: '773', thanNo: 1, baleUid: 'U1', ...listed }, { packageNo: '773', thanNo: 2, baleUid: '', ...listed }];
   assert.deepEqual(R.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1, 2, 3], warehouse: 'Lagos', cameBack })]), want);
+  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', cameBack: [{ packageNo: '773', thanNo: 2, warehouse: 'Lagos', container: 'Mar26' }] })]),
+    [{ packageNo: '773', thanNo: 2, baleUid: '', ...listed, container: 'Mar26' }], 'one with no id of its own, by its container');
   const undo = r({ action: 'revert_sale_bundle', saleRefId: 'S1', cameBack });
   assert.deepEqual(R.returnedThans([undo]), want);
   assert.deepEqual([...R.undoneSales([undo])], [], 'it did not undo the sale as a whole');
@@ -239,6 +241,9 @@ test('cameBackAfter: this than, in this store, after the sale, and written again
   assert.equal(ask({}, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'named, and left where it was');
   assert.equal(ask({ listed: true }, { updatedAt: '' }), true, 'listed: it came back, whatever wrote the row since');
   assert.equal(ask({ listed: true }, {}, day(6)), false, '…but before the sale');
+  assert.equal(ask({ listed: true }, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'a than that is back and sold was written again: this is another bale\'s');
+  const inContainer = (theirs, his) => ask({ listed: true, container: theirs }, { arrivalBatch: his });
+  assert.deepEqual([inContainer('Mar26', 'Jul26'), inContainer('Mar26', 'mar26 '), inContainer('Mar26', ''), inContainer('', 'Jul26')], [false, true, true, true]);
   assert.equal(ask({ baleUid: 'U1', packageNo: '900' }), true, 'one id is one row, whatever its number');
   assert.equal(ask({ baleUid: 'U2' }), false, 'and two ids are two');
   assert.equal(ask({ baleUid: 'U2' }, { baleUid: 'BAL-LEGACY-7' }), true, 'a sheet position is no id');

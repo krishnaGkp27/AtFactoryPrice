@@ -3169,7 +3169,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       await require('./warehouseRemoval').tellGoodsBack({ key: requestId, requestId, action: aj.action, stores: backTo, ...(backRows ? { rows: backRows } : {}) });
     } catch (e) { logger.warn(`WH-R1 goods-back notice for ${requestId} failed: ${e.message}`); }
   };
-  const said = cameBack && { cameBack: cameBack.map(({ packageNo, thanNo, warehouse, baleUid }) => ({ packageNo, thanNo, warehouse, baleUid })) };
+  const said = cameBack && { cameBack: cameBack.map(({ packageNo, thanNo, warehouse, baleUid, arrivalBatch }) => ({
+    packageNo, thanNo, warehouse, ...(require('./saleRestart').uidOf(baleUid) ? { baleUid } : { container: arrivalBatch || '' }),
+  })) };
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel, said);
   } catch (e) {

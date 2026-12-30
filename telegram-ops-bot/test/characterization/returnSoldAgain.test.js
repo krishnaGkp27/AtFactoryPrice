@@ -287,3 +287,91 @@ test('the mark goes when a later run of the same request charges nothing', async
   assert.equal(res.ok, true, res.message);
   assert.equal('chargedOnRows' in requestOf(sold.id), false);
 });
+
+/* ── one number on two bales in one store (the last look, 30-Dec-2026) ── */
+
+const NO_IDS = { 'the March bale has no ids of its own': 'UID-JUL-', 'neither bale has': '' };
+/** 8801 of March (9006) beside 8801 of July (44200), `n` thans each. */
+const twoBales = (n, julyIds, marchIds = '') => reset([['Mar26', '9006', marchIds], ['Jul26', '44200', julyIds]].flatMap(([batch, design, ids]) => Array.from({ length: n }, (_, i) => than('8801', i + 1, { batch, design, uid: ids && `${ids}${i + 1}` }))));
+const rowOf = async (batch, thanNo) => (await w.inventoryRepository.getAll(true)).find((r) => r.arrivalBatch === batch && r.thanNo === thanNo);
+const cellsOfRow = async (batch, thanNo) => w.fake._store.get('Inventory')[(await rowOf(batch, thanNo)).rowIndex - 1];
+const saleOf = async (to, on, ...rows) => ({
+  action: 'sale_bundle', customer: to, customerId: { 'Buyer One': 'CUS-1', 'Buyer Two': 'CUS-2' }[to], salesDate: on, warehouse: 'Lagos',
+  items: (await Promise.all(rows.map(([batch, n]) => rowOf(batch, n)))).map((r) => ({ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: r.yards, design: r.design, shade: r.shade, warehouse: 'Lagos' })),
+});
+/** Buyer Two's than 1 of the March bale comes back, by each door. */
+const MARCH_BACK = {
+  tile: () => run({ action: 'return_thans', packageNo: '8801', thanNos: [1], warehouse: 'Lagos', customer: 'Buyer Two', customerId: 'CUS-2', arrivalBatch: 'Mar26' }),
+  'typed line': async () => {
+    const r = await rowOf('Mar26', 1);
+    return run({ action: 'return_bundle', items: [{ packageNo: '8801', thanNo: 1, warehouse: 'Lagos', baleUid: r.baleUid, design: r.design, yards: 30, customer: 'Buyer Two', customerId: 'CUS-2' }] });
+  },
+  'the sale undone': (sale) => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer Two' }),
+};
+const charges = () => book.debits.filter((d) => d.customer === 'Buyer One').map((d) => d.yards * d.pricePerYard);
+
+test('goods of one bale that come back say nothing about the other bale of its number: his list sent twice, or the rest of the number, does not charge him again', async () => {
+  for (const [ids, july] of Object.entries(NO_IDS)) {
+    for (const [door, comeBack] of Object.entries(MARCH_BACK)) {
+      const name = `${ids}, ${door}`;
+      twoBales(2, july);
+      const theirs = await run(await saleOf('Buyer Two', '2026-11-20', ['Mar26', 1]), w.rates({ 9006: 1200 }));
+      const list = await saleOf('Buyer One', '2026-12-01', ['Jul26', 1]);
+      assert.equal((await run(list, w.rates({ 44200: 1450 }))).res.ok, true);
+      assert.equal((await comeBack(theirs)).res.ok, true, name);
+      const sentTwice = async (when) => {
+        const twin = await run(list, w.rates({ 44200: 1450 }));
+        assert.match(twin.res.message, /already sold to Buyer One on 2026-12-01 .* a duplicate, not sold again/, `${name}${when}`);
+        queueRow(twin.id)[4] = 'rejected';
+      };
+      await sentTwice('');
+      (await cellsOfRow('Jul26', 1))[15] = new Date().toISOString(); // its shade was corrected
+      w.inventoryRepository.invalidateCache();
+      await sentTwice(', the July bale edited since');
+      const rest = await run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: [{ type: 'package', packageNo: '8801', warehouse: 'Lagos' }] }, w.rates({ 9006: 1450, 44200: 1450 }));
+      assert.equal(rest.res.ok, true, `${name}: ${rest.res.message}`);
+      assert.equal(charges().reduce((a, b) => a + b, 0), 4 * 43500, `${name}: four thans, each once`);
+    }
+  }
+});
+
+test('…nor does it change the rate he is credited at', async () => {
+  for (const july of Object.values(NO_IDS)) {
+    twoBales(1, july);
+    await run(await saleOf('Buyer Two', '2026-11-20', ['Mar26', 1]), w.rates({ 9006: 1200 }));
+    await run(await saleOf('Buyer One', '2026-12-01', ['Jul26', 1]), w.rates({ 44200: 1450 }));
+    asOlderSales();
+    w.writtenOver(await cellsOfRow('Jul26', 1), 1700);
+    await tick();
+    await MARCH_BACK.tile();
+    const [r] = await atChargedRates([await rowOf('Jul26', 1)]);
+    assert.equal(r.pricePerYard, 1450, july);
+  }
+});
+
+test('…and goods with ids of their own are told apart by them: a sale undone on the one does not claim the other', async () => {
+  twoBales(1, 'UID-JUL-', 'UID-MAR-');
+  const first = await run(await saleOf('Buyer One', '2026-12-01', ['Jul26', 1]), w.rates({ 44200: 1450 }));
+  assert.equal((await run({ action: 'revert_sale_bundle', saleRefId: first.id, customer: 'Buyer One' })).res.ok, true);
+  // The second sale takes the March bale and stops before its books.
+  const list = await saleOf('Buyer One', '2026-12-01', ['Mar26', 1]);
+  const id = request(list);
+  await stockEngine.sellItems(list.items, 'Buyer One', '2026-12-01', { rateFor: () => 1700 }, { event: 'sale', approvalId: id, adminId: '777' });
+  await tick();
+  book.debits = [];
+  const res = await w.inventoryService.executeApprovedAction(id, '888', w.rates({ 9006: 1700 }));
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(charges(), [51000]);
+});
+
+test('a than sold again before the return that brought it back was closed is that sale\'s: its list sent twice is refused', async () => {
+  reset(bale('8801', 1));
+  await sellThans(['8801/1'], 1450);
+  const back = await CAME_BACK['an approved return']();
+  const items = (await w.inventoryRepository.getAll(true)).map((r) => ({ type: 'than', packageNo: r.packageNo, thanNo: r.thanNo, baleUid: r.baleUid, yards: r.yards, design: r.design, shade: r.shade, warehouse: 'Lagos' }));
+  const list = { action: 'sale_bundle', customer: 'Buyer Two', customerId: 'CUS-2', salesDate: '2026-12-02', warehouse: 'Lagos', items };
+  assert.equal((await run(list, w.rates({ 44200: 1700 }))).res.ok, true);
+  queueRow(back.id)[6] = minutes(queueRow(back.id)[6], 10); // a long return: its other thans took ten minutes more
+  const twice = await run(list, w.rates({ 44200: 1700 }));
+  assert.match(twice.res.message, /already sold to Buyer Two on 2026-12-02 .* a duplicate, not sold again/);
+});

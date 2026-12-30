@@ -207,10 +207,10 @@ function uidOf(v) {
 
 /**
  * The thans approved returns and undos brought back, with the moment that
- * request was closed. `listed`: the request says so itself. A return from
- * before RET-9 only NAMES its thans (`thanNo` 0 = the whole bale), and can have
- * left one where it was.
- * @returns {Array<{packageNo:string, thanNo:number, warehouse:string, baleUid:string, at:number, listed:boolean}>}
+ * request was closed. `listed`: the request says so itself (one with no id of
+ * its own by its container). A return from before RET-9 only NAMES its thans
+ * (`thanNo` 0 = the whole bale), and can have left one where it was.
+ * @returns {Array<{packageNo:string, thanNo:number, warehouse:string, baleUid:string, at:number, listed:boolean, container?:string}>}
  */
 function returnedThans(resolved) {
   const out = [];
@@ -221,15 +221,16 @@ function returnedThans(resolved) {
     const thans = aj.action === 'return_thans' ? aj.thanNos || [] : [aj.action === 'return_than' ? aj.thanNo : 0];
     const named = aj.action === 'return_bundle' ? aj.items || [] : thans.map((thanNo) => ({ packageNo: aj.packageNo, thanNo, warehouse: aj.warehouse }));
     const at = instantOf(r.resolvedAt || r.createdAt);
-    for (const x of listed ? aj.cameBack : named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: uidOf(x.baleUid), at, listed });
+    for (const x of listed ? aj.cameBack : named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: uidOf(x.baleUid), at, listed, ...(listed && x.container ? { container: str(x.container) } : {}) });
   }
   return out;
 }
 
 /**
  * Did one of those returns bring this than back after `since`? Then the sale
- * that sold it before is not the one that sold it now. A than that is only
- * named, not listed, came back when its row was written again since.
+ * that sold it before is not the one that sold it now. A than that came back
+ * and reads sold was written again since: one that was not is another bale's of
+ * that number, or an older return named it and left it where it was.
  * @param {Array<string>} numbers the numbers the bale went by
  */
 function cameBackAfter(since, row, numbers, returned) {
@@ -237,19 +238,22 @@ function cameBackAfter(since, row, numbers, returned) {
   const no = num(row.thanNo);
   const names = numbers.map(str);
   const written = instantOf(row.updatedAt);
-  return (returned || []).some((x) => x.at > since && (x.listed || written > x.at)
+  return (returned || []).some((x) => x.at > since && (x.listed ? !(written <= x.at) : written > x.at)
     && (!x.thanNo || x.thanNo === no)
     && (uid && x.baleUid ? uid === x.baleUid
-      : names.includes(x.packageNo) && (!x.warehouse || upper(x.warehouse) === upper(row.warehouse))));
+      : names.includes(x.packageNo) && (!x.warehouse || upper(x.warehouse) === upper(row.warehouse))
+        && (!x.container || !str(row.arrivalBatch) || upper(x.container) === upper(row.arrivalBatch))));
 }
 
 /** True when another request's item covers this ROW (bale + than, in that store). */
 function coversRow(other, oj, row) {
   // One id is one row, whatever number it was corrected to and whatever its
   // store is called since: a than another sale sold is not taken back and
-  // charged again because its label changed.
-  if (other.type === 'than' && uidOf(other.baleUid) && uidOf(other.baleUid) === uidOf(row.baleUid)
-    && num(other.thanNo) === num(row.thanNo)) return true;
+  // charged again because its label changed. Two ids are two rows, on two
+  // bales of one number.
+  if (other.type === 'than' && uidOf(other.baleUid) && uidOf(row.baleUid)) {
+    return uidOf(other.baleUid) === uidOf(row.baleUid) && num(other.thanNo) === num(row.thanNo);
+  }
   if (str(other.packageNo) !== str(row.packageNo)) return false;
   const wh = upper(other.warehouse || (oj && oj.warehouse));
   if (wh && upper(row.warehouse) !== wh) return false;
