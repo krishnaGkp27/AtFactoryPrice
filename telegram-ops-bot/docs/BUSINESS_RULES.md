@@ -970,7 +970,8 @@ inventory sheet. but you can add in different sheet."*
   it is sent again or called missing, and where the sheet cannot be read the
   admin is told that it is not known, where to look and what to tap. A
   customer's payment is keyed to its request, so approving it again after an
-  outage never books it a second time.
+  outage never books it a second time; while its entry is on the ledger the
+  request is closed with ✅ Approve and cannot be rejected.
   A request's `returnedOn` dates the movement.
   **Undoing a sale puts back only the goods that sale sold:** a than another
   sale sold, to anybody, on the same day too, stays sold and is named, and so
@@ -2594,6 +2595,6 @@ Not a build yet. The owner, signing off the bale switch:
 | 29-Dec-2026 | Found by the same work, reproduced on the live code (older than it): a write Google refused in the middle of an approved return, or of a whole-sale undo, threw the approval away with the earlier goods back on the shelf; the next Approve skipped them as "not sold", and the customer was never credited. A refused reversal of a sale was passed over in silence. | **§6d (FIX-RETURNBOOKS).** Whatever came back is credited; the rest is named and returned again; a refused book row is listed for posting by hand. |
 | 29-Dec-2026 | Found by the independent review of the same work, reproduced on the live code (older than it): ↩️ Revert this sale put back every sold than of the bale it named, another customer's too, with the credit on the wrong statement; a bundle sale whose first run stopped before the ledger was debited at its placeholder rate of 0 by the second Approve; after a corrected bale number or a renamed store, a sale approved again took another sale's than for its own, sold it afresh and charged it twice. | **FIX-REVERTGOODS, FIX-HALFBOOKED, FIX-COVERSROW.** Whose goods a row holds is read from the row's own id, its buyer, its day and the sales on record, never from the bale number alone; books are never written from a placeholder, nor for goods another sale sold. |
 | 29-Dec-2026 | A deploy at 18:22 sent the morning's attendance reminder a second time to the five employees who had not marked. The attendance reminder, the morning digest, the evening expense report, Data Health and the Monday cold-customer alert kept "sent today" in memory only. | **FIX-DAILYRUN.** A message that goes out once a day is recorded in Postgres (`job_runs`) when it has gone out, and asked for there after a restart. A new once-a-day message uses `services/dailyRun`. |
-| 30-Dec-2026 | Found by the last independent look at the same work, reproduced on the live code (older than it): a customer's payment whose answer from Google was lost, or whose second step was refused, kept its request waiting, and the next ✅ Approve booked the same payment again. | **§6d (FIX-PAYTWICE).** A payment is keyed to its request and looked for on the ledger before it is written. |
+| 30-Dec-2026 | Found by the last independent look at the same work, reproduced on the live code (older than it): a customer's payment whose answer from Google was lost, or whose second step was refused, kept its request waiting, and the next ✅ Approve booked the same payment again. | **§6d (FIX-PAYTWICE).** A payment is keyed to its request and looked for on the ledger before it is written; one that is on the ledger is not told as failed and its request cannot be rejected. |
 
 When an incident spawns a new rule: fix, spec, then add the rule HERE.
