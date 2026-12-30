@@ -63,9 +63,10 @@ const userLock = (userId) => `audit-final-pdf-user:${userId}`;
 const _unsent = new Map();
 const unsentKey = (userId, store) => `${userId}|${finalPdf.storeKey(store)}`;
 /**
- * Submissions this process has sent on: submission id → the admins who
- * still have NOT got it (an empty list = every admin has it). A submission
- * that is not here was never sent on by this process.
+ * Submissions this process has sent on: submission id → what is still
+ * missing, by admin (`{ card, missing: [file indexes] }`; an empty object =
+ * every admin has everything). A submission that is not here was never sent
+ * on by this process.
  */
 const _fanned = new Map();
 /** Submissions whose sender this process has given the receipt (on the step's card, or as a message). */
@@ -132,13 +133,18 @@ async function announce(bot, out) {
       if (sent && sent.sent) reminder.forgetUnannounced(out.store);
       return sent;
     }
+    // The "at once" notice (the notice after AUDIT_PDF_TELL_ADMINS_DAYS has a
+    // mark of its own and still comes). Claimed before the send, so the
+    // morning check, reaching this store at the same moment, does not send
+    // it too; it counts as given only when it reached somebody.
+    const mark = `${out.row.stocktake_id}:now`;
+    if (!reminder.claim(mark)) return { sent: false, nobody: true, told: true };
     const res = await cards.tellAdmins(bot, cards.notSentCard({ store: out.store, requestId: out.row.stocktake_id, n: out.n }));
-    // The notice counts as given only when it reached somebody; else the
-    // morning check gives it. It is the "at once" notice: the notice after
-    // AUDIT_PDF_TELL_ADMINS_DAYS has a mark of its own and still comes.
     if (res.sent) {
-      await reminder.markTold(`${out.row.stocktake_id}:now`, { store: out.store });
+      reminder.markTold(mark, { store: out.store }); // not awaited: the count's reply does not wait for the database
       reminder.forgetUnannounced(out.store);
+    } else {
+      reminder.unclaim(mark);
     }
     return { sent: false, nobody: true, told: res.sent };
   } catch (e) {
@@ -192,7 +198,7 @@ async function askInstead(bot, ctx, by) {
     // Once: a person who counts design after design is not sent the card after each one.
     if (cards.hasRequestCard(ctx.store, id)) return false;
     const sent = await cards.sendRequestCard(bot, id, await requestCardFor(bot, ctx.store, st), { store: ctx.store });
-    if (sent.sent) await require('../services/auditFinalPdfReminder').noteReminded(ctx.store);
+    if (sent.sent) require('../services/auditFinalPdfReminder').noteReminded(ctx.store); // not awaited
     return !!sent.sent;
   } catch (e) {
     logger.warn(`auditFinalPdf: the card for ${ctx && ctx.store} could not be sent to ${by}: ${e.message}`);
@@ -303,7 +309,8 @@ async function drawStep(bot, userId, { note = '', below = false } = {}) {
   if (!stepOpen(session)) return;
   const raw = navGuard.unwrap(bot);
   const fs = session.fs;
-  const card = cards.stepCard(fs, [note, fs.lead].filter(Boolean).join(' '));
+  // `fs.lead` says where a plain file went; it stays while a file is on the list.
+  const card = cards.stepCard(fs, [(fs.files || []).length ? fs.lead : '', note].filter(Boolean).join(' '));
   // The step's own card is remembered on `fs`, which every copy of the
   // session shares: an older copy of the session written back by a screen
   // that was still drawing cannot make the step forget its card.
@@ -379,7 +386,8 @@ async function openStep(bot, userId, store, ctx, { tappedId = null, viaFile = fa
   // PDF arrived while it was open): the audit stays open and the card
   // becomes the step; leaving the step returns to the checklist.
   const onChecklist = !!prev && prev.type === SESSION_TYPE && !stepOpen(prev) && sameStore(prev.warehouse)
-    && ((tappedId && String(prev.flowMessageId) === String(tappedId)) || (viaFile && prev.step === 'checklist'));
+    && ((tappedId && String(prev.flowMessageId) === String(tappedId))
+      || (viaFile && prev.step === 'checklist' && (prev.chatId === undefined || String(prev.chatId) === String(userId))));
   if (onChecklist) {
     prev.step = STEP;
     prev.ttlMs = HOUR_MS;
@@ -476,11 +484,22 @@ async function leaveStep(bot, userId, { toChecklist = false, chatId } = {}) {
   if (toChecklist || session.fs.fromChecklist) {
     // The checklist is drawn on the step's own card.
     session.flowMessageId = cardOf(session);
+    const card = session.flowMessageId;
     session.step = 'checklist';
     delete session.fs;
     delete session._submitting;
     sessionStore.set(userId, session);
-    await flow()._internals.renderChecklist(bot, chatId || userId, userId);
+    try { await flow()._internals.renderChecklist(bot, chatId || userId, userId); } catch (e) {
+      // The step IS left; only its checklist could not be drawn (the stock
+      // sheet did not answer). The card says what became of the step.
+      logger.warn(`auditFinalPdf: the checklist could not be drawn after the PDF step: ${e.message}`);
+      const text = had ? '📎 The PDF step was closed. The files were not sent.' : '📎 The PDF step was closed.';
+      const raw = navGuard.unwrap(bot);
+      try {
+        if (card) await raw.editMessageText(text, { chat_id: userId, message_id: card, reply_markup: { inline_keyboard: [MENU_ROW] } });
+        else await raw.sendMessage(userId, text, { reply_markup: { inline_keyboard: [MENU_ROW] } });
+      } catch (_) { /* nothing more to try */ }
+    }
   } else {
     const id = cardOf(session);
     sessionStore.clear(userId, 'cancelled');
@@ -624,8 +643,12 @@ async function handleFile(bot, msg) {
 const sameStore = (a, b) => finalPdf.storeKey(a) === finalPdf.storeKey(b);
 
 /** The store whose checklist this session shows ('' = it shows none). */
-function checklistStore(session) {
-  return session && session.type === SESSION_TYPE && session.step === 'checklist' ? String(session.warehouse || '') : '';
+function checklistStore(session, userId) {
+  if (!session || session.type !== SESSION_TYPE || session.step !== 'checklist') return '';
+  // An audit opened in a group: its checklist is a message of that group,
+  // and the step (own chat only) must not take that message over.
+  if (userId !== undefined && session.chatId !== undefined && String(session.chatId) !== String(userId)) return '';
+  return String(session.warehouse || '');
 }
 
 /**
@@ -639,7 +662,7 @@ async function readForFile(userId) {
   const id = String(userId);
   const owed = await owedFor(id);
   let openable = '';
-  const onList = checklistStore(sessionStore.get(id));
+  const onList = checklistStore(sessionStore.get(id), id);
   if (onList && !owed.some((o) => sameStore(o.store, onList))) {
     const settings = await finalPdf.readSettings();
     const ctx = await finalPdf.readStore(onList);
@@ -665,7 +688,7 @@ async function fileWithoutStep(bot, userId, msg, { owed, openable }) {
   const session = sessionStore.get(userId);
   if (stepOpen(session)) return takeFile(bot, userId, msg);
   const ownAudit = !!session && session.type === SESSION_TYPE;
-  const onList = checklistStore(session);
+  const onList = checklistStore(session, userId);
 
   let target = '';
   const listed = onList ? owed.find((o) => sameStore(o.store, onList)) : null;
@@ -680,7 +703,11 @@ async function fileWithoutStep(bot, userId, msg, { owed, openable }) {
   if (!target) {
     if (!owed.length) return false;
     let lead = '⚠️ That file was not taken: another screen is open. Tap 📎 Attach the PDF, then send it.';
-    if (ownAudit && !onList) lead = '⚠️ That file was not taken: a count is open. Finish it, then tap 📎 Attach the PDF and send the file.';
+    if (ownAudit && !onList) {
+      lead = ['count_entry', 'await_extra_designs'].includes(session.step)
+        ? '⚠️ That file was not taken: a count is open. Finish it, then tap 📎 Attach the PDF and send the file.'
+        : '⚠️ That file was not taken: the audit is open on another screen. Tap 📎 Attach the PDF below, then send the file.';
+    }
     else if (owed.length > 1 && (!session || ownAudit)) {
       lead = '⚠️ That file was not taken: a PDF is asked for more than one store. Tap 📎 Attach the PDF on the store it is for, then send it.';
     }
@@ -696,15 +723,11 @@ async function fileWithoutStep(bot, userId, msg, { owed, openable }) {
   if (!ctx.state.owed || !finalPdf.mayAttach(userId, ctx.state, ctx.snap)) return false;
   const lost = await openStep(bot, userId, target, ctx, { viaFile: true });
   const cur = sessionStore.get(userId);
-  if (stepOpen(cur)) {
-    // Where the file went stays on the card while the step is open (it may
-    // have been meant for something else).
-    cur.fs.lead = [
-      `Taken as the PDF of the pictures of ${target}. Another document? Tap ❌ Cancel.`,
-      lost ? 'Only this file is on the list: the files you sent before were not kept.' : '',
-    ].filter(Boolean).join(' ');
-  }
-  return takeFile(bot, userId, msg);
+  // Where the file went stays on the card while a file is on the list (it
+  // may have been meant for something else); that an earlier list was lost
+  // is said once, on this card.
+  if (stepOpen(cur)) cur.fs.lead = `Taken as the PDF of the pictures of ${target}. Another document? Tap ❌ Cancel.`;
+  return takeFile(bot, userId, msg, { also: lost ? 'Only this file is on the list: the files you sent before were not kept.' : '' });
 }
 
 /**
@@ -728,9 +751,16 @@ function isScriptLine(text) {
 async function handleStepText(bot, msg) {
   const userId = String(msg.from.id);
   const chatId = msg.chat && msg.chat.id;
-  if (String(chatId) !== userId) return false;
   if (!stepOpen(sessionStore.get(userId))) return false;
   const text = String(msg.text || '').trim();
+  if (String(chatId) !== userId) {
+    // Another chat (a group): not the step's. One exception: a script line
+    // would open another screen and drop the files on the list without a
+    // word, so it is kept, and the person is told in their own chat.
+    const files = (sessionStore.get(userId).fs.files || []).length > 0;
+    if (!files || !isScriptLine(text)) return false;
+    return runExclusive(userLock(userId), () => stepText(bot, userId, userId, text));
+  }
   // `Done` and `Send` are script words too (a task, a transfer); typed on
   // their own in this step they mean "I am finished", and stay here. And a
   // script line is released only while NO file is on the list: a line such
@@ -833,9 +863,9 @@ async function completeSubmission(bot, row, ctx) {
   // Who is still to be sent it: every admin (never sent on by this process),
   // or the admins an earlier try could not reach.
   const before = _fanned.has(subId) ? _fanned.get(subId) : null;
-  const toAdmins = before === null || before.length > 0;
+  const toAdmins = before === null || Object.keys(before).length > 0;
   const settle = !_settled.has(subId);
-  _fanned.set(subId, []);
+  _fanned.set(subId, {});
   _settled.add(subId);
   cancelFollowUp(subId);
   const note = finalPdf.noteOf(row);
@@ -855,7 +885,7 @@ async function completeSubmission(bot, row, ctx) {
   const byName = await nameOf(sender, bot);
 
   let reachNote = '';
-  let failed = [];
+  let failed = {};
   if (toAdmins) {
     const names = {};
     for (const d of designs) {
@@ -869,17 +899,23 @@ async function completeSubmission(bot, row, ctx) {
       askedDay: request ? finalPdf.rowDay(request) : '', names, subId,
     });
     const sent = await cards.fanOut(bot, { store, byName, files, card, except: [sender], only: before });
-    failed = sent.failed || [];
+    failed = sent.failed || {};
     _fanned.set(subId, failed);
-    if (failed.length) {
-      // An admin who has not got it is sent it again: by the follow-up look
-      // (three times), and after that by the morning check.
-      if (sent.asked && !sent.reached) {
-        reachNote = 'No admin could be reached just now. It is on record: the admins will be sent it again, and can open it from the store\'s audit list.';
-      }
+    // Has at least one admin the CARD (now, or from an earlier try of this process)?
+    const everyone = cards.adminsExcept([sender]);
+    const cardless = everyone.filter((id) => failed[id] && failed[id].card);
+    if (cardless.length < everyone.length || !everyone.length) {
+      // It is "sent on": remembered beyond this process, so the morning check
+      // does not send it to everybody again. What an admin is still missing
+      // (a file, or everything) is tried again by the follow-up look, three
+      // times, and never what they already have; an id that can never be
+      // reached must not keep the check busy for days, and any admin can
+      // open the PDF from the store's audit list. Not awaited: the database
+      // must not make the sender wait for the receipt.
+      require('../services/auditFinalPdfReminder').markTold(`sent:${subId}`, { store });
     } else {
-      // Every admin has it. Remembered beyond this process, so the morning check does not send it again.
-      await require('../services/auditFinalPdfReminder').markTold(`sent:${subId}`, { store });
+      // No admin has it: the follow-up look tries again (three times), and after that the morning check.
+      reachNote = 'No admin could be reached just now. It is on record: the admins will be sent it again, and can open it from the store\'s audit list.';
     }
   }
 
@@ -902,7 +938,7 @@ async function completeSubmission(bot, row, ctx) {
     if (asked && asked !== sender) await cards.settleRequestCard(bot, asked, store, done);
   }
 
-  if (failed.length) {
+  if (Object.keys(failed).length) {
     const n = (_fanTries.get(subId) || 0) + 1;
     _fanTries.set(subId, n);
     scheduleFollowUp(bot, subId, n);
@@ -1039,13 +1075,14 @@ async function onSubmit(bot, query, userId, answer) {
     if (e.unclear) scheduleFollowUp(bot, subId);
     const cur = mine();
     if (cur) {
-      // Not known: the list is closed until a Submit answers (the first
-      // write may be on record with the list as it is now). Known to have
-      // failed: nothing is on record, the list is open again.
-      cur.fs.unclear = !!e.unclear;
+      // Not known: the list is closed until a Submit ANSWERS (the first
+      // write may be on record with the list as it is now). A later tap
+      // that fails before it could look (the sheet is still flaky) knows
+      // nothing about the first one: it never opens the list again.
+      cur.fs.unclear = !!cur.fs.unclear || !!e.unclear;
       endSubmit(cur, userId);
       await drawStep(bot, userId, {
-        note: e.unclear
+        note: cur.fs.unclear
           ? 'It is not known whether the PDF was recorded. Tap ✅ Submit again in a minute: nothing is recorded twice.'
           : 'The PDF was not recorded. Tap ✅ Submit again.',
         below: true,
@@ -1129,6 +1166,23 @@ async function sealCard(bot, query, line) {
   try { await raw.sendMessage(query.message.chat.id, line); } catch (_) { /* nothing more */ }
 }
 
+/**
+ * Was this admin's tap finished before (in this process, or before a
+ * restart)? A database that cannot be asked counts as "finished": a lost
+ * answer is then not resumed, rather than a worker told twice.
+ */
+async function tapDone(tapKey) {
+  if (_doneTaps.has(tapKey)) return true;
+  const told = await require('../services/auditFinalPdfReminder').wasTold(`tap:${tapKey}`, { strict: true });
+  return told === null ? true : told;
+}
+
+/** This admin's tap is finished: remembered here and beyond a restart (not awaited). */
+function noteTapDone(tapKey, store) {
+  _doneTaps.add(tapKey);
+  require('../services/auditFinalPdfReminder').markTold(`tap:${tapKey}`, { store: store || '' });
+}
+
 /** An admin asks for a new PDF with one reason. */
 async function onReturn(bot, query, adminId, subId, code, answer) {
   const reason = cards.reasonOf(cards.RETURN_REASONS, code);
@@ -1146,7 +1200,8 @@ async function onReturn(bot, query, adminId, subId, code, answer) {
   const tapKey = `r:${subId}:${adminId}`;
   // Only while that send-back still asks: once a PDF, a closing or a newer
   // request followed it, a late tap must tell the worker nothing.
-  const resumed = !out.ok && out.why === 'already' && !!out.current && out.by === String(adminId) && !_doneTaps.has(tapKey);
+  const resumed = !out.ok && out.why === 'already' && !!out.current && out.by === String(adminId)
+    && !_doneTaps.has(tapKey) && !(await tapDone(tapKey));
   if (!out.ok && !resumed) {
     const say = {
       not_admin: 'Only admins can ask for a new PDF.',
@@ -1160,7 +1215,7 @@ async function onReturn(bot, query, adminId, subId, code, answer) {
     return;
   }
   const used = resumed ? (cards.reasonOf(cards.RETURN_REASONS, out.code) || reason) : reason;
-  _doneTaps.add(tapKey);
+  noteTapDone(tapKey, out.store);
   await answer('Asked.');
   const adminName = await nameOf(adminId, bot);
   await sealCard(bot, query, `↩️ New PDF asked by ${adminName} · ${used.label}`);
@@ -1183,7 +1238,8 @@ async function onClose(bot, query, adminId, requestId, code, answer) {
   // This admin's own closing is on the sheet, yet was never finished here: it is finished now.
   const tapKey = `c:${requestId}:${adminId}`;
   // Only while that closing is still the store's last word.
-  const resumed = !out.ok && out.why === 'settled' && !!out.current && out.closedBy === String(adminId) && !_doneTaps.has(tapKey);
+  const resumed = !out.ok && out.why === 'settled' && !!out.current && out.closedBy === String(adminId)
+    && !_doneTaps.has(tapKey) && !(await tapDone(tapKey));
   if (!out.ok && !resumed) {
     const say = {
       not_admin: 'Only admins can close it.',
@@ -1195,7 +1251,7 @@ async function onClose(bot, query, adminId, requestId, code, answer) {
     return;
   }
   const used = resumed ? (cards.reasonOf(cards.CLOSE_REASONS, out.code) || reason) : reason;
-  _doneTaps.add(tapKey);
+  noteTapDone(tapKey, out.store);
   await answer('Closed.');
   const adminName = await nameOf(adminId, bot);
   await sealCard(bot, query, `✖ Closed without a PDF by ${adminName} · ${used.label}`);

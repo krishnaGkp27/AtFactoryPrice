@@ -157,6 +157,8 @@ module.exports = {
     snapshot: () => Array.from(_allowed),
     snapshotAdmins: () => Array.from(_sheetAdmins),
     lastRefresh: () => _lastRefresh,
+    // Is a read of the Users sheet on its way right now?
+    refreshing: () => _refreshing,
     ttlMs: TTL_MS,
   },
 };

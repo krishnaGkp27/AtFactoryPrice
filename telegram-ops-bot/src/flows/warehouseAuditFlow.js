@@ -351,6 +351,9 @@ async function start(bot, chatId, userId, messageId) {
     type: SESSION_TYPE,
     step: 'pick_location',
     flowMessageId: messageId || null,
+    // AUD-P1 — the chat this audit was opened in (a PDF sent in the person's
+    // own chat takes over the checklist's message only when that is this chat).
+    chatId: String(chatId),
     ttlMs: 60 * 60 * 1000, // physical stocktake — counting a warehouse takes far longer than the default TTL
     startedAt: new Date().toISOString(),
     location: '',

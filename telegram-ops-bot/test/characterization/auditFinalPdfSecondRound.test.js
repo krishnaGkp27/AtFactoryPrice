@@ -156,6 +156,25 @@ test('an admin\'s own closing whose answer was lost is finished by their next ta
   assert.equal((await results()).filter((x) => x === 'pdf_closed').length, 1);
 });
 
+test('an admin\'s tap that was finished before a restart is not finished a second time', async () => {
+  const jobs = w.fakeJobRuns();
+  try {
+    w.wipe(); kanoCounted({ days: 3 });
+    const r = request(2, '4343');
+    w.seed({ id: 'S1', warehouse: KANO, location: 'Kano', result: 'pdf_submitted', auditor: '4343', at: w.ago(1, 9), note: { pdf: 1, req: r, files: [{ id: 'F1', u: 'U1', name: 'a.pdf', size: 1 }], rows: [] } });
+    const bot = w.makeBot();
+    await w.tap(bot, 'wai:fs:rw:S1:u', '777', 7000);
+    assert.equal(bot.toasts().pop(), 'Asked.');
+    assert.equal(bot.to('4343').length, 1);
+    // a restart; the same admin taps the same reason on another copy of the card
+    flow._internals._reset();
+    reminder._reset();
+    await w.tap(bot, 'wai:fs:rw:S1:u', '777', 7001);
+    assert.equal(bot.toasts().pop(), 'Already asked by Musa.');
+    assert.equal(bot.to('4343').length, 1, 'the worker is not asked twice');
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
 test('a "new PDF" tap whose send-back is on record: finished while it still asks, refused once a new PDF followed it', async () => {
   // still asking: the same admin's tap finishes it (the card goes to the sender)
   w.wipe(); kanoCounted({ days: 3 });
@@ -539,6 +558,150 @@ test('leaving the step when the PDF is on record but cannot be sent on just now:
   assert.equal(await flow._internals.settleUnclear(bot, sub.stocktake_id), 'sent');
   assert.equal(bot.to('777').length, 2);
   assert.equal(w.sessionStore.get('4242'), null);
+});
+
+test('an admin id that can never be reached does not keep the check busy: once one admin has it, it is sent on', async () => {
+  const jobs = w.fakeJobRuns();
+  try {
+    owedKano();
+    const bot = w.makeBot();
+    const stepId = await stepWithFile(bot);
+    refuse(bot, ['888']); // 888 never pressed Start: every send fails, today and tomorrow
+    await w.tap(bot, 'wai:fs:s', '4242', stepId);
+    const sub = (await w.pdfRows(KANO)).find((r) => r.result === 'pdf_submitted');
+    assert.equal(bot.to('777').length, 2);
+    assert.equal(await reminder.wasTold(`sent:${sub.stocktake_id}`), true, 'one admin has it: it counts as sent on');
+    // a restart, and the next morning's check: clean, and nobody is sent it again
+    flow._internals._reset();
+    reminder._reset();
+    const out = await reminder.tick(bot, { now: morning(1) });
+    assert.equal(out.sentOn, 0);
+    assert.equal(bot.to('777').length, 2, 'the admin who has it is not sent it again');
+    assert.equal(bot.to('4242').filter((c) => /Final submission sent/.test(c.args.text || '')).length, 0, 'no second receipt');
+    assert.equal((await reminder.tick(bot, { now: morning(1, 11) })).skipped, 'done', 'the day is done');
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
+test('a later Submit tap that fails before it can look never opens the list again', async () => {
+  owedKano();
+  const bot = w.makeBot();
+  const stepId = await stepWithFile(bot, '4242', { id: 'A', name: 'a.pdf' });
+  // the first Submit lands, its answer is lost
+  const append = sheets.appendRows;
+  const read = sheets.readRange;
+  let fail = 0;
+  sheets.appendRows = async (name, rows, o) => { await append(name, rows, o); if (name === 'StockTakes') { sheets.appendRows = append; fail = 1; throw new Error('the answer was lost'); } };
+  sheets.readRange = async (name, range) => { if (name === 'StockTakes' && fail > 0) { fail -= 1; throw new Error('no answer'); } return read(name, range); };
+  try {
+    await w.tap(bot, 'wai:fs:s', '4242', stepId);
+    assert.equal(w.sessionStore.get('4242').fs.unclear, true);
+    // the sheet is still flaky: the second tap cannot even read the store
+    fail = 1;
+    await w.tap(bot, 'wai:fs:s', '4242', w.sessionStore.get('4242').flowMessageId);
+  } finally { sheets.appendRows = append; sheets.readRange = read; w.stockTakesRepository.invalidateCache(); }
+  assert.equal(w.sessionStore.get('4242').fs.unclear, true, 'the list stays closed');
+  assert.match(bot.last('4242').text, /⚠️ It is not known whether the PDF was recorded\./, 'and the card does not say "was not recorded"');
+  await w.sendDoc(bot, '4242', { id: 'B', name: 'b.pdf' });
+  assert.deepEqual(w.sessionStore.get('4242').fs.files.map((f) => f.id), ['A']);
+  // a Submit that answers finishes it with the file on the record
+  await w.tap(bot, 'wai:fs:s', '4242', w.sessionStore.get('4242').flowMessageId);
+  assert.deepEqual(bot.to('777').filter((c) => c.method === 'sendDocument').map((c) => c.args.doc), ['A']);
+  assert.equal((await results()).filter((x) => x === 'pdf_submitted').length, 1);
+});
+
+test('a PDF sent while the audit shows a store list, or while its checklist is open in a group, is not taken', async () => {
+  owedKano();
+  let bot = w.makeBot();
+  await w.tap(bot, 'act:warehouse_audit', '4242', 5);
+  assert.equal(w.sessionStore.get('4242').step, 'pick_location');
+  await w.sendDoc(bot, '4242', { id: 'F1', name: 'kano.pdf' });
+  assert.equal(w.sessionStore.get('4242').step, 'pick_location', 'the audit stays where it was');
+  assert.match(bot.last('4242').text, /^⚠️ That file was not taken: the audit is open on another screen\. Tap 📎 Attach the PDF below, then send the file\.\n\n📎 Kano office · final step/);
+
+  // the checklist of the store is open in a GROUP; the PDF comes in the person's own chat
+  owedKano();
+  bot = w.makeBot();
+  await w.openStore(bot, '4242', KANO);
+  w.sessionStore.set('4242', { ...w.sessionStore.get('4242'), chatId: '-100555' });
+  await w.sendDoc(bot, '4242', { id: 'F1', name: 'kano.pdf' });
+  const s = w.sessionStore.get('4242');
+  assert.equal(s.step, 'checklist', 'the group\'s checklist is not taken over');
+  assert.equal(s.fs, undefined);
+  assert.match(bot.last('4242').text, /^⚠️ That file was not taken: the audit is open on another screen\./);
+  assert.equal(bot.callsTo('deleteMessage').length, 0, 'no message of another chat is touched');
+});
+
+test('one file could not be delivered to an admin: only that file is tried again, and the card is never sent twice', async () => {
+  owedKano();
+  const bot = w.makeBot();
+  await stepWithFile(bot, '4242', { id: 'F1', name: 'a.pdf' });
+  await w.sendDoc(bot, '4242', { id: 'F2', name: 'b.pdf' });
+  const doc = bot.sendDocument;
+  bot.sendDocument = async (...a) => { if (String(a[0]) === '888' && a[1] === 'F2') throw new Error('429 Too Many Requests'); return doc(...a); };
+  await w.tap(bot, 'wai:fs:s', '4242', w.sessionStore.get('4242').flowMessageId);
+  const sub = (await w.pdfRows(KANO)).find((r) => r.result === 'pdf_submitted');
+  assert.deepEqual(bot.to('888').map((c) => c.method), ['sendDocument', 'sendMessage'], 'the first file and the card arrived');
+  assert.equal(await reminder.wasTold(`sent:${sub.stocktake_id}`), true, 'an admin has the card: it is sent on');
+  // the look that follows: still refused, nothing else is repeated
+  assert.equal(await flow._internals.settleUnclear(bot, sub.stocktake_id), 'sent');
+  assert.equal(bot.to('888').length, 2);
+  assert.equal(bot.to('777').length, 3, 'the admin who has everything is left alone');
+  // delivered at last: the missing file alone
+  bot.sendDocument = doc;
+  assert.equal(await flow._internals.settleUnclear(bot, sub.stocktake_id), 'sent');
+  assert.deepEqual(bot.to('888').map((c) => c.method), ['sendDocument', 'sendMessage', 'sendDocument']);
+  assert.equal(bot.to('888')[2].args.doc, 'F2');
+  assert.equal(bot.to('888').filter((c) => c.method === 'sendMessage').length, 1, 'one card');
+  assert.equal(await flow._internals.settleUnclear(bot, sub.stocktake_id), 'done');
+  assert.equal(bot.to('888').length, 3);
+});
+
+test('the person can no longer be reached AFTER the days notice was given: the admins are told that too', async () => {
+  const jobs = w.fakeJobRuns();
+  try {
+    w.wipe(); kanoCounted({ days: 5 }); request(4);
+    const bot = w.makeBot();
+    let out = await reminder.tick(bot, { now: morning() });
+    assert.deepEqual([out.reminded, out.told], [1, 1]);
+    assert.match(bot.to('777')[0].args.text, /final PDF not sent\nAsked: Yarima · since /);
+    // the next morning the card cannot be delivered any more
+    const back = refuse(bot, ['4242']);
+    out = await reminder.tick(bot, { now: morning(1) });
+    back();
+    assert.equal(out.told, 1, 'the notice "at once" still comes');
+    assert.equal(bot.to('777').length, 2);
+    assert.match(bot.to('777')[1].args.text, /whom the bot could not reach/);
+    // and no third one the day after
+    out = await reminder.tick(bot, { now: morning(2) });
+    assert.equal(out.told, 0);
+    assert.equal(bot.to('777').length, 2);
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
+test('a database that cannot be asked: nothing is told or sent on a second time on a guess', async () => {
+  const jobs = w.fakeJobRuns();
+  const repo = w.src('repositories/jobRunsRepository');
+  try {
+    w.wipe(); kanoCounted({ days: 2 });
+    const r = request(1);
+    // a PDF of yesterday that WAS sent on (its mark is in the database), then the bot restarts
+    const sub = w.seed({ warehouse: KANO, location: 'Kano', result: 'pdf_submitted', auditor: '4242', at: w.ago(1, 12), unsent: true, note: { pdf: 1, req: r, files: [{ id: 'F1', u: 'U1', name: 'a.pdf', size: 1 }], rows: [] } });
+    await reminder.markTold(`sent:${sub}`);
+    reminder._reset();
+    // the database does not answer this morning
+    const latest = repo.latest;
+    repo.latest = async () => { throw new Error('connection terminated'); };
+    const bot = w.makeBot();
+    let out = await reminder.tick(bot, { now: morning() });
+    assert.equal(out.sentOn, 0);
+    assert.equal(bot.to('777').length, 0, 'no admin is sent the PDF again on a guess');
+    assert.equal(out.clean, false, 'the day stays open until the database answers');
+    // it answers again: the mark is there, nothing is sent
+    repo.latest = latest;
+    out = await reminder.tick(bot, { now: morning(0, 11) });
+    assert.equal(out.sentOn, 0);
+    assert.equal(bot.to('777').length, 0);
+  } finally { jobs.restore(); w.resetMemory(); }
 });
 
 /* ───────────────────────────── the rules ───────────────────────────── */
