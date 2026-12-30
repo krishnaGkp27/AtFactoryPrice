@@ -245,6 +245,28 @@ test('…but of two designs whose debits are both missing nothing is guessed: th
   assert.deepEqual([(await again(gone, { 44200: 1450, 9006: 1200 })).failures, debits()], [['sale ledger and invoice (bundle)'], []]);
 });
 
+test('…and when that row itself was refused: it is written from what is on the ledger and what is still owed to it', async () => {
+  reset([...bale('8801', 2), ...bale('8802', 2, { design: '9006' })]);
+  const id = await closingRefused([whole('8801'), whole('8802')], { 44200: 1450, 9006: 1200 });
+  // Of its books only the entry of 44200 is there.
+  book.debits = book.debits.filter((d) => d.design === '44200');
+  postDebits();
+  const rows = w.fake._store.get('Transactions');
+  rows.splice(1);
+  const { failures, asked } = await again(id, { 44200: 1450, 9006: 1200 });
+  assert.deepEqual(book.debits.map((d) => [d.design, d.yards, d.pricePerYard, d.customerId]), [['9006', 60, 1200, 'CUS-1']]);
+  assert.deepEqual(rows.slice(1).map((r) => [r[2], Number(r[5]), r[8]]), [['sale_bundle', 120, 'approved']]);
+  assert.deepEqual([failures, asked], [[], [{ 44200: 60, 9006: 60 }]]);
+  // Both entries are there and one bale came back since: the row says what was sold, not what is left.
+  reset([...bale('8801', 2), ...bale('8802', 2, { design: '9006' })]);
+  const other = await closingRefused([whole('8801'), whole('8802')], { 44200: 1450, 9006: 1200 });
+  postDebits();
+  w.fake._store.get('Transactions').splice(1);
+  await comesBack('8802', [1, 2]);
+  await again(other, { 44200: 1450, 9006: 1200 });
+  assert.deepEqual([debits(), w.fake._store.get('Transactions').slice(1).filter((r) => r[2] === 'sale_bundle').map((r) => Number(r[5]))], [[], [120]]);
+});
+
 test('his own thans are told from the other sale\'s where they can be: the first sale only names some of them', async () => {
   // The first sale sold 8801 and 8803; 8801 came back with no request on
   // record, and this one sold it again beside 8802.

@@ -46,6 +46,17 @@ test('resolving a request stamps the approver and leaves CreatedAt alone', async
   assert.equal(row[7], 'Emin + Boss', 'both signatures land in one readable cell');
 });
 
+test('a request that is not on the sheet is not closed, and nothing is written', async () => {
+  const rows = [
+    ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'],
+    ['R-1', '555', '{}', 'gate', 'pending', '2026-09-01T08:00:00.000Z', '', ''],
+  ];
+  setRows(rows);
+  assert.equal(await repo.updateStatus('R-9', 'approved', '2026-09-01T09:00:00.000Z', 'Emin'), false);
+  assert.equal(await repo.updateStatus('R-9', 'approved', '2026-09-01T09:00:00.000Z', 'Emin', { cameBack: [] }), false);
+  assert.deepEqual(rowsNow(), rows);
+});
+
 test('an omitted approver never blanks a cell that already holds one', async () => {
   setRows([
     ['RequestID', 'User', 'ActionJSON', 'RiskReason', 'Status', 'CreatedAt', 'ResolvedAt', 'Approver'],

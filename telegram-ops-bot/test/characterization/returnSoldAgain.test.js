@@ -260,6 +260,18 @@ test('…and one that sold another than of the same bale meanwhile wrote its rat
   assert.equal(await world('8801/1', { wh: 'IDUMOTA' }), 1600);
 });
 
+test('…and before the bale history was kept: written over after the first of two sales at one rate is enough', async () => {
+  reset([...bale('8801', 2), ...bale('8820', 1)]);
+  await sellThans(['8801/1'], 1450);
+  await sellThans(['8801/2'], 1600, { to: 'Buyer Two' });
+  write('8801/1', 1600);
+  await tick();
+  await sellThans(['8801/1', '8820/1'], 1450); // the first list again: it sold 8820/1 alone
+  w.fake._store.set('BaleMovements', [w.MOVES]);
+  asOlderSales();
+  assert.deepEqual(await chargedAt('8801/1', '8820/1'), [1450, 1450]);
+});
+
 /* ── the mark that says "the cell is the rate charged" ─────────────────── */
 
 test('the mark goes when a later run of the same request charges nothing', async () => {

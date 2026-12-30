@@ -81,6 +81,9 @@ test('a 503 is sent again only when the entry is not there: never two rows for o
   assert.deepEqual(await append(entry, { lands: [false, false, true], error: [unavailable(), unavailable(), null] }), ['saved', 1, 2]);
   assert.deepEqual(await append(entry, { lands: false, error: unavailable() }), ['The service is currently unavailable.', 0, 3], 'three sends');
   assert.deepEqual(await append(entry, { lands: [false, true], error: [unavailable(), lost()] }), ['saved', 1, 2]);
+  const byStatus = Object.assign(new Error('unavailable'), { response: { status: 503 } });
+  assert.deepEqual(await append(entry, { lands: [false, true], error: [byStatus, null] }), ['saved', 1, 1], 'known by the answer\'s status alone');
+  assert.deepEqual(await append(entry, { lands: false, error: new Error('no answer at all') }), ['no answer at all', 0, 1]);
 });
 
 test('the two rows of a payment are written once in the same way', async () => {
