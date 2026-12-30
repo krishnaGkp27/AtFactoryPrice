@@ -379,9 +379,12 @@ test('a sale that says what it sold is undone in one write: refused, nothing mov
 test('…and is reversed at what it charged, whatever figure its rows show; goods another sale sold since stay, and are named so', async () => {
   reset(bale('8801', 2));
   const sale = await sellBales(['8801'], { 44200: 3.26 });
-  ['8801/1', '8801/2'].forEach((t) => { w.cellsOf(t)[9] = '3'; }); // the column shows whole figures
+  ['8801/1', '8801/2'].forEach((t) => { w.cellsOf(t)[9] = '3'; }); // the column shows whole figures…
+  const sheets = w.req('repositories/sheetsClient');
+  const { readRangeUnformatted } = sheets;
+  sheets.readRangeUnformatted = async () => [[3.26]]; // …of the rate that is stored
   inventory.invalidateCache();
-  assert.equal((await revert(sale)).res.ok, true);
+  try { assert.equal((await revert(sale)).res.ok, true); } finally { sheets.readRangeUnformatted = readRangeUnformatted; }
   assert.equal(Number(credited().toFixed(2)), 195.6);
   // Put back in the sheet by hand and sold to him again: that sale's.
   reset([...bale('8801', 1), ...bale('8802', 1)]);
