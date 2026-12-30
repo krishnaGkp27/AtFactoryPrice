@@ -98,7 +98,7 @@ function parseRow(r) {
     action: (r[2] || '').toString(),
     design: (r[3] || '').toString(),
     color: (r[4] || '').toString(),
-    qty: parseFloat(r[5]) || 0,
+    qty: parseFloat(String(r[5] == null ? '' : r[5]).replace(/,/g, '')) || 0, // the sheet may show 1,020
     before: (r[6] || '').toString(),
     after: (r[7] || '').toString(),
     status: (r[8] || '').toString(),
