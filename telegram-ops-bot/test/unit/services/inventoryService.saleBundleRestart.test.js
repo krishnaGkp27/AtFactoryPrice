@@ -127,9 +127,10 @@ function harness(rows, opts = {}) {
   transactionsRepository.getAll = async () => {
     out.bookReads += 1;
     if (opts.booksThrow) throw new Error('Google Sheets is rate-limiting reads right now — wait one minute, then tap again. (readRange(Transactions))');
-    return [...(opts.priorTxn ? [{ action: 'sale_bundle', saleRefId: ID, qty: 990 }] : []), ...(opts.otherTxns || [])];
+    return [...(opts.priorTxn ? [{ action: 'sale_bundle', saleRefId: ID, qty: 810, before: '27 thans' }] : []), ...(opts.otherTxns || [])];
   };
-  ledgerRepository.getAll = async () => (opts.ledgerHas || []).map((txn_id) => ({ txn_id }));
+  // As recordSale writes them: the first run sold 720 yards of 9037 and 90 of 9006.
+  ledgerRepository.getAll = async () => (opts.ledgerHas || []).map((txn_id) => ({ txn_id, narration: `Sale: ${/-9037$/.test(txn_id) ? 720 : 90} yds ${txn_id.slice(ID.length + 1)}  pkg  to ${CUSTOMER} | Not yet paid` }));
   invoicesRepository.getAll = async () => (opts.invoiceExists ? [{ requestId: ID, invoiceNo: 'INV-2026-0042', lines: [] }] : []);
   customerEntity.resolve = async ({ name }) => {
     if (opts.customersThrow) throw new Error('Google Sheets is rate-limiting reads right now — wait one minute, then tap again. (readRange(Customers))');
@@ -217,7 +218,7 @@ test('sale books already carry the request → nothing put back or sold; only th
   assert.equal(out.persisted.length, 0, 'the earlier run\'s enrichment stays on the row');
   assert.deepEqual({ t: res.bundleReport.appliedThans, y: res.bundleReport.appliedYards }, { t: 27, y: 810 });
   assert.deepEqual(res.bundleReport.alreadyBooked, { transactions: 1, ledger: 1, invoice: false, wrote: ['ledger debit 9006', 'invoice'] });
-  assert.deepEqual(res.bundleReport.failedItems, [{ packageNo: '772', type: 'package', reason: 'not part of the sale already booked under this request — raise a fresh request if it is still to be sold' }]);
+  assert.deepEqual(res.bundleReport.failedItems, [{ packageNo: '772', type: 'package', reason: `not sold to ${CUSTOMER} now: it came back since, or was never part of the sale booked under this request` }]);
   assert.deepEqual(res.erpFailures.map((f) => f.stage), ['payment record (bundle)']);
   assert.match(res.erpFailures[0].error, /record the 50,000 via 💰 only if it is missing/);
   assert.ok(rows.filter((r) => r.packageNo === '772').every((r) => r.status === 'available'), '772 untouched');

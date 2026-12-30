@@ -2353,20 +2353,22 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const foreign = saleRestart.foreignSameDayRows(reqAj, inv, names);
     let plan = null;
     let booked = null;
-    let bookedThans = 0; // how many thans that run sold, by its own Transactions row
     const theirs = new Map(); // row → the other sale that sold it
     let restarted = null;
     let skipPayment = false;
-    if (own.length || foreign.length) {
+    // Only a run that reached its books saves the rates it charged: such a sale
+    // is on them although none of its goods is sold today (they came back since).
+    const ranBefore = !!require('./chargedRate').chargedWith(aj);
+    if (own.length || foreign.length || ranBefore) {
       const ownThans = own.reduce((n, x) => n + x.rows.length, 0);
       const where = own.length
         ? `${ownThans} than(s) of ${own.length} item(s) are already sold to ${aj.customer} on ${aj.salesDate} by an earlier run of this request`
-        : `${foreign.length} than(s) of this request are already sold on ${aj.salesDate}`;
+        : (foreign.length ? `${foreign.length} than(s) of this request are already sold on ${aj.salesDate}` : 'this request was approved before');
       let resolved; let books;
       try {
         if (namesErr && own.length) throw namesErr;
         resolved = await approvalQueueRepository.getResolved();
-        books = own.length ? await saleRestart.readBooks() : { forRequest: () => ({ sale: false, ledgerPay: [] }), hasSaleBooks: () => false };
+        books = own.length || ranBefore ? await saleRestart.readBooks() : { forRequest: () => ({ sale: false, ledgerPay: [] }), hasSaleBooks: () => false };
       } catch (e) {
         return {
           ok: false,
@@ -2375,14 +2377,17 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
       const mine = books.forRequest(requestId);
       skipPayment = mine.ledgerPay.length > 0;
-      if (own.length && mine.sale) {
+      if (mine.sale && (own.length || !foreign.length)) {
         booked = mine;
         // Another sale of this customer and day can have sold goods this
-        // request names as well. They are on that sale's books, not on this one's.
-        bookedThans = parseInt(String((mine.transactions[0] || {}).before || ''), 10) || 0;
+        // request names as well. They are on that sale's books, not on this
+        // one's — unless fewer are left then than this run sold (its own
+        // Transactions row): the other sale only names some of them.
+        const bookedThans = parseInt(String((mine.transactions[0] || {}).before || ''), 10) || 0;
         if (!bookedThans || ownThans > bookedThans) {
-          saleRestart.planRestart({ aj: reqAj, requestId, own, foreign: [], resolved, pending: [], names, hasSaleBooks: books.hasSaleBooks })
-            .duplicates.forEach((d) => theirs.set(d.row.rowIndex, d.otherRequestId));
+          const others = saleRestart.planRestart({ aj: reqAj, requestId, own, foreign: [], resolved, pending: pending.filter((r) => books.hasSaleBooks(r.requestId)), names, hasSaleBooks: books.hasSaleBooks });
+          for (const d of [...others.duplicates, ...others.blockedBy]) theirs.set(d.row.rowIndex, d.otherRequestId);
+          if (ownThans - theirs.size < bookedThans) theirs.clear();
         }
       } else {
         plan = saleRestart.planRestart({ aj: reqAj, requestId, own, foreign, resolved, pending, names, hasSaleBooks: books.hasSaleBooks });
@@ -2448,7 +2453,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         const dup = own.find((x) => x.item === it);
         failedItems.push(shape(it, dup
           ? `already sold to ${aj.customer} on ${aj.salesDate} under request ${shortRef(theirs.get(dup.rows[0].rowIndex))} — a duplicate, not sold again`
-          : 'not part of the sale already booked under this request — raise a fresh request if it is still to be sold'));
+          : `not sold to ${aj.customer} now: it came back since, or was never part of the sale booked under this request`));
       }
       // The rates that run charged: saved on the request, else as it stamped
       // them on the rows it sold; the ones typed now where neither says. Never
@@ -2461,19 +2466,38 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       }
       const bookEnrich = require('./chargedRate').chargedWith(aj)
         || (enrichment ? { ...enrichment, ratePerUnitByDesign: { ...enrichment.ratePerUnitByDesign, ...stamped } } : aj.enrichment);
-      // Goods this run sold are named by an earlier sale too (they came back in
-      // between): which are its own cannot be told, and nothing is guessed.
-      const unsure = totalThans < bookedThans;
+      // Its yards by design: those on the ledger, each as its entry says, and
+      // those still owed to it — what its Transactions row holds more, whatever
+      // is sold today: goods came back since, or their design was corrected. Of
+      // which design is told by the rows found, or when only one is left that the
+      // request names; else nothing is guessed.
+      const near = (a, b) => Math.abs(a - b) < 0.01;
+      const sum = (map) => [...map.values()].reduce((a, b) => a + b, 0);
+      const debited = new Map(booked.ledgerSale.map((e) => [String(e.txn_id).slice(requestId.length + 1), Number((/^Sale: ([\d.]+) yds/.exec(e.narration) || [])[1])]));
+      const owed = new Map(debited.has('sale') ? [] : (Object.keys(byDesign).length ? Object.entries(byDesign) : [['', totalYards]])
+        .filter(([design, yards]) => yards > 0 && !debited.has(design || 'sale')));
+      const onRow = booked.transactions.length ? booked.transactions[0].qty : 0;
+      const rest = onRow - sum(debited);
+      let unsure = false;
+      if (onRow > 0 && !near(rest, sum(owed))) {
+        owed.clear();
+        const named = new Set(items.flatMap((it) => {
+          const rows = saleRestart.itemRows(it, reqAj, inv);
+          return rows.length ? rows.map((r) => r.design) : [it.design || '?'];
+        }).filter((design) => !debited.has(design)));
+        if (rest >= 0.01 && named.size === 1 && !named.has('?')) owed.set([...named][0], rest);
+        else unsure = !(rest < 0.01);
+      }
       if (unsure) {
-        await recordErpFailure('sale ledger and invoice (bundle)', new Error(`not checked — this request sold ${bookedThans} than(s), and request ${shortRef([...theirs.values()][0])} of the same customer and day names them as well. `
-          + `Compare ${aj.customer}'s statement with this request's Transactions row and post what is missing`));
+        await recordErpFailure('sale ledger and invoice (bundle)', new Error(`not written — this request sold ${onRow} yds by its own Transactions row, they are not all on the ledger, and of which design the missing ones are cannot be told. `
+          + `Compare ${aj.customer}'s statement with that row and post what is missing`));
       }
       const wrote = [];
       if (!booked.transactions.length) {
         try {
           await transactionsRepository.append({
             user: item.user, action: 'sale_bundle', design: '', color: '',
-            qty: totalYards, before: `${totalThans} thans`, after: 'sold', status: 'approved',
+            qty: sum(debited) + sum(owed) || totalYards, before: `${totalThans} thans`, after: 'sold', status: 'approved',
             salesDate: aj.salesDate || '', customerName: aj.customer || '',
             salesPerson: aj.salesPerson || '', paymentMode: bookEnrich?.paymentMode || aj.paymentMode || '',
             saleRefId: requestId, pricePerYard: (bookEnrich ? (Object.values(bookEnrich.ratePerUnitByDesign || {})[0] || '') : ''), amountPaid: bookEnrich?.amountPaid ?? '',
@@ -2482,17 +2506,13 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           wrote.push('Transactions row');
         } catch (e) { await recordErpFailure('Transactions row (bundle)', e); }
       }
-      const debited = new Set(booked.ledgerSale.map((e) => String(e.txn_id)));
-      if (!unsure && !debited.has(`${requestId}-sale`)) {
-        for (const [design, yards] of (Object.keys(byDesign).length ? Object.entries(byDesign) : [['', totalYards]])) {
-          const txnId = `${requestId}-${design || 'sale'}`;
-          if (!yards || yards <= 0 || debited.has(txnId)) continue;
-          const pricePerYard = getPricePerYard(bookEnrich, design);
-          try {
-            await erpEmitAsync('sale', { type: 'sale_bundle', customer: aj.customer, customerId: aj.customerId || '', yards, pricePerYard, design: design || undefined, shade: '', userId: item.user, txnId, paymentMode: bookEnrich?.paymentMode ?? '', amountPaid: bookEnrich?.amountPaid ?? 0 });
-            wrote.push(`ledger debit ${design || 'sale'}`);
-          } catch (e) { await recordErpFailure(`sale ledger (bundle${design ? ` ${design}` : ''})`, e); }
-        }
+      for (const [design, yards] of owed) {
+        const txnId = `${requestId}-${design || 'sale'}`;
+        const pricePerYard = getPricePerYard(bookEnrich, design);
+        try {
+          await erpEmitAsync('sale', { type: 'sale_bundle', customer: aj.customer, customerId: aj.customerId || '', yards, pricePerYard, design: design || undefined, shade: '', userId: item.user, txnId, paymentMode: bookEnrich?.paymentMode ?? '', amountPaid: bookEnrich?.amountPaid ?? 0 });
+          wrote.push(`ledger debit ${design || 'sale'}`);
+        } catch (e) { await recordErpFailure(`sale ledger (bundle${design ? ` ${design}` : ''})`, e); }
       }
       if (booked.invoice) {
         bookedInvoice = booked.invoice; // delivered again: the earlier run never got to
@@ -2500,7 +2520,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         try {
           const invoiceService = require('./invoiceService');
           bookedInvoice = await invoiceService.createForSale({
-            item: { ...item, actionJSON: { ...aj, yardsByDesign: { ...byDesign } } }, enrichment: bookEnrich, approvedBy,
+            item: { ...item, actionJSON: { ...aj, yardsByDesign: debited.has('sale') || owed.has('') ? { ...byDesign } : Object.fromEntries([...debited, ...owed]) } }, enrichment: bookEnrich, approvedBy,
           });
           wrote.push('invoice');
         } catch (e) { await recordErpFailure('invoice issue', e); }
