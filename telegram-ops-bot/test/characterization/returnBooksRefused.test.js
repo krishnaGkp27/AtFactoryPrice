@@ -405,7 +405,7 @@ test('a return of goods from before ids: the closed request names the container;
   w.asOlderSales();
   const back = await run({ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos', customer: 'Buyer One' });
   const { at, ...named } = w.requestOf(back.id).cameBack[0];
-  assert.deepEqual([w.requestOf(back.id).cameBack.length, named, !!at], [1, { packageNo: '8801', thanNo: 1, warehouse: 'Lagos', container: 'Mar26' }, true]);
+  assert.deepEqual([w.requestOf(back.id).cameBack.length, named, !!at], [1, { packageNo: '8801', thanNo: 1, warehouse: 'Lagos', container: 'Mar26', from: 'Buyer One' }, true]);
   // scripts/backfill-legacy-uids.js ran between the typed line and the second signature.
   reset([than('8801', 1, { uid: '' })]);
   await sellThans(['8801/1'], 1450);
