@@ -29,8 +29,9 @@
  *   which rate     the one of the design on that line. ✏️ Edit Bale may have
  *                  corrected the bale's design while the sale waited, or since;
  *   is it needed   the cell gives way only when its row was written again
- *                  after that sale was closed: every sale and price update
- *                  that wrote over a rate stamped the row. A rate put right by
+ *                  after that sale was closed (every sale and price update
+ *                  that wrote over a rate stamped the row), or when another
+ *                  sale of the bale ran before it was. A rate put right by
  *                  hand leaves the stamp as it was, and stands.
  *
  * No sale found, or no telling between two: the cell stands, as before.
@@ -199,8 +200,12 @@ function fileSales(days, resolved, { moves, today }) {
 const soldAt = (hit) => (hit.lines.length ? Math.max(...hit.lines.map((m) => instantOf(m.timestamp))) : hit.at);
 
 /** Can the row's cell hold another figure than the rate this sale charged for it? */
-function writtenOver(row, hit, rate) {
+function writtenOver(row, hit, rate, { moves }) {
   if (instantOf(row.updatedAt) > hit.at) return true;
+  // Two approvals at once: another sale of the bale wrote its own rate on it before this one was closed.
+  const [mine] = hit.lines;
+  const isBale = (m) => numKey(m.baleNo) === numKey(mine.baleNo) && norm(storeOf(m)) === norm(storeOf(mine));
+  if (mine && moves.some((m) => norm(m.kind) === 'sale' && instantOf(m.timestamp) > soldAt(hit) && instantOf(m.timestamp) <= hit.at && isBale(m))) return true;
   // The sale's own doing: a whole-bale item is debited at the design of its first row, and each row got the rate of its own.
   return hit.aj.action === 'sale_bundle' && require('./inventoryService')._internals.getPricePerYard(hit.aj.enrichment, str(row.design)) !== rate;
 }
@@ -249,7 +254,7 @@ function sellerAmong(hits, row, history) {
   };
   const sale = same('id') && same('rate') ? last : told();
   const rate = same('rate') ? last.rate : (sale ? sale.rate : null);
-  const stands = rate > 0 && rate !== row.pricePerYard && !writtenOver(row, sale || rated[0], rate);
+  const stands = rate > 0 && rate !== row.pricePerYard && !writtenOver(row, sale || rated[0], rate, history);
   return { id: same('id') ? last.id : (sale ? sale.id : ''), rate: stands ? null : rate };
 }
 

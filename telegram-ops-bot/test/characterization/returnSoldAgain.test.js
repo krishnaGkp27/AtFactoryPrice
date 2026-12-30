@@ -236,6 +236,30 @@ test('two approvals at once: a request closed while another ran does not lend it
   assert.deepEqual(await chargedAt('8801/1', '8820/1'), [1450, 1600]);
 });
 
+test('…and one that sold another than of the same bale meanwhile wrote its rate on it: the row was last written before the first was closed', async () => {
+  // A sold 8801/1 at 10:00:03 and was closed at 10:00:44. B sold a than of the bale named here in between.
+  const world = async (token, o = {}) => {
+    reset([...bale('8801', 2), ...bale('8820', 1), ...bale('8801', 1, { wh: 'IDUMOTA', uid: 'UID-I-1' })]);
+    const a = await sellThans(['8801/1'], 1450);
+    const b = await sellThans([token], 1600, { to: 'Buyer Two', ...o });
+    assert.equal(b.res.ok, true, b.res.message);
+    const lines = history().slice(1);
+    lines[0][0] = '2026-12-01T10:00:03.000Z';
+    lines[1][0] = '2026-12-01T10:00:12.000Z';
+    queueRow(a.id)[6] = '2026-12-01T10:00:44.000Z';
+    queueRow(b.id)[6] = '2026-12-01T10:00:15.000Z';
+    asOlderSales();
+    byHand('8801/1', 1600);
+    cellsOf('8801/1')[15] = '2026-12-01T10:00:13.000Z';
+    w.inventoryRepository.invalidateCache();
+    return (await chargedAt('8801/1'))[0];
+  };
+  assert.equal(await world('8801/2'), 1450);
+  // Nothing of this bale was sold meanwhile: the figure was put on the sheet by hand, and stands.
+  assert.equal(await world('8820/1'), 1600);
+  assert.equal(await world('8801/1', { wh: 'IDUMOTA' }), 1600);
+});
+
 /* ── the mark that says "the cell is the rate charged" ─────────────────── */
 
 test('the mark goes when a later run of the same request charges nothing', async () => {
