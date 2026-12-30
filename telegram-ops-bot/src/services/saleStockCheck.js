@@ -43,6 +43,9 @@ function itemsOf(aj) {
 function allItemsGone(aj, inventoryRows) {
   const items = itemsOf(aj);
   if (!items.length) return false;
+  // RET-9 — a bundle that took its goods at an earlier Approve says so: the
+  // executor finishes it, wherever they are by now.
+  if (aj.action === 'sale_bundle' && aj.sold) return false;
   const availPkgWh = new Set();
   const availPkg = new Set();
   for (const r of inventoryRows || []) {

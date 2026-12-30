@@ -83,7 +83,7 @@ test('ownRows is judged per ROW: a bale carrying a than sold to someone else mon
 test('claimsRow: pending / booked / any — another request, same customer (any spelling) unless "any", same or unreadable day, covering that row in that store', () => {
   const rowK = mine('771', 3);
   const names = R.nameSet(['Ayubal Ansari', 'Ayubal']);
-  const ctx = (kind, extra = {}) => ({ requestId: 'me', day: '2026-09-25', names, undone: new Map(), hasSaleBooks: () => false, kind, ...extra });
+  const ctx = (kind, extra = {}) => ({ requestId: 'me', day: '2026-09-25', names, reverted: new Set(), hasSaleBooks: () => false, kind, ...extra });
   const base = { requestId: 'o', status: 'approved', actionJSON: { action: 'sale_bundle', customer: 'AYUBAL ANSARI', salesDate: '25-09-2026', items: [{ type: 'package', packageNo: '771' }] } };
   assert.equal(R.claimsRow(base, rowK, ctx('booked')), true);
   assert.equal(R.claimsRow({ ...base, requestId: 'me' }, rowK, ctx('booked')), false, 'never this request');
@@ -92,15 +92,7 @@ test('claimsRow: pending / booked / any — another request, same customer (any 
   assert.equal(R.claimsRow(base, rowK, ctx('pending')), false);
   assert.equal(R.claimsRow({ ...base, status: 'rejected' }, rowK, ctx('booked')), false, 'a plain rejected request claims nothing');
   assert.equal(R.claimsRow({ ...base, status: 'rejected' }, rowK, ctx('booked', { hasSaleBooks: (id) => id === 'o' })), true, 'a rejected request that BOOKED the sale still owns it');
-  assert.equal(R.claimsRow(base, rowK, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, 'a reverted sale claims nothing');
-  assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-25T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), true, '…but a than its undo never reached');
-  assert.equal(R.claimsRow(base, { ...rowK, updatedAt: '2026-09-27T10:00:00Z' }, ctx('booked', { undone: new Map([['o', Date.parse('2026-09-26T10:00:00Z')]]) })), false, '…nor one sold again after it');
-  // A than that came back: before that sale was approved it says nothing, after it the sale claims it no more.
-  const back = (at) => ctx('booked', { returned: [{ packageNo: '771', thanNo: 3, warehouse: '', at: Date.parse(at) }] });
-  const written = { ...rowK, updatedAt: '2026-09-25T18:00:00Z' };
-  const closed = { ...base, createdAt: '2026-09-25T08:00:00Z', resolvedAt: '2026-09-25T12:00:00Z' };
-  assert.equal(R.claimsRow(closed, written, back('2026-09-25T10:00:00Z')), true);
-  assert.equal(R.claimsRow(closed, written, back('2026-09-25T15:00:00Z')), false);
+  assert.equal(R.claimsRow(base, rowK, ctx('booked', { reverted: new Set(['o']) })), false, 'a reverted sale claims nothing');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Ayubal' } }, rowK, ctx('booked')), true, 'an alias of the same customer claims');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('booked')), false, 'another customer does not');
   assert.equal(R.claimsRow({ ...base, actionJSON: { ...base.actionJSON, customer: 'Musa' } }, rowK, ctx('any')), true, '…except to explain a foreign row');
@@ -113,10 +105,6 @@ test('claimsRow: pending / booked / any — another request, same customer (any 
   const thanItem = { ...base, actionJSON: { action: 'sell_than', customer: 'Ayubal Ansari', salesDate: '2026-09-25', packageNo: '771', thanNo: 1 } };
   assert.equal(R.claimsRow(thanItem, rowK, ctx('booked')), false);
   assert.equal(R.claimsRow(thanItem, mine('771', 1), ctx('booked')), true);
-  // By its own id where both have one: whatever the bale is called now, not the same number on another bale, and that than only.
-  const byId = (baleUid) => ({ ...base, actionJSON: { ...base.actionJSON, items: [{ type: 'than', packageNo: '771', thanNo: 3, baleUid }] } });
-  const own = (o) => R.claimsRow(byId('U-3'), { ...rowK, baleUid: 'U-3', ...o }, ctx('booked'));
-  assert.deepEqual([own({}), own({ packageNo: '791' }), own({ baleUid: 'U-9' }), own({ thanNo: 4 }), own({ baleUid: '' })], [true, true, false, false, true]);
   assert.equal(R.claimsRow({ ...base, actionJSON: { action: 'sell_package', customer: 'Ayubal Ansari', salesDate: '2026-09-25', packageNo: '771' } }, rowK, ctx('booked')), true);
 });
 
@@ -137,7 +125,7 @@ test('planRestart splits own rows into put-back, duplicate (approved cover) and 
   // The reverted bale sale claims nothing → 775 is put back.
   const plan2 = R.planRestart({ aj, requestId: 'me', own, resolved: [approvedThan, approvedBale, revertOfBale], pending: [me] });
   assert.deepEqual(plan2.revert.map((r) => [r.packageNo, r.thanNo]), [['771', 2], ['775', 1], ['779', 1]]);
-  assert.deepEqual([...R.undoneSales([approvedBale, revertOfBale, { ...revertOfBale, status: 'pending', requestId: 'rv-2', actionJSON: { action: 'revert_sale_bundle', saleRefId: 'aaaa-1' } }]).keys()], ['bbbb-2']);
+  assert.deepEqual([...R.revertedSaleIds([approvedBale, revertOfBale, { ...revertOfBale, status: 'pending', requestId: 'rv-2', actionJSON: { action: 'revert_sale_bundle', saleRefId: 'aaaa-1' } }])], ['bbbb-2']);
   // No other requests at all → everything is put back.
   const plan3 = R.planRestart({ aj, requestId: 'me', own, resolved: [], pending: [me] });
   assert.equal(plan3.revert.length, 4);
@@ -186,71 +174,4 @@ test('readBooks: one read of each book sheet, indexed per request; sale books vs
   } finally {
     transactionsRepository.getAll = orig.t; ledgerRepository.getAll = orig.l; invoicesRepository.getAll = orig.i;
   }
-});
-
-test('returnedThans: every than an approved return names, by the moment it was closed; whole bales as than 0', () => {
-  const at = '2026-12-05T10:00:00.000Z';
-  const r = (actionJSON, o = {}) => ({ requestId: 'x', status: 'approved', createdAt: '2026-12-01T10:00:00.000Z', resolvedAt: at, actionJSON, ...o });
-  const T = Date.parse(at);
-  const got = R.returnedThans([
-    r({ action: 'return_than', packageNo: '771', thanNo: '2', warehouse: 'Lagos' }),
-    r({ action: 'return_package', packageNo: 772, warehouse: 'Lagos' }),
-    r({ action: 'return_thans', packageNo: '773', thanNos: [1, 3], warehouse: 'Lagos' }),
-    r({ action: 'return_bundle', items: [{ packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', baleUid: 'U1' }, null] }),
-    r({ action: 'return_thans', packageNo: '775' }), r({ action: 'return_bundle' }), // nothing named
-    r({ action: 'return_than', packageNo: '776', thanNo: 1 }, { status: 'rejected' }),
-    r({ action: 'sell_than', packageNo: '777', thanNo: 1 }), r({ action: 'return_thans_note', packageNo: '778' }),
-  ]);
-  const named = { baleUid: '', at: T, listed: false };
-  assert.deepEqual(got, [
-    { packageNo: '771', thanNo: 2, warehouse: 'Lagos', ...named },
-    { packageNo: '772', thanNo: 0, warehouse: 'Lagos', ...named },
-    { packageNo: '773', thanNo: 1, warehouse: 'Lagos', ...named },
-    { packageNo: '773', thanNo: 3, warehouse: 'Lagos', ...named },
-    { packageNo: '774', thanNo: 1, warehouse: 'IDUMOTA', ...named, baleUid: 'U1' },
-  ]);
-  assert.deepEqual([...R.undoneSales([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })])], [['S1', T]], 'an undo by the moment it was closed too');
-});
-
-test('…a return or an undo that lists what came back is read by its list, whatever it names', () => {
-  const at = '2026-12-05T10:00:00.000Z';
-  const T = Date.parse(at);
-  const r = (actionJSON) => ({ requestId: 'x', status: 'approved', createdAt: at, resolvedAt: at, actionJSON });
-  const cameBack = [{ packageNo: '773', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1' }, { packageNo: '773', thanNo: 2, warehouse: 'Lagos', baleUid: 'BAL-LEGACY-9' }];
-  const listed = { warehouse: 'Lagos', at: T, listed: true };
-  const want = [{ packageNo: '773', thanNo: 1, baleUid: 'U1', ...listed }, { packageNo: '773', thanNo: 2, baleUid: '', ...listed }];
-  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1, 2, 3], warehouse: 'Lagos', cameBack })]), want);
-  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', cameBack: [{ packageNo: '773', thanNo: 2, warehouse: 'Lagos', container: 'Mar26' }] })]),
-    [{ packageNo: '773', thanNo: 2, baleUid: '', ...listed, container: 'Mar26' }], 'one with no id of its own, by its container');
-  const undo = r({ action: 'revert_sale_bundle', saleRefId: 'S1', cameBack });
-  assert.deepEqual(R.returnedThans([undo]), want);
-  assert.deepEqual([...R.undoneSales([undo])], [], 'it did not undo the sale as a whole');
-  assert.deepEqual(R.returnedThans([r({ action: 'return_thans', packageNo: '773', thanNos: [1], cameBack: [] })]), [], 'nothing came back');
-  assert.deepEqual(R.returnedThans([r({ action: 'revert_sale_bundle', saleRefId: 'S1' })]), [], 'an older undo is read by undoneSales');
-});
-
-test('cameBackAfter: this than, in this store, after the sale, and written again since', () => {
-  const day = (n) => Date.parse(`2026-12-0${n}T10:00:00.000Z`);
-  const r = { packageNo: '801', thanNo: 1, warehouse: 'Lagos', baleUid: 'U1', updatedAt: '2026-12-08T10:00:00.000Z' };
-  const back = { packageNo: '771', thanNo: 1, warehouse: 'lagos', baleUid: '', at: day(5) };
-  const ask = (x, o = {}, since = day(3)) => R.cameBackAfter(since, { ...r, ...o }, ['801', '771'], [{ ...back, ...x }]);
-  assert.equal(ask({}), true, 'under a number the bale went by then');
-  assert.equal(ask({ thanNo: 0 }), true, 'the whole bale');
-  assert.equal(ask({ warehouse: '' }), true, 'a request that names no store');
-  assert.equal(ask({ thanNo: 2 }), false, 'another than');
-  assert.equal(ask({ packageNo: '900' }), false, 'another bale');
-  assert.equal(ask({ packageNo: '900', warehouse: '' }), false);
-  assert.equal(ask({ warehouse: 'IDUMOTA' }), false, 'the same number in another store');
-  assert.equal(ask({}, {}, day(6)), false, 'before the sale');
-  assert.equal(ask({}, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'named, and left where it was');
-  assert.equal(ask({}, { updatedAt: '' }), false, 'only named, and the row does not say when it was written');
-  assert.equal(ask({ listed: true }, { updatedAt: '' }), true, 'listed: it came back, whatever wrote the row since');
-  assert.equal(ask({ listed: true }, {}, day(6)), false, '…but before the sale');
-  assert.equal(ask({ listed: true }, { updatedAt: '2026-12-04T10:00:00.000Z' }), false, 'a than that is back and sold was written again: this is another bale\'s');
-  const inContainer = (theirs, his) => ask({ listed: true, container: theirs }, { arrivalBatch: his });
-  assert.deepEqual([inContainer('Mar26', 'Jul26'), inContainer('Mar26', 'mar26 '), inContainer('Mar26', ''), inContainer('', 'Jul26')], [false, true, true, true]);
-  assert.equal(ask({ baleUid: 'U1', packageNo: '900' }), true, 'one id is one row, whatever its number');
-  assert.equal(ask({ baleUid: 'U2' }), false, 'and two ids are two');
-  assert.equal(ask({ baleUid: 'U2' }, { baleUid: 'BAL-LEGACY-7' }), true, 'a sheet position is no id');
-  assert.equal(R.cameBackAfter(day(3), r, ['801'], undefined), false);
 });

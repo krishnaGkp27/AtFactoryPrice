@@ -298,6 +298,17 @@ async function findThan(packageNo, thanNo, opts = {}) {
     && (!uid || str(r.baleUid) === uid)) || null;
 }
 
+/**
+ * RET-9 — what the request itself says about a stock write goes out IN that
+ * write, so that both are there or neither is: `opts.mark` is handed what is
+ * about to be written and answers the range of the request's own details
+ * (approvalQueueRepository.detailsRange), or null when they cannot hold it.
+ */
+const withMark = async (updates, opts, about) => {
+  const mark = opts.mark && await opts.mark(about);
+  return mark ? [...updates, mark] : updates;
+};
+
 async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts = {}) {
   const than = await findThan(packageNo, thanNo, opts);
   if (!than) return null;
@@ -319,15 +330,16 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
   // report that reads soldDate afterwards.
   const soldDate = normalizeSalesDate(soldDateOverride) || todayInLagos();
   const movement = require('../services/baleMovementLog');
-  await sheets.updateRange(SHEET, `H${than.rowIndex}:P${than.rowIndex}`, [[
-    'sold', than.warehouse, pricePerYard, than.dateReceived,
-    customer || '', soldDate, than.netMtrs, than.netWeight, now,
-  ]]);
+  const sold = { ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard, updatedAt: now };
+  await sheets.batchUpdateRanges(SHEET, await withMark([{
+    range: `H${than.rowIndex}:P${than.rowIndex}`,
+    values: [['sold', than.warehouse, pricePerYard, than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
+  }], opts, { applied: [{ rows: [sold] }], at: now }));
   invalidateCache();
   await movement.record([than], {
     to: 'sold', on: soldDate, kind: 'sale', ref: customer || '', user: opts.user,
   });
-  return { ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard, updatedAt: now };
+  return sold;
 }
 
 async function markPackageSold(packageNo, customer, soldDateOverride, opts = {}) {
@@ -347,14 +359,15 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
     range: `H${than.rowIndex}:P${than.rowIndex}`,
     values: [['sold', than.warehouse, rateOf(than), than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
   }));
-  await sheets.batchUpdateRanges(SHEET, updates);
+  const sold = available.map((than) => ({ ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard: rateOf(than), updatedAt: now }));
+  await sheets.batchUpdateRanges(SHEET, await withMark(updates, opts, { applied: [{ rows: sold }], at: now }));
   invalidateCache();
   // No toWarehouse override: each bale logs at ITS OWN warehouse. The
   // unscoped path (findByPackage with no warehouse) can span two stores.
   await movement.record(available, {
     to: 'sold', on: soldDate, kind: 'sale', ref: customer || '', user: opts.user,
   });
-  return available.map((than) => ({ ...than, status: 'sold', soldTo: customer, soldDate, pricePerYard: rateOf(than), updatedAt: now }));
+  return sold;
 }
 
 /**
@@ -379,7 +392,7 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
  * @param {Array<{type:'package'|'than', packageNo:string|number, thanNo?:number, warehouse?:string, baleUid?:string}>} items
  * @param {string} customer
  * @param {string} [soldDateOverride]
- * @param {{user?:string, rateFor?:(row:object)=>number}} [opts]
+ * @param {{user?:string, rateFor?:(row:object)=>number, mark?:Function}} [opts] `mark`: {@link withMark}
  *   rateFor — the negotiated rate for a row (by its design); > 0 stamps it
  *   on the sold rows AND on the unsold rest of that bale in that warehouse
  *   (exactly what updatePrice({packageNo, warehouse}) does per item). A than
@@ -468,7 +481,7 @@ async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
       }
     }
   }
-  await sheets.batchUpdateRanges(SHEET, updates);
+  await sheets.batchUpdateRanges(SHEET, await withMark(updates, opts, { applied, failed, at: now }));
   invalidateCache();
   const movement = require('../services/baleMovementLog');
   // One append per WAREHOUSE: the log keys a call's rows by bale identity
@@ -1174,12 +1187,17 @@ async function markPackageAvailable(packageNo, opts = {}) {
  * the supply ledger and DML-1 read as goods back / a sale erased) — the
  * same pass re-sells the same rows, so the ledgers keep ONE supply.
  *
+ * RET-9 — `whole`: every one of these rows or none (a sale that says itself
+ * what it sold); `mark`: {@link withMark}. Goods go on the shelf at today's
+ * price, as the goods of a return do.
+ *
  * @param {Array<object>} rows parsed Inventory rows (with rowIndex) to restore
- * @param {{user?:string, ref?:string, on?:string, kind?:string}} [opts]
+ * @param {{user?:string, ref?:string, on?:string, kind?:string, whole?:boolean, mark?:Function}} [opts]
  * @returns {Promise<{restored:Array<object>, skipped:Array<{row:object, reason:string}>}>}
  *          `restored` rows carry `soldToPrior` — the buyer the flip cleared
  */
 async function markRowsAvailable(rows, opts = {}) {
+  const decided = await decidedNow(); // see markThanAvailable
   const all = await getAll(true);
   const byIndex = new Map(all.map((r) => [r.rowIndex, r]));
   const skipped = [];
@@ -1198,13 +1216,13 @@ async function markRowsAvailable(rows, opts = {}) {
     }
     before.push(live);
   }
-  if (!before.length) return { restored: [], skipped };
+  if (!before.length || (opts.whole && skipped.length)) return { restored: [], skipped };
   const now = new Date().toISOString();
-  const updates = before.map((r) => ({
+  const updates = await withMark(before.map((r) => ({
     range: `H${r.rowIndex}:P${r.rowIndex}`,
-    values: [['available', r.warehouse, r.pricePerYard, r.dateReceived, '', '', r.netMtrs, r.netWeight, now]],
-  }));
-  await sheets.batchUpdateRanges(SHEET, updates);
+    values: [['available', r.warehouse, shelfPrice(r, all, decided), r.dateReceived, '', '', r.netMtrs, r.netWeight, now]],
+  })), opts, { rows: before });
+  await putBack(before, () => sheets.batchUpdateRanges(SHEET, updates));
   invalidateCache();
   const movement = require('../services/baleMovementLog');
   for (const group of groupByWarehouse(before)) {

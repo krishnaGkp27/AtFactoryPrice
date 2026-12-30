@@ -193,7 +193,17 @@ async function restartSaleRows(rows, opts, auth) {
   if (auth.event !== 'correction') {
     throw new Error(`stockEngine.restartSaleRows: event must be 'correction', got '${auth.event}'`);
   }
-  const result = await inventoryRepository.markRowsAvailable(rows, { ...(opts || {}), kind: 'restart', user: userOf(auth) });
+  return rowsBack(rows, { ...(opts || {}), kind: 'restart' }, auth);
+}
+
+/** RET-9 — the goods of one sale back from its customer, in ONE write: every one of these rows, or none. */
+async function returnRows(rows, opts, auth) {
+  assertAuthority('returnRows', auth);
+  return rowsBack(rows, { ...(opts || {}), kind: returnKind('returnRows', auth), whole: true }, auth);
+}
+
+async function rowsBack(rows, opts, auth) {
+  const result = await inventoryRepository.markRowsAvailable(rows, { ...opts, user: userOf(auth) });
   if (result && result.restored && result.restored.length) {
     for (const group of inventoryRepository.groupByWarehouse(result.restored)) {
       await shadow(group, auth, {
@@ -256,7 +266,7 @@ async function renameWarehouse(oldName, newName, auth) {
 }
 
 module.exports = {
-  sellThan, sellPackage, sellItems, restartSaleRows, returnThan, returnPackage,
+  sellThan, sellPackage, sellItems, restartSaleRows, returnRows, returnThan, returnPackage,
   transition, intakeBale, intakeThans, renameWarehouse,
   _internals: { EVENTS, assertAuthority, userOf, shadow },
 };

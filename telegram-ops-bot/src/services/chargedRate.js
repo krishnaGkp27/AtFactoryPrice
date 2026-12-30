@@ -4,10 +4,11 @@
  * chargedRate — RET-9 (owner, 29-Dec-2026): goods that come back are credited
  * at the rate their own sale charged.
  *
- * SALES APPROVED SINCE THEN — the sale writes its rate on the stock rows it
- * sells (Inventory column J), nothing writes over it while they are sold, and
- * the request says so (`actionJSON.chargedOnRows`): the row's cell IS the rate
- * charged.
+ * SALES APPROVED SINCE THEN — the sale says on its own request which thans it
+ * sold and at what rate (`actionJSON.sold`, services/saleGoods): that is the
+ * rate. It is on the stock row as well (Inventory column J), where no other sale
+ * and no price update writes over it; a cell that reads something else was
+ * changed by hand, and stands.
  *
  * OLDER SALES — a later sale of another than of the same bale, and every price
  * update, wrote over the cell: a customer charged 1,450 was credited 1,600.
@@ -43,10 +44,13 @@
  * the records. The caller stops before anything moves and says so.
  */
 
-const { SALE_ACTIONS, dayOf, itemsOf, undoneSales, returnedThans, cameBackAfter, spellingsOf, uidOf } = require('./saleRestart');
+const { SALE_ACTIONS, dayOf, itemsOf, spellingsOf } = require('./saleRestart');
+const saleGoods = require('./saleGoods');
 const baleRenumber = require('./baleRenumber');
 const { normDay } = require('../utils/dates');
-const { str, norm } = require('../utils/text');
+const { str, num, upper, norm } = require('../utils/text');
+
+const { uidOf } = saleGoods;
 
 const { numKey, instantOf, SALE_RUN_WINDOW_MS } = baleRenumber._internals;
 
@@ -144,6 +148,62 @@ function rateOnSale({ aj, item, lines = [] }, row) {
   return design && (holds(enrichment.ratePerUnitByDesign) || holds(aj.yardsByDesign)) ? getPricePerYard(enrichment, design) : null;
 }
 
+/** A return or an undo closed since RET-9 lists the thans it brought back. */
+const listsCameBack = (aj) => Array.isArray(aj && aj.cameBack);
+
+/**
+ * The sales undone as a whole by an APPROVED `revert_sale_bundle` (the original
+ * row keeps status=approved — RATE-1 reads them the same way). One that lists
+ * what came back is read than by than instead ({@link returnedThans}): it can
+ * have left goods sold.
+ * @returns {Map<string, number>} the reverted requests' ids → when the undo was closed
+ */
+function undoneSales(resolved) {
+  return new Map((resolved || [])
+    .filter((r) => norm(r.status) === 'approved' && (r.actionJSON || {}).action === 'revert_sale_bundle' && r.actionJSON.saleRefId && !listsCameBack(r.actionJSON))
+    .map((r) => [String(r.actionJSON.saleRefId), instantOf(r.resolvedAt || r.createdAt)]));
+}
+
+/**
+ * The thans approved returns and undos brought back, with the moment that
+ * request was closed. `listed`: the request says so itself (one with no id of
+ * its own by its container). A return from before RET-9 only NAMES its thans
+ * (`thanNo` 0 = the whole bale), and can have left one where it was.
+ * @returns {Array<{packageNo:string, thanNo:number, warehouse:string, baleUid:string, at:number, listed:boolean, container?:string}>}
+ */
+function returnedThans(resolved) {
+  const out = [];
+  for (const r of resolved || []) {
+    const aj = r.actionJSON || {};
+    const listed = listsCameBack(aj);
+    if (norm(r.status) !== 'approved' || !(listed || /^return_(than|package|thans|bundle)$/.test(aj.action))) continue;
+    const thans = aj.action === 'return_thans' ? aj.thanNos || [] : [aj.action === 'return_than' ? aj.thanNo : 0];
+    const named = aj.action === 'return_bundle' ? aj.items || [] : thans.map((thanNo) => ({ packageNo: aj.packageNo, thanNo, warehouse: aj.warehouse }));
+    const at = instantOf(r.resolvedAt || r.createdAt);
+    for (const x of listed ? aj.cameBack : named) if (x) out.push({ packageNo: str(x.packageNo), thanNo: num(x.thanNo), warehouse: str(x.warehouse), baleUid: uidOf(x.baleUid), at: listed ? instantOf(x.at || r.resolvedAt || r.createdAt) : at, listed, ...(listed && x.container ? { container: str(x.container) } : {}) });
+  }
+  return out;
+}
+
+/**
+ * Did one of those returns bring this than back after `since`? Then the sale
+ * that sold it before is not the one that sold it now. A than that came back
+ * and reads sold was written again since: one that was not is another bale's of
+ * that number, or an older return named it and left it where it was.
+ * @param {Array<string>} numbers the numbers the bale went by
+ */
+function cameBackAfter(since, row, numbers, returned) {
+  const uid = uidOf(row.baleUid);
+  const no = num(row.thanNo);
+  const names = numbers.map(str);
+  const written = instantOf(row.updatedAt);
+  return (returned || []).some((x) => x.at > since && (x.listed ? !(written <= x.at) : written > x.at)
+    && (!x.thanNo || x.thanNo === no)
+    && (uid && x.baleUid ? uid === x.baleUid
+      : names.includes(x.packageNo) && (!x.warehouse || upper(x.warehouse) === upper(row.warehouse))
+        && (!x.container || !str(row.arrivalBatch) || upper(x.container) === upper(row.arrivalBatch))));
+}
+
 /**
  * The sales of these days, filed by what a stock row can be looked up by:
  * `<day>|uid|<bale_uid>|<than>` and `<day>|no|<bale number today>`.
@@ -155,7 +215,7 @@ function fileSales(days, resolved, { moves, today }) {
   const writer = new Map(); // history line → the sale it belongs to
   for (const r of resolved) {
     const aj = r.actionJSON || {};
-    if (!SALE_ACTIONS.includes(aj.action)) continue;
+    if (!SALE_ACTIONS.includes(aj.action) || aj.sold) continue; // one that lists its goods has been asked
     // Only the executor saves real rates: a rejected request that holds them had sold and booked its goods first.
     const booked = !!chargedWith(aj);
     const approved = norm(r.status) === 'approved';
@@ -224,9 +284,8 @@ function cameBack({ moves, today }, numbers, from, to) {
  * empty `id` or a null `rate`: the records do not say (the cell stands). Null:
  * no sale on record names the row.
  *
- * A sale with its own line in the history goes before one without, and one that
- * wrote its rate on its rows did not sell a row with another rate on it.
- * Several can still name one than (a sale sent twice, a bale sold in two
+ * A sale with its own line in the history goes before one without. Several can
+ * still name one than (a sale sent twice, a bale sold in two
  * parts). The last one that sold ALL it named of the bale sold this than; a
  * later one only named it, unless goods of the bale came back in between.
  * Nothing is guessed: not then, not when no sale sold all it named, nor when
@@ -239,7 +298,6 @@ function sellerAmong(hits, row, history) {
   const shown = asked.filter((h) => h.lines.some((m) => sameContainer(m, row)));
   const rated = (shown.length ? shown : asked.filter((h) => !h.lines.length))
     .map((h) => ({ ...h, rate: rateOnSale(h, row) }))
-    .filter((h) => !h.aj.chargedOnRows || h.rate === row.pricePerYard)
     .sort((a, b) => a.at - b.at);
   if (!rated.length) return null;
   const last = rated[rated.length - 1];
@@ -258,14 +316,21 @@ function sellerAmong(hits, row, history) {
   return { id: same('id') ? last.id : (sale ? sale.id : ''), rate: stands ? null : rate };
 }
 
-/** `sellerAmong` for each of these stock rows, in their order; null too for a row that is not sold, or has no buyer or no readable day on it. */
+/**
+ * The sale that sold each of these stock rows and its rate, in their order: the
+ * one that says so itself, else `sellerAmong`. Null for a row that is not sold,
+ * and, where no sale says so, one that has no buyer or no readable day on it.
+ */
 async function lookUp(list) {
-  const dayOfRow = (r) => (r && norm(r.status) === 'sold' && str(r.soldTo) ? dayOf(r.soldDate) : '');
-  const days = new Set(list.map(dayOfRow).filter(Boolean));
-  if (!days.size) return list.map(() => null);
-  const resolved = await require('../repositories/approvalQueueRepository').getResolved();
+  if (!list.some((r) => r && norm(r.status) === 'sold')) return list.map(() => null);
+  const queue = await require('../repositories/approvalQueueRepository').getAllWithRowIndex();
   const moves = await require('../repositories/baleMovementsRepository').getAllStrict();
   const history = { moves, today: baleRenumber.resolver(moves) };
+  const { soldBy } = saleGoods.read(queue, history.today);
+  const told = list.map((row) => soldBy(row));
+  const dayOfRow = (r) => (r && norm(r.status) === 'sold' && str(r.soldTo) ? dayOf(r.soldDate) : '');
+  const days = new Set(list.filter((r, i) => !told[i]).map(dayOfRow).filter(Boolean));
+  const resolved = queue.filter((r) => norm(r.status) !== 'pending');
   // `/revert_packages` un-sells every sold than of a bale with no request: its line in the history says so.
   const returned = [...returnedThans(resolved), ...moves.filter((m) => norm(m.kind) === 'correction')
     .map((m) => ({ packageNo: str(m.baleNo), thanNo: 0, warehouse: storeOf(m), at: instantOf(m.timestamp) }))];
@@ -284,7 +349,11 @@ async function lookUp(list) {
     return out;
   };
   const out = [];
-  for (const row of list) {
+  for (const [i, row] of list.entries()) {
+    if (told[i]) {
+      out.push({ id: told[i].id, rate: saleGoods.chargedFor(row, told[i]) });
+      continue;
+    }
     const day = dayOfRow(row);
     const uid = day && uidOf(row.baleUid);
     const byUid = (uid && filed.get(`${day}|uid|${uid}|${Number(row.thanNo)}`)) || [];
@@ -330,4 +399,4 @@ async function sellersOf(rows) {
   return new Map(rows.map((row, i) => [row.rowIndex, sellers[i]]).filter(([, s]) => s));
 }
 
-module.exports = { atChargedRates, sellersOf, chargedWith, _internals: { rateOnSale } };
+module.exports = { atChargedRates, sellersOf, chargedWith, _internals: { rateOnSale, undoneSales, returnedThans, cameBackAfter } };

@@ -445,10 +445,14 @@ async function getSheetNames() {
   }, 'getSheetNames');
 }
 
+/**
+ * Several ranges as ONE request. A range of another tab names it itself
+ * (`sheet`): RET-9 — a sale's goods and its request's own record of them.
+ */
 async function batchUpdateRanges(sheetName, updates) {
   const s = await getSheets();
   const data = updates.map((u) => ({
-    range: `${sheetName}!${u.range}`,
+    range: `${u.sheet || sheetName}!${u.range}`,
     values: sanitizeRows(u.values),
   }));
   return governedWrite(async () => {

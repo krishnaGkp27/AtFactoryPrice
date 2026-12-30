@@ -114,7 +114,7 @@ function createFakeSheets(initial = {}) {
     },
 
     async batchUpdateRanges(sheetName, updates) {
-      for (const u of updates) await api.updateRange(sheetName, u.range, u.values);
+      for (const u of updates) await api.updateRange(u.sheet || sheetName, u.range, u.values);
     },
 
     /**

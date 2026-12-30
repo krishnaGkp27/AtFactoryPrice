@@ -50,9 +50,9 @@ const both = async (id) => { await approve(id, '777'); return (await approve(id,
 const record = (id) => cards.buildCardFromActionJSON(requestOf(id), { decided: true });
 /** Raise a return as the bot did before RET-9: from the stock cells alone. */
 async function raisedBefore(raise) {
-  const orig = queueRepo.getResolved;
-  queueRepo.getResolved = async () => [];
-  try { return await raise(); } finally { queueRepo.getResolved = orig; }
+  const orig = queueRepo.getAllWithRowIndex;
+  queueRepo.getAllWithRowIndex = async () => [];
+  try { return await raise(); } finally { queueRepo.getAllWithRowIndex = orig; }
 }
 
 /* ── which sale sold it ─────────────────────────────────────────────────── */
@@ -258,7 +258,7 @@ test('a sale undone after its goods were re-described or re-numbered is reversed
 
 test('an unreadable record stops the older return requests too; the second Approve finishes them', async () => {
   for (const aj of [{ action: 'return_than', packageNo: '8801', thanNo: 1, warehouse: 'Lagos' }, { action: 'return_package', packageNo: '8801', warehouse: 'Lagos' }]) {
-    for (const [repo, fn, what] of [[queueRepo, 'getResolved', 'the approved sales or the bale history'], [movesRepo, 'getAllStrict', 'the approved sales or the bale history'],
+    for (const [repo, fn, what] of [[queueRepo, 'getAllWithRowIndex', 'the approved sales or the bale history'], [movesRepo, 'getAllStrict', 'the approved sales or the bale history'],
       [w.inventoryRepository, aj.action === 'return_than' ? 'findThan' : 'findByPackage', 'the stock sheet']]) {
       reset(bale('8801', 1));
       await sellThans(['8801/1'], 1450);
@@ -307,17 +307,17 @@ test('Submit needs no second read, however long the cards were open: what the li
   await tap('rb:go');
   await tap(lastKb(bot).map((b) => b.callback_data).find((d) => d.startsWith('rb:dd:')));
   await tap('rb:c:good');
-  const orig = [queueRepo.getResolved, movesRepo.getAllStrict];
+  const orig = [queueRepo.getAllWithRowIndex, movesRepo.getAllStrict];
   const { now } = Date;
   const later = (minutes) => { Date.now = () => now() + minutes * 60000; };
   try {
     later(19);
     await tap('rb:pskip');
     later(21); // the reading of the line is older than twenty minutes, the card is not
-    queueRepo.getResolved = async () => { throw new Error('quota'); };
+    queueRepo.getAllWithRowIndex = async () => { throw new Error('quota'); };
     movesRepo.getAllStrict = async () => { throw new Error('quota'); };
     await tap('rb:submit');
-  } finally { Date.now = now; [queueRepo.getResolved, movesRepo.getAllStrict] = orig; }
+  } finally { Date.now = now; [queueRepo.getAllWithRowIndex, movesRepo.getAllStrict] = orig; }
   const raised = w.fake._store.get('ApprovalQueue').slice(1).map((r) => JSON.parse(r[2])).filter((aj) => aj.action === 'return_bundle');
   assert.deepEqual(raised.map((aj) => aj.items.map((i) => i.pricePerYard)), [[1450]]);
 });

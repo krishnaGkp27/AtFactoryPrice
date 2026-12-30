@@ -28,9 +28,9 @@ const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i
 const creditLines = (text) => String(text).split('\n').filter((l) => /💰|Credit|credit/.test(l)).join('\n');
 /** Raise a return as the bot did before RET-9: from the stock cells alone. */
 async function raisedBefore(raise) {
-  const orig = queueRepo.getResolved;
-  queueRepo.getResolved = async () => [];
-  try { return await raise(); } finally { queueRepo.getResolved = orig; }
+  const orig = queueRepo.getAllWithRowIndex;
+  queueRepo.getAllWithRowIndex = async () => [];
+  try { return await raise(); } finally { queueRepo.getAllWithRowIndex = orig; }
 }
 
 test('the typed return line: 43,500 on every card and in the ledger, not the 54,000 the stock sheet reads', async () => {
@@ -225,7 +225,7 @@ test('a bale sold partly at 0: the employee reads which part, at both doors', as
 });
 
 test('approved sales that cannot be read: nothing moves, and a second Approve finishes it', async () => {
-  for (const [repo, fn] of [[queueRepo, 'getResolved'], [movesRepo, 'getAllStrict']]) {
+  for (const [repo, fn] of [[queueRepo, 'getAllWithRowIndex'], [movesRepo, 'getAllStrict']]) {
     for (const raise of [() => typedReturn('Return 8801/1'), () => tileReturn('Buyer One', '8801')]) {
       reset(bale('8801', 1));
       await sellThans(['8801/1'], 1450);
@@ -254,8 +254,8 @@ test('approved sales that cannot be read: nothing moves, and a second Approve fi
 test('…and at the raise: both doors say so and leave nothing open', async () => {
   reset(bale('8801', 1));
   await sellThans(['8801/1'], 1450);
-  const orig = queueRepo.getResolved;
-  queueRepo.getResolved = async () => { throw new Error('quota'); };
+  const orig = queueRepo.getAllWithRowIndex;
+  queueRepo.getAllWithRowIndex = async () => { throw new Error('quota'); };
   try {
     const typed = await typedReturn('Return 8801/1');
     assert.match(typed.review, /Could not read the stock sheet just now — send the line again in a moment\./);
@@ -263,7 +263,7 @@ test('…and at the raise: both doors say so and leave nothing open', async () =
     await w.req('flows/returnFlow').start(bot, '555', '555', null);
     assert.match(w.textsTo(bot, '555').pop(), /Could not read the stock sheet just now\. Open ↩️ Return goods again in a moment\./);
     assert.equal(w.sessionStore.get('555'), null);
-  } finally { queueRepo.getResolved = orig; }
+  } finally { queueRepo.getAllWithRowIndex = orig; }
 });
 
 test('a whole sale undone is reversed at what that sale charged, than by than', async () => {

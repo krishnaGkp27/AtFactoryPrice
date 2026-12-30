@@ -117,12 +117,8 @@ function updateStatus(requestId, status, resolvedAt, approver, patch = null) {
     // RET-9 — what the executor did, in the SAME write: a request marked
     // approved says it for itself, or not at all. One that does not fit the
     // cell, or a cell that cannot be read, is left out; the status is not.
-    if (patch) {
-      try {
-        const details = JSON.stringify({ ...JSON.parse(rows[idx][2] || '{}'), ...patch });
-        if (details.length <= ACTION_JSON_MAX) updates.push({ range: `C${rowIndex}`, values: [[details]] });
-      } catch (_) { /* unreadable details are never written over */ }
-    }
+    const details = patch && detailsWith(rows[idx][2], patch);
+    if (details) updates.push({ range: `C${rowIndex}`, values: [[details]] });
     lastResolved = null;
     await sheets.batchUpdateRanges(SHEET, updates);
     return true;
@@ -130,7 +126,7 @@ function updateStatus(requestId, status, resolvedAt, approver, patch = null) {
   return patch ? withDetails(requestId, write) : write();
 }
 
-let lastResolved = null; // what getResolved read last: { at, rows }
+let lastResolved = null; // the decided requests as read last: { at, rows }
 
 /**
  * RET-9 — the decided requests as they were read within the last minute, or
@@ -202,12 +198,14 @@ async function getByRequestId(requestId) {
  *  While duplicate requestIds exist, all id-keyed updates are ambiguous —
  *  repairs must address the physical row. */
 async function getAllWithRowIndex() {
-  const rows = await sheets.readRange(SHEET, 'A2:H');
-  return rows.map((r, i) => ({
+  const at = Date.now();
+  const rows = (await sheets.readRange(SHEET, 'A2:H')).map((r, i) => ({
     rowIndex: i + 2,
     requestId: r[0], user: r[1], actionJSON: safeParse(r[2]),
     riskReason: r[3], status: r[4], createdAt: r[5], resolvedAt: r[6], approver: r[7] || '',
   }));
+  lastResolved = { at, rows: rows.filter((r) => (r.status || '').toString().toLowerCase() !== 'pending') };
+  return rows;
 }
 
 /**
@@ -284,6 +282,30 @@ async function actionJSONOp(requestId, patch) {
   return { sheet: SHEET, row: idx + 2, col: 3, values: [[JSON.stringify({ ...existing, ...patch })]] };
 }
 
+/** A request's details cell with `patch` merged in; null when it cannot be read (it is never written over) or would not fit the cell. */
+function detailsWith(cell, patch) {
+  try {
+    const details = JSON.stringify({ ...JSON.parse(cell || '{}'), ...patch });
+    return details.length <= ACTION_JSON_MAX ? details : null;
+  } catch (_) { return null; }
+}
+
+/**
+ * RET-9 — the range that merges `patch` into a request's details, for ONE
+ * request to Google together with the rows of another sheet
+ * (sheetsClient.batchUpdateRanges): a sale's record of what it sold goes out
+ * with the goods. Reads the row afresh: call it, and send the batch, inside
+ * {@link withDetails}. Null when the request is not on the sheet, or
+ * {@link detailsWith} says so: the goods go out without it then.
+ * @returns {Promise<{sheet:string, range:string, values:Array<Array>}|null>}
+ */
+async function detailsRange(requestId, patch) {
+  const rows = await sheets.readRange(SHEET, 'A2:H');
+  const idx = rows.findIndex((r) => String(r[0]) === String(requestId));
+  const details = idx === -1 ? null : detailsWith(rows[idx][2], patch);
+  return details && { sheet: SHEET, range: `C${idx + 2}`, values: [[details]] };
+}
+
 /**
  * Google Sheets holds at most 50,000 characters in one cell, and a request's
  * details (its ActionJSON) are ONE cell (column C). A write past it is
@@ -331,7 +353,7 @@ function updateActionJSON(requestId, patch) {
 }
 
 module.exports = {
-  append, appendOnce, getAllPending, getResolved, recentResolved, updateStatus, updateActionJSON, actionJSONOp, withDetails, getByRequestId,
+  append, appendOnce, getAllPending, getResolved, recentResolved, updateStatus, updateActionJSON, actionJSONOp, detailsRange, withDetails, getByRequestId,
   getAllWithRowIndex, renameRequestIdAtRow, ensureHeader, ACTION_JSON_MAX, actionJSONLength,
   _internals: { forget: () => { lastResolved = null; } }, // for tests that change the queue behind it
 };

@@ -163,12 +163,12 @@ const rateCell = (token, wh) => { const r = cellsOf(token, wh); return r ? Numbe
 const statusOf = (token, wh) => { const r = cellsOf(token, wh); return r ? r[7] : undefined; };
 /**
  * Every sale approved so far becomes one from before RET-9: its request does
- * not say that its rows carry the rate it charged.
+ * not say what it sold.
  */
 const asOlderSales = () => {
   queue().slice(1).forEach((r) => {
     const aj = JSON.parse(r[2]);
-    delete aj.chargedOnRows;
+    delete aj.sold;
     r[2] = JSON.stringify(aj);
   });
 };
