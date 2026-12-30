@@ -944,7 +944,8 @@ inventory sheet. but you can add in different sheet."*
   counts as back when its row was written again since). Nothing is guessed:
   when that sale cannot be found, carries no rates (goods sold before
   14-Jul-2026) or cannot be told from another, the cell of the row stands. So
-  does a rate put right by hand on the sheet, until the bot writes that row
+  does a rate put right by hand on the sheet: always for goods of a sale that
+  lists what it sold, and for older goods until the bot writes that row
   again. Records that cannot be read stop the return before anything moves.
   **Goods already sold keep the rate their customer was charged:** no later
   sale of the same bale and no price update writes the rate cell of a sold

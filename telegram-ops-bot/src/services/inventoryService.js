@@ -3512,8 +3512,9 @@ async function revertSaleBundle(requestId, userId) {
       const saleGoods = require('./saleGoods');
       const records = saleGoods.read(await approvalQueueRepository.getAllWithRowIndex());
       const isHis = (t) => his.has(t.rowIndex) || !String(t.soldTo || '').trim(); // a row with no buyer on it goes back, as before
-      goods = saleGoods.whereabouts(requestId, aj.sold, await inventoryRepository.getAll(), { records, isHis })
-        .map((g) => ({ ...g, rate: g.row && saleGoods.chargedFor(g.row, g) }));
+      const found = saleGoods.whereabouts(requestId, aj.sold, await inventoryRepository.getAll(), { records, isHis });
+      const stored = await require('./chargedRate').storedRates(found.filter((g) => g.row && saleGoods.mayShow(Number(g.row.pricePerYard) || 0, g.cell)).map((g) => g.row));
+      goods = found.map((g) => ({ ...g, rate: g.row && saleGoods.chargedFor(g.row, g, stored.get(g.row.rowIndex)) }));
       sellers = new Map(goods.filter((g) => g.state === 'here').map((g) => [g.row.rowIndex, { id: String(requestId), rate: g.rate }]));
     } else {
       sellers = await require('./chargedRate').sellersOf(stock.filter((t) => his.has(t.rowIndex)));

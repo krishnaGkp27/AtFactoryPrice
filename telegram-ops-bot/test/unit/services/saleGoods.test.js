@@ -79,13 +79,15 @@ test('a comeback belongs to the sale that had the than at that moment', () => {
 test('what it is credited at: the rate its sale charged, unless somebody put another figure on the row by hand', () => {
   const charged = { at: Date.parse(at(0)), rate: 1450, cell: 1450 };
   assert.equal(goods.chargedFor(row('U1', 1), charged), 1450);
-  assert.equal(goods.chargedFor(row('U1', 1, { pricePerYard: 1500 }), charged), null, 'by hand: the stamp is the sale\'s');
-  assert.equal(goods.chargedFor(row('U1', 1, { pricePerYard: 1500, updatedAt: at(9) }), charged), 1450, 'written by the bot: the row was stamped');
+  assert.equal(goods.chargedFor(row('U1', 1, { pricePerYard: 1500 }), charged), null, 'by hand');
+  assert.equal(goods.chargedFor(row('U1', 1, { pricePerYard: 1500, updatedAt: at(9) }), charged), null, 'by hand, after the bot wrote the row for something else: no write of the bot puts a rate on a sold row');
   assert.equal(goods.chargedFor(row('U1', 1, { pricePerYard: 1000 }), { ...charged, cell: 1000 }), 1450, 'the row never carried it');
-  // A cell reads as the sheet shows it, so possibly rounded.
+  // A cell reads as the sheet shows it, so possibly rounded: then the stored figure decides, never a guess.
   const odd = { ...charged, rate: 3.26, cell: 3.26 };
-  assert.deepEqual([3, 3.3, 3.26].map((pricePerYard) => goods.chargedFor(row('U1', 1, { pricePerYard }), odd)), [3.26, 3.26, 3.26]);
-  assert.deepEqual([4, 3.2, 3.25].map((pricePerYard) => goods.chargedFor(row('U1', 1, { pricePerYard }), odd)), [null, null, null]);
+  assert.deepEqual([3, 3.3, 3.26, 4, 3.2, 3.25].map((shown) => goods.mayShow(shown, 3.26)), [true, true, false, false, false, false]);
+  assert.deepEqual([3, 3.3].map((pricePerYard) => goods.chargedFor(row('U1', 1, { pricePerYard }), odd, 3.26)), [3.26, 3.26], 'shown rounded');
+  assert.deepEqual([3, 3.3].map((pricePerYard) => goods.chargedFor(row('U1', 1, { pricePerYard }), odd, pricePerYard)), [null, null], 'put there by hand');
+  assert.deepEqual([3, 3.3].map((pricePerYard) => goods.chargedFor(row('U1', 1, { pricePerYard }), odd)), [null, null], 'not asked: the cell stands, as on the live bot');
   assert.equal(goods.chargedFor(row('U1', 1), { ...charged, rate: 0, cell: 1450 }), 0, 'it charged nothing');
 });
 

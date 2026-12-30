@@ -300,6 +300,23 @@ async function findThan(packageNo, thanNo, opts = {}) {
 }
 
 /**
+ * RET-9 — the rate cells (column J) of these sheet rows as they are STORED. A
+ * read gives a cell as the sheet displays it, so a column formatted without
+ * decimals shows 3.2 as 3: before a rate is called another figure than the one
+ * its sale wrote, it is read here.
+ * @param {Array<number>} rowIndexes sheet rows
+ * @returns {Promise<Map<number, number>>}
+ */
+async function ratesAsStored(rowIndexes) {
+  const out = new Map();
+  for (const rowIndex of [...new Set(rowIndexes)]) {
+    const [[v] = []] = await sheets.readRangeUnformatted(SHEET, `J${rowIndex}`);
+    out.set(rowIndex, num(v));
+  }
+  return out;
+}
+
+/**
  * RET-9 — what the request itself says about a sale goes out IN the write that
  * sells, so that both are there or neither is. `opts.mark` reads the request's
  * own row; it is asked first, in the sale's turn, since that write goes by row
@@ -1634,6 +1651,7 @@ module.exports = {
   findByBaleUid,
   findAvailable,
   findThan,
+  ratesAsStored,
   markThanSold: inTurn(markThanSold),
   markPackageSold: inTurn(markPackageSold),
   markItemsSold: inTurn(markItemsSold),

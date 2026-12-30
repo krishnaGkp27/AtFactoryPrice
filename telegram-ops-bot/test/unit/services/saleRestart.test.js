@@ -138,6 +138,16 @@ test('planRestart splits own rows into put-back, duplicate (approved cover) and 
   assert.deepEqual(R.planRestart({ aj, requestId: 'me', own: [], foreign: [musaRow], resolved: [musaSale], pending: [me] }).stranded, []);
 });
 
+test('RET-9: a than another request names by its row id is covered whatever number or store the bale goes by since', () => {
+  const item = { type: 'than', packageNo: '8801', thanNo: 1, baleUid: 'BAL-20261201-8801-AB12', warehouse: 'Lagos' };
+  const now = (o = {}) => row('8909', 1, 'sold', { uid: 'BAL-20261201-8801-AB12', wh: 'Ikeja', ...o });
+  assert.equal(R.coversRow(item, {}, now()), true);
+  assert.equal(R.coversRow({ ...item, thanNo: 2 }, {}, now()), false, 'another than');
+  assert.equal(R.coversRow(item, {}, now({ uid: 'BAL-20261201-8909-ZZ99' })), false, 'another row');
+  assert.equal(R.coversRow({ ...item, baleUid: 'BAL-LEGACY-7' }, {}, now({ uid: 'BAL-LEGACY-7' })), false, 'a place on the sheet is no id');
+  assert.equal(R.coversRow({ ...item, type: 'package' }, {}, now()), false, 'a whole bale is named by number');
+});
+
 test('RET-9: where requests say what they sold, that decides, not what they name', () => {
   const stamp = '2026-09-25T10:00:00.000Z';
   const rows = [1, 2].map((n) => ({ ...mine('771', n, { uid: `U${n}` }), updatedAt: stamp }));

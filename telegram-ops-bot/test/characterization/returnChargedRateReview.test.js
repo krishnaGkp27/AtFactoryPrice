@@ -256,6 +256,36 @@ test('a sale undone after its goods were re-described or re-numbered is reversed
   assert.deepEqual(book.credits.map((c) => [c.packageNo, c.shade, c.yards * c.pricePerYard]), [['8801', '3', 43500]]);
 });
 
+test('a rate put right by hand stands: near the sale\'s own figure, after the bot wrote the row for something else, and never when the sheet only SHOWS it rounded', async () => {
+  const sheets = w.req('repositories/sheetsClient');
+  const back = async (than) => { book.credits = []; await run({ action: 'return_than', packageNo: '8801', thanNo: than, warehouse: 'Lagos' }); return Math.round(credited() * 100) / 100; };
+  // Sold at 3.2 a yard, 30 yards. Put right to 3 by hand: 90, not 96.
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 3.2);
+  cellsOf('8801/1')[9] = '3';
+  w.inventoryRepository.invalidateCache();
+  assert.equal(await back(1), 90);
+  // The same cell when the sheet only shows 3.2 as 3 (a column without decimals): the stored figure is the sale's, 96.
+  const { readRange, readRangeUnformatted } = sheets;
+  sheets.readRange = async (sheet, range) => (await readRange(sheet, range)).map((r) => (sheet === 'Inventory' && String(r[9]) === '3.2' ? Object.assign([...r], { 9: '3' }) : r));
+  const asked = [];
+  sheets.readRangeUnformatted = async (sheet, range) => { asked.push(`${sheet}!${range}`); return readRangeUnformatted(sheet, range); };
+  try {
+    w.inventoryRepository.invalidateCache();
+    assert.equal(await back(2), 96);
+    assert.deepEqual(asked, ['Inventory!J3'], 'that one cell, once');
+  } finally { sheets.readRange = readRange; sheets.readRangeUnformatted = readRangeUnformatted; w.inventoryRepository.invalidateCache(); }
+
+  // The bot writes the row for another reason (the bale's number is corrected); the rate is put right AFTER that.
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  await w.tick();
+  for (const t of ['8801/1', '8801/2']) { cellsOf(t)[15] = new Date().toISOString(); cellsOf(t)[9] = '1400'; }
+  w.inventoryRepository.invalidateCache();
+  assert.equal(await back(1), 42000);
+  assert.equal(await back(2), 42000);
+});
+
 /* ── the two older return requests, and a record that cannot be read ───── */
 
 test('an unreadable record stops the older return requests too; the second Approve finishes them', async () => {

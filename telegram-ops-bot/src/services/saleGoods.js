@@ -98,15 +98,22 @@ function read(queue) {
   return { soldBy, cameBack: (name, requestId) => salesOf(name).some((s) => s.id === String(requestId) && s.back) };
 }
 
-/** Can the sheet be showing this figure as that one? A cell reads as it is displayed, so possibly rounded. */
-const reads = (shown, figure) => Math.abs(shown - figure) <= 0.5 * 10 ** -(String(shown).split('.')[1] || '').length + 1e-9;
+/**
+ * Can the sheet be SHOWING this figure as that one? A cell reads as it is
+ * displayed, so possibly rounded; whoever asks then reads the cell as it is stored
+ * (`stored`, inventoryRepository.ratesAsStored) before a figure is called another one.
+ */
+const mayShow = (shown, figure) => shown !== figure && Math.abs(shown - figure) <= 0.5 * 10 ** -(String(shown).split('.')[1] || '').length + 1e-9;
 
 /**
  * The rate a than is credited at: the one its sale charged. Null = the row's own
- * cell: no rate is on the record, or somebody put another figure there by hand.
- * That leaves the sale's time stamp as it is; anything the bot writes does not.
+ * cell: somebody put another figure there by hand (nothing the bot writes puts
+ * another rate on a sold row).
+ * @param {object} row the stock row
+ * @param {{rate:number|null, cell:number|null}} sale what its sale charged, and what it wrote on the row
+ * @param {number} [stored] the cell as stored, where it may only be shown rounded
  */
-const chargedFor = (row, { at, rate, cell }) => (instantOf(row.updatedAt) === at && !reads(num(row.pricePerYard), cell) ? null : rate);
+const chargedFor = (row, { rate, cell }, stored) => ((stored === undefined ? num(row.pricePerYard) : stored) === cell ? rate : null);
 
 /**
  * Where the goods of a sale's record are now, one entry a than ({@link thansOf}
@@ -137,4 +144,4 @@ function whereabouts(requestId, sold, inventory, { records, isHis }) {
   });
 }
 
-module.exports = { recordOf, thansOf, read, chargedFor, whereabouts };
+module.exports = { recordOf, thansOf, read, chargedFor, mayShow, whereabouts };

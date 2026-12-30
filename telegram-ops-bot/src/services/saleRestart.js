@@ -48,7 +48,7 @@
  */
 
 const { normalizeSalesDate } = require('../utils/dates');
-const { isRow } = require('../utils/rowId');
+const { isRow, uidOf } = require('../utils/rowId');
 
 const str = (v) => (v == null ? '' : v).toString().trim();
 const upper = (v) => str(v).toUpperCase();
@@ -211,8 +211,13 @@ function revertedSaleIds(resolved) {
     .map((r) => String(r.actionJSON.saleRefId)));
 }
 
-/** True when another request's item covers this ROW (bale + than, in that store). */
+/**
+ * True when another request's item covers this ROW (bale + than, in that store).
+ * A than item that names the row by its own id covers it whatever number or store
+ * the bale goes by since (RET-9: a corrected number, a renamed store).
+ */
 function coversRow(other, oj, row) {
+  if (other.type === 'than' && uidOf(other.baleUid) && uidOf(other.baleUid) === uidOf(row.baleUid) && num(other.thanNo) === num(row.thanNo)) return true;
   if (str(other.packageNo) !== str(row.packageNo)) return false;
   const wh = upper(other.warehouse || (oj && oj.warehouse));
   if (wh && upper(row.warehouse) !== wh) return false;

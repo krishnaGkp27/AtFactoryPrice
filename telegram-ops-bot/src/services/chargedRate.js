@@ -7,7 +7,7 @@
  * SALES APPROVED SINCE THEN — the sale says on its own request which thans it
  * sold and at what rate (`actionJSON.sold`, services/saleGoods): that is the
  * rate. It is on the stock row as well (Inventory column J), where no other sale
- * and no price update writes over it; a cell that reads something else was
+ * and no price update writes over it; a cell that holds something else was
  * changed by hand, and stands.
  *
  * OLDER SALES — a later sale of another than of the same bale, and every price
@@ -315,6 +315,9 @@ function sellerAmong(hits, row, history) {
   return { id: same('id') ? last.id : (sale ? sale.id : ''), rate: stands ? null : rate };
 }
 
+/** The rate cells of these rows as they are stored, where the sheet may only be showing them rounded. */
+const storedRates = (rows) => (rows.length ? require('../repositories/inventoryRepository').ratesAsStored(rows.map((r) => r.rowIndex)) : new Map());
+
 /**
  * The sale that sold each of these stock rows and its rate, in their order: the
  * one that says so itself, else `sellerAmong`. Null for a row that is not sold,
@@ -347,10 +350,11 @@ async function lookUp(list) {
     }
     return out;
   };
+  const stored = await storedRates(list.filter((row, i) => told[i] && saleGoods.mayShow(num(row.pricePerYard), told[i].cell)));
   const out = [];
   for (const [i, row] of list.entries()) {
     if (told[i]) {
-      out.push({ id: told[i].id, rate: saleGoods.chargedFor(row, told[i]) });
+      out.push({ id: told[i].id, rate: saleGoods.chargedFor(row, told[i], stored.get(row.rowIndex)) });
       continue;
     }
     const day = dayOfRow(row);
@@ -398,4 +402,4 @@ async function sellersOf(rows) {
   return new Map(rows.map((row, i) => [row.rowIndex, sellers[i]]).filter(([, s]) => s));
 }
 
-module.exports = { atChargedRates, sellersOf, chargedWith, _internals: { rateOnSale, undoneSales, returnedThans, cameBackAfter } };
+module.exports = { atChargedRates, sellersOf, chargedWith, storedRates, _internals: { rateOnSale, undoneSales, returnedThans, cameBackAfter } };

@@ -66,9 +66,10 @@ sold the than a row shows, and where the goods of a sale are now (still with its
 credited · back on the shelf with no credit, put there by hand · with somebody else · not on the sheet).
 What asks them:
 
-- **the credit of a return:** the rate on the list. When somebody put another figure on the row by hand
-  after the sale (the row still carries the sale's time stamp), that figure stands until the bot writes
-  the row again;
+- **the credit of a return:** the rate on the list. When the row's rate cell holds another figure than
+  the one that sale wrote there, somebody put it there by hand (nothing the bot writes puts another rate
+  on a sold row), and that figure stands. A cell the sheet may only be SHOWING rounded (a column without
+  decimals shows 3.2 as 3) is read as it is stored before it is called another figure;
 - **↩️ Revert this sale:** the goods of the list its customer still has go back in ONE write, all of them
   or none, each reversed at its rate; the rest is named with the reason;
 - **a second ✅ Approve** of a sale that stopped half-way, and ❌ Reject of it (below);
@@ -119,7 +120,10 @@ stock row does not say which request sold it.
   another sale of the bale ran before this one was closed (two approvals at once), and the sale's own
   stamp on a whole bale of two designs. A rate put right by hand on the sheet leaves the stamp as it
   was and stands, until the bot writes that row for another reason (a corrected number or design, a
-  renamed store): from then on the sale's rate is credited.
+  renamed store, a later sale of the rest of the bale or a price update on the live version): from then
+  on the sale's rate is credited, also when the correction was made after that write. To correct the rate
+  of such goods, return them and enter the rate at the approval. (For goods of a sale that lists them a
+  hand correction always stands, see above.)
 - *Which sale:* an approved sale to the row's buyer (any registered spelling), of the row's sale
   day, that names this than: by the row's own `bale_uid`, else by store, bale number and than
   number. A bale number corrected since is followed through the bale history. A rejected request
@@ -203,7 +207,14 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   all, that those goods came back. A sale that says what it sold still loses none of its own goods to this;
   but if that sale had itself stopped half-way, its next Approve takes them for put back by hand.
 - **Goods sold again to the SAME customer by a sale without a list** (one too large for it, or made by the
-  earlier version after a rollback). They read as still being those of the first sale, which has one.
+  earlier version after a rollback), when they had come back without a return or an undo of this version
+  (put back by hand, or brought back by the earlier version after a rollback). They read as still being
+  those of the first sale, which has one.
+- **After a rollback to the earlier version:** a sale of this version that had stopped half-way and is
+  finished by the earlier one keeps its list with the rates of its first Approve; when other rates were
+  typed at the second, its goods are credited at the first ones once this version runs again. And a rate
+  cell the earlier version wrote over is taken for a figure put there by hand. Before a rollback, finish
+  every sale that stopped half-way.
 - **A price that was never approved in the bot.** A shade sold out, with no 💲 Update Price for it since
   its goods came in, comes back at the rate it was sold at. Where an opened bale of the shade is left that
   a customer bought from at a special price, that price is on the rest of its bale, and goods of the shade
@@ -244,8 +255,10 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   stays sold, is named (`the records do not say which sale sold them: if they came back, use ↩️ Return
   goods`) and comes back through a return.
 - **A renamed store, a buyer spelled in a way no customer carries, a bale whose design was corrected on its
-  own and its number after that.** The sale is not found and the cell stands; if an earlier sale of the same
-  than to the same buyer on the same day is found, that one answers.
+  own and its number after that**, for a sale from before the lists whose request names a whole bale (a
+  Snap Sale and the single-than door included; a list of thans names each by its row's id and is found).
+  The sale is not found and the cell stands; if an earlier sale of the same than to the same buyer on the
+  same day is found, that one answers.
 - **A sale and a price update approved within the same seconds**, between the sale's stock write and its
   closing write. The row is then not known to have been written again, and the cell stands.
 - **One number on two bales of one store, whose rows have no id of their own.** Which bale a sale took is
@@ -255,7 +268,10 @@ No sheet, column, Settings key, action code or approval rule changes. `approvalE
   live bot does it: the ones of the request's customer and day. Three things are better than there: it is
   finished at the rates its first run had saved, else at those entered now, never at the door's placeholder
   of 0; goods another request says it sold are not taken from it; and it does not claim goods of a request
-  that says what it sold. Everything else is as before, a debit at the rates entered now included.
+  that says what it sold. Everything else is as before, a debit at the rates entered now included: those
+  rates are saved nowhere, so a later return of such goods is credited at the rate on their rows, the one
+  of the first Approve. **At the second Approve of such a sale, enter the same rates as the first time**
+  (or finish every stopped sale before the deploy).
 
 ## 5. The one line in the main controller (the owner's word needed)
 
@@ -410,9 +426,11 @@ Each is older than this repair and has its own tests.
   everything it asked for (`HLD-2` §1.3); a return that was applied but could not be marked approved
   stays waiting until an admin rejects it (the message says so); a sale's rate is also stamped on an
   unsold bale of another container with the same number; a sale from before the repair whose request names
-  a whole bale is matched by the number the bale had then: once that number was corrected, a second sale of
-  thans of that bale to the same customer with the same sale day takes the first one's thans for its own and
-  charges them again (impossible between two sales that say what they sold).
+  a whole bale is matched by the number and the store the bale had then: once that number was corrected or
+  the store renamed, a second sale to the same customer with the same sale day that names those thans or
+  the whole bale takes the first one's thans for its own and charges them again (as on the live bot;
+  impossible between two sales that say what they sold, and for a first sale that named its thans by
+  their row ids).
 - Putting the thans of a return back in ONE write, as a sale is made and undone. Until then a return can
   stop between two thans; what came back is credited and the rest is named.
 - The OTHER signer of a return whose booked credit differs from the card is not told; the approving
