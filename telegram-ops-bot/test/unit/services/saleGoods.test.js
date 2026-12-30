@@ -71,6 +71,9 @@ test('a comeback belongs to the sale that had the than at that moment', () => {
   assert.equal(r.soldBy(row('U1', 1, { updatedAt: at(40) })), null, 'sold since by a sale that does not say so');
   const both = goods.read([back(30, ['U1', 1]), back(10, ['U1', 1]), sale('S1', 0, ['U1#1']), sale('S2', 20, ['U1#1'])]);
   assert.deepEqual(['S1', 'S2'].map((id) => both.cameBack('U1#1', id)), [true, true]);
+  // It names the buyer it came back from: when that is not the listed sale's, a sale without a list had it in between.
+  const fromOther = (who) => goods.read([sale('S1', 0, ['U1#1']), { requestId: 'B', status: 'approved', actionJSON: { cameBack: [{ packageNo: '8801', thanNo: 1, baleUid: 'U1', at: at(30), ...(who ? { from: who } : {}) }] } }]);
+  assert.deepEqual([undefined, 'buyer one', 'Buyer Two'].map((who) => fromOther(who).cameBack('U1#1', 'S1')), [true, true, false]);
   // One from before any sale that says what it sold, or of a row with no id, belongs to none.
   const none = goods.read([back(0, ['U1', 1]), { requestId: 'R', status: 'approved', actionJSON: { cameBack: [{ packageNo: '8801', thanNo: 1, container: 'Mar26', at: at(30) }] } }, sale('S1', 10, ['U1#1'])]);
   assert.equal(none.cameBack('U1#1', 'S1'), false);

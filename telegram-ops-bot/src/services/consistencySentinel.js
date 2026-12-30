@@ -386,7 +386,7 @@ function checkPendingSalesAlreadySold({ inventory, pending, now }) {
     // and died before the books: not "gone" (the executor restarts it), but
     // an admin must still be told it is waiting.
     if (aj.action === 'sale_bundle' && aj.sold) { // RET-9 — it says so itself, wherever those goods are now
-      findings.push(`Request ${q.requestId} is pending${days ? ` for ${days}d` : ''} although its goods left the shelf at an earlier Approve that stopped half-way. Open it and Approve once: the bot finishes it. Nothing is sold or charged twice.`);
+      findings.push(`Request ${q.requestId} is pending${days ? ` for ${days}d` : ''} although its goods left the shelf at an earlier Approve that stopped half-way. Open it and tap Approve once: the bot finishes it, or says what is left to do. Nothing is sold or charged twice.`);
     } else if (aj.action === 'sale_bundle') {
       const own = require('./saleRestart').ownRowsByItem(aj, inventory);
       if (own.length) {

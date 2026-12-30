@@ -23,7 +23,7 @@
  * in the same write, inventoryRepository.ownIds): a bale number corrected since, a
  * renamed store or a sale moved to another bale changes nothing. A return or an
  * undo lists what it brought back on ITS request (`cameBack`, each than with the
- * stamp of the write that put it back).
+ * stamp of the write that put it back and, `from`, the buyer it came back from).
  *
  * So two questions have one exact answer: who sold a row (`soldBy` of
  * {@link read}), and where the goods of a sale are now ({@link whereabouts}).
@@ -84,8 +84,10 @@ function read(queue) {
   const salesOf = (name) => sales.get(name) || [];
   for (const r of requests) {
     for (const x of (r.actionJSON || {}).cameBack || []) {
-      const from = salesOf(nameOf(x)).find((s) => s.at < instantOf(x.at)); // it came back from the sale that had it then
-      if (from) from.back = true;
+      // It came back from the sale that had it then: the last listed one before, unless
+      // the entry names another buyer (a sale without a list had sold it in between).
+      const from = salesOf(nameOf(x)).find((s) => s.at < instantOf(x.at));
+      if (from && (!x.from || norm(x.from) === from.to)) from.back = true;
     }
   }
   const soldBy = (row) => {

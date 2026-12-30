@@ -83,8 +83,8 @@ made as before, without its list, and is read like an older one.
 
 **A sale that stopped half-way** (Google refused a write, the bot was restarted). Its goods are out, some
 or none of its books are written, the request waits; its card and the nightly check say `The goods of this
-request left the shelf at an earlier ✅ Approve that stopped half-way. Approve finishes it; nothing is sold
-or charged twice.` The next ✅ Approve reads the list:
+request left the shelf at an earlier ✅ Approve that stopped half-way. Tap ✅ Approve: the bot finishes it,
+or says what is left to do. Nothing is sold or charged twice.` The next ✅ Approve reads the list:
 
 - nothing is on the books and nothing came back: the goods are put back and the whole request is sold
   afresh at what is entered now (the owner's ruling of 27-Sep-2026, QTA-2);

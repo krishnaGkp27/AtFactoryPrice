@@ -544,7 +544,7 @@ async function buildSaleCard(p) {
   const ownSale = items.filter((it) => it.noStock && it.ownSale).length;
   if (p.listsGoods) {
     // RET-9 — it says itself what an earlier ✅ Approve sold, wherever those goods are now.
-    foot.push('⚠️ The goods of this request left the shelf at an earlier ✅ Approve that stopped half-way. Approve finishes it; nothing is sold or charged twice.');
+    foot.push('⚠️ The goods of this request left the shelf at an earlier ✅ Approve that stopped half-way. Tap ✅ Approve: the bot finishes it, or says what is left to do. Nothing is sold or charged twice.');
   } else if (noStock && ownSale === noStock) {
     // QTA-2 — every ⚠️ item is this request's own earlier, half-done run.
     foot.push(`⚠️ ${noStock} of ${items.length} item(s) marked ⚠️ are sold to ${p.customer || 'this customer'}`

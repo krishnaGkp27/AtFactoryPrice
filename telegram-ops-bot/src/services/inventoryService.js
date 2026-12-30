@@ -2479,8 +2479,16 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
           message: `${where}, sold to ${aj.sold.to}, and part of that is on record already. Set the customer back to ${aj.sold.to} and approve again; to sell to ${aj.customer} instead, ↩️ Revert that sale and raise a fresh one. Nothing was changed.`,
         };
       }
-      if (finish) booked = mine;
-      else {
+      if (finish) {
+        booked = mine;
+        if (!goods) {
+          // A sale from before the lists is finished with the goods of its customer and day, as
+          // before; but never with a row another request says IT sold.
+          const { soldBy } = require('./saleGoods').read([...resolved, ...pending]);
+          const others = (row) => { const sale = soldBy(row); return !!sale && sale.id !== String(requestId); };
+          own = own.map((x) => ({ ...x, rows: x.rows.filter((row) => !others(row)) })).filter((x) => x.rows.length);
+        }
+      } else {
         const back = (x) => x.rows.map((g) => g.row);
         plan = goods
           ? { items: own.map((x) => ({ item: x.item, revert: back(x), duplicate: [] })), revert: own.flatMap(back), duplicates: [], stranded: [], blockedBy: [] }
@@ -2513,6 +2521,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
             return { ok: false, message: `${where}, and they changed again while this was approved. Nothing was changed — tap ✅ Approve again.` };
           }
           restarted = { thans: undone.restored.length, items: plan.items.filter((x) => x.revert.length).length, skipped: undone.skipped.length };
+          // Its goods are sold again from the store they stand in now: a store renamed since changes nothing.
+          if (goods) for (const x of own) { const stores = [...new Set(x.rows.map((g) => g.row.warehouse))]; if (stores.length === 1) x.item.warehouse = stores[0]; }
           backTo.push(...undone.restored.map((r) => r.warehouse));
           backRows = [...(backRows || []), ...undone.restored];
           try {
@@ -2633,6 +2643,14 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
         await auditLogRepository.append('sale_bundle_already_booked', { requestId, ...bundleReport.alreadyBooked, ownThans: totalThans }, approvedBy);
       } catch (_) {}
     } else {
+      if (goods && skipPayment && enrichment && aj.enrichment) {
+        // Its payment is on the ledger from the first Approve: that figure is the record, and whoever entered another is told.
+        const paid = Number(aj.enrichment.amountPaid) || 0;
+        if (paid !== (Number(enrichment.amountPaid) || 0)) {
+          await require('./adminNotice').tell(`ℹ️ ${shortRef(requestId)} has its payment of ${money.sale(paid)} on the ledger already: the ${money.sale(Number(enrichment.amountPaid) || 0)} entered now was not recorded.`, { only: [approvedBy] });
+        }
+        enrichment = { ...enrichment, paymentMode: aj.enrichment.paymentMode, amountPaid: aj.enrichment.amountPaid };
+      }
       const sold = await saysWhatItSold((mark) => stockEngine.sellItems(items, aj.customer, aj.salesDate,
         { ...(rateFor ? { rateFor } : {}), mark }, { event: 'sale', approvalId: requestId, adminId: approvedBy }), items);
       for (const f of sold.failed) {
@@ -3147,8 +3165,9 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       await require('./warehouseRemoval').tellGoodsBack({ key: requestId, requestId, action: aj.action, stores: backTo, ...(backRows ? { rows: backRows } : {}) });
     } catch (e) { logger.warn(`WH-R1 goods-back notice for ${requestId} failed: ${e.message}`); }
   };
-  const said = cameBack && { cameBack: cameBack.map(({ packageNo, thanNo, warehouse, baleUid, arrivalBatch, updatedAt }) => ({
+  const said = cameBack && { cameBack: cameBack.map(({ packageNo, thanNo, warehouse, baleUid, arrivalBatch, updatedAt, soldToPrior }) => ({
     packageNo, thanNo, warehouse, ...(require('../utils/rowId').uidOf(baleUid) ? { baleUid } : { container: arrivalBatch || '' }), at: updatedAt,
+    ...(soldToPrior ? { from: soldToPrior } : {}),
   })) };
   try {
     await approvalQueueRepository.updateStatus(requestId, 'approved', new Date().toISOString(), approverLabel, said);

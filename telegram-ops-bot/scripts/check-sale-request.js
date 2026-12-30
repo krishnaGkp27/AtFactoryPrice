@@ -113,7 +113,9 @@ function judge({ queue, inventory, txns, ledger }) {
     // QTA-2 — a BUNDLE's next Approve restarts it: the flipped thans are put
     // back and the whole request is sold afresh, the books written once.
     // The single doors have no restart path: their missing side is posted by hand.
-    const next = aj.action === 'sale_bundle' && stillPending
+    const next = aj.action === 'sale_bundle' && stillPending && aj.sold
+      ? 'Tap Approve ONCE on this request: it lists what its earlier run sold. When anything of it is on the books or came back since, the bot finishes it at the rates of that run; else it puts the goods back and sells the whole request afresh. Post nothing by hand.'
+      : aj.action === 'sale_bundle' && stillPending
       ? (txnsForRequest.length || saleLedger.length
         ? 'Tap Approve ONCE on this request: the earlier run reached the books, so the bot only closes it and writes the missing book row itself, keyed to this request. Post nothing by hand.'
         : 'Tap Approve ONCE on this request and walk the wizard: the bot puts the flipped thans back and sells the whole request afresh, writing the books once (QTA-2). If the reply names another request as a duplicate, Reject this one. Post nothing by hand.')
@@ -125,7 +127,9 @@ function judge({ queue, inventory, txns, ledger }) {
     verdict = 'UNTOUCHED';
     reading = queue && queue.status === 'approved'
       ? 'Nothing flipped although the row reads approved — it was Marked as done or reverted.'
-      : 'Nothing flipped; the request can be approved again as it is.';
+      : (aj.sold
+        ? 'Nothing of it reads sold now, but an earlier Approve had sold its goods (the request lists them): they came back or were put back since. Tap Approve: the bot finishes it from its list (goods that came back by a return are debited against their credit), or sells it afresh. It cannot be rejected while goods of it are out or credited.'
+        : 'Nothing flipped; the request can be approved again as it is.');
   } else {
     verdict = 'MIXED';
     reading = `${flippedItems} flipped · ${untouchedItems} untouched · ${elsewhereItems} sold to someone else / another day · ${mixedItems} part-flipped. Read the item lines before deciding.`;

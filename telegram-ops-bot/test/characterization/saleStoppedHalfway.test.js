@@ -365,6 +365,54 @@ test('goods put back by hand, sold by a later sale and brought back from THAT: t
   }
 });
 
+test('goods on the shelf again, sold to ANOTHER customer by a sale that could not list them, and back from him: the first sale was never credited', async () => {
+  for (const comesBack of [(sale) => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer: 'Buyer Two' }),
+    async () => { for (const packageNo of ['8801', '8802']) await run({ action: 'return_package', packageNo, warehouse: 'Lagos', customer: 'Buyer Two' }); }]) {
+    stock();
+    const { id } = await stopped('BaleMovements');
+    byHand(...all);
+    const details = queue.detailsWriter;
+    queue.detailsWriter = async () => () => null; // no room on that request for its list
+    const later = await sellBales(['8801', '8802'], RATES, { to: 'Buyer Two' }).finally(() => { queue.detailsWriter = details; });
+    assert.deepEqual([later.res.ok, requestOf(later.id).sold], [true, undefined]);
+    await tick();
+    await comesBack(later);
+    assert.deepEqual([owes('Buyer One'), owes('Buyer Two'), states(...all)], [0, 0, all.map(() => 'available')]);
+    // Nothing of the first sale is with its customer, nor was credited to him: it can go.
+    assert.equal((await rejectApproval(id, '777')).ok, true);
+    assert.deepEqual([queueRow(id)[4], owes('Buyer One')], ['rejected', 0]);
+  }
+});
+
+test('a store renamed between the two Approves: its goods are sold again from where they stand now', async () => {
+  stock();
+  const { id } = await stopped('BaleMovements');
+  assert.equal((await run({ action: 'rename_warehouse', oldName: 'Lagos', newName: 'Lagos Main' })).res.ok, true);
+  const { res } = await again(id);
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual([res.bundleReport.failedItems, res.bundleReport.restartedThans, all.map((t) => `${statusOf(t, 'Lagos Main')} ${cellsOf(t, 'Lagos Main')[11]}`), owes('Buyer One')], [[], 5, his(), goods - 50000]);
+  closedOnce(id, 'after the rename');
+});
+
+test('a payment that is on the ledger, another figure entered when the sale is sold afresh: the papers keep the first, and he is told', async () => {
+  for (const [typed, told] of [[70000, ['ℹ️ R has its payment of 50,000 on the ledger already: the 70,000 entered now was not recorded.']], [50000, []]]) {
+    stock();
+    const id = request(list());
+    // Google refuses the Transactions row, the debits, the invoice and the closing write; the payment pair lands.
+    const sheets = w.req('repositories/sheetsClient');
+    const own = { appendRows: sheets.appendRows, batchUpdateRanges: sheets.batchUpdateRanges };
+    const refused = (a) => { const t = JSON.stringify(a); return a[0] === 'Transactions' || a[0] === 'Invoices' || (a[0] === 'Ledger_Entries' && !/-PAY/.test(t)) || (a[0] === 'ApprovalQueue' && /"approved"/.test(t)); };
+    for (const m of Object.keys(own)) sheets[m] = async (...a) => { if (refused(a)) throw Object.assign(new Error('Google Sheets is rate-limiting writes right now'), { code: 'SHEETS_QUOTA' }); return own[m](...a); };
+    try { await executeApprovedAction(id, '777', rates(RATES, PAID)); } catch (_) { /* it says what is missing */ } finally { Object.assign(sheets, own); }
+    redraw();
+    assert.deepEqual(booked(id), { PAY: -50000 });
+    const second = await again(id, rates(RATES, { paymentMode: 'Paid to Zenith', amountPaid: typed }));
+    assert.deepEqual([second.res.ok, second.told], [true, told]);
+    closedOnce(id, `typed ${typed}`);
+    assert.deepEqual([requestOf(id).enrichment.amountPaid, requestOf(id).enrichment.paymentMode, rowsOf(id)[0].includes('Paid to Zenith')], [50000, 'Cash', false]);
+  }
+});
+
 test('undone after a second card picked another customer: for the one it was sold to', async () => {
   stock();
   const sale = await sellBales(['8801'], { 44200: 1450 });
@@ -464,10 +512,10 @@ test('📸 Snap Sale has no second run: it is offered Mark as done or Reject, an
 test('what the admins read about it while it waits, wherever its goods are; nothing of the kind once it is approved', async () => {
   const cards = w.req('services/approvalCards');
   const { _internals } = w.req('services/consistencySentinel');
-  const FINISHES = /⚠️ The goods of this request left the shelf at an earlier ✅ Approve that stopped half-way\. Approve finishes it; nothing is sold or charged twice\.$/;
+  const FINISHES = /⚠️ The goods of this request left the shelf at an earlier ✅ Approve that stopped half-way\. Tap ✅ Approve: the bot finishes it, or says what is left to do\. Nothing is sold or charged twice\.$/;
   const reads = async (id) => {
     const nightly = _internals.checkPendingSalesAlreadySold({ inventory: await w.inventoryRepository.getAll(true), pending: await queue.getAllPending(), now: Date.now() + 2 * 3600000 });
-    assert.deepEqual(nightly, [`Request ${id} is pending although its goods left the shelf at an earlier Approve that stopped half-way. Open it and Approve once: the bot finishes it. Nothing is sold or charged twice.`]);
+    assert.deepEqual(nightly, [`Request ${id} is pending although its goods left the shelf at an earlier Approve that stopped half-way. Open it and tap Approve once: the bot finishes it, or says what is left to do. Nothing is sold or charged twice.`]);
     const card = await cards.buildCardFromActionJSON(requestOf(id), {});
     assert.match(card, FINISHES);
     assert.doesNotMatch(card, /NOTHING|check before approving|restarts/);
@@ -529,6 +577,23 @@ test('…and it does not take the goods another sale says it sold, whatever thei
     assert.deepEqual([booked(id), owes('Buyer One')], [{ 44200: 48000 }, 91500], `${what}: 8801/1 is charged once`);
     assert.match(res.bundleReport.failedItems.map((f) => f.reason).join(), /already sold to Buyer One on 2026-12-01 under request/, what);
   }
+});
+
+test('…nor is it finished with goods another request lists: those are that sale\'s', async () => {
+  // It named 8801 and 8802; only 8801 was there. 8802 came in later and was sold to the same customer that day by another request.
+  reset([...bale('8801', 2), ...bale('8802', 2, { design: '9006', status: 'in_transit' })]);
+  const id = request(list());
+  const details = queue.detailsWriter;
+  queue.detailsWriter = async () => () => null; // as a sale from before the lists
+  await cut((name) => name === 'closed', () => executeApprovedAction(id, '777', rates(RATES))).finally(() => { queue.detailsWriter = details; });
+  assert.deepEqual([queueRow(id)[4], requestOf(id).sold, booked(id)], ['pending', undefined, { 44200: 87000 }]);
+  ['8802/1', '8802/2'].forEach((t) => { cellsOf(t)[7] = 'available'; });
+  redraw();
+  const other = await sellBales(['8802'], { 9006: 1600 });
+  assert.equal(other.res.ok, true);
+  const { res } = await again(id, rates(RATES));
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual([booked(id), owes('Buyer One'), queueRow(id)[4]], [{ 44200: 87000 }, 87000 + 96000, 'approved']);
 });
 
 test('…and a debit it wrote before its goods had a design is not written again under that design', async () => {
