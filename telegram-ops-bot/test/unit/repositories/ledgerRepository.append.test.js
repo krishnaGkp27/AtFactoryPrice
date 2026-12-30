@@ -109,6 +109,13 @@ test('…and is waited for as long as the client itself waits for a busy Google:
   assert.deepEqual(waits, [2, 2, 5]);
 });
 
+test('refused after a send that was answered 503: that send is looked for before the entry counts as missing', async () => {
+  assert.deepEqual(await append(entry, { lands: [true, false], error: [unavailable(), refused()], after: 6 }), ['saved', 1, 4], 'it landed six seconds later');
+  assert.deepEqual(await append(entry, { lands: false, error: [unavailable(), refused()] }), ['Invalid value', 0, 5]);
+  const [told] = await append(entry, { lands: false, error: [unavailable(), refused()], unreadable: 99 });
+  assert.match(told, /^Google did not say whether the entry was written/);
+});
+
 test('the two rows of a payment are written once in the same way', async () => {
   const pair = () => ledger.appendPair({ ...entry, entry_id: 'E-7', debit: 500, credit: 0 }, { ...entry, entry_id: 'E-8', credit: 500 });
   assert.deepEqual(await append(null, { lands: true, error: unavailable() }, pair), ['saved', 2, 1]);

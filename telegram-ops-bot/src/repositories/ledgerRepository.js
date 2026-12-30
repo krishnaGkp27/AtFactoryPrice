@@ -48,7 +48,7 @@ async function writeOnce(rows) {
   const there = async () => (await getAll()).some((x) => x.entry_id === String(rows[0][0]));
   for (let sent = 0; ; sent += 1) {
     try { return await sheets.appendRows(SHEET, rows, { retry503: false }); } catch (e) {
-      if (sheets.wasRefused(e) || !rows[0][0]) throw e;
+      if ((sheets.wasRefused(e) && !sent) || !rows[0][0]) throw e; // refused after a send that was answered 503: that one may be there
       const pause = sheets.pauseBefore(e, sent);
       const landed = await sheets.lookAgain(there, pause);
       if (landed) return undefined;

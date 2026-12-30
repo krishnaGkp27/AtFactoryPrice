@@ -36,12 +36,13 @@ function isQuotaError(err) {
  * CAT-E1 — did Google REFUSE this write, so that nothing of it was written?
  * A quota refusal and a 4xx answer are refusals. Anything else (no answer,
  * a broken connection, a 5xx) does not say: the request may still have been
- * applied, or may yet be. A caller words its message by this.
+ * applied, or may yet be. A caller words its message by this. Nor does a
+ * refusal speak for a try before it that was answered 503 (`sentBefore`).
  * @param {*} err
  * @returns {boolean}
  */
 function wasRefused(err) {
-  if (!err) return false;
+  if (!err || err.sentBefore) return false;
   if (err.code === 'SHEETS_QUOTA' || isQuotaError(err)) return true;
   const code = Number(err.code) || Number(err.response && err.response.status) || Number(err.status) || 0;
   return code >= 400 && code < 500;
@@ -79,11 +80,13 @@ function quotaExhaustedError(err, label, kind = 'reads') {
  */
 async function withRetry(fn, label = 'sheets', kind = 'reads', opts = {}) {
   const retryable = opts.retry503 === false ? isQuotaError : isRetryableError;
+  let busy = false; // a try before this one was answered 503: it may have been written
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       return await fn();
     } catch (err) {
       if (attempt < MAX_RETRIES && retryable(err)) {
+        busy = busy || !isQuotaError(err);
         const delay = BASE_DELAY_MS * Math.pow(2, attempt) + Math.random() * 1000;
         logger.warn(`[${label}] Quota/rate error (attempt ${attempt + 1}/${MAX_RETRIES}), retrying in ${Math.round(delay)}ms...`);
         await _governor.sleep(delay);
@@ -91,13 +94,13 @@ async function withRetry(fn, label = 'sheets', kind = 'reads', opts = {}) {
       }
       if (isQuotaError(err)) {
         logger.error(`[${label}] Sheets quota still refused after ${MAX_RETRIES} retries: ${err?.message}`);
-        throw quotaExhaustedError(err, label, kind);
+        throw Object.assign(quotaExhaustedError(err, label, kind), busy && { sentBefore: true });
       }
       if (err?.config && !err.response) { // no answer came: the library's own text names the workbook and tells an admin nothing
         logger.error(`[${label}] no answer from Google Sheets: ${err.message}`);
         throw Object.assign(new Error(`Google Sheets did not answer (${label})`), { code: err.code, cause: err });
       }
-      throw err;
+      throw busy ? Object.assign(err, { sentBefore: true }) : err;
     }
   }
 }

@@ -94,16 +94,19 @@ function perBale(items) {
  * and what to do then.
  * @param {Error} e with the `rows` whose write was not answered
  * @param {string} buyer who is credited for them
- * @param {number} amount what they are worth to him
+ * @param {?number} amount what they are worth to him; null when no rate is on record
  * @param {{back?:string, ifNot:string}} then what follows when they are back, and when not
  */
 function lookFirst(e, buyer, amount, { back = '', ifNot }) {
-  const owed = amount > 0 ? `credit ${buyer || 'the buyer'} ${require('./returnRate').amountText(amount)} by hand` : '';
+  const owed = amount > 0 || amount === null
+    ? `credit ${buyer || 'the buyer'} ${amount === null ? 'by hand (no rate is on record for it)' : `${require('./returnRate').amountText(amount)} by hand`}` : '';
   const there = [owed, back].filter(Boolean).join(' and ');
   return `Google did not say whether ${perBale(e.rows)} is back on the shelf, and the stock sheet cannot be read now. `
     + `Look there first: ${there ? `if it is back, ${there}; ` : ''}if it is not, ${ifNot}`;
 }
 const isInDoubt = (e) => e.code === 'SHEETS_UNKNOWN' && Array.isArray(e.rows);
+/** What the goods of a single door are worth; null when they have no rate and the sale is not known to have charged nothing. */
+const worthOf = (aj, rows) => returnCreditFor(aj, rows).amount || (rows.every((r) => r.chargedNothing) ? 0 : null);
 /** The error of a request nothing of which is back yet: it still waits, for `more` goods or for these alone. */
 const stillWaits = (e, buyer, amount, more) => (!isInDoubt(e) ? e : Object.assign(new Error(lookFirst(e, buyer, amount, {
   back: more ? 'tap ✅ Approve again for the rest' : '❌ Reject this request', ifNot: 'tap ✅ Approve again',
@@ -1203,7 +1206,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     let flipped;
     try {
       flipped = await stockEngine.returnThan(aj.packageNo, aj.thanNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy });
-    } catch (e) { throw stillWaits(e, returnCust.name, returnCreditFor(aj, (e.rows || []).map(charged)).amount); }
+    } catch (e) { throw stillWaits(e, returnCust.name, worthOf(aj, (e.rows || []).map(charged))); }
     if (!flipped) return { ok: false, message: 'Than not found or already available.' };
     const result = charged(flipped);
     cameBack = [result];
@@ -1237,7 +1240,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     let results;
     try {
       results = (await stockEngine.returnPackage(aj.packageNo, { warehouse: aj.warehouse, on: aj.returnedOn || undefined }, { event: 'return', approvalId: requestId, adminId: approvedBy })).map(charged);
-    } catch (e) { throw stillWaits(e, returnCust.name, returnCreditFor(aj, (e.rows || []).map(charged)).amount); }
+    } catch (e) { throw stillWaits(e, returnCust.name, worthOf(aj, (e.rows || []).map(charged))); }
     if (!results.length) return { ok: false, message: 'No sold thans to return.' };
     cameBack = results;
     backTo.push(...results.map((t) => t.warehouse || aj.warehouse));
@@ -1487,8 +1490,8 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const charged = await chargedRatesFor(items.flatMap((it) => byKey.get(keyOf(it.packageNo, it.thanNo, it.warehouse)) || []));
     if (!charged) return notReturned(SALES_UNREAD);
     const skipped = []; // [{ tok, why }]
-    const flipped = []; // [{ it, r }]
-    for (const [at, it] of items.entries()) {
+    const owned = []; // [{ it, tok, row }] still sold to the customer it names
+    for (const it of items) {
       const tok = `${it.packageNo}/${it.thanNo}`;
       const cands = (byKey.get(keyOf(it.packageNo, it.thanNo, it.warehouse)) || [])
         .filter((r) => !it.baleUid || !r.baleUid || String(r.baleUid) === String(it.baleUid));
@@ -1500,6 +1503,10 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       let mine = normName(row.soldTo || '') === wantName;
       if (!mine && it.customerId) mine = (await idOf(row.soldTo)) === String(it.customerId);
       if (!mine) { skipped.push({ tok, why: `now sold to ${row.soldTo || 'someone else'}` }); continue; }
+      owned.push({ it, tok, row });
+    }
+    const flipped = []; // [{ it, r }]
+    for (const [at, { it, tok, row }] of owned.entries()) {
       let r;
       try {
         r = await stockEngine.returnThan(row.packageNo, row.thanNo,
@@ -1508,11 +1515,11 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       } catch (e) {
         const owed = returnCreditFor({}, require('./returnRate').priceRows(aj, (e.rows || []).map(charged), it, () => Number(it.pricePerYard) || 0).rows).amount;
         const who = it.customer || row.soldTo;
-        if (!flipped.length) throw stillWaits(e, who, owed, at < items.length - 1);
+        if (!flipped.length) throw stillWaits(e, who, owed, at < owned.length - 1);
         logger.error(`return_bundle ${requestId}: stopped at ${tok}, ${flipped.length} back: ${e.message}`);
         if (isInDoubt(e)) skipped.push({ tok, inDoubt: true, why: lookFirst(e, who, owed, { ifNot: 'send another return for it' }) });
-        const rest = items.slice(isInDoubt(e) ? at + 1 : at);
-        if (rest.length) skipped.push({ tok: perBale(rest), why: NOT_SAVED });
+        const rest = owned.slice(isInDoubt(e) ? at + 1 : at);
+        if (rest.length) skipped.push({ tok: perBale(rest.map((o) => o.it)), why: NOT_SAVED });
         break;
       }
       if (r && normName(r.soldToPrior || '') === normName(row.soldTo || '')) flipped.push({ it, r: charged(r) });
@@ -1686,23 +1693,23 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
     const again = (what, e) => Object.assign(new Error(`${what}. Tap ✅ Approve again in a minute: a payment is booked once`), { code: e.code, cause: e });
     let ledger;
     try { ledger = await require('../repositories/ledgerRepository').getAll(); } catch (e) { throw again('the ledger cannot be read now, nothing was recorded', e); }
+    let cellWritten = false; // the entry is there: an earlier Approve can have stopped before the balance cell
     if (!ledger.some((e) => e.txn_id === txnId)) {
       const payRes = await crmService.recordPayment({ customer: aj.customerId || aj.customer, amount: aj.amount, method: aj.method, userId: item.user, txnId })
         .catch((e) => { throw e.code === 'SHEETS_UNKNOWN' ? again('Google did not say whether the payment was recorded', e) : e; });
       if (payRes.status !== 'completed') return { ok: false, message: payRes.message || 'Payment failed.' };
+      ({ cellWritten } = payRes);
     }
+    // On the approving admin's reply only: the requester is told nothing about the sheets.
+    if (!cellWritten) rateNote = `ℹ️ The payment is on the ledger. The balance cell on the Customers sheet may still read ${money.sale(aj.amount)} too much: look at it once.`;
+    afterApplyHint = 'The payment is on the ledger. ✅ Approve again closes the request; do not reject it.';
   } else if (aj.action === 'add_customer') {
     const crmService = require('./crmService');
-    let cellWritten = false; // the entry is there: an earlier Approve can have stopped before the balance cell
     const addRes = await crmService.addCustomer({
       name: aj.name, phone: aj.phone, address: aj.address,
       category: aj.category, credit_limit: aj.credit_limit,
       payment_terms: aj.payment_terms, notes: aj.notes,
-      ({ cellWritten } = payRes);
     });
-    // On the approving admin's reply only: the requester is told nothing about the sheets.
-    if (!cellWritten) rateNote = `ℹ️ The payment is on the ledger. The balance cell on the Customers sheet may still read ${money.sale(aj.amount)} too much: look at it once.`;
-    afterApplyHint = 'The payment is on the ledger. ✅ Approve again closes the request; do not reject it.';
     // CUS-2 — a name/alias collision used to be swallowed here and the
     // approval reported success for a no-op. Fail loud instead.
     if (!addRes || addRes.status !== 'created') {
@@ -3340,13 +3347,6 @@ async function rejectApprovalInner(requestId, rejectedBy) {
     const can = await require('./warehouseRemoval').rejectable({ requestId, aj });
     if (!can.ok) return { ok: false, message: can.message };
   }
-  // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
-  // rejected once an earlier ✅ Approve of it CREATED the customer (and then
-  // stopped): the transfer would be told "not approved" about a customer who
-  // is on the list. ✅ Approve finishes it.
-  if (aj.action === 'add_contact' && aj.forTransfer) {
-    const can = await require('./transferService').customerRequestRejectable(aj);
-    if (!can.ok) return { ok: false, message: can.message };
   // FIX-PAYTWICE — a payment an Approve has already written stays on the
   // ledger when its request is rejected, and raised afresh it is there twice.
   if (aj.action === 'record_payment') {
@@ -3356,6 +3356,13 @@ async function rejectApprovalInner(requestId, rejectedBy) {
     }
     if (entries.length) return { ok: false, message: 'This payment is already on the ledger, so it cannot be rejected. ✅ Approve closes the request.' };
   }
+  // TRF-25 (decision 1) — the request of a transfer's new customer cannot be
+  // rejected once an earlier ✅ Approve of it CREATED the customer (and then
+  // stopped): the transfer would be told "not approved" about a customer who
+  // is on the list. ✅ Approve finishes it.
+  if (aj.action === 'add_contact' && aj.forTransfer) {
+    const can = await require('./transferService').customerRequestRejectable(aj);
+    if (!can.ok) return { ok: false, message: can.message };
   }
   if (aj.action === 'design_asset_upload' && aj.kind === 'shade') {
     try {

@@ -95,13 +95,13 @@ test('refused in the second of three bales: each bale left is one entry of the l
 });
 
 /** Let every write of this kind to the stock sheet land and lose its answer (`landed` false: it never got there). */
-async function answerLost(fn, work, { landed = true, code } = {}) {
+async function answerLost(fn, work, { landed = true, code, sentBefore } = {}) {
   const sheets = w.req('repositories/sheetsClient');
   const orig = sheets[fn];
   sheets[fn] = async (sheet, ...rest) => {
     if (sheet !== 'Inventory') return orig(sheet, ...rest);
     if (landed) await orig(sheet, ...rest);
-    throw Object.assign(new Error('socket hang up'), code ? { code } : {});
+    throw Object.assign(new Error('socket hang up'), code ? { code } : {}, sentBefore ? { sentBefore } : {});
   };
   try { return await work(); } finally { sheets[fn] = orig; }
 }
@@ -144,8 +144,12 @@ test('a write that landed although its answer was lost: the goods are back, so t
       meanwhile(w.fake._store.get('Inventory')[1]);
       throw new Error('socket hang up');
     };
-    try { await approve(r.id, '888'); } finally { sheets.updateRange = orig; }
+    let last;
+    try { last = await approve(r.id, '888'); } finally { sheets.updateRange = orig; }
     assert.deepEqual([queueRow(r.id)[4], credited()], ['pending', 0]);
+    // Rows that moved while it looked say nothing about the goods.
+    if (statusOf('8801/1') === undefined) assert.match(last.reply, /Google did not say whether 8801\/1 is back on the shelf/);
+    else assert.doesNotMatch(last.reply, /did not say whether/);
   }
 });
 
@@ -211,6 +215,56 @@ test('…also when the sheet cannot be read for a moment; when it stays unreadab
   await sellBales(['8802'], { 44200: 1450 });
   assert.deepEqual(await still({ action: 'return_package', packageNo: '8802' }, 'batchUpdateRanges'),
     [notSaid('8802/1+2', 'if it is back, credit Buyer One 87,000 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again'), 'SHEETS_UNKNOWN', 'pending']);
+});
+
+test('…a refusal after a try that Google answered as busy: the goods may be back all the same, so the sheet is looked at', async () => {
+  reset(bale('8801', 2));
+  await sellThans(['8801/1', '8801/2'], 1450);
+  const r = await typedReturn('Return 8801');
+  await approve(r.id, '777');
+  const last = await answerLost('updateRange', () => approve(r.id, '888'), { code: 'SHEETS_QUOTA', sentBefore: true });
+  assert.deepEqual([statusOf('8801/2'), queueRow(r.id)[4], credited()], ['available', 'approved', 87000], last.reply);
+});
+
+test('…"for the rest" is said only while something of the rest is still his', async () => {
+  reset([...bale('8801', 1), ...bale('8802', 2)]);
+  await sellThans(['8801/1'], 1450);
+  await sellThans(['8802/1', '8802/2'], 1450, { to: 'Buyer Two' });
+  const both = await typedReturn('Return 8801, 8802');
+  await approve(both.id, '777');
+  const other = await typedReturn('Return 8802');
+  await approve(other.id, '777');
+  await approve(other.id, '888');
+  const { reply } = await connectionDown('updateRange', 1, 99, () => approve(both.id, '888'));
+  assert.ok(reply.includes(notSaid('8801/1', 'if it is back, credit Buyer One 43,500 by hand and ❌ Reject this request; if it is not, tap ✅ Approve again')), reply);
+});
+
+test('…the credit named is what the sale charged, also when a later sale has written over the rate on the row', async () => {
+  for (const [name, raise] of DOORS) {
+    reset(bale('8801', 2));
+    await sellThans(['8801/1'], 1450);
+    await sellThans(['8801/2'], 1600);
+    w.overwriteRate(['8801/1', '8801/2'], 1600);
+    const r = await raise();
+    await approve(r.id, '777');
+    const { reply } = await connectionDown('updateRange', 1, 99, () => approve(r.id, '888'));
+    assert.match(reply, /if it is back, credit Buyer One 43,500 by hand and tap ✅ Approve again for the rest/, name);
+  }
+});
+
+test('…goods with no rate on record: a credit is still named, without a figure; none for goods the sale charged nothing for', async () => {
+  const waits = async (raw, fn, charge) => {
+    reset([1, 2].map((n) => than('8801', n, charge ? {} : { status: 'sold', rate: 0, on: '2026-02-07' })));
+    if (charge) await charge();
+    const id = w.request({ warehouse: 'Lagos', packageNo: '8801', ...raw });
+    return connectionDown(fn, 1, 99, () => w.inventoryService.executeApprovedAction(id, '777')).then(() => 'went through', (e) => e.message);
+  };
+  const then = (what) => `${what}❌ Reject this request; if it is not, tap ✅ Approve again`;
+  const by = 'if it is back, credit Buyer One by hand (no rate is on record for it) and ';
+  assert.equal(await waits({ action: 'return_than', thanNo: 1 }, 'updateRange'), notSaid('8801/1', then(by)));
+  assert.equal(await waits({ action: 'return_package' }, 'batchUpdateRanges'), notSaid('8801/1+2', then(by)));
+  const gift = () => sellThans(['8801/1', '8801/2'], 0);
+  assert.equal(await waits({ action: 'return_than', thanNo: 1 }, 'updateRange', gift), notSaid('8801/1', then('if it is back, ')));
 });
 
 test('…the credit named is the one the return would have posted: the rate typed at approval, or none', async () => {

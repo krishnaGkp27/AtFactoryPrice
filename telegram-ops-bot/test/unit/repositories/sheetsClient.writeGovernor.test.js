@@ -95,6 +95,27 @@ test('retry503: false — a 503 is not sent again (it does not say whether the r
   assert.equal(calls, 1);
 });
 
+test('a refusal after a try that was answered 503 does not say that nothing was written', async () => {
+  fakeClock();
+  const { wasRefused } = require('../../../src/repositories/sheetsClient');
+  const error = (code, message) => Object.assign(new Error(message), { code });
+  const ends = async (...answers) => {
+    let n = 0;
+    let caught;
+    await withRetry(async () => { n += 1; throw answers[Math.min(n, answers.length) - 1](); }, 'updateRange(Inventory)', 'writes').catch((e) => { caught = e; });
+    return [caught.code, wasRefused(caught)];
+  };
+  const busy = () => error(503, 'The service is currently unavailable.');
+  const quota = () => error(429, 'Quota exceeded');
+  const invalid = () => error(400, 'Invalid value');
+  assert.deepEqual(await ends(quota), ['SHEETS_QUOTA', true]);
+  assert.deepEqual(await ends(invalid), [400, true]);
+  assert.deepEqual(await ends(quota, invalid), [400, true]);
+  assert.deepEqual(await ends(busy, quota), ['SHEETS_QUOTA', false]);
+  assert.deepEqual(await ends(quota, busy, quota), ['SHEETS_QUOTA', false]);
+  assert.deepEqual(await ends(busy, invalid), [400, false]);
+});
+
 test('the message names writes for a write and reads for a read', () => {
   const e = quotaExhaustedError(new Error('x'), 'appendRows(Transactions)', 'writes');
   assert.match(e.message, /^Google Sheets is rate-limiting writes right now — wait one minute, then tap again\./);

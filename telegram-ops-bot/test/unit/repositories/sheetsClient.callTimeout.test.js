@@ -73,6 +73,7 @@ test('lookAgain: the sheet is read again while the connection is down; null when
     assert.deepEqual(waits, [0, 2000, 5000, 15000]);
     assert.equal(await sheets.lookAgain(looks(false, false, true)), true, 'it landed a moment later');
     assert.equal(await sheets.lookAgain(looks(false, false, false, down)), null, 'nobody knows what happened since');
+    assert.equal(await sheets.lookAgain(looks(false, down, down, down)), null);
     assert.equal(await sheets.lookAgain(looks(down, down, down, false)), false);
     // A write that is sent again anyway: the first look that can be read decides.
     waits.length = 0;

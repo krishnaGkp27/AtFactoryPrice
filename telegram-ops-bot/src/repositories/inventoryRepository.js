@@ -1064,7 +1064,8 @@ async function putBack(rows, send) {
       const live = new Map((await getAll(true)).map((r) => [r.rowIndex, r]));
       return rows.every((was) => {
         const now = live.get(was.rowIndex);
-        return !!now && now.packageNo === was.packageNo && now.thanNo === was.thanNo && now.status === 'available' && now.updatedAt !== was.updatedAt;
+        if (!now || now.packageNo !== was.packageNo || now.thanNo !== was.thanNo) throw new Error(`row ${was.rowIndex} holds another than now`);
+        return now.status === 'available' && now.updatedAt !== was.updatedAt;
       });
     });
     if (back === null) {
