@@ -704,6 +704,171 @@ test('a database that cannot be asked: nothing is told or sent on a second time 
   } finally { jobs.restore(); w.resetMemory(); }
 });
 
+/* ───────────────────────────── what the last check found ───────────────────────────── */
+
+test('a closing the bot has just written is told at once, also while the database cannot be asked', async () => {
+  const jobs = w.fakeJobRuns();
+  const repo = w.src('repositories/jobRunsRepository');
+  try {
+    w.wipe();
+    w.seed({ warehouse: 'MAIN OFFICE', location: 'Kano', result: 'pdf_requested', auditor: 'auto', at: w.ago(1, 9), note: { pdf: 1, ask: '4242', n: 1 } });
+    repo.latest = async () => { throw new Error('connection terminated'); };
+    const bot = w.makeBot();
+    const out = await reminder.tick(bot, { now: morning() });
+    assert.equal(out.closed, 1);
+    assert.equal(bot.to('4242').length, 1, 'the person is told');
+    assert.match(bot.to('4242')[0].args.text, /The PDF is no longer asked: the store has no goods on its list\./);
+    for (const admin of ['777', '888']) assert.equal(bot.to(admin).length, 1, 'and every admin');
+    // the next check, the database still silent: nobody is told again
+    await reminder.tick(bot, { now: morning(0, 11) });
+    assert.equal(bot.to('4242').length, 1);
+    assert.equal(bot.to('777').length, 1);
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
+test('two stores owe a PDF and both have no goods left: both are closed (other stores still hold goods)', async () => {
+  const jobs = w.fakeJobRuns();
+  try {
+    w.wipe();
+    for (const store of ['MAIN OFFICE', 'OLD STORE']) {
+      w.seed({ warehouse: store, location: 'Kano', result: 'pdf_requested', auditor: 'auto', at: w.ago(1, 9), note: { pdf: 1, ask: '4242', n: 1 } });
+    }
+    const bot = w.makeBot();
+    const out = await reminder.tick(bot, { now: morning() });
+    assert.equal(out.closed, 2);
+    assert.deepEqual(await results('MAIN OFFICE'), ['pdf_requested', 'pdf_closed']);
+    assert.deepEqual(await results('OLD STORE'), ['pdf_requested', 'pdf_closed']);
+    assert.equal(bot.to('777').length, 2, 'one notice a store');
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
+test('the morning check\'s one try of the day is not spent when the PDF could not be read', async () => {
+  const jobs = w.fakeJobRuns();
+  const real = flow.completeSubmission;
+  try {
+    w.wipe(); kanoCounted({ days: 2 });
+    const r = request(1);
+    w.seed({ warehouse: KANO, location: 'Kano', result: 'pdf_submitted', auditor: '4242', at: w.ago(1, 12), unsent: true, note: { pdf: 1, req: r, files: [{ id: 'F1', u: 'U1', name: 'a.pdf', size: 1 }], rows: [] } });
+    const bot = w.makeBot();
+    flow.completeSubmission = async () => { flow.completeSubmission = real; throw new Error('no answer'); };
+    let out = await reminder.tick(bot, { now: morning() });
+    assert.equal(out.sentOn, 0);
+    assert.equal(out.clean, false);
+    assert.equal(bot.to('777').length, 0);
+    // five minutes later it reads: the same day's try is still there
+    out = await reminder.tick(bot, { now: morning(0, 11) });
+    assert.equal(out.sentOn, 1);
+    assert.deepEqual(bot.to('777').map((c) => c.method), ['sendDocument', 'sendMessage']);
+  } finally { flow.completeSubmission = real; jobs.restore(); w.resetMemory(); }
+});
+
+test('while no admin can be reached the sender is not sent the receipt again by the morning check; when it arrives they are told', async () => {
+  const jobs = w.fakeJobRuns();
+  try {
+    owedKano();
+    const bot = w.makeBot();
+    const stepId = await stepWithFile(bot);
+    const back = refuse(bot, ['777', '888']);
+    await w.tap(bot, 'wai:fs:s', '4242', stepId);
+    const receipts = () => bot.to('4242').filter((c) => /^✅ Final submission sent/.test(c.args.text || '')).length;
+    const before = receipts();
+    // a restart; the next morning the admins still cannot be reached
+    flow._internals._reset();
+    reminder._reset();
+    let out = await reminder.tick(bot, { now: morning(1) });
+    assert.equal(out.sentOn, 1, 'the try was made');
+    assert.equal(receipts(), before, 'the sender reads no second "no admin could be reached"');
+    // the day after they can: the admins get it, and the sender one receipt without that sentence
+    back();
+    flow._internals._reset();
+    reminder._reset();
+    out = await reminder.tick(bot, { now: morning(2) });
+    assert.deepEqual(bot.to('777').map((c) => c.method), ['sendDocument', 'sendMessage']);
+    assert.equal(receipts(), before + 1);
+    assert.ok(!/No admin could be reached/.test(bot.to('4242').pop().args.text));
+  } finally { jobs.restore(); w.resetMemory(); }
+});
+
+test('an admin who still has not got it after the three looks: the admin who has it is told, once', async () => {
+  owedKano();
+  const bot = w.makeBot();
+  const stepId = await stepWithFile(bot);
+  refuse(bot, ['888']);
+  await w.tap(bot, 'wai:fs:s', '4242', stepId);
+  const sub = (await w.pdfRows(KANO)).find((r) => r.result === 'pdf_submitted');
+  assert.equal(bot.to('777').length, 2);
+  for (let i = 0; i < 2; i += 1) await flow._internals.settleUnclear(bot, sub.stocktake_id);
+  assert.equal(bot.to('777').length, 2, 'nothing new before the last look');
+  await flow._internals.settleUnclear(bot, sub.stocktake_id);
+  assert.equal(bot.to('777').length, 3);
+  assert.equal(bot.to('777')[2].args.text, '📎 Kano office · final PDF of Yarima\nKrishna could not be sent all of it. It is on record: open it from the store\'s audit list (📎 Show the PDF).');
+  // a later look says nothing more
+  await flow._internals.settleUnclear(bot, sub.stocktake_id);
+  assert.equal(bot.to('777').length, 3);
+  assert.equal(bot.to('888').length, 0);
+  w.resetMemory();
+});
+
+test('an admin\'s own closing whose answer was lost, tapped again while the database cannot be asked: not finished on a guess, and not refused for good', async () => {
+  const jobs = w.fakeJobRuns();
+  const repo = w.src('repositories/jobRunsRepository');
+  const latest = repo.latest;
+  try {
+    w.wipe(); kanoCounted({ days: 2 });
+    const r1 = request(1);
+    w.seed({ warehouse: KANO, location: 'Kano', result: 'pdf_closed', auditor: '777', at: new Date().toISOString(), note: { pdf: 1, req: r1, why: 'g' } });
+    const bot = w.makeBot();
+    repo.latest = async () => { throw new Error('connection terminated'); };
+    await w.tap(bot, `wai:fs:cw:${r1}:a`, '777', 7000);
+    assert.equal(bot.toasts().pop(), 'It could not be checked just now. Tap again in a minute.');
+    assert.equal(bot.to('4242').length, 0, 'the person is not told on a guess');
+    assert.ok(!bot.calls.some((c) => c.method === 'editMessageReplyMarkup'), 'the card keeps its buttons');
+    repo.latest = latest;
+    await w.tap(bot, `wai:fs:cw:${r1}:a`, '777', 7000);
+    assert.equal(bot.toasts().pop(), 'Closed.');
+    assert.equal(bot.to('4242').length, 1);
+  } finally { repo.latest = latest; jobs.restore(); w.resetMemory(); }
+});
+
+test('a typed cancel while the checklist cannot be drawn says once what became of the files', async () => {
+  owedKano();
+  const bot = w.makeBot();
+  await w.openStore(bot, '4242', KANO);
+  await w.sendDoc(bot, '4242', { id: 'F1', name: 'kano.pdf' });
+  const getAll = w.inventoryRepository.getAll;
+  w.inventoryRepository.getAll = async () => { throw new Error('the stock sheet is not answering'); };
+  const sentBefore = bot.to('4242').length;
+  try { await w.say(bot, '4242', 'cancel'); } finally { w.inventoryRepository.getAll = getAll; }
+  const said = bot.shown('4242').filter((x) => x.text === '📎 The PDF step was closed. The files were not sent.');
+  assert.equal(said.length, 1, 'on the step\'s card, and not once more below it');
+  assert.equal(bot.to('4242').length, sentBefore, 'no further message');
+  w.resetMemory();
+});
+
+test('the Users read that was on its way failed: one read of its own follows', async () => {
+  w.wipe(); kanoCounted({ days: 1, by: '4242' });
+  const getAll = w.usersRepository.getAll;
+  let calls = 0;
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  w.usersRepository.getAll = async () => {
+    calls += 1;
+    if (calls === 1) { await gate; throw new Error('Users is not answering'); }
+    return getAll();
+  };
+  finalPdf._internals.setUsersWaitMs(5);
+  try {
+    const onItsWay = w.auth.invalidate();       // as at a fresh start, with a read on its way that will fail
+    assert.equal(finalPdf._internals.usersWereRead(), false);
+    const wanted = finalPdf.ensureRequest(KANO, {});
+    setTimeout(release, 8);                     // it fails while the request is waiting for it
+    await onItsWay;
+    const out = await wanted;
+    assert.equal(calls, 2, 'one read of its own, no more');
+    assert.ok(out, 'the request could be decided');
+  } finally { w.usersRepository.getAll = getAll; finalPdf._internals.setUsersWaitMs(0); await w.auth.refresh(); w.resetMemory(); }
+});
+
 /* ───────────────────────────── the rules ───────────────────────────── */
 
 test('a day that is no calendar day cannot be read, and settles nothing by sorting last', () => {
