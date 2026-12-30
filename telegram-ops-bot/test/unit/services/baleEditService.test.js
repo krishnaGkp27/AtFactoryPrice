@@ -410,6 +410,26 @@ test('apply (number) refuses and writes nothing: taken by now, on the road, a wa
   assert.equal(sheets._store.get('Inventory').filter((x) => x[0] === '6016').length, 0);
 });
 
+test('RET-9: a number correction that stopped before its history line is finished also when rows from before ids got their ids since', async () => {
+  seed();
+  sheets._store.get('Inventory').slice(1).forEach((x) => { x[17] = ''; }); // rows from before ids
+  sheets._store.set('BaleMovements', [MOVE_HEADER]);
+  inventoryRepository.invalidateCache();
+  const aj = await ajFor({ number: '6016' });
+  const repo = require(path.join(SRC, 'repositories/baleMovementsRepository'));
+  const orig = repo.append;
+  repo.append = async () => { throw new Error('quota'); };
+  let r;
+  try { r = await svc.apply(aj, '888', { requestId: 'REQ8' }); } finally { repo.append = orig; }
+  assert.match(r.message, /its history line was not written/);
+  // A than of the bale is sold meanwhile: the write that sells it gives the row an id of its own.
+  sheets._store.get('Inventory').filter((x) => x[0] === '6016').forEach((x, i) => { x[17] = `BAL-20261201-6016-AB${i}`; });
+  inventoryRepository.invalidateCache();
+  r = await svc.apply(aj, '888', { requestId: 'REQ8' });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(sheets._store.get('BaleMovements').filter((x) => x[9] === 'renumber').length, 1);
+});
+
 test('apply (number, review 2 findings 1 / 13): a history line that cannot be written keeps the request open; the next Approve writes it', async () => {
   seed();
   sheets._store.set('BaleMovements', [MOVE_HEADER]);

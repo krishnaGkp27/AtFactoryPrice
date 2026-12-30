@@ -404,14 +404,27 @@ Each is older than this repair and has its own tests.
   payments and price updates with nothing going wrong, every answer, message and sheet cell compared. The
   differences are the ones this repair is for, and two small ones: an undo names the goods it did not find,
   and writes one line a bale in the history instead of one a than.
-- **Independent review:** six rounds, each finding attacked by a second reader (36, 33, 23, 27, 16 and 19
-  points). The first look-up was rewritten after the first. From the third round on every serious fault sat
+- **Independent review:** seven rounds, each finding attacked by a second reader (36, 33, 23, 27, 16, 19
+  and 21 points). The first look-up was rewritten after the first. From the third round on every serious fault sat
   in code that worked out afterwards what a sale had sold, and most of them in the repair of the round
   before. That code was taken out: a sale says itself what it sold (§3). Three critics attacked that design
-  before it was written (8, 12 and 15 points, each adopted or in §4). A
-  seventh round, at the new foundation, is running.
-- **Planted faults:** about 1,000 single faults in the changed lines, over all rounds, to test the tests; a
-  test was written for each one that could change an outcome.
+  before it was written (8, 12 and 15 points, each adopted or in §4). The
+  seventh round read that new foundation (three readers, a second reader each: 21 points and three more
+  from the second readers; none refuted; four filed as major, of which two stood as major: a rate put right
+  by hand to a figure near the sale's own, or after the bot had written the row, was not credited; and
+  goods that came back from ANOTHER customer could be booked to an earlier stopped sale that lists them,
+  four rare things in a row). The list itself held: in 1,500 random sales, 9,312 thans, it was exactly what
+  the write did, and 12,150 histories against an independent yardstick were all right. What the readers
+  found sat around it and is closed, each point with a test, or named in §4 and §9: the hand-corrected
+  rate; the buyer a return names; one turn at a time for returns, undos and a stopped sale's second
+  Approve or Reject (two decisions at the same moment: 166 of 1,800 crossing histories wrong before, 0 of
+  300 after; the reader's own sweep wrong at every point before, right at every point after); a store
+  renamed between two Approves; a payment typed again; Edit Bale on rows that got their ids since; the
+  duplicate flag. The repairs of this last round were checked by the readers' own programs, by tests and by
+  planted faults, not by another reader.
+- **Planted faults:** about 1,020 single faults in the changed lines, over all rounds, to test the tests; a
+  test was written for each one that could change an outcome (24 in the last round's repairs: 22 caught at
+  once, one test added, one could not be planted).
 - **Not run:** a phone, live Telegram, the live sheet.
 
 ## 8. The owner's live check
