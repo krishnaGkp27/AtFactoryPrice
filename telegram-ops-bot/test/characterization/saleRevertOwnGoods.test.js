@@ -125,9 +125,9 @@ test('…and when the number was corrected since: of a bale sold in two parts, t
   }
 });
 
-test('an undo Google stops half way: a bale is named by the number it carries today, and one that had come back is not for a return', async () => {
-  reset(['8801', '8802', '8803', '8804'].flatMap((no) => bale(no, 2)));
-  const sale = await sellBales(['8801', '8802', '8803', '8804'], { 44200: 1450 });
+test('an undo Google stops half way: a bale is named by the number it carries today, and one that had come back, or a than bought before the bot kept requests, is not for a return', async () => {
+  reset([...['8801', '8802', '8803', '8804'].flatMap((no) => bale(no, 2)), than('8805', 1, { status: 'sold', to: 'Buyer One', on: '2026-02-07' }), than('8805', 2)]);
+  const sale = await sellBales(['8801', '8802', '8803', '8804', '8805'], { 44200: 1450 });
   await renumber('8803', '9603');
   assert.equal((await run({ action: 'return_package', packageNo: '8804', warehouse: 'Lagos' })).res.ok, true);
   const sheets = w.req('repositories/sheetsClient');
@@ -139,7 +139,7 @@ test('an undo Google stops half way: a bale is named by the number it carries to
   };
   let res;
   try { ({ res } = await revert(sale)); } finally { sheets.batchUpdateRanges = write; }
-  assert.equal(res.creditNote, '⚠️ Left as they are: 8802, 9603/1+2 (not saved, use ↩️ Return goods for them); 8804 (not found sold to Buyer One).');
+  assert.equal(res.creditNote, '⚠️ Left as they are: 8802, 9603/1+2, 8805/2 (not saved, use ↩️ Return goods for them); 8804 (not found sold to Buyer One); 8805/1 (sold on another day).');
 });
 
 test('a sold row with no buyer on it goes back, as before', async () => {

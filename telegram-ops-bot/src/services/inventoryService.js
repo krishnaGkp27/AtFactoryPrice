@@ -2580,7 +2580,7 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
       const rateText = (r) => money.saleRate(r, { fraction: Number.isInteger(r) ? 0 : 2 });
       const notUsed = Object.entries((!unsure && enrichment && enrichment.ratePerUnitByDesign) || {})
         .map(([design, typed]) => [design.trim(), getPricePerYard(bookEnrich, design), Number(typed) || 0])
-        .filter(([design, charged, typed]) => (owed.has(design) || debited.has(design)) && charged > 0 && typed > 0 && charged !== typed);
+        .filter(([design, charged, typed]) => (owed.has(design) || debited.has(design)) && typed > 0 && charged !== typed);
       if (notUsed.length) {
         await require('./adminNotice').tell(`ℹ️ ${shortRef(requestId)} keeps the rates of its first Approve: ${notUsed.map(([design, charged, typed]) => `${design} at ${rateText(charged)}, not the ${rateText(typed)} typed now`).join(' · ')}. `
           + 'To charge another rate, ↩️ Revert this sale and sell again.', { only: [approvedBy] });
