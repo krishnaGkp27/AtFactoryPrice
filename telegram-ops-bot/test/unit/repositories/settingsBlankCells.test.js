@@ -72,6 +72,11 @@ const IN_DEFAULTS = {
   APPROVAL_DOUBLE_TAP_SECONDS: 'number',
   APPROVAL_OLD_DAYS: 'number',             // APR-OLD — default 14; an empty cell is 14, never "off"
   MENU_PERSONAL_TILES: 'number',           // MNU-2 — default 2 (the row is on); an empty cell is 2, type 0 for no row
+  AUDIT_FINAL_PDF: 'number',               // AUD-P1 — default 1 (on); an empty cell is on
+  AUDIT_PDF_EVERY_DAYS: 'number',          // AUD-P1 — default 7; an empty cell is 7, never "at every return"
+  AUDIT_PDF_REMINDER_HOUR: 'number',       // AUD-P1 — default 9 (Lagos); an empty cell is not midnight
+  AUDIT_PDF_FRESH_DAYS: 'number',          // AUD-P1 — default 14
+  AUDIT_PDF_TELL_ADMINS_DAYS: 'number',    // AUD-P1 — default 3; an empty cell is 3, never "never"
   TYPED_CUSTOMER_LINE: 'number',           // CUS-4 — default 1 (on); an empty cell is still on
   ADD_CUSTOMER_APPROVALS: 'number',        // ACA-1 — default 1 (one admin); an empty cell is one admin, never 0
   WAREHOUSES_REMOVED: 'text',              // WH-R1 — empty = nothing is removed

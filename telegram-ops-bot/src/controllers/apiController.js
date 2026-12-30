@@ -330,8 +330,10 @@ async function getOpsOverview(req, res) {
       return { pending: all.filter((o) => (o.status || '') === 'pending').length };
     }),
     section(async () => {
-      const rows = (await require('../repositories/stockTakesRepository').getAll())
-        .filter((r) => normDay(r.audited_at) === todayIso);  // TIME-1 — Lagos day both sides
+      const takes = require('../repositories/stockTakesRepository');
+      const rows = (await takes.getAll())
+        .filter((r) => normDay(r.audited_at) === todayIso  // TIME-1 — Lagos day both sides
+          && !takes.isPdfRow(r));                            // AUD-P1 — a store's PDF row is not an audit
       const flagged = rows.filter((r) => r.result === 'flagged').length;
       const cleared = rows.filter((r) => r.result === 'flag_cleared').length;
       return { today: rows.length, openFlags: Math.max(flagged - cleared, 0) };
@@ -470,7 +472,9 @@ async function getOpsStockTakes(req, res) {
   const identity = await gate(req, res);
   if (!identity) return;
   try {
-    let all = await require('../repositories/stockTakesRepository').getAll();
+    const takes = require('../repositories/stockTakesRepository');
+    // AUD-P1 — the feed lists counts of designs; a store's PDF rows are left out.
+    let all = (await takes.getAll()).filter((r) => !takes.isPdfRow(r));
     if (identity.role !== 'admin') {
       // Region scoping (owner 20-Jul): a manager attached to e.g. the Kano
       // region sees their own warehouses' audits only.
