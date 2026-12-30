@@ -351,9 +351,10 @@ Each is older than this repair and has its own tests.
 
 - **Tests:** everything offline. `test/helpers/saleWorld.js` runs the real controller, executors and
   repositories over in-memory sheets: sales by all four doors, returns by both doors, two admins,
-  the ledger's debits and credits captured. Each repair's tests were run against the code before it
-  and fail there.
-- **Random histories** (`test/characterization/returnRateHistories.test.js`; `RET9_HISTORIES=2000`
+  the ledger's debits and credits captured. `test/helpers/realBooks.js` is the same business with the real
+  ledger, invoices and payments, and `cut(...)`: Google refuses the writes from a chosen one on, or one
+  lands and its answer is lost. Each repair's tests were run against the code before it and fail there.
+- **The credit, at random** (`test/characterization/returnRateHistories.test.js`; `RET9_HISTORIES=2000`
   for a long run): sales, sales sent twice, partial returns, resales, corrected bale numbers and
   designs, reverts and price updates in random order, each credit compared with what the ledger was
   debited for that than, and each undone sale checked for goods another sale sold. 7,200 histories,
@@ -361,25 +362,24 @@ Each is older than this repair and has its own tests.
   this day: every credit right; for about 1% no answer is on record and the cell stood; about 3,100
   undos, a third of them beside another sale of the same bale, buyer and day, left 28 thans they could
   not tell and named them.
-- **Independent review, first round:** four readers with a second reader each on the first build (36
-  points, all confirmed). The first look-up could credit a wrong rate where the live bot is right: a
-  design corrected since the sale, a sale that only named a than, one number on two bales. It was
-  rewritten; every point is closed with a test or listed in §4 and §9.
-- **Second round, on the finished build:** four readers with a second reader each (33 points, six
-  major, all in rare cases of two sales to one customer on one day, for goods sold before the repair or
-  a sale stopped half way): the cell overruled by an earlier sale's rate, goods of his other sale put
-  back by an undo or charged again by a second Approve. Each is closed with a test or listed in §4.
-- **Third look (30-Dec), at the repairs of the second round alone:** three readers with a second reader
-  each (23 points, one major): after a return that Google stopped half way, the same list sent twice could
-  be charged twice, because a than the return only NAMED counted as back. Since then a return lists what
-  it really brought back. Each point is closed with a test or listed in §4 and §9.
-- **The reviewers' own programs**, which the build does not hold, run on the final code: histories
-  written by the live code and by the new one, 1,500 in each of twelve worlds (all 24,105 thans of the
-  new code's own sales right, also with Google refusing or losing answers); a write refused at every
-  possible step of every kind of return and of the undo, 2,475 runs, each credited exactly once; 1,332
-  sales stopped half way and approved again, each booked once.
-- **Planted faults:** about 300 single faults in the lines changed since the first round and 242 in
-  those of the third, to test the tests; a test was written for each one that could change an outcome.
+- **Sales that stop half-way.** In the tests: a stop at each of the thirteen writes of a sale, refused or
+  with its answer lost, times nine things that can happen before the next ✅ Approve, and stops upon stops;
+  the yardstick is always what the customer owes on his statement. Beside them about 12,800 random ones,
+  no statement wrong.
+- **A write refused at every possible step** of every kind of return and of the undo: 2,475 runs, each
+  credited exactly once.
+- **Ordinary days, on the live bot and on this one side by side:** about 48,000 sales, returns, undos,
+  payments and price updates with nothing going wrong, every answer, message and sheet cell compared. The
+  differences are the ones this repair is for, and two small ones: an undo names the goods it did not find,
+  and writes one line a bale in the history instead of one a than.
+- **Independent review:** six rounds, each finding attacked by a second reader (36, 33, 23, 27, 16 and 19
+  points). The first look-up was rewritten after the first. From the third round on every serious fault sat
+  in code that worked out afterwards what a sale had sold, and most of them in the repair of the round
+  before. That code was taken out: a sale says itself what it sold (§3). Three critics attacked that design
+  before it was written (8, 12 and 15 points, each adopted or in §4). A
+  seventh round, at the new foundation, is running.
+- **Planted faults:** about 1,000 single faults in the changed lines, over all rounds, to test the tests; a
+  test was written for each one that could change an outcome.
 - **Not run:** a phone, live Telegram, the live sheet.
 
 ## 8. The owner's live check
