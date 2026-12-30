@@ -3633,7 +3633,7 @@ async function revertSaleBundle(requestId, userId) {
         rows.filter(whyNot).forEach((t) => leave(whyNot(t), [t]));
         if (mine.length) {
           leave(x === aj.items[at] && e.code === 'SHEETS_UNKNOWN'
-            ? 'its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods' : 'not saved, use ↩️ Return goods for them', mine.length === rows.length ? [x] : mine);
+            ? 'its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods' : 'not saved, use ↩️ Return goods for them', mine.length === rows.length && now === String(x.packageNo) ? [x] : mine); // by the number it carries today
         }
         else if (!rows.length) leave(`not found sold to ${who}`, [x]);
       }

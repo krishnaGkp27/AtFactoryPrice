@@ -21,6 +21,13 @@ const { than, reset, sellThans, sellBales, run, rates, approve, request, queueRo
 const bale = (pkg, n, o = {}) => Array.from({ length: n }, (_, i) => than(pkg, i + 1, o));
 const revert = (sale, customer = 'Buyer One') => run({ action: 'revert_sale_bundle', saleRefId: sale.id, customer });
 const states = (...tokens) => tokens.map((t) => `${t} ${statusOf(t)}`);
+/** ✏️ Edit Bale gave a bale another number. */
+const renumber = async (from, to) => {
+  await w.req('services/baleRenumber').record({ from, to, design: '44200', container: 'Jul26', shade: '1', thans: 2, state: 'sold @ Lagos', user: 'admin:777', stores: ['Lagos'] });
+  w.fake._store.get('Inventory').slice(1).filter((r) => r[0] === from).forEach((r) => { r[0] = to; });
+  w.inventoryRepository.invalidateCache();
+  await w.tick();
+};
 
 test('a whole bale sold after one than of it had gone to somebody else: that than stays sold, and is named', async () => {
   reset([...bale('8801', 3), ...bale('8802', 2)]);
@@ -82,6 +89,57 @@ test('one number on bales of two containers: the row the sale\'s item names goes
   await revert(second);
   assert.deepEqual(w.fake._store.get('Inventory').slice(1).map((r) => [r[17], r[7]]), [['A', 'sold'], ['B', 'available']]);
   assert.equal(credited(), 43500);
+});
+
+test('…also when the rows have no id of their own: the one that is still sold, of the item\'s design', async () => {
+  // Two older bales carry the number 8801, one of 44200 (rows 2 and 3), one of 9037 (rows 4 and 5).
+  const sell = (row, thanNo, design, rate) => run({
+    action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos',
+    items: [{ type: 'than', packageNo: '8801', thanNo, baleUid: `BAL-LEGACY-${row}`, yards: 30, design, shade: '1' }],
+  }, rates({ [design]: rate }));
+  const sheet = () => w.fake._store.get('Inventory').slice(1).map((r) => `${r[3]}/${r[5]} ${r[7]}`);
+  const world = () => reset([...bale('8801', 2, { uid: '' }), ...bale('8801', 2, { uid: '', design: '9037' })]);
+  world();
+  await revert(await sell(5, 2, '9037', 1700));
+  assert.deepEqual(sheet(), ['44200/1 available', '44200/2 available', '9037/1 available', '9037/2 available']);
+  assert.equal(credited(), 51000);
+  world();
+  await sell(3, 2, '44200', 1450);
+  await revert(await sell(5, 2, '9037', 1700));
+  assert.deepEqual(sheet(), ['44200/1 available', '44200/2 sold', '9037/1 available', '9037/2 available']);
+  assert.equal(credited(), 51000);
+});
+
+test('…and when the number was corrected since: of a bale sold in two parts, the than this sale named', async () => {
+  for (const uid of ['', undefined]) {
+    reset(bale('8801', 3, { uid }));
+    const item = (thanNo) => ({ type: 'than', packageNo: '8801', thanNo, yards: 30, design: '44200', shade: '1' });
+    const sell = (no, rate) => run({ action: 'sale_bundle', customer: 'Buyer One', customerId: 'CUS-1', salesDate: '2026-12-01', warehouse: 'Lagos', items: [item(no)] }, rates({ 44200: rate }));
+    await sell(1, 1450);
+    const second = await sell(2, 1500);
+    await renumber('8801', '9621');
+    const { res } = await revert(second);
+    assert.equal(res.ok, true, res.message);
+    assert.deepEqual(states('9621/1', '9621/2', '9621/3'), ['9621/1 sold', '9621/2 available', '9621/3 available']);
+    assert.equal(credited(), 45000);
+  }
+});
+
+test('an undo Google stops half way: a bale is named by the number it carries today, and one that had come back is not for a return', async () => {
+  reset(['8801', '8802', '8803', '8804'].flatMap((no) => bale(no, 2)));
+  const sale = await sellBales(['8801', '8802', '8803', '8804'], { 44200: 1450 });
+  await renumber('8803', '9603');
+  assert.equal((await run({ action: 'return_package', packageNo: '8804', warehouse: 'Lagos' })).res.ok, true);
+  const sheets = w.req('repositories/sheetsClient');
+  const write = sheets.batchUpdateRanges;
+  let n = 0;
+  sheets.batchUpdateRanges = async (sheet, ...rest) => {
+    if (sheet === 'Inventory') { n += 1; if (n > 1) throw new Error('Google Sheets is rate-limiting writes right now'); }
+    return write(sheet, ...rest);
+  };
+  let res;
+  try { ({ res } = await revert(sale)); } finally { sheets.batchUpdateRanges = write; }
+  assert.equal(res.creditNote, '⚠️ Left as they are: 8802, 9603/1+2 (not saved, use ↩️ Return goods for them); 8804 (not found sold to Buyer One).');
 });
 
 test('a sold row with no buyer on it goes back, as before', async () => {
