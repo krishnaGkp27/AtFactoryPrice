@@ -3621,12 +3621,13 @@ async function revertSaleBundle(requestId, userId) {
       let rows = ['package', 'than'].includes(si.type) ? await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh }) : [];
       if (si.type === 'than') {
         // One number can sit on two bales: the item's own row id says which one
-        // it sold, else its design, else what is still sold and no other sale's.
+        // it sold, else what this customer has, its design, what no other sale sold.
         const { uidOf } = require('./saleRestart');
         const own = (t) => !!uidOf(si.baleUid) && uidOf(t.baleUid) === uidOf(si.baleUid);
         const design = (v) => String(v || '').trim().toUpperCase();
         rows = rows.filter((t) => Number(t.thanNo) === Number(si.thanNo));
-        for (const fits of [own, (t) => t.status === 'sold', (t) => design(t.design) === design(si.design), (t) => !notOurs(t)]) {
+        const hisOwn = (t) => his.has(t.rowIndex) || !String(t.soldTo || '').trim();
+        for (const fits of [own, (t) => t.status === 'sold', hisOwn, (t) => design(t.design) === design(si.design), (t) => !notOurs(t)]) {
           if (rows.length > 1 && rows.some(fits)) rows = rows.filter(fits);
         }
         rows = rows.slice(0, 1);

@@ -375,3 +375,18 @@ test('a than sold again before the return that brought it back was closed is tha
   const twice = await run(list, w.rates({ 44200: 1700 }));
   assert.match(twice.res.message, /already sold to Buyer Two on 2026-12-02 .* a duplicate, not sold again/);
 });
+
+test('undoing the older of two sales finds its own than, also when both bales of the number are of one design', async () => {
+  const march = () => than('8801', 1, { batch: 'Mar26', uid: '' });
+  const july = () => than('8801', 1, { batch: 'Jul26', uid: 'UID-JUL-1' });
+  for (const rows of [[march(), july()], [july(), march()]]) {
+    reset([...rows, than('8802', 1)]);
+    const older = await run(await saleOf('Buyer Two', '2026-12-01', ['Mar26', 1]), w.rates({ 44200: 1200 }));
+    const aj = w.requestOf(older.id);
+    assert.equal(aj.items[0].baleUid.startsWith('BAL-LEGACY-'), true, 'a sheet position, no id');
+    assert.equal((await run(await saleOf('Buyer One', '2026-12-02', ['Jul26', 1]), w.rates({ 44200: 1450 }))).res.ok, true);
+    const undone = await run({ action: 'revert_sale_bundle', saleRefId: older.id, customer: 'Buyer Two' });
+    assert.deepEqual([undone.res.ok, undone.res.creditNote, w.credited()], [true, null, 36000]);
+    assert.deepEqual([(await rowOf('Mar26', 1)).status, (await rowOf('Jul26', 1)).status], ['available', 'sold']);
+  }
+});
