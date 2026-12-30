@@ -3363,12 +3363,17 @@ async function revertSaleBundle(requestId, userId) {
   // RET-9 — which sale sold each than this customer has, and at what rate, on
   // the records as they stand before anything goes back. Unreadable, nothing does.
   let sellers;
+  const stock = []; // every sold row, and which of them are this customer's
+  const his = new Set();
   try {
     const c = await customerEntity.resolve({ name: customer });
     names = new Set([customer, ...(c ? customerEntity.namesFor(c) : [])].map(normName).filter(Boolean));
-    const has = [];
-    for (const t of await inventoryRepository.getAll()) if (t.status === 'sold' && await isCustomers(t.soldTo)) has.push(t);
-    sellers = await require('./chargedRate').sellersOf(has);
+    for (const t of await inventoryRepository.getAll()) {
+      if (t.status !== 'sold') continue;
+      stock.push(t);
+      if (await isCustomers(t.soldTo)) his.add(t.rowIndex);
+    }
+    sellers = await require('./chargedRate').sellersOf(stock.filter((t) => his.has(t.rowIndex)));
   } catch (e) {
     logger.warn(`revertSaleBundle ${requestId}: the stock, the approved sales or the customers unreadable — nothing reverted: ${e.message}`);
     return { ok: false, message: 'Could not read the approved sales or the customer list just now. Nothing was reverted. Tap again in a minute.' };
@@ -3400,12 +3405,14 @@ async function revertSaleBundle(requestId, userId) {
   const soldDayOf = (t) => require('./saleRestart').dayOf(t && t.soldDate); // a date typed without a year names no day
   const offDay = (t, day = saleDay) => !!day && !!soldDayOf(t) && soldDayOf(t) !== day;
   // A than no sale on record names, sold on another day, left before the bot
-  // kept requests. A sold date is also corrected by hand: a row written since
-  // this sale was raised is its own whatever its date says now (nothing but its
-  // sale writes a sold row since RET-9).
-  const { instantOf } = baleRenumber._internals;
-  const olderSale = (t) => !sellers.has(t.rowIndex) && offDay(t)
-    && !(aj.chargedOnRows && instantOf(t.updatedAt) >= instantOf(approvalRow.createdAt));
+  // kept requests. A sold date is also corrected by hand: a row last written
+  // while this sale was open is its own, whatever its date says now.
+  const [raised, closed] = [approvalRow.createdAt, approvalRow.resolvedAt].map(baleRenumber._internals.instantOf);
+  const olderSale = (t) => {
+    const written = baleRenumber._internals.instantOf(t.updatedAt);
+    return !sellers.has(t.rowIndex) && offDay(t) && !(aj.chargedOnRows && written >= raised && written <= closed);
+  };
+  const ANOTHER_DAY = 'sold on another day';
   // RET-9 — a than put back is reversed at what its sale charged for it, else at its stock cell.
   const asSold = (t) => {
     const s = sellers.get(t.rowIndex);
@@ -3415,37 +3422,44 @@ async function revertSaleBundle(requestId, userId) {
   // `6061 (two bales of this number were sold to ABBA that day)`, `6062/3 (not found sold to ABBA)`.
   const left = new Map(); // reason → the goods
   const leave = (why, goods) => left.set(why, [...(left.get(why) || []), ...goods]);
+  const isBack = (t) => returnedThans.some((x) => x.rowIndex === t.rowIndex);
   const who = customer || 'the customer';
   const labelOf = (si) => (si.type === 'than' ? `${si.packageNo}/${si.thanNo}` : String(si.packageNo));
   const COUNT = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+  // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
+  // can never resurrect a same-numbered bale somewhere else.
+  const storeOf = (si) => si.warehouse || aj.warehouse;
+  const numberNow = (si) => baleRenumber.currentNumberFor(si, {
+    moves, warehouse: storeOf(si), customer, customerNames: [...names], salesDate: aj.salesDate,
+    at: approvalRow.resolvedAt || approvalRow.createdAt,
+  });
   const undoItem = async (si) => {
-    // TRF-INT4 — undo the sale in the warehouse it was made in, so the revert
-    // can never resurrect a same-numbered bale somewhere else.
-    const siWh = si.warehouse || aj.warehouse;
-    const loc = await baleRenumber.currentNumberFor(si, {
-      moves, warehouse: siWh, customer, customerNames: [...names], salesDate: aj.salesDate,
-      at: approvalRow.resolvedAt || approvalRow.createdAt,
-    });
+    const siWh = storeOf(si);
+    const loc = await numberNow(si);
     if (!loc.touched) {
       const pkgNo = si.packageNo;
-      let rows = [];
-      if (si.type === 'package') rows = await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh });
-      else if (si.type === 'than') {
-        // One number can sit on bales of two containers: the item's own row id
-        // says which one it sold.
-        const uid = require('./saleRestart').uidOf(si.baleUid);
-        const own = uid ? await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh, baleUid: uid }) : null;
-        rows = [own || await inventoryRepository.findThan(pkgNo, si.thanNo, { warehouse: siWh })].filter(Boolean);
+      let rows = ['package', 'than'].includes(si.type) ? await inventoryRepository.findByPackage(pkgNo, { warehouse: siWh }) : [];
+      if (si.type === 'than') {
+        // One number can sit on two bales: the item's own row id says which one
+        // it sold, else its design, else what is still sold and no other sale's.
+        const { uidOf } = require('./saleRestart');
+        const own = (t) => !!uidOf(si.baleUid) && uidOf(t.baleUid) === uidOf(si.baleUid);
+        const design = (v) => String(v || '').trim().toUpperCase();
+        rows = rows.filter((t) => Number(t.thanNo) === Number(si.thanNo));
+        for (const fits of [own, (t) => t.status === 'sold', (t) => design(t.design) === design(si.design), (t) => !notOurs(t)]) {
+          if (rows.length > 1 && rows.some(fits)) rows = rows.filter(fits);
+        }
+        rows = rows.slice(0, 1);
       }
       const sold = rows.filter((t) => t.status === 'sold');
       const mine = [];
       for (const t of sold) {
         // A row with no buyer on it goes back, as before.
         const why = !String(t.soldTo || '').trim() || await isCustomers(t.soldTo)
-          ? notOurs(t) || (olderSale(t) ? 'sold on another day' : '') : BY_ANOTHER;
+          ? notOurs(t) || (olderSale(t) ? ANOTHER_DAY : '') : BY_ANOTHER;
         if (why) leave(why, [t]); else mine.push(t);
       }
-      if (!sold.length) leave(`not found sold to ${who}`, [si]);
+      if (!sold.length && !rows.some(isBack)) leave(`not found sold to ${who}`, [si]);
       if (si.type === 'package' && mine.length && mine.length === sold.length) {
         const undone = await stockEngine.returnPackage(pkgNo, { warehouse: siWh }, auth);
         returnedThans.push(...undone.map(asSold));
@@ -3459,11 +3473,15 @@ async function revertSaleBundle(requestId, userId) {
     }
     if (si.type !== 'package' && si.type !== 'than') return;
     const label = labelOf(si);
-    const others = [];
-    /** Of these sold thans, the ones this sale can have sold; another sale's are kept to be named. */
-    const oursAmong = async (rows) => {
+    const others = new Map(); // row → why it is not this sale's: named below
+    /** Of these thans, the ones this sale can have sold to this customer; the others he has are kept to be named. */
+    const oursAmong = async (rows, day = saleDay) => {
       const ours = [];
-      for (const t of rows) if (await isCustomers(t.soldTo)) (notOurs(t) ? others : ours).push(t);
+      for (const t of rows) {
+        if (t.status !== 'sold' || !(await isCustomers(t.soldTo))) continue;
+        const why = offDay(t, day) ? ANOTHER_DAY : notOurs(t); // sold on another day: not this sale's goods
+        if (why) others.set(t.rowIndex, [t, why]); else ours.push(t);
+      }
       return ours;
     };
     // EDB-2 review 2 — an item that carries its own bale_uid (a bundle item)
@@ -3490,11 +3508,10 @@ async function revertSaleBundle(requestId, userId) {
       for (const idn of loc.identities) {
         const day = saleDay || (/^\d{4}-\d{2}-\d{2}$/.test(String(idn.day || '')) ? idn.day : '');
         const rows = (await inventoryRepository.findByPackage(idn.baleNo, { warehouse: siWh }))
-          .filter((t) => t.status === 'sold' && up(t.design) === up(idn.design)
+          .filter((t) => up(t.design) === up(idn.design)
             && (!idn.container || up(t.arrivalBatch) === up(idn.container))
-            && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo))
-            && !offDay(t, day));
-        const own = await oursAmong(rows);
+            && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
+        const own = await oursAmong(rows, day);
         if (si.type === 'package' && own.length !== (Number(idn.thans) || 0)) exact = false;
         mine.push(...own);
       }
@@ -3527,9 +3544,7 @@ async function revertSaleBundle(requestId, userId) {
         hits = all.filter((t) => t.packageNo === h.packageNo && up(t.design) === up(h.design)
           && up(t.arrivalBatch) === up(h.arrivalBatch) && up(t.warehouse) === up(h.warehouse));
       }
-      mine = await oursAmong(hits.filter((t) => t.status === 'sold'
-        && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo))
-        && !offDay(t))); // sold on another day: not this sale's goods
+      mine = await oursAmong(hits.filter((t) => si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)));
     } else {
       // The number the bale carries now, the number the sale names, and —
       // when the history could not single the bale out — every number a
@@ -3551,7 +3566,7 @@ async function revertSaleBundle(requestId, userId) {
       let fallback = null;
       for (const n of candidates) {
         const rows = (await inventoryRepository.findByPackage(n, { warehouse: siWh }))
-          .filter((t) => t.status === 'sold' && (si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo)) && !offDay(t));
+          .filter((t) => si.type !== 'than' || Number(t.thanNo) === Number(si.thanNo));
         const ours = await oursAmong(rows);
         if (!ours.length) continue;
         const sameDay = saleDay ? ours.filter((t) => soldDayOf(t) === saleDay) : [];
@@ -3560,9 +3575,9 @@ async function revertSaleBundle(requestId, userId) {
       }
       if (!mine.length && fallback) mine = fallback;
     }
-    for (const t of others) leave(notOurs(t), [t]);
+    for (const [t, why] of others.values()) leave(why, [t]);
     if (!mine.length) {
-      if (!others.length) leave(`not found sold to ${who}`, [si]);
+      if (!others.size) leave(`not found sold to ${who}`, [si]);
       logger.warn(`revertSaleBundle ${requestId}: ${si.type} ${label} @ ${siWh || '—'} not found sold to ${customer || '—'} under ${tried} — left as it is`);
       return;
     }
@@ -3579,7 +3594,21 @@ async function revertSaleBundle(requestId, userId) {
     try { await undoItem(si); } catch (e) {
       if (!returnedThans.length) throw e;
       logger.error(`revertSaleBundle ${requestId}: stopped at ${labelOf(si)}, ${returnedThans.length} than(s) back: ${e.message}`);
-      leave('not saved, use ↩️ Return goods for them', aj.items.slice(at));
+      // Of what it did not reach, only this sale's own goods are for ↩️ Return
+      // goods to bring back: a bale can hold another buyer's or another sale's.
+      const { coversRow } = require('./saleRestart');
+      for (const x of aj.items.slice(at)) {
+        const now = (await numberNow(x)).baleNo;
+        const rows = stock.filter((t) => !isBack(t) && [x.packageNo, now].some((packageNo) => coversRow({ ...x, packageNo }, aj, t)));
+        const whyNot = (t) => (his.has(t.rowIndex) ? notOurs(t) || (olderSale(t) ? ANOTHER_DAY : '') : BY_ANOTHER);
+        const mine = rows.filter((t) => !whyNot(t));
+        rows.filter(whyNot).forEach((t) => leave(whyNot(t), [t]));
+        if (mine.length) {
+          leave(x === aj.items[at] && e.code === 'SHEETS_UNKNOWN'
+            ? 'its write was not answered: if it is on the shelf, credit it by hand, if not, use ↩️ Return goods' : 'not saved, use ↩️ Return goods for them', mine.length === rows.length ? [x] : mine);
+        }
+        else if (!rows.length) leave(`not found sold to ${who}`, [x]);
+      }
       break;
     }
   }

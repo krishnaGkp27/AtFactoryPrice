@@ -97,7 +97,7 @@ test('a sold row with no buyer on it goes back, as before', async () => {
 /* ── two sales to one customer on one day (the independent check, 29-Dec-2026) ── */
 
 const redraw = () => w.inventoryRepository.invalidateCache();
-const older = (tokens, rate) => { asOlderSales(); tokens.forEach((t) => { cellsOf(t)[9] = String(rate); }); redraw(); };
+const older = w.overwriteRate; // sold before the repair, and written over since
 
 test('the same customer, the same day: undoing one sale leaves and names what the other sold, and credits its own rate', async () => {
   for (const before of [false, true]) { // sales from before the repair, their cells written over since
