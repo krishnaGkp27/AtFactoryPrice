@@ -202,7 +202,7 @@ test('two same-numbered bales sold from two warehouses in one request log ONE mo
 test('RET-9: what the request says about the sale goes out in the write that sells; a row with no id of its own gets one there', async () => {
   const noId = (pkg, n) => { const r = invRow(pkg, n, 'available', { wh: 'KANO OFFICE' }); r[17] = ''; r[18] = ''; return r; };
   const twice = (pkg, n) => { const r = invRow(pkg, n, 'available', { wh: 'KANO OFFICE' }); r[17] = 'COPIED'; return r; };
-  const mark = (seen) => (about) => { seen.push(about); return { sheet: 'ApprovalQueue', range: 'C5', values: [['the record']] }; };
+  const mark = (seen) => async () => (about) => { seen.push(about); return { sheet: 'ApprovalQueue', range: 'C5', values: [['the record']] }; };
   const doors = {
     markItemsSold: (opts) => inventoryRepo.markItemsSold([{ type: 'than', packageNo: '771', thanNo: 1, baleUid: 'BAL-LEGACY-2' }, { type: 'package', packageNo: '9999' }, { type: 'package', packageNo: '773' }], 'ABBA', '2026-08-19', { rateFor: () => 1450, ...opts }),
     markPackageSold: (opts) => inventoryRepo.markPackageSold('773', 'ABBA', '2026-08-19', { rate: 1450, ...opts }),
@@ -230,10 +230,29 @@ test('RET-9: what the request says about the sale goes out in the write that sel
     });
     // Nothing to say, or it does not fit: the goods alone. An id that is a row's own stays.
     await withInventory([invRow('771', 1, 'available', { wh: 'KANO OFFICE' }), invRow('773', 1, 'available', { wh: 'KANO OFFICE' })], async (calls) => {
-      await sell({ mark: () => null });
+      await sell({ mark: async () => () => null });
       assert.deepEqual(calls.batch[0].updates.filter((u) => u.sheet || /^R/.test(u.range)), [], door);
     });
   }
+});
+
+test('RET-9: two sales at once: each reads its own request in its own turn, then the stock, then writes; a request that cannot be read sells nothing', async () => {
+  await withInventory([invRow('771', 1, 'available'), invRow('772', 1, 'available')], async (calls) => {
+    const seen = [];
+    const read = sheets.readRange; const write = sheets.batchUpdateRanges;
+    sheets.readRange = async (...a) => { seen.push('stock'); return read(...a); };
+    sheets.batchUpdateRanges = async (sheet, updates) => { await new Promise((r) => setTimeout(r, 5)); seen.push(`write ${updates.at(-1).values[0][0]}`); return write(sheet, updates); };
+    const sale = (bale) => inventoryRepo.markItemsSold([{ type: 'package', packageNo: bale }], 'ABBA', '2026-08-19',
+      { mark: async () => { seen.push(`request ${bale}`); return () => ({ sheet: 'ApprovalQueue', range: 'C5', values: [[bale]] }); } });
+    await Promise.all([sale('771'), sale('772')]);
+    assert.deepEqual(seen, ['request 771', 'stock', 'write 771', 'request 772', 'stock', 'write 772']);
+    const refused = async () => { throw new Error('Quota exceeded'); };
+    for (const sell of [() => inventoryRepo.markItemsSold([{ type: 'package', packageNo: '771' }], 'ABBA', '2026-08-19', { mark: refused }),
+      () => inventoryRepo.markPackageSold('771', 'ABBA', '2026-08-19', { mark: refused }), () => inventoryRepo.markThanSold('771', 1, 'ABBA', '2026-08-19', { mark: refused })]) {
+      await assert.rejects(sell, /Quota exceeded/);
+    }
+    assert.equal(calls.batch.length, 2, 'the two sales alone');
+  });
 });
 
 test('QTA-2 markRowsAvailable: the rows an earlier run flipped go back in ONE write, logged as kind restart per warehouse; a row that changed under us, or named twice, is skipped', async () => {

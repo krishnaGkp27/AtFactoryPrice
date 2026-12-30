@@ -1117,16 +1117,18 @@ async function executeApprovedActionInner(requestId, approvedBy, enrichment) {
   // about it has to be worked out later. Without the room for the list (or with a
   // cell that cannot be read) the goods go out all the same, as before.
   let enteredSaved = false;
-  const saysWhatItSold = (sell, items) => approvalQueueRepository.withDetails(requestId, () => sell(async (write) => {
-    const put = await approvalQueueRepository.detailsWriter(requestId); // read last, as the stock was: the write goes by row numbers
+  const saysWhatItSold = (sell, items) => approvalQueueRepository.withDetails(requestId, () => sell(async () => {
+    const put = await approvalQueueRepository.detailsWriter(requestId);
     const entered = enrichment ? { enrichment } : {};
-    const sold = require('./saleGoods').recordOf(write, {
-      customer: aj.customer, items,
-      rateOf: (design) => (enrichment && enrichment.ratePerUnitByDesign ? getPricePerYard(enrichment, items ? design : aj.design) : null),
-    });
-    const details = put({ ...entered, sold }, 2000) || put({ ...entered, sold: undefined }); // never the list of an earlier run
-    enteredSaved = !!details;
-    return details;
+    return (write) => {
+      const sold = require('./saleGoods').recordOf(write, {
+        customer: aj.customer, items,
+        rateOf: (design) => (enrichment && enrichment.ratePerUnitByDesign ? getPricePerYard(enrichment, items ? design : aj.design) : null),
+      });
+      const details = put({ ...entered, sold }, 2000) || put({ ...entered, sold: undefined }); // never the list of an earlier run
+      enteredSaved = !!details;
+      return details;
+    };
   }));
 
   if (aj.action === 'sell_than') {

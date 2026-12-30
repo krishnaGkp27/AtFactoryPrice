@@ -301,13 +301,15 @@ async function findThan(packageNo, thanNo, opts = {}) {
 
 /**
  * RET-9 — what the request itself says about a sale goes out IN the write that
- * sells, so that both are there or neither is: `opts.mark` is handed what is
- * about to be written and answers the range of the request's own details
- * (approvalQueueRepository.detailsWriter), or null when they cannot hold it.
+ * sells, so that both are there or neither is. `opts.mark` reads the request's
+ * own row; it is asked first, in the sale's turn, since that write goes by row
+ * numbers, and answers `mark`: that one is handed what is about to be written and
+ * makes the range of the request's details (approvalQueueRepository.detailsWriter),
+ * or null when they cannot hold it.
  */
-const withMark = async (updates, opts, about) => {
-  const mark = opts.mark && await opts.mark(about);
-  return mark ? [...updates, mark] : updates;
+const withMark = (updates, mark, about) => {
+  const cell = mark && mark(about);
+  return cell ? [...updates, cell] : updates;
 };
 
 /**
@@ -333,6 +335,7 @@ function ownIds(all) {
 }
 
 async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts = {}) {
+  const mark = opts.mark && await opts.mark();
   const than = await findThan(packageNo, thanNo, opts);
   if (!than) return null;
   // SEC-P2 (C5): never overwrite a than that is not currently available.
@@ -355,10 +358,10 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
   const movement = require('../services/baleMovementLog');
   const ids = ownIds(await getAll());
   const sold = { ...ids.own(than), status: 'sold', soldTo: customer, soldDate, pricePerYard, updatedAt: now };
-  await sheets.batchUpdateRanges(SHEET, await withMark([{
+  await sheets.batchUpdateRanges(SHEET, withMark([{
     range: `H${than.rowIndex}:P${than.rowIndex}`,
     values: [['sold', than.warehouse, pricePerYard, than.dateReceived, customer || '', soldDate, than.netMtrs, than.netWeight, now]],
-  }, ...ids.cells], opts, { applied: [{ rows: [sold] }], at: now }));
+  }, ...ids.cells], mark, { applied: [{ rows: [sold] }], at: now }));
   invalidateCache();
   await movement.record([than], {
     to: 'sold', on: soldDate, kind: 'sale', ref: customer || '', user: opts.user,
@@ -367,6 +370,7 @@ async function markThanSold(packageNo, thanNo, customer, soldDateOverride, opts 
 }
 
 async function markPackageSold(packageNo, customer, soldDateOverride, opts = {}) {
+  const mark = opts.mark && await opts.mark();
   const thans = await findByPackage(packageNo, { warehouse: opts.warehouse });
   const available = thans.filter((t) => t.status === 'available');
   if (!available.length) return [];
@@ -385,7 +389,7 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
   }));
   const ids = ownIds(await getAll());
   const sold = available.map((than) => ({ ...ids.own(than), status: 'sold', soldTo: customer, soldDate, pricePerYard: rateOf(than), updatedAt: now }));
-  await sheets.batchUpdateRanges(SHEET, await withMark([...updates, ...ids.cells], opts, { applied: [{ rows: sold }], at: now }));
+  await sheets.batchUpdateRanges(SHEET, withMark([...updates, ...ids.cells], mark, { applied: [{ rows: sold }], at: now }));
   invalidateCache();
   // No toWarehouse override: each bale logs at ITS OWN warehouse. The
   // unscoped path (findByPackage with no warehouse) can span two stores.
@@ -425,6 +429,7 @@ async function markPackageSold(packageNo, customer, soldDateOverride, opts = {})
  * @returns {Promise<{applied:Array<{item:object, rows:Array<object>}>, failed:Array<{item:object, reason:string}>, rows:Array<object>}>}
  */
 async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
+  const mark = opts.mark && await opts.mark();
   // TRF-INT1 / QTA-2 — a status-mutating path decides from a FRESH read: a
   // 5 s-old snapshot taken before a restart's put-back would refuse every
   // row the put-back just made available.
@@ -507,7 +512,7 @@ async function markItemsSold(items, customer, soldDateOverride, opts = {}) {
       }
     }
   }
-  await sheets.batchUpdateRanges(SHEET, await withMark([...updates, ...ids.cells], opts, { applied, failed, at: now }));
+  await sheets.batchUpdateRanges(SHEET, withMark([...updates, ...ids.cells], mark, { applied, failed, at: now }));
   invalidateCache();
   const movement = require('../services/baleMovementLog');
   // One append per WAREHOUSE: the log keys a call's rows by bale identity
