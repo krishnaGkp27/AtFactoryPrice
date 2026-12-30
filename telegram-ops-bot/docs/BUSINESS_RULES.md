@@ -938,30 +938,41 @@ inventory sheet. but you can add in different sheet."*
   history tells which sale sold the than. Nothing is guessed: when that sale
   cannot be found, carries no rates (goods sold before 14-Jul-2026) or cannot
   be told from another, the cell of the row stands. So does a rate put right
-  by hand on the sheet, unless a later sale of the bale or a price update can
-  have written over it. Records that cannot be read stop the return before
-  anything moves.
+  by hand on the sheet, until the bot writes that row again. A return and an
+  undo list on their own request the thans they really brought back
+  (`cameBack`); which sale a than belongs to is read from that list, never
+  from what a request merely names. Records that cannot be read stop the
+  return before anything moves.
   **Goods already sold keep the rate their customer was charged:** no later
   sale of the same bale and no price update writes the rate cell of a sold
   than; 💲 Update Price changes goods on the shelf and on the road only. A
   screen that shows TODAY'S price reads goods that are not sold; the last
   rate a design was sold at stands in only when nothing unsold has a price.
-  Goods that come back go on the shelf at today's price (their bale's, else
-  their design and shade's), never at the rate they were sold at while
-  another is known.
+  Goods that come back go on the shelf at today's price: what the rest of
+  their bale carries, else the last price approved for their design and shade
+  since they came into stock, else what most unsold goods of that design and
+  shade carry; at the rate they were sold at only when none of these answers.
+  A card prints a rate per yard only when every than on it carries that rate.
   When the credit booked is not the credit on the card (a return raised
-  before RET-9), the admins' reply and the decided record name both figures.
+  before RET-9), the approving admin's reply and the decided record name both
+  figures.
   No rate on record → the stock still comes back and the missing credit is
   reported on the approve reply and in AuditLog — never a silent ₦0. Goods an
-  approved sale charged NOTHING for are said to be sold at 0 on every card,
-  and the admin who approves first decides the credit. Once
-  goods are back on the shelf nothing stops their credit: a than Google
+  approved sale charged NOTHING for are said to be sold at 0, and the admin
+  who approves first decides the credit; where goods with no rate on record
+  are on the same return, the employee's card counts both as without a rate.
+  Once goods are back on the shelf nothing stops their credit: a than Google
   refuses to write ends the run there, what came back is credited, and the
-  rest is named for another return. A request's `returnedOn` dates the
-  movement.
+  rest is named for another return. A ledger entry is never written twice:
+  when Google does not say whether it was written, the sheet is looked at
+  first, and where it cannot be read the admin is told that it is not known.
+  A request's `returnedOn` dates the movement.
   **Undoing a sale puts back only the goods that sale sold:** a than another
   sale sold, to anybody, on the same day too, stays sold and is named, and so
-  does one of which the records do not say which sale sold it.
+  does one of which the records do not say which sale sold it. A sale approved
+  again after it stopped half way is debited for the yards of its own
+  Transactions row that are not on the ledger yet, never for what happens to
+  be sold today.
   **RET-8 (owner, 20-Nov-2026): a than with no rate on the sale record is
   asked of the admin who approves first.** For each buyer and design with
   such thans that admin types the rate the customer was charged (or taps the
@@ -995,10 +1006,11 @@ inventory sheet. but you can add in different sheet."*
   someone else by the time the second admin signs is **skipped and named on
   the approve reply** — never flipped, never credited to the first buyer: the
   request is only good for the thans that still belong to the customer it
-  names. And, until the typed door is re-ruled, a **typed** return ("Return
-  than 2 from Bale 5801") still raises the older dateless `return_than`
-  request — the date, condition and photo exist on the ↩️ Return goods card
-  only.
+  names. (A typed `Return …` line carries the date, the condition and the
+  photo too since RET-5; a sentence such as "Return than 2 from Bale 5801" is
+  answered with the one way to type it, RET-7. The older dateless
+  `return_than` request is raised by no door any more; rows of it that are
+  still waiting are carried out as before.)
 - Price, category, bin and container edits are not movements and write
   nothing.
 - A failed movement write never undoes or blocks a physical stock move.
