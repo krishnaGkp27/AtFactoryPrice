@@ -1,7 +1,8 @@
 # TAG-1 · Tag a customer's shop on the map
 
-**Status: PROPOSAL ONLY. Nothing is built. Version 4 (30-Dec-2026): the final understanding after
-the owner's second message, corrected by two rounds of independent review. It waits for his word.**
+**Status: PROPOSAL ONLY. Nothing is built. Version 5 (31-Dec-2026): the final layout the owner
+asked for after his third message, corrected after one independent review (section 15). It waits
+for his sign-off, and for ONE choice of his (section 8).**
 
 The names in the examples are made up.
 
@@ -13,13 +14,10 @@ attendance is being marked by the employees, I will mark the location of the cus
 geotagging, and immediately select the customer from the list or add the customer later. Let me know
 my proposed understanding before implementation."
 
-30-Dec-2026, second message, on the first understanding (which proposed a sheet tab and no
-approval):
-
-"Instead of keeping all the information in a Google Sheet, better keep it in a database for improved
-query. Whatever other data is relevant and needs to be analysed will be put in the sheet. Do your own
-analysis and understand which place is suitable. Let me know your refined understanding on this
-machine.
+30-Dec-2026, second message: "Instead of keeping all the information in a Google Sheet, better keep
+it in a database for improved query. Whatever other data is relevant and needs to be analysed will be
+put in the sheet. Do your own analysis and understand which place is suitable. Let me know your
+refined understanding on this machine.
 
 Yes, there must be an approval before it stores directly into the sheet or the database by an
 employee, before which it will be waiting in the queue to get approved by any of the admins. All the
@@ -30,337 +28,478 @@ the right category of product. Geotagging can be done for one customer having di
 Make a foundation in such a way that it can be made in that way. Let me know in case of any further
 doubt. Finalise before implementation."
 
-Later the same day: "Can you expedite the process?"
+Then: "Can you expedite the process?"
 
-## 2. What his second message decides, and what is a reading
+31-Dec-2026, third message, on version 4 (which kept the waiting request on the ApprovalQueue tab
+and asked six questions): "For daily database backup, I will release and switch them up on Railway as
+soon as you are done.
 
-| His sentence | What follows | Decided by him, or a reading |
-|---|---|---|
-| "Instead of keeping all the information in a Google Sheet, better keep it in a database for improved query." | A place and its position are kept in the database. No position is written to any sheet | Decided |
-| "Whatever other data is relevant and needs to be analysed will be put in the sheet. Do your own analysis and understand which place is suitable." | The analysis is section 3: the facts he would analyse (customer, category, who, when) are also written to a sheet tab at approval, without the position | Delegated to the agent: decided in section 3, "say if different" |
-| "there must be an approval before it stores directly into the sheet or the database by an employee, before which it will be waiting in the queue to get approved by any of the admins" | An employee's tag is a request in the bot's approval queue. ONE admin, any admin, approves it. Nothing is a place before that | Decided. Where the position waits meanwhile is section 3 |
-| "All the employees in all the departments can tag it since this is a new feature. Anyone who is interested in it shall be given this flexibility to do it once." | Every employee gets the tile, with no Departments-sheet step | Decided for employees. READING: "do it once" sets no limit; marketers and salesmen are question 3 |
-| "If it is relevant, the admin will accept it under the right category of product." | The admin judges the tag and picks the category at approval | Decided. READING: "category of product" is the stock's design category (Cashmere, Chinos, Gaberdine, Senator, TR, and any other the stock uses), not the customer's trade category (Wholesale, Retail …). One or several is question 2 |
-| "Geotagging can be done for one customer having different places also." | One customer may have several places; nothing limits their number | Decided |
-| "… or add the customer later" (first message) | A tag may be SENT with no customer; it waits with the admins until someone names the customer | READING (he wrote it before he asked for approval) |
+For the queue in the sheet, you can use it there, but I would suggest using it on a database which
+has proper functionality and rules already existing for you (instead of making and writing the code
+for the approval). The sheet must only contain the snapshot of the current situation if I want to go
+through and understand the present situation or to debug the error related to data. I hope you
+understand.
 
-## 3. Where each thing is kept (the analysis he asked for)
+As long as you are adhering to this principle, it is good to go. From the employee point of view
+before sending, make a good arrangement for him to cache the data before he finally submits them all.
+You may understand the technicalities and make best use of it, with all features properly looked at
+suitable for this place.
 
-| Data | Kept in | Why |
-|---|---|---|
-| A waiting tag's position | The database, tied to its request (table `place_tags_waiting`). Deleted when the tag is rejected | His rule of 10-Sep-2026: while a request is in process "it can buffer itself in the SQL database". It is not a place, and no screen counts it as one |
-| The request itself: who, when, the customer or the note, the tagger's hint. NO position | The `ApprovalQueue` tab, as for every request (no new column) | This tab is the bot's queue: his "waiting in the queue" |
-| An approved place: position, customer id, category, note, who tagged it and when, who approved it and when | The database, table `customer_places` | His word of 30-Dec. It is queried by customer, by category, by person, by date and by distance from a point |
-| The facts of an approved place that he would analyse: customer, note, category, tagged by, approved by, dates. NO position | A new tab `CustomerPlaces`, one row per approved place, written at approval | "Whatever … needs to be analysed will be put in the sheet", and his rule of 10-Sep that an approved request "resides in the Google Sheet". He cannot open the database himself; he can filter a tab |
-| The customer | The `Customers` tab, unchanged. A place points to the customer by id | It is the customer master already |
+Everything else looks good. Draft me the final proposal of layout: how it looks on the first screen,
+then the second, then the third, not making it lengthier than three taps for submitting before
+implementation. I will give the final sign-off then. Thank you."
 
-The order:
+## 2. What the third message settles
 
-- From the share to ✅ Send, the position lives in the person's open step only. Nothing is written
-  anywhere. A restart or a long pause there means sharing again.
-- At Send: the position is written to `place_tags_waiting` under a request id minted once, then the
-  request is raised with that id. A retry repeats only what is missing.
-- At approval: ONE database transaction inserts the place into `customer_places` and deletes the
-  waiting row. Then the request is marked approved (the queue's last write). Then the summary line is
-  written to the tab.
-- At a rejection: the waiting row is deleted. A rejected tag leaves no position anywhere.
-- A waiting row whose request no longer waits is swept after 30 days. The waiting table is kept out
-  of the offsite backup (a working copy, as a container's waiting rows are).
-- The database is the record. The tab is a copy for reading: a line that could not be written is
-  added by the next approval or by the daily check (compared by place id); a removed place changes
-  its line's status cell.
+| His words | What follows |
+|---|---|
+| "I would suggest using it on a database which has proper functionality and rules already existing … (instead of making and writing the code for the approval)" | Read as: the queue of shop tags lives in the DATABASE, where a statement decides once and for all, and not on the ApprovalQueue tab. **A second reading is at least as likely** ("use the approval functions and rules the bot already has", which is the approval gate of rule 21, whose queue is on a sheet today). The two cannot both be had today, so the choice is put to him: section 8 |
+| "The sheet must only contain the snapshot of the current situation … to understand the present situation or to debug" | One tab, `ShopTags`: a copy of the present state of every sent tag, written from the database. The bot never reads it |
+| "make a good arrangement for him to cache the data before he finally submits them all" | Every answer is saved in the database the moment it is given, as the person's own saved tag. Nothing is lost by a pause, a dead phone or a restart of the bot. Read also as: several shops can be saved in a row and sent with one tap (`✅ Send all`). That second half is the agent's reading |
+| "not making it lengthier than three taps for submitting" | Three taps on the bot's own buttons, from the tile's first screen: share, the customer, send. The honest count is in section 3 |
+| "For daily database backup, I will … switch them up on Railway as soon as you are done" | His step, after the build. The agent does not touch Railway's backup settings |
+| "Everything else looks good" | What he read in version 4 stands: `🆕 New customer` and `⏳ Add customer later` each ask one short line and the tag is sent with no customer · the admin opens the tag, sees the map and ticks the category · an admin's own tag is saved by that admin, the others told · several categories by ticks · everyone on the Users sheet may tag, marketers and salesmen without a customer list · the map for admins and the customer's region's staff · 🆕 Add Prospect offered from a tag · no position on any sheet |
 
-This is an exception to storage rule 10 (5b in CLAUDE.md) and to rule 12 (the Customers tab as the
-only source of truth about a customer): on his word of 30-Dec-2026 the position of a customer's
-place lives in the database only. Scope: this record.
+**What changes from version 4, said plainly to him**
 
-## 4. The tables and the tab
+1. A sent tag waits in the database, not on the ApprovalQueue tab (his suggestion; the choice of
+   section 8).
+2. A tag is stored in the database BEFORE approval, as a saved tag and then as a waiting tag. His
+   second message said "there must be an approval before it stores directly into the sheet or the
+   database by an employee"; with his cache and his queue in the database this now reads: approval
+   decides when a tag becomes a PLACE. A saved or waiting tag is nobody's shop.
+3. The tab is `ShopTags` (every sent tag with its status), not `CustomerPlaces` (approved places
+   only): his "snapshot of the current situation".
+4. The tile's sign is 🏪, because 📍 is Mark Attendance's and both tiles reach everyone.
 
-Migration 009 (006 is kept for WA-1; the BRC-1 proposal, on hold, also names 009: whichever is built
-second takes 010). Both tables: one bigserial key, no foreign key.
+## 3. The three screens (the person who tags)
 
-`customer_places`, the record:
+The tile is 🏪 Tag a Shop, in 👥 CRM, for every employee with no set-up, in their own private chat.
 
-- `id`; `request_id` text, unique (the approval writes once; an admin's direct save carries
-  `direct:<minted>`).
-- `customer_id` text (the Customers id; never a name), `customer_name` text (a snapshot for
-  display).
-- `lat`, `lng` double precision (six decimals), `accuracy_m` when Telegram gives it,
-  `tg_message_id`.
-- `note` text; `categories` text; `tagged_by`, `tagged_at`; `approved_by`, `approved_at`.
-- `status`: `approved` or `removed`; `removed_by`, `removed_at`, `remove_reason`.
-- `sheet_line` (whether the summary line is on the tab).
-
-`place_tags_waiting`, the holding table: `id`; `request_id` text, unique; `lat`, `lng`,
-`accuracy_m`, `tg_message_id`; `tagged_by`, `tagged_at`.
-
-The tab `CustomerPlaces` (registered in `schemaMapper`): place id, customer id, customer, note,
-categories, tagged by, tagged at, approved by, approved at, status, request.
-
-No place number is stored. A customer's places are listed in the order they were approved, and a
-notice names a place by its note and its day, never by a number (a customer merge would renumber).
-When two customers are merged, the folded customer's places are re-pointed to the surviving id in
-the same approval (`merge_customers` branch).
-
-Repository with an in-memory twin for tests (model: `photoWorkRepository`); every call bounded
-inside a transaction with a statement timeout (the pool sets none: a timeout there means not
-written); ids and numbers normalised in one place. Outside tests the tile says so and takes nothing
-when no database is configured.
-
-## 5. The person who tags (tile 📍 Tag a Shop, callbacks `tgs:`, own private chat)
-
-1. The tile → `📡 Share my position`, the button attendance uses (a phone only). Not taken, with one
-   sentence why: a forwarded position, a live position, a named place from the map search, a
-   position older than five minutes, a group chat. A position that arrives after the step has
-   closed is answered in one line and the button is taken down, but only for a person whose tag
-   step the flow remembers closing (a late attendance share stays as it is today).
-2. `👤 Whose shop is this?`
-   - the customers the person may see, by id, eight a page, with a typed search (rule 19: the
-     customers of their own region). A person with no store on their Users row, and a marketer or
-     salesman, has no list;
-   - `🆕 New customer` and `⏳ Add customer later`: both ask ONE short line (the signboard or the
-     owner's name) and the tag is sent with no customer. After `🆕 New customer`, a message of its
-     own under the receipt carries `🆕 Add Prospect`: the existing door, unchanged (rule 12b). Who is
-     offered it is question 5.
-3. One check card, sent with one tap:
+**Screen 1.** The tile opens a card and, under it, the line that carries the button attendance
+uses:
 
 ```
-📍 Tag a shop · check
+🏪 Tag a shop
+Stand at the shop, then tap 📡 Share my position.
+[🏠 Menu]
+
+👇 This button sends where you are standing.
+[📡 Share my position]
+```
+
+When the person has tags that are saved and not sent, the card also reads `🗂 2 saved, not sent`
+with `[🗂 My saved tags (2)]` and `[✅ Send all (2)]`.
+
+Tap 1: `📡 Share my position`. As in attendance, Telegram asks its own OK before it sends.
+
+**Screen 2.** The person's own map bubble appears, both messages of screen 1 come down, and the
+bot answers with one line and a card:
+
+```
+📍 Position saved · 10:41. Not sent yet.
+
+👤 Whose shop is this?
+Tap the customer, or type part of the name.
+page 1 of 4
+[Bello Fabrics]      [Danjuma Stores]
+[Garba & Sons]       [Halima Textiles 📍1]
+[Next ▶]
+[🆕 New customer]  [⏳ Add customer later]
+[🏠 Menu]
+```
+
+Eight customers a page: the customers the person may see (rule 19: their own region; an admin:
+everyone). Those with no place yet come first, then those already tagged, marked `📍` with their
+number of places; A to Z inside each group. A typed part of a name narrows the list. The order is an
+order only: nothing is chosen for the person (rule 2). `🏠 Menu` loses nothing: the tag is saved.
+
+Tap 2: the customer.
+
+**Screen 3.** The same message becomes the check card:
+
+```
+🏪 Check and send · T-0042
 👤 Bello Fabrics
-🕙 30-Dec-2026 10:41
-⚠️ 12 m from another place of Bello Fabrics (Musa, 12-Dec-2026)
+🕙 31-Dec-2026 10:41
 What does it sell? Optional.
 [☐ Cashmere] [☐ Chinos] [☐ Gaberdine]
-[☐ Senator] [☐ TR]
+[☐ Senator]  [☐ TR]
 [✅ Send for approval]
-[✏️ Add a note]  [❌ Cancel]
+[➕ Save this, tag another]
+[✏️ Name this place]  [⬅ Change customer]
+[🗑 Delete]
 ```
 
-   The ⚠️ line is drawn when an approved place or a waiting tag lies within Settings
-   `SHOP_TAG_NEAR_M` (50) of this position: of the same customer, or, for a tag with no customer,
-   of anyone. It never refuses (rule 21: the default is to flag; a door refuses only once he has
-   ruled for it). What the shop sells is the tagger's hint for the admin, not the decision.
-4. `✅ Send for approval` raises ONE `tag_shop` request through the approval gate. Receipt:
-   `📨 Sent for approval · R-4F72` / `One admin approves it.` It shows in 📨 My Requests.
-5. While a tag with no customer waits, the tagger opens it (the tile → `⏳ My waiting tags`) and taps
-   `👤 Name the customer` (the same list, by id). The admins are told in one line.
-6. The decision reaches the tagger on the house closing card: `✅ Approved · 1 of 1` with the
-   approver's name and the time, then `📍 Bello Fabrics · Cashmere, TR`; or
-   `❌ Rejected by Musa · Not relevant`.
-
-## 6. The admin
-
-Every admin of Railway `ADMIN_IDS` except the tagger gets the request. Every copy of it carries the
-tag's own button: the first message, 🛂 Approvals, the hourly reminder, 🔔 Remind approvers, and the
-tile's `⏳ Waiting tags (n)`:
+Tap 3: `✅ Send for approval`.
 
 ```
-🔔 Approval required · R-4F72
-From: Abdul
-
-📍 Shop tag
-👤 Bello Fabrics
-🕙 30-Dec-2026 10:41
-Abdul says it sells: Cashmere, TR
-⚠️ 12 m from another place of Bello Fabrics
-[📍 Open to approve]  [❌ Reject]
+📨 Sent for approval · T-0042
+👤 Bello Fabrics · 🕙 31-Dec-2026 10:41
+One admin approves it. You will be told.
 ```
 
-A tag with no customer reads `👤 Customer not named yet · "Blue gate, Kwari"`. It waits with the
-admins and is in the hourly reminder until someone names the customer or rejects it.
+The receipt carries no button (it is the person's record and stays in the chat); one line under it
+offers `[🏪 Tag another shop]` `[🏠 Menu]`.
 
-`📍 Open to approve` reads the request afresh and sends the map (a Telegram map message that cannot
-be forwarded) and the tag's own card: the category chips, all unticked (rule 2), `👤 Name the
-customer` or `👤 Change customer` (the admin's list is every customer), `✅ Approve under Cashmere,
-TR`, and `❌ Reject` with reason chips (`Not relevant` · `Wrong customer` · `Already tagged` ·
-`Wrong position`).
+**The honest count.** Three taps on the bot's buttons from the tile's first screen, when the
+customer is among the first eight: Share, the customer, Send. On top of that: Telegram's own OK
+after Share, every time, as in attendance; one `Next ▶` a page, or a few typed letters, for a
+customer further down; and the taps that open the tile: one when the tile is on the person's first
+menu screen (it is the person's only CRM tile, or it sits on their personal row, which it reaches
+once they tag on five different days), two inside 👥 CRM or behind More Options, three when both.
 
-- Approve is drawn only when the tag names a customer who exists and at least one category is
-  ticked.
-- The Approve tap, in this order: checks that the admin is in `ADMIN_IDS` and the request still
-  waits; asks rule 27's question for an old request; writes this admin's ticks on the request, with
-  the customer id the card showed; hands the tap to the ordinary approval handler, so every guard of
-  an approval runs; then reads the request again and takes the ticks off unless it reads approved.
-  `approvalEvents.js` is not changed.
-- The executor, in this order: a place already written for this request closes it and writes
-  nothing; else it takes only the ticks of the admin who approves, and refuses when there are none,
-  when the customer id with the ticks is not the request's customer now, when that customer is not
-  active, or when a ticked name is not a category; else it writes the place. Every refusal leaves
-  the request waiting, gives the card its buttons back and says why in one sentence. A request whose
-  place is written cannot be rejected: ✅ Approve closes it.
-- Naming or changing the customer is one write under the request's own lock, on a fresh read, and it
-  takes every admin's ticks off.
-- A new customer: the admin approves the customer first (their own request from the Add Prospect
-  door; one admin or two, as Settings `ADD_CUSTOMER_APPROVALS` says), then names them on the tag and
-  approves the tag. The bot does not join the two by itself in this release: an ordinary
-  new-customer request does not record the id of the customer it creates, and a customer is never
-  matched by name.
+**On the check card**
 
-**An admin's own tag (question 1).** Recommended: an admin of Railway `ADMIN_IDS` ticks the category
-on the check card and `✅ Save` stores the place at once; every other admin is told in one line; one
-AuditLog line. An admin's tag with no customer raises no request: it waits under that admin's
-`⏳ My waiting tags` and in the admins' `⏳ Waiting tags`, and the admin who names the customer and
-ticks the category saves it. A person who is an admin on the Users sheet only is treated as an
-employee here. If he says no, an admin's tag goes to one other admin like anyone's.
+- The ticks of "What does it sell?" are optional and are the tagger's hint for the admin. All open
+  unticked.
+- `✏️ Name this place` asks one typed line (`Kwari shop`): it tells one customer's places apart. A
+  place with no name reads by its number and day (`T-0042 · 31-Dec-2026`); no place number is ever
+  counted (a merge or a removal would renumber).
+- When an approved place or a waiting tag of the SAME customer lies within Settings
+  `SHOP_TAG_NEAR_M` (50), the card says so before sending: `⚠️ 12 m from a place of Bello Fabrics
+  already tagged (Musa, 12-Dec-2026)`. It flags; it never refuses.
+- A position the phone itself reports as rough (worse than Settings `SHOP_TAG_ROUGH_M`, 100 m) is
+  saved all the same; the card says so and offers `📡 Share again`, which brings the Share button
+  back (two taps). The new position REPLACES the tag's position: it never makes a second tag.
+- `🗑 Delete` asks once.
 
-## 7. After approval
+**The other two ways through screen 2** (as in version 4)
 
-- 👤 Customer Details: one line per place, `📍 Kwari shop · Cashmere, TR · tagged 30-Dec-2026 by
-  Abdul`, and `🗺 Places on map`.
-- The tile, for admins: `🗂 Tagged shops` (by customer, by category, by person), `⏳ Waiting tags
-  (n)`, `🗑 Remove a place` (asks once; the row is kept with who removed it and why; the other admins
-  are told; question 1).
-- The bot's own cards never print coordinates, and no coordinates go on a customer's paper or to a
-  linked customer or linked marketer. The map message is the only way a position is shown.
+- `🆕 New customer` asks one typed line, what is written on the shop's signboard, and goes to screen
+  3 (`👤 New customer: "Blue gate, Kwari"`). Three taps and one typed line. The tag is SENT with no
+  customer. Under the receipt a message of its own offers `🆕 Add Prospect`, the existing door (rule
+  12b).
+- `⏳ Add customer later` asks the same one line and goes to screen 3 (`👤 Customer to add later:
+  "Blue gate, Kwari"`). The tag is SENT with no customer.
+- In both cases the tagger (from `📨 My sent tags`) or an admin names the customer on the waiting
+  tag, by a tap on the list; approval needs it.
+- A marketer or salesman, and an employee with no store on their Users row, has no customer list:
+  screen 2 asks for the shop's name instead of showing chips.
 
-## 8. His word needed (each with the recommendation)
+**Not taken as a position, with one sentence why:** a forwarded position, a live position, a named
+place picked from the map search, a position that is not fresh, a position sent in a group.
 
-| # | Question | Recommendation |
+## 4. What "saved" means (his "cache")
+
+- The position is written to the database the moment it arrives, as that person's saved tag, and
+  each answer after it (the customer, the ticks, the place's name) as it is tapped or typed.
+- The step that waits for the position is remembered in the database too: a restart of the bot
+  between opening the tile and sharing loses nothing.
+- The person can stop at any step. The tag waits under `🗂 My saved tags` and opens where it
+  stopped. Every button of a tag's card carries the tag's number and works after a restart.
+- `➕ Save this, tag another` keeps the tag saved, NOT sent, and returns to screen 1; the card and
+  the receipt then read `🗂 2 saved, not sent` with `✅ Send all (2)`. Send all sends every saved tag
+  that names a customer or carries a shop's name (`📨 Sent 2 for approval. 1 stays saved: it has no
+  customer yet.`).
+- A second tap on Send, or a Send whose answer was lost on a poor network, sends nothing twice.
+- While a person has unsent tags they get one line each working morning (`🗂 2 shop tags are saved
+  and not sent. T-0042 is deleted in 3 days.` with `🗂 My saved tags` and `✅ Send all`). A saved tag
+  that is still not sent after Settings `SHOP_TAG_DRAFT_DAYS` (14) is deleted, and the person is
+  told. Nothing is deleted in silence.
+- A saved tag is nobody's shop and no admin sees it (the admins' tile shows only how many each
+  person has saved). Only an approved tag is a place.
+- When tagging is not possible the tile says `🏪 Tagging is not available right now. Try again in a
+  few minutes.` and takes nothing. (Staff are never told about sheets or databases: direction of
+  15-Dec-2026.)
+
+## 5. The admin
+
+Every admin of Railway `ADMIN_IDS` except the tagger is sent the tag:
+
+```
+🏪 Shop tag to approve · T-0042
+From: Abdul · 31-Dec-2026 10:41
+👤 Bello Fabrics · Kwari shop
+🏷 Abdul ticked: Cashmere, TR
+⚠️ 12 m from another place of Bello Fabrics (Musa, 12-Dec-2026)
+[📍 Open to approve]
+```
+
+`📍 Open to approve` reads the tag afresh, sends the map (a Telegram map message that cannot be
+forwarded) and the card:
+
+```
+🏪 T-0042 · Bello Fabrics · Kwari shop
+Abdul · 31-Dec-2026 10:41 · within 18 m
+🏷 Abdul ticked: Cashmere, TR
+Which category?
+[☐ Cashmere] [☐ Chinos] [☐ Gaberdine]
+[☐ Senator]  [☐ TR]
+[👤 Change customer]  [❌ Reject]
+[⬅ Waiting tags]
+```
+
+- Every chip opens unticked; the tagger's ticks are printed as a hint, never applied (his words:
+  "the admin will accept it under the right category of product"). Once one is ticked the card
+  gains `✅ Approve under Cashmere, TR`. Three taps for the admin too: open, tick, approve.
+- A tag with no customer reads `👤 New customer: "Blue gate, Kwari"` and offers `👤 Name the
+  customer` (every customer, by id, with a typed search) in place of Approve. A customer who does
+  not exist yet is added first through the existing door.
+- `❌ Reject` asks one reason chip: `Not relevant` · `Wrong customer` · `Already tagged` · `Wrong
+  position`.
+- The first admin's decision is the decision. Every other admin's card loses its button and reads
+  `✅ Approved by Musa` or `❌ Rejected by Musa`. The tagger is told: `✅ Approved by Musa · T-0042 ·
+  Bello Fabrics · Cashmere, TR`, or `❌ Rejected by Musa · T-0042 · Not relevant`.
+- A tag that has waited as long as rule 27's limit (Settings `APPROVAL_OLD_DAYS`, 14) says its age
+  and asks `✅ Approve anyway` first.
+- Where waiting tags are found: the message above; the tile's `⏳ Waiting tags (n)`; a row of its
+  own in 🛂 Approvals, `🏪 Shop tags (n)`, drawn also when no request waits; and one line to the
+  admins each working morning while any tag waits.
+- When one Send delivers three tags or more, each admin gets ONE message (`🏪 Abdul sent 5 shop
+  tags` · `[Open]`), not five cards.
+- The tagger may remind the admins from `📨 My sent tags` (`🔔 Remind admins`, once a day a tag).
+
+**An admin's own tag** (an id of Railway `ADMIN_IDS`): screen 3 reads `Which category?`, needs at
+least one tick, and its button reads `✅ Save`: one tap more than an employee. The place is saved at
+once; every other admin is told in one line. An admin has no `Send all`: each own tag is saved from
+its own card. An admin's own tag with no customer stays under `🗂 My saved tags` until the admin
+names the customer. An admin on the Users sheet only is treated as an employee here.
+
+## 6. After approval
+
+- 👤 Customer Details: one line per place, `📍 Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by
+  Abdul`, and `🗺 Places on map`, for admins and the staff of the customer's region.
+- The tile, for admins: `⏳ Waiting tags (n)`, `🗂 Tagged shops` (by customer, by category, by
+  person), `🗑 Remove a place` (asks once; the row is kept; the other admins are told).
+- The tile, for the tagger: `🗂 My saved tags` and `📨 My sent tags` (waiting, approved, rejected).
+- The bot's own cards never print coordinates, and none go on a customer's paper or to a linked
+  customer or linked marketer. The map message is the only way the bot shows a position.
+
+## 7. Where things are kept
+
+| What | Where |
+|---|---|
+| Saved tags, waiting tags, approved places, rejected tags | The database: table `shop_tags` |
+| The trail: who did what, when (saved, sent, named, approved, rejected, removed). Never a position | The database: table `shop_tag_events` |
+| The present state of every sent tag, for reading and for finding a data error | The sheet tab `ShopTags`: written from the database. The bot never reads it |
+| The customer | The `Customers` tab, unchanged. A tag points to the customer by id |
+
+The schema and the statements as the review wrote and ran them are kept beside this file:
+`specs/TAG-1_SQL_MODEL.sql` (a model for the build, not a migration; its head lists what the build
+adds).
+
+Migration `009_shop_tags` (006 is kept for WA-1; the BRC-1 proposal, on hold, also names 009: the
+one built second takes 010; an id is never renamed once applied). Both tables: one bigserial key, no
+foreign key, no generated column and no insert trigger (what the offsite backup and its restore
+need: run on a real PostgreSQL 16 with the real dump and restore scripts).
+
+`shop_tags`: `id` (shown as `T-0042`); `status` (`open` = the tile was opened and no position has
+arrived yet → `saved` → `waiting` → `approved` or `rejected`; `approved` → `removed`); `lat`,
+`lng`, `accuracy_m`, `tg_message_id`; `tagged_by` (a number), `tagged_at`; `customer_id`,
+`customer_name` (a snapshot for display), `shop_name` (the typed line of a tag with no customer),
+`place_name` (optional); `hint` (the tagger's ticks, as names), `category_options` (the list as it
+was first offered on that tag), `categories` (as approved); `sent_at`; `named_by`, `named_at`;
+`decided_by`, `decided_at`, `reject_reason`; `own_admin`; `rev` (counted up at every change, so a
+card that is out of date decides nothing); `admin_cards` (each admin's message, so the buttons can be
+taken off everywhere); `admins_told_at`, `tagger_told_at` (so a card or a notice that could not be
+sent is sent later); `removed_by`, `removed_at`, `remove_reason`. A view `shop_places` shows the
+approved rows only, and every reader of places reads that view.
+
+**Held by the database itself** (each run on a real PostgreSQL 16 in the review):
+
+- One position message is one tag (`tagged_by` + `tg_message_id` unique): a message Telegram
+  delivers twice makes one tag.
+- A status moves only along the line above (a trigger), and each move is one statement that names
+  the status it leaves: of two admins who tap at the same moment one decides, the other is told who
+  did. A sent tag's answers are frozen, but for naming its customer.
+- An approved place has a customer, an approver, a time and at least one category from the list
+  that was offered; its approver is not its tagger unless it is an admin's own save; a tag with a
+  position keeps it in range; a rejected tag has no position and keeps who, when and why; only a
+  saved tag can be deleted, so the 14-day sweep cannot remove a place.
+- A move and its trail row are one statement.
+
+**Checked by code, because the database cannot know it:** who is an admin (Railway `ADMIN_IDS`);
+that the customer exists and is active on the Customers tab (read strictly at approval: a read that
+fails approves nothing; a merged, rejected or inactive customer approves nothing and offers `👤
+Change customer`); that the card the admin tapped is the tag as it stands (`rev`).
+
+**The tab `ShopTags`** (registered in `schemaMapper`): tag, status, customer id, customer, shop
+name, place name, categories, the tagger's ticks, tagged by, tagged at, sent at, decided by, decided
+at, reason, near (`12 m · T-0031`), written at. One row per SENT tag: waiting and approved ones
+always, rejected and removed ones for Settings `SHOP_TAG_DECIDED_DAYS` (30). Saved tags are not on
+it. **No position**: latitude and longitude stay in the database and the map button shows them. It
+is written from the database by ONE all-or-nothing write from cell A1 (the header, every row, blank
+rows below), after a change (held back a minute), once after start-up and once a day. A database
+that answers with no tags never overwrites a tab that holds rows: the admins are told instead.
+Anything typed into the tab by hand is overwritten.
+
+When tagging cannot reach the database the tile says so and takes nothing: there is no sheet
+fallback.
+
+## 8. The one choice that is his: where a sent tag waits
+
+His sentence can be read two ways (section 2), and the first reading departs from his own rule 21
+(10-Nov-2026: "a strong foundation on which all other approvals also sit. Otherwise every gate and
+channel will have its own method / path"). The screens of sections 3 to 6 are the same either way.
+
+| | A · in the database (as drawn; recommended) | B · on the general Approvals queue |
 |---|---|---|
-| 1 | An admin's own tag, and an admin removing a place | Done by that admin alone, the other admins told. His sentence speaks of an employee's tag. The other answer: one other admin approves each |
-| 2 | One category for a place, or several | Several, by ticks; at least one to approve. He wrote "the right category" |
-| 3 | "Anyone who is interested in it shall be given this flexibility to do it once" | Read as: everyone on the Users sheet may tag from the first day, with no limit. Marketers and salesmen are included, with no customer list (they are view-only): they send with a note and an admin names the customer. Version 1 had them as a second step. A linked customer or linked marketer never gets the tile (rule 16) |
-| 4 | Who may open a customer's place on the map | As proposed before: admins, and the staff of that customer's region. Say if it should be narrower |
-| 5 | `🆕 Add Prospect` from a tag | Offered to everyone who tags, as a shortcut into the one door; the customer still needs an admin's approval. The other answer: only those who hold that tile today, and an admin adds the customer from the note |
-| 6 | Daily backups of the database | Switch them on in Railway before this goes live: none were scheduled when read on 22-Dec-2026; Railway may charge for the storage |
+| The waiting tag | A row of `shop_tags`. Nothing of it on a sheet but the snapshot | Also a request on the ApprovalQueue tab (no position), raised through the approval gate; saved tags and the record stay in the database |
+| His words | "I would suggest using it on a database"; "The sheet must only contain the snapshot" | "For the queue in the sheet, you can use it there" |
+| Rule 21 | An exception: the first approval that does not go through the gate. Fenced: no other request type may follow without his word, and shop tags join the general queue when that queue itself moves to the database (the last step of the storage split) | Kept |
+| Approval code | Written new for tags, and small: one statement decides | The general handler is reused; glue is written between two stores (a tag approved in the database while its request could not be marked on the sheet, and the like) |
+| 🛂 Approvals | A row of its own, `🏪 Shop tags (n)` | A group like any other |
+| 📨 My Requests, 📋 Status | Not there: the tagger has `📨 My sent tags` | There |
+| Reminders | One line each working morning; the tagger's `🔔 Remind admins` once a day | The hourly re-send of every waiting card (30 waiting tags would be 30 cards an hour, unless tags are taken out of it as transfers are) |
+| ✅❌ Decided, the morning digest, Business at a glance, the web page's count, 🧹 Stale, ⧉ Possible duplicates | Not counted there; the admins' `🗂 Tagged shops` and the tab instead | Counted |
+| When Google Sheets is slow or refuses writes | Tags are still sent and decided (only the customer is read from a sheet) | Sending and deciding wait, as for every request |
+| New request type | None | One (`tag_shop`, one admin) |
 
-Decided by the agent, on his "Do your own analysis", to be told to him ("say if different"):
+Recommended: A. It is what he suggested, it keeps his new principle without an exception, and a tag
+is then one row in one place, decided by one statement. Its price is the exception to rule 21, which
+only he can grant.
 
-- The position never goes to a sheet. While a tag waits, its position waits in the database, tied to
-  the request, and is deleted if the tag is rejected.
-- The summary tab `CustomerPlaces`, without the position, written at approval.
-- The tagger's optional "What does it sell?" ticks: a hint for the admin, no extra tap.
-- A place near an existing one is flagged for the admin, never refused.
-- A tag with no customer waits with the admins and is in the hourly reminder until it is named or
-  rejected.
-
-## 9. What a build touches
-
-Ask-first:
+## 9. Sign-off needed (for A)
 
 - `src/controllers/telegramController.js`: about 26 added and 3 changed lines in 9 places: the
-  location branch (and the one line that asks the flow about a late position), the tile's `act:`
-  case, the `tgs:` route, the typed-step hand-off, the same hand-off for a marketer's or salesman's
-  typed note, the tile offered to everyone (two places in the menu builder), the line and the button
-  on Customer Details.
-- `src/db/migrations.js`: migration 009, the two tables.
-- `src/services/schemaMapper.js`: the new tab `CustomerPlaces`.
-- A new request type `tag_shop`, one admin. `src/risk/evaluate.js` is NOT changed (as for Catalogue
-  Entry: a request type outside the two-admin list needs one admin, and only `ADMIN_IDS` can
-  approve).
-- `docs/BUSINESS_RULES.md`: a new rule 30 (section 10 below).
+  position entry (the tag flow is asked whenever no attendance step is waiting, also when there is
+  no session), the tile's `act:` case, the `tgs:` route, the typed-step hand-off, the same hand-off
+  for a marketer's or salesman's typed line, the tile offered to everyone (two places in the menu
+  builder), the line and the button on Customer Details.
+- `src/db/migrations.js`: migration `009_shop_tags`: two new tables (`shop_tags`,
+  `shop_tag_events`), one view, one trigger.
+- `src/services/schemaMapper.js`: one new tab, `ShopTags` (the snapshot).
+- `server.js`: one startup line (one tick: cards and notices that are owed, the snapshot's daily
+  write, the 14-day sweep, the morning lines).
+- `docs/BUSINESS_RULES.md`: a new rule 30 (below), with the exception to rule 21.
+
+Not touched: `src/events/approvalEvents.js`, `src/risk/evaluate.js`,
+`src/services/inventoryService.js`, any existing sheet column. No new action code.
 
 Not ask-first: new `src/flows/shopTagFlow.js`, `src/services/shopTags.js` (the pure rules),
-`src/repositories/customerPlacesRepository.js`; `inventoryService.js` (the executor branch, the
-reject guard and the waiting row's removal at a rejection, the merge re-point); `approvalCards.js`
-(the card, its own one-line summary, and `keyboardForRequest`); `approvalsInboxFlow.js` (the group,
-and a tag opened in its own flow on a fresh read, as transfers are); `approvalRegistry.js` (the
-entry); `oldRequestGate.js` (a kind of its own for the ticks, with its hand-back to the tag flow);
-`offsiteBackup.js` (the waiting table added to the excluded list); `usageTracker.js`;
-`activityRegistry.js`; `settingsRepository.js` (`SHOP_TAG_ENABLED` 1, `SHOP_TAG_NEAR_M` 50); the
-test bot (it has no map message today).
+`shopTagCards.js`, `shopTagSheet.js` (the snapshot), `shopTagTick.js`,
+`src/repositories/shopTagsRepository.js` (the ONLY file that names the two tables; with an in-memory
+twin for tests); `approvalsInboxFlow.js` (the row, in both branches of its home screen);
+`customerEntity.mergeInto` (a merged customer's tags and places take the surviving id);
+`customersRepository.js` (a strict read); `sheetsClient.js` (growing a tab);
+`activityRegistry.js`; `settingsRepository.js` and its blank-cells test (`SHOP_TAG_ENABLED` 1,
+`SHOP_TAG_NEAR_M` 50, `SHOP_TAG_ROUGH_M` 100, `SHOP_TAG_DRAFT_DAYS` 14, `SHOP_TAG_DECIDED_DAYS` 30,
+`SHOP_TAG_REMINDER_HOUR` 9); `usageTracker.js`; the test bot (it has no map message today);
+`scripts/shop-tags-sql-check.js` (the statements run on a real PostgreSQL).
 
-Not touched: `src/events/approvalEvents.js`, `src/risk/evaluate.js`, `server.js`, any existing sheet
-column.
+For B instead: a new request type `tag_shop` (one admin; `risk/evaluate.js` not changed, as for
+Catalogue Entry), one branch in `inventoryService.executeApprovedAction` and one in its reject path,
+and no exception to rule 21; the rest as above.
 
-## 10. Rule 30 (to be written into BUSINESS_RULES in the same change)
+## 10. Rule 30 (to be written into BUSINESS_RULES in the same change; worded for A)
 
-A shop tag is a customer's place on the map. An employee's tag is a request that ONE admin approves
-under a product category; nothing is a place before that. The place and its position live in the
-database (an exception to rules 10 and 12, his word of 30-Dec-2026); a waiting tag's position waits
-there too and is deleted at a rejection; the approved place's other facts are copied to the
-`CustomerPlaces` tab. One customer may have several places. A place points to its customer by id.
+A shop tag is a customer's place on the map. Every employee may tag. A tag is saved for its tagger
+until it is sent; a sent tag waits for ONE admin of Railway `ADMIN_IDS`, never its tagger, who
+opens it, sees the map, and approves it under at least one product category of the admin's own
+choosing, or rejects it with a reason; an admin's own tag is saved by that admin and the other
+admins are told. Nothing is a place before approval. One customer may have several places; a tag
+near another is flagged, never refused. A place points to its customer by id.
+
+The queue and the record live in the database, and the database's own rules guard them (owner,
+31-Dec-2026). Exceptions, each his ruling of 30 and 31-Dec-2026: to rules 10 and 12 (where a record
+lives: a place and its position are in the database only); to rules 11 and 21 (a shop tag is
+approved by one admin, but it is not a request on the ApprovalQueue tab and is not raised through
+the approval gate; no other request type may follow it without his word, and shop tags join the
+general queue when that queue moves to the database); and to rule 10's "nothing derived is kept on a
+sheet" (the `ShopTags` tab is a snapshot of the present state, written from the database and never
+read by the bot: "The sheet must only contain the snapshot of the current situation"). The tab
+carries no position.
+
 The bot's cards never print coordinates and none go on a customer's paper or to a linked customer or
-linked marketer; the map is opened by (his answer to question 4). A marketer's or salesman's typed
-note for a tag joins the typed words rule 12b lets them send. (His answers to questions 1, 2, 3
-and 5, among them whether a near place is flagged or refused.)
+linked marketer; the map is opened by admins and by the staff of the customer's region. A marketer's
+or salesman's typed line for a tag joins the typed words rule 12b lets them send.
 
-## 11. What a build must respect (review findings, 30-Dec-2026)
+## 11. What a build must respect
 
-Round 1 (three reviewers on version 2):
+From the reviews of versions 2 to 5 (30 and 31-Dec-2026):
 
-1. No row at the share. Version 2 kept a draft row from the moment of the share, seen by no admin
-   and with no expiry: the "saved at once" he had just answered.
-2. A tag is sent with no customer when the person has none to name. Held back as a private draft it
-   emptied "add the customer later" and left a person with no store on their Users row unable to
-   send anything.
-3. The approving admin's choice is written after the checks and the old-request question, and read
-   by the executor for the approving admin alone. Written on the row first, another admin's plain
-   Approve could have approved under ticks that admin never saw.
-4. Every copy of the request an admin meets carries the tag's own button
-   (`approvalCards.keyboardForRequest` for the reminder and the nudge, the inbox, and
-   `notifyAdminsApprovalRequest` with its `opts.keyboard`).
-5. Every refusal of the executor returns the code `APPROVAL_NOT_RECORDED` with a whole sentence (the
-   message is printed as written and the buttons come back), and the branch catches its own database
-   errors; any other refusal reads "Approved but execution failed" and tells the tagger the request
-   was approved.
-6. The request stores the customer's name under a key that is NOT `customer` or `customerName`: the
-   approval handler reads the ledger of a request that carries one of those and sends the approving
-   admin the customer's outstanding balance (`approvalEvents.js` about line 2831). The registry
-   entry therefore needs its own one-line summary.
-7. The executor: the insert keyed by the request id, inside a transaction with a statement timeout;
-   the queue's status write last; `afterApplyHint`; a `rejectable` guard.
-8. A near place is flagged, not refused, and the distance is worked out again at each draw. The
-   gate's twin rule does nothing for nearness (a twin is the equality of one payload): the near line
-   is the flow's and the card builder's own text, and the builder catches its own database errors (a
-   throw falls through to the generic card, which has no such line).
-9. The customer list is built from the person's own area (`transferAudience.areaOf` with
-   `customerScope.inStore`), never from `customersFor`, which needs a destination store.
-10. "Admin" for the direct save means `config.access.adminIds`, never `auth.isAdmin` (which also
-    answers yes for a Users-sheet admin).
-11. A new customer's tag is joined to the customer by a person's tap on the list. A join by itself
-    would need the Add Contact door and its approval to carry an id (the work TRF-25 did for
-    transfers: 64 controller lines and three major review findings).
-12. The location entry of the controller is the one entry not wrapped by the navigation guard: the
-    flow draws its own Back and Menu buttons, refuses a group chat itself, and gives the wait step a
-    long life.
-
-Round 2 (two skeptics on version 3):
-
-13. No position in a sheet. Version 3 carried the position in the request's cell on the
-    ApprovalQueue tab, for good, also for a rejected tag: against "Instead of keeping all the
-    information in a Google Sheet" and against "before it stores directly into the sheet".
-14. The approval handler's return value does not say whether it approved (it returns nothing when it
-    approved, when the executor refused, when it failed and when the request was already decided).
-    After the hand-over the flow reads the request again.
-15. An admin's ticks are stored with the customer id that admin's card showed, and the executor
-    refuses when the request's customer is another one now. A change of customer takes every admin's
-    ticks off.
-16. The customer is named under the request's own lock (`mutex.runExclusive(requestId)`, the
-    executor's), on a fresh read (model: `transferService.nameCustomer`). `updateActionJSON` alone
-    locks the cell only, and a naming could land between the executor's read and its insert.
-17. `updateActionJSON` merges top-level keys only and cannot delete one: one top-level key per admin
-    (`ticks_<admin id>`), blanked to take it off.
-18. The category chips never index the live list (it is re-read every minute and can change): the
-    list is copied onto the request at Send and the chips index that copy. Names do not fit a
-    button's 64 bytes; a position mask does.
-19. The inbox draws an item card from the list as it was when the list was drawn: a tag is opened
-    from there in its own flow on a fresh read, and Approve exists on the tag's own card alone.
-20. The old-request question keeps a button tail only for the kinds it knows: the ticks need a kind
-    of their own in `oldRequestGate.js` and a hand-back to the tag flow; if the tail is lost the
-    executor's refusal is the net.
-21. After a place was written and the status write failed, the tag's card shows what was written and
-    ONE closing Approve with no chips.
-22. The `🆕 Add Prospect` button is sent on a message of its own: tapped on the receipt, the door
-    would draw itself into the receipt.
-23. Two plain paths remain and end in the executor's refusal: "Approve anyway" with a lost tail, and
-    `apz:done` (✅ Mark as done), which marks ANY waiting request approved without carrying it out
-    (older than this design; the owner's open ruling of 19-Dec).
+1. **A position lives only in its `shop_tags` row and in the map message Telegram shows.**
+   `shopTagsRepository` is the only file that names the two tables (a smoke check fails on any
+   other). It checks latitude and longitude as finite numbers in range before the statement, sends
+   them as bound parameters, catches every database error and throws a NEW error with the error
+   code and the constraint's name only: PostgreSQL prints the whole refused row in an error's
+   detail, and the live handlers log the error object. No position in a session, a log line, a
+   usage event, an audit line, a trail row, an insights report or a sheet. One test sends a refused
+   write through the real logger and sink and finds the digits in neither.
+2. Every write runs under the SERVER's time limit (`SET LOCAL statement_timeout` and
+   `lock_timeout` inside a transaction): error 57014 means not saved. After any other timeout or a
+   lost connection the bot never says "not saved": it reads the row and says what is true. (A
+   client-side limit gave "not saved" for an approval that then landed: run in the review.) Every
+   statement names the status it leaves, so a repeat is harmless, and the messages after a decision
+   are sent from the row's state.
+3. A refusal comes from the statement's WHERE (no row moved); a CHECK or the trigger is the
+   backstop. Every answer ends `… AND tagged_by = $2 AND status = 'saved'`; naming a waiting tag's
+   customer ends `… AND status = 'waiting' AND customer_id IS NOT DISTINCT FROM $old`; the approval
+   writes the categories the button showed and ends `… AND status = 'waiting' AND rev = $rev AND
+   tagged_by <> $admin`.
+4. "Admin" means `config.access.adminIds`, never `auth.isAdmin`, for the direct save and for every
+   Approve and Reject. Telegram ids are stored as numbers (as text, `' 777'` approved the tag of
+   `'777'`).
+5. Approve first reads the customer's row strictly (a new strict read of the Customers tab): a
+   failed read approves nothing and says try again; a missing, merged, rejected or inactive
+   customer approves nothing and offers `👤 Change customer`.
+6. The customer list is built from the person's own area (`transferAudience.areaOf` with
+   `customerScope.inStore`), never from `customersFor`; and BEFORE it the flow tests
+   `fieldRoles.isFieldRole`: a marketer or salesman gets the shop-name step, never a customer chip,
+   also when their Users row carries a store (pinned by a test).
+7. The position entry of the controller asks the tag flow whenever no attendance step is waiting,
+   also with no session and while another flow's session is live. A fresh private position from a
+   person with an `open` or a saved-and-open tag is taken; one that fits nothing is answered in one
+   line (and the Share button taken down) only for a person who opened the tag tile that day: a
+   late attendance share stays as it is today. That entry is not wrapped by the navigation guard:
+   the flow draws its own `🏠 Menu` on every draw of screen 2 and refuses a group chat itself.
+8. A venue arrives with a location too: refused by its own field. A position with `live_period` or
+   `forward_origin` is refused.
+9. The Share button needs a reply keyboard, and a message carries either that or inline buttons:
+   screen 1 is a card and a line; the acknowledgement takes the keyboard down; the card of screen 2
+   is drawn at the bottom, under the person's own map bubble; `📡 Share again` and `Tag another`
+   send a new keyboard line. Both messages of screen 1 are deleted when the position arrives.
+10. A tag's card is not the session's card: its message id is kept on the tag row, every button
+    carries the tag's number and works with no session, the session is cleared on purpose at Send,
+    and any tap on a card arms its typed step again (the janitor would otherwise delete a paused
+    card or rewrite it to "nothing was saved"). A typed line is taken only in a step the person
+    opened, and never when it starts with one of the bot's script verbs.
+11. The category list is stored on the tag the first time its chips are drawn, and ticks are stored
+    as names; the chips index that stored list, never the live one.
+12. A near place is flagged, not refused; the distance is worked out again at each draw; the
+    builder catches its own errors.
+13. The `🆕 Add Prospect` button is sent on a message of its own. A new customer is joined to its
+    tag by a person's tap on the list, by id; never by name.
+14. Admins' cards are recorded by one statement (`admin_cards = admin_cards || $2`), never by
+    read-then-write. One tick (at start-up and every five minutes) sends what is owed: a waiting
+    tag whose admins were not told, a decided tag whose tagger was not told.
+15. Places are read only through the view `shop_places`; the repository offers no all-tags reader
+    to the flows.
+16. The tab is written by ONE `sheetsClient.atomicWrite` from cell A1 (the header constant
+    `schemaMapper` registers, every row, blank rows down to the last grid row), never by
+    `updateRange` and never cleared first; not awaited by a tap; the tab is grown first when
+    needed. No code reads it.
+17. The row in 🛂 Approvals is added in BOTH branches of the inbox's home screen (with no request
+    waiting it says so and still shows the tags), its count is bounded at two seconds, and a count
+    that fails draws the row without a number.
+18. One contract test states the outcome of every statement and runs against both stores: the
+    in-memory twin in `npm test`, a real PostgreSQL through `scripts/shop-tags-sql-check.js`
+    (PostgreSQL 16 starts on the build machine without root in a second). Before release that
+    script passes: the migration through `migrate()` twice, every statement, the two-session races,
+    the real dump and restore. The tile answers a missing table with "not ready, try again".
+19. A restore of the two tables is run with `SHOP_TAG_ENABLED = 0` into EMPTY tables.
+20. Names are printed through `approvalCards.lookupUser` in the approver form (rule 27). Rule 27's
+    age question uses `oldRequestGate.limitDays` and `ageDaysOf` with the flow's own two buttons.
+21. Step 1 carries everything a tag needs to be sent and decided by anyone who is offered the tile:
+    the field-role typed hand-off, the waiting-tags list, the tagger's lists, the tick.
 
 ## 12. Limits to tell him
 
 - The bot cannot prove the person stood at the shop: Telegram gives it no mark for a pin moved by
   hand, and a fake-position app looks the same. It records who tagged and when.
-- The share button works on a phone, not on Telegram Desktop.
-- From the share to ✅ Send nothing is saved: a restart or a long pause there means sharing again.
-- A new shop takes the customer's approval, then the tag's, and one tap on the list to name the
-  customer.
-- An employee with no store on their Users row sees no customer list and sends with a note. Regions
-  exist only once the Locations sheet is seeded (his open step).
-- He cannot open the database himself: the `CustomerPlaces` tab and the bot's screens are his view
-  of it. The database had no scheduled backup when read on 22-Dec-2026.
+- The share button works on a phone, not on Telegram Desktop, and Telegram asks its own OK before
+  it sends the position.
+- A new shop needs its customer added (through the existing door, with an admin's approval) before
+  an admin can approve the tag.
+- An employee with no store on their Users row, and a marketer or salesman, sees no customer list
+  and types the shop's name. Regions exist only once the Locations sheet is seeded (his open step).
+- The database holds the queue and the record, and it had no scheduled backup when read on
+  22-Dec-2026: his step, as he wrote. When the bot's own offsite backup is switched on, its data
+  file holds the positions.
 - A person who receives the map message can open the pin in a maps app.
-- Read from the code and reviewed on paper; nothing has run.
+- A note typed into the `ShopTags` tab does not stay; the tab should be protected.
+- Nothing has run but the database statements of the review.
 
 ## 13. Telegram facts, read on Telegram's Bot API page on 30-Dec-2026
 
@@ -368,26 +507,31 @@ Round 2 (two skeptics on version 3):
   1,500 m, optional), and fields for a live position. No field says the pin was placed by hand.
 - The share button (`request_location`) is "available in private chats only", and only a reply
   keyboard can carry it: an inline button cannot ask for a position.
-- A forwarded message carries `forward_origin`. A named place (venue) arrives with a location too,
-  so a venue must be refused by its own field.
+- A forwarded message carries `forward_origin`. A named place (venue) arrives with a location too.
 - A map message sent by the bot accepts `protect_content` (read from a summary of the page: to be
   read again at the build).
-- The page does not say how live-position updates reach a bot. The build refuses any position that
-  carries `live_period`.
+- The page does not say how live-position updates reach a bot.
 
-## 14. Release in two steps (offered to the owner)
+## 14. Release in two steps
 
-Step 1, about a day: the tile, the share, the customer or the note, the request, the admin's card
-with the map and the categories, the record, the tagger told. Step 2, the day after: the
-`CustomerPlaces` tab (with the lines of step 1's approvals), the line and the map on Customer
-Details, the admins' lists and Remove a place, marketers and salesmen, the re-point at a customer
-merge.
+Step 1, one to two days: the tile for everyone (marketers and salesmen included), the three
+screens, saved tags and Send all, the admins' message and the opened tag with the map, the
+categories, Approve and Reject, an admin's own save, the waiting-tags list and the row in
+🛂 Approvals, the tagger's lists, the two tables, the `ShopTags` tab, the tick, a merged customer's
+tags. Step 2, about a day after it: the line and the map on Customer Details, `🗂 Tagged shops` and
+Remove a place, the morning lines, `🔔 Remind admins`.
 
 ## 15. How it was reviewed
 
 - Before version 1: four readers of the live code, two independent designs.
-- Round 1, on version 2: three reviewers (the owner's words and the rules; the approval path;
-  storage and the phone side): 34 findings, 7 major.
-- Round 2, on version 3: two skeptics (the owner's words; whether the new parts can be built) and
-  the Telegram facts read on Telegram's page: 27 findings, 6 major.
-- Version 4 is corrected for all of them. It was not reviewed again. Nothing has run.
+- Round 1, on version 2: three reviewers, 34 findings, 7 major.
+- Round 2, on version 3: two skeptics and the Telegram facts, 27 findings, 6 major.
+- Round 3, on version 5 as first drafted (31-Dec-2026): three readers (his words; can the bot draw
+  it; the database), 30 findings, 6 filed as major: the second reading of his sentence and the
+  missing question (section 8); the tap count told too kindly (section 3); "Add customer later"
+  turned into a private draft that could lose a visit (put back as in version 4); a position shared
+  after a restart dropped in silence (the wait is now remembered in the database); a salesman with
+  a store shown a customer list; a position printed into a log through a database error's detail.
+  The database reader wrote the tables and the ten statements and ran them, the races between two
+  sessions, the time limits, the migration and the real dump and restore on a local PostgreSQL 16.
+  This text is corrected for all 30. The corrections were not read by another reviewer.
