@@ -2558,13 +2558,15 @@ waiting in the database: *"Go with your recommendation, build and deploy"*.
   (Settings `SHOP_TAG_NEAR_M`, 50 m), never refused. A place points to its customer by id (rule 12).
 - **Two doors, one button.** Mark Attendance and this tile both ask for a position with the same
   words. Only the door the person opened last takes what is shared: opening one ends the other's
-  wait. A position meant for attendance never becomes a shop's, and a shop's never marks anybody
-  present.
+  wait, and going on to any other tile ends this one's. A position meant for attendance never
+  becomes a shop's, and a shop's never marks anybody present.
 - **Saved as it is given.** The position is saved the moment it arrives, as that person's own
   saved tag, and every answer after it as it is tapped or typed: a pause, a dead phone or a
   restart of the bot loses nothing. Several tags can be saved and sent together. A saved tag that
-  is not sent in Settings `SHOP_TAG_DRAFT_DAYS` (14) days is deleted and the person is told; no
-  saved tag is deleted in silence. A saved tag is nobody's shop and no admin sees it.
+  is not sent in Settings `SHOP_TAG_DRAFT_DAYS` days (14; `0` = never) is deleted: its person is
+  warned on the mornings before, and told when it happens; nothing is deleted before a morning line
+  has said so, also when the number in Settings was made smaller.
+  A saved tag is nobody's shop and no admin sees it.
 - **Whose shop.** The person picks the customer from the customers they may see (rule 19: their
   own area; an admin everyone), or types what is on the shop's signboard (`🆕 New customer`,
   `⏳ Add customer later`): the tag is then sent with no customer and cannot be approved until its
