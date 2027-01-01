@@ -408,23 +408,26 @@ function held(object, name, when = () => true) {
 }
 for (const [what, hold] of [
   ['while the tile still asks the database', () => held(repo, 'openWait')],
+  ['while an earlier Share line of the tile is taken down', () => held(src('services/sessionJanitor'), 'leaveFlow')],
   ['while the tile\'s card is being drawn', () => held(bot, 'sendMessage', (chatId, text) => text === SCREEN_1[1])],
 ]) {
-  test(`📍 Mark Attendance is tapped ${what}: the later tap wins, and the position marks attendance`, async () => {
-    settings(KANO);
-    await type(ABDUL, '/menu');
-    const menu = last(ABDUL);
-    const go = hold();
-    const tile = forge(ABDUL, 'act:tag_shop', menu.mid);
-    for (let i = 0; i < 40; i += 1) await new Promise((r) => { setImmediate(r); });
-    await open(ABDUL, '📍 Mark Attendance'); // from the menu he typed meanwhile
-    go(); await tile;
-    assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t)), reads(ABDUL).join(' | '));
-    await press(ABDUL, '📍 Kano Office');
-    assert.equal(shareButton(ABDUL), true);
-    await share(ABDUL);
-    assert.deepEqual([marked(), tags().filter((t) => !t.includes(' open '))], [[`${ABDUL} present Kano Office`], []]);
-  });
+  for (const where of ['on the same menu', 'on a menu typed meanwhile']) {
+    test(`📍 Mark Attendance is tapped ${what}, ${where}: the later tap wins, its card stands, and the position marks attendance`, async () => {
+      settings(KANO);
+      await type(ABDUL, '/menu');
+      const menu = last(ABDUL);
+      const go = hold();
+      const tile = forge(ABDUL, 'act:tag_shop', menu.mid);
+      for (let i = 0; i < 40; i += 1) await new Promise((r) => { setImmediate(r); });
+      if (where === 'on the same menu') await forge(ABDUL, 'act:mark_attendance', menu.mid); else await open(ABDUL, '📍 Mark Attendance');
+      go(); await tile;
+      assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t)), reads(ABDUL).join(' | '));
+      await press(ABDUL, '📍 Kano Office');
+      assert.equal(shareButton(ABDUL), true);
+      await share(ABDUL);
+      assert.deepEqual([marked(), tags().filter((t) => !t.includes(' open '))], [[`${ABDUL} present Kano Office`], []]);
+    });
+  }
 }
 
 test('an older place of Mark Attendance is tapped while the tile\'s card is being drawn: the Share button of attendance stays', async () => {

@@ -81,7 +81,7 @@ const STILL_UNREAD = 'The customer list could not be read just now. Try again in
 const _screen1 = new Map();
 /** Who tapped 📡 Share again and did not share yet → the message that carries its button (memory; the tag's `ui.kb` keeps it too). */
 const _again = new Map();
-/** How often a person went on to something else (memory): a tile that is still on its way then gives way. */
+/** A person's last going on to something else, { on: the message they tapped } (memory): a tile that is still on its way then gives way. */
 const _left = new Map();
 /** What this process last drew on a message of a person's chat: a tag's number, 'home' (screen 1), or 0 = anything else. */
 const _drawn = new Map();
@@ -377,7 +377,8 @@ async function start(bot, chatId, userId, messageId = null) {
     await _ending.get(uid); // an earlier end, still on its way, must not fall on the wait opened now
     const open = await repo.openWait(uid);
     // Mark Attendance (or another tile) was tapped while this one was on its way: the later tap wins
-    if (_left.get(uid) !== left) { await endWait(uid); return true; }
+    const late = () => _left.get(uid) !== left;
+    if (late()) { await endWait(uid); return true; }
     _ending.delete(uid);
     // Only now, when the tile can open: no attendance step and no other flow's typed step may take
     // what comes next, so a live flow is ended as a section tap ends it (its own messages come
@@ -385,6 +386,7 @@ async function start(bot, chatId, userId, messageId = null) {
     await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId, { ranOut: true });
     await takeScreen1Down(bot, chatId, uid, [...new Set([...(_screen1.get(uid) || []), ...(open.s1 || [])])], messageId);
     await dropAgainLine(bot, chatId, uid);
+    if (late()) { await endWait(uid); return true; }
     const cardId = await put(bot, chatId, cards.home(facts), { messageId });
     const line = cards.keyboardLine(false);
     const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
@@ -392,7 +394,7 @@ async function start(bot, chatId, userId, messageId = null) {
     for (const m of ids) drew(chatId, m, 'home');
     _screen1.set(uid, ids);
     try { await repo.setUi(open.id, { s1: ids }); } catch (_) { /* the ids are kept in memory too */ }
-    if (_left.get(uid) !== left) await leaveTile(bot, chatId, uid);
+    if (late()) await leaveTile(bot, chatId, uid, _left.get(uid).on); // never the message of that later tap: its screen stands there
     return true;
   }));
 }
@@ -449,7 +451,7 @@ async function endLanded(uid) {
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
-  _left.set(uid, (_left.get(uid) || 0) + 1);
+  _left.set(uid, { on: messageId });
   endStep(uid); // what is typed from here on is not a shop's name
   const up = _screen1.has(uid) || _again.has(uid);
   if (!up && !sure) return;

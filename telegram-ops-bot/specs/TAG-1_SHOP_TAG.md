@@ -628,9 +628,13 @@ S57.3).
     customer.
 19. **One card of a saved tag stands at a time.** Opened again from 🗂 My saved tags, its earlier card
     is taken down (or says `T-0042 is open on a newer card.` with no button, when it is too old to be
-    deleted): an older card would send the tag under the customer it still names.
+    deleted): an older card would send the tag under the customer it still names. A message is taken
+    down by its number only while it still is that card: it can have become a receipt, or the menu
+    (`_drawn` in `shopTagFlow`, memory).
 20. **A card that arrives late** (the customer list of a cold start takes seconds) never takes the
-    place of a screen the person opened meanwhile: it is then for tapping only.
+    place of a screen the person opened meanwhile: it is then for tapping only. Of two quick taps the
+    later one wins: 📍 Mark Attendance tapped while the tile is on its way leaves attendance alone on
+    the screen.
 21. **When the tab cannot be written** the same cause is logged once an hour, and after about an hour
     of refusals by Google (a protected tab) the admins are told once a day. A request Google never
     answers is given up after ten minutes.
