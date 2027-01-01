@@ -375,17 +375,19 @@ async function readRangesRaw(ranges) {
  * BKP-2 — every tab with the size of its GRID (allocated rows × columns —
  * an upper bound on what it holds), so a caller can plan its reads before
  * pulling any values.
- * @returns {Promise<Array<{name: string, rows: number, cols: number}>>}
+ * `id` is the tab's own id as it is NOW (TAG-1: a whole-tab write goes by it).
+ * @returns {Promise<Array<{name: string, id: number, rows: number, cols: number}>>}
  */
 async function getSheetGrid() {
   const s = await getSheets();
   return withRetry(async () => {
     const res = await s.spreadsheets.get({
       spreadsheetId: spreadsheetId(),
-      fields: 'sheets.properties(title,gridProperties(rowCount,columnCount))',
+      fields: 'sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))',
     });
     return (res.data.sheets || []).map((sh) => ({
       name: sh.properties.title,
+      id: sh.properties.sheetId,
       rows: Number(sh.properties.gridProperties && sh.properties.gridProperties.rowCount) || 0,
       cols: Number(sh.properties.gridProperties && sh.properties.gridProperties.columnCount) || 0,
     }));
@@ -510,6 +512,9 @@ async function atomicWrite(ops) {
  * was read): the caller sends the whole tab again later, which is harmless.
  * A quota refusal (nothing was written) is retried as for every other write.
  *
+ * The tab is found by its NAME in the very read that gives its size, never by an id kept from
+ * before: a tab that was renamed (or whose name another tab took) in the meantime would be erased.
+ *
  * @param {string} sheet the tab's title (it must exist)
  * @param {Array<Array>} rows every row of the tab; row 1 is the header
  * @returns {Promise<{rows: number, grew: number}>} rows written, and rows added to the grid
@@ -526,12 +531,9 @@ async function replaceTab(sheet, rows) {
   if (!rows[0].some((v) => v !== null && v !== undefined && String(v).trim() !== '')) {
     throw new Error('replaceTab: row 1 is the header and must name at least one column.');
   }
-  const sheetId = await sheetIdOf(sheet);
   const grid = (await getSheetGrid()).find((g) => g.name === sheet);
-  if (!grid) {
-    _sheetIds = null; // the tab was there when the ids were read and is gone now
-    throw new Error(`The sheet "${sheet}" was not found in the workbook.`);
-  }
+  if (!grid || !Number.isInteger(grid.id)) throw new Error(`The sheet "${sheet}" was not found in the workbook.`);
+  const sheetId = grid.id;
   const growRows = Math.max(0, rows.length - grid.rows);
   const growCols = Math.max(0, width - grid.cols);
   const requests = [];
@@ -551,14 +553,9 @@ async function replaceTab(sheet, rows) {
     },
   });
   const s = await getSheets();
-  try {
-    await governedWrite(async () => {
-      await s.spreadsheets.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { requests } });
-    }, 'replaceTab', { retry503: false });
-  } catch (e) {
-    _sheetIds = null; // a tab deleted and made again has a new id: read them afresh next time
-    throw e;
-  }
+  await governedWrite(async () => {
+    await s.spreadsheets.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { requests } });
+  }, 'replaceTab', { retry503: false });
   return { rows: rows.length, grew: growRows };
 }
 
