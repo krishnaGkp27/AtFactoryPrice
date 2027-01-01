@@ -70,7 +70,7 @@ test('a tab that fits: ONE request, one updateCells over the whole grid, and the
     },
   ]);
   assert.deepEqual(out, { rows: 3, grew: 0 });
-  assert.ok(gets.includes('sheets.properties(title,gridProperties(rowCount,columnCount))'), 'the grid was read for this write');
+  assert.ok(gets.includes('sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))'), 'the grid was read for this write');
 });
 
 test('the header alone (a snapshot that became empty): the same one request, every old row cleared', async () => {
@@ -154,8 +154,14 @@ test('a tab that does not exist stops the write before anything is sent', async 
   assert.equal(calls.length, 0, 'nothing was sent');
 });
 
-test('a tab that was deleted after its id was read: the same refusal, nothing sent, and the ids are read afresh next time', async () => {
-  await sheetsClient.replaceTab('ShopTags', [HEADER]); // the ids are known now
+test('an answer that does not name the tab\'s id stops the write: with no id Google takes the FIRST tab of the workbook', async () => {
+  tabs = [tab(0, 'Customers', 500, 15), tab(undefined, 'ShopTags', 1000, 26)];
+  await assert.rejects(sheetsClient.replaceTab('ShopTags', [HEADER]), /The sheet "ShopTags" was not found in the workbook\./);
+  assert.equal(calls.length, 0, 'nothing was sent');
+});
+
+test('a tab that was deleted since the last write: the same refusal, nothing sent; made again, it is written', async () => {
+  await sheetsClient.replaceTab('ShopTags', [HEADER]);
   calls.length = 0;
   tabs = [tab(0, 'Customers', 500, 15)]; // ShopTags is gone
   await assert.rejects(sheetsClient.replaceTab('ShopTags', [HEADER]), /The sheet "ShopTags" was not found in the workbook\./);
@@ -194,26 +200,26 @@ test('a quota refusal (nothing was written) is retried with the same request', a
   assert.deepEqual(out, { rows: 2, grew: 0 });
 });
 
-test('the tab ids are read once and kept, the grid is read for every write', async () => {
-  await sheetsClient.replaceTab('ShopTags', [HEADER]); // whatever the earlier tests left, the ids are known after this
+test('the tab is found by its name in the very read that gives its size: one read a write, and no id is kept', async () => {
+  await sheetsClient.replaceTab('ShopTags', [HEADER]);
   gets.length = 0;
   await sheetsClient.replaceTab('ShopTags', [HEADER]);
   await sheetsClient.replaceTab('ShopTags', [HEADER]);
-  assert.deepEqual(gets, [
-    'sheets.properties(title,gridProperties(rowCount,columnCount))',
-    'sheets.properties(title,gridProperties(rowCount,columnCount))',
-  ], 'one grid read a write, no second look-up of the ids');
+  assert.deepEqual(gets, Array(2).fill('sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))'));
 });
 
-test('after a failed write the tab ids are read afresh (a tab deleted and made again has a new id)', async () => {
-  answer = async () => { throw Object.assign(new Error('No grid with id: 31'), { code: 400 }); };
-  await assert.rejects(sheetsClient.replaceTab('ShopTags', [HEADER]));
-  answer = async () => ({ data: {} });
-  tabs = [tab(88, 'ShopTags', 1000, 26)];
-  gets.length = 0;
+test('somebody renamed the tab and gave its name to another: the write goes to the tab that is called so NOW', async () => {
   await sheetsClient.replaceTab('ShopTags', [HEADER]);
-  assert.ok(gets.includes('sheets.properties(sheetId,title)'), 'the ids were read again');
-  assert.equal(requestsOf()[0].updateCells.range.sheetId, 88);
+  // tab 31 is kept as a copy, and a new tab has the name; or two names were swapped
+  for (const now of [[tab(31, 'ShopTags 2027', 1000, 26), tab(90, 'ShopTags', 200, 20)], [tab(31, 'Customers', 1000, 26), tab(0, 'ShopTags', 500, 15)]]) {
+    tabs = now;
+    calls.length = 0;
+    await sheetsClient.replaceTab('ShopTags', [HEADER]);
+    const named = now.find((x) => x.properties.title === 'ShopTags').properties;
+    assert.deepEqual(requestsOf()[0].updateCells.range, {
+      sheetId: named.sheetId, startRowIndex: 0, endRowIndex: named.gridProperties.rowCount, startColumnIndex: 0, endColumnIndex: named.gridProperties.columnCount,
+    }, 'never tab 31, whose rows would be erased');
+  }
 });
 
 test('the request shapes are the ones the installed googleapis types name', (t) => {

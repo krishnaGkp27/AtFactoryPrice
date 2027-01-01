@@ -153,10 +153,12 @@ async function tombstone(bot, entry, cfg) {
  * now and every message it owned is taken down, except the one that is
  * becoming the menu (`keepMessageId`). The person chose to leave, so nothing
  * is logged as expired and no tombstone is drawn.
+ * `ranOut` (TAG-1): also a flow that ran out within the last minute, before the minutely look:
+ * its messages go the same way, and the kept one is not taken down a moment later as its card.
  * @returns {Promise<boolean>} true when a live flow was ended
  */
-async function leaveFlow(bot, userId, keepMessageId) {
-  const s = sessionStore.get(userId);
+async function leaveFlow(bot, userId, keepMessageId, { ranOut = false } = {}) {
+  const s = ranOut ? sessionStore.peek(userId, { ranOut }) : sessionStore.get(userId);
   if (!s) return false;
   sessionStore.clear(userId, 'cancelled');
   for (const mid of [s.flowMessageId, s.previewMessageId, s.comboMessageId, s.recordPhotoId, s.confirmMsgId, ...(s.auxMsgIds || [])]) {

@@ -331,6 +331,18 @@ for (const [name, tile] of BEFOREHAND) {
   });
 }
 
+test('a tag saved, then Mark Attendance, and its Share button tapped twice within two minutes: the second share is attendance\'s, and nothing is said of the tag', async () => {
+  settings(KANO);
+  await open(ABDUL, '👥 CRM', TILE); await share(ABDUL); await press(ABDUL, 'Bello Fabrics');
+  await open(ABDUL, '📍 Mark Attendance', '📍 Kano Office');
+  await share(ABDUL);
+  assert.deepEqual(marked(), [`${ABDUL} present Kano Office`]);
+  await nothing(() => share(ABDUL), 'attendance has said what it had to say');
+  // attendance first, then the tile: there the second share is the shop's
+  await open(ABDUL, '👥 CRM', TILE); await share(ABDUL); await share(ABDUL);
+  assert.equal(last(ABDUL).text, '📍 Your position is saved already (T-0002).');
+});
+
 test('anything else opened from a menu takes the tile and its Share button down and ends the wait; the tile opens again as ever', async () => {
   await open(CHIDI, TILE);
   assert.equal(shareButton(CHIDI), true);
