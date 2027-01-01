@@ -256,6 +256,16 @@ test('📡 Share again, the tile opened, and the older card sent: the tile\'s ow
   assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.status, r.lat]), [[1, 'waiting', 12.3], [2, 'saved', 12.345678]]);
 });
 
+test('📡 Share again, then 🏪 Tag another shop under an older receipt: the older line goes, one Share button stands', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '✅ Send for approval');
+  const another = [...phones.get(ABDUL).values()].find((m) => m.rows.flat().some((b) => b.text === '🏪 Tag another shop'));
+  await shareAgain();
+  await press(ABDUL, 'tgs:home', another.id);
+  assert.ok(!reads(ABDUL).includes(SHARE_AGAIN), reads(ABDUL).join('\n--\n'));
+  assert.equal(reads(ABDUL).filter((x) => x.startsWith('👇')).length, 1);
+  assert.equal(keyboards(ABDUL).at(-1), 'share button');
+});
+
 test('📡 Share again whose answer is lost asks for the same tap once more: nothing was to be saved by it', async () => {
   await tile(ABDUL);
   await controller.handleLocationMessage(bot, { message_id: 9001, date: Math.floor(Date.now() / 1000), from: { id: Number(ABDUL) }, chat: { id: Number(ABDUL), type: 'private' },
@@ -267,6 +277,25 @@ test('📡 Share again whose answer is lost asks for the same tap once more: not
   assert.deepEqual([bot.calls.at(-1).method, bot.calls.at(-1).args.opts.text, reads(ABDUL)], ['answerCallbackQuery', 'That did not go through. Tap 📡 Share again once more.', before]);
   await tap(ABDUL, '📡 Share again');
   assert.ok(reads(ABDUL).includes(SHARE_AGAIN));
+});
+
+test('📡 Share again while the database is down says so; the card stays', async () => {
+  await tile(ABDUL);
+  await controller.handleLocationMessage(bot, { message_id: 9002, date: Math.floor(Date.now() / 1000), from: { id: Number(ABDUL) }, chat: { id: Number(ABDUL), type: 'private' },
+    location: { latitude: 12.3, longitude: 8.7, horizontal_accuracy: 400 } });
+  await tap(ABDUL, 'Bello Fabrics');
+  repo._internals.failNext('not_saved', { op: 'armPosition', down: true });
+  await tap(ABDUL, '📡 Share again');
+  assert.equal(reads(ABDUL).at(-1), '🏪 Tagging is not available right now. Try again in a few minutes.');
+  assert.ok(reads(ABDUL).some((x) => x.startsWith('🏪 Check and send · T-0001')));
+});
+
+test('the wait ended in the very moment the position came: it is said, and the Share button goes', async (t) => {
+  await tile(ABDUL);
+  t.mock.method(repo, 'takePosition', async () => ({ outcome: 'none' }));
+  await share(ABDUL);
+  assert.equal(reads(ABDUL).at(-1), '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.');
+  assert.equal(keyboards(ABDUL).at(-1), 'button gone');
 });
 
 test('➕ Save this, tag another: the tag is saved and the tile cannot be drawn. The line says so, never "nothing was changed"', async () => {
@@ -320,6 +349,34 @@ test('a typed cancel on "Whose shop is this?": the tag stays saved, and the next
   assert.ok(!reads(ABDUL).some((x) => x.startsWith('👤 Whose shop')));
   await tap(ABDUL, '🗂 My saved tags (1)'); // and it goes on from there
   assert.match(reads(ABDUL).join('\n'), /🗂 My saved tags · 1/);
+});
+
+test('a typed cancel goes back to the check card when a customer was picked, and the kept line says later that the tag was sent', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '⬅ Change customer');
+  await say(ABDUL, 'cancel');
+  assert.match(reads(ABDUL).at(-1), /^🏪 Check and send · T-0001\n👤 Bello Fabrics\n/);
+  await tap(ABDUL, '🗑 Delete'); await tap(ABDUL, '🗑 Yes, delete');
+  await tile(ABDUL); await share(ABDUL); await say(ABDUL, 'cancel');
+  const kept = [...phones.get(ABDUL).values()].find((m) => m.text === '🗂 Saved, not sent · T-0002 · no customer yet');
+  await tap(ABDUL, '🗂 My saved tags (1)');
+  await press(ABDUL, 'tgs:o:2', [...phones.get(ABDUL).keys()].at(-1));
+  await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '✅ Send for approval');
+  assert.equal(phones.get(ABDUL).get(kept.id).text, '📨 Sent · T-0002 · Bello Fabrics');
+});
+
+test('📡 Share again on a second tag: the first one\'s line goes, and only the second takes the position', async () => {
+  await shareAgain();
+  await tile(ABDUL);
+  await controller.handleLocationMessage(bot, { message_id: 9003, date: Math.floor(Date.now() / 1000), from: { id: Number(ABDUL) }, chat: { id: Number(ABDUL), type: 'private' },
+    location: { latitude: 11.5, longitude: 8.1, horizontal_accuracy: 300 } });
+  await tap(ABDUL, labels(ABDUL)[0]);
+  const second = [...phones.get(ABDUL).values()].at(-1);
+  const first = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🏪 Check and send · T-0001'));
+  await press(ABDUL, 'tgs:ps:1', first.id);
+  await press(ABDUL, 'tgs:ps:2', second.id);
+  assert.equal(reads(ABDUL).filter((x) => x === SHARE_AGAIN).length, 1);
+  await share(ABDUL);
+  assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.lat]), [[1, 12.3], [2, 12.345678]]);
 });
 
 test('a typed menu leaves the tile as a tap on any tile does', async () => {
