@@ -380,9 +380,8 @@ const _ending = new Map();
  */
 function endWait(uid) {
   _again.delete(uid);
-  if (!repo.available()) return Promise.resolve(false);
   const before = _ending.get(uid) || Promise.resolve();
-  const mine = before.then(() => repo.endWait(uid)).then(() => {
+  const mine = before.then(() => (repo.available() ? repo.endWait(uid) : null)).then(() => {
     if (_ending.get(uid) === mine) _ending.delete(uid);
     return true;
   }, (e) => { logger.warn(`shopTagFlow: a wait was not ended: ${shopTags.reasonOf(e)}`); return false; });
@@ -432,7 +431,7 @@ async function leaveScreen1(bot, chatId, uid, messageId, { sure = false } = {}) 
   let ids = _screen1.get(uid) || [];
   let ended = false;
   if (messageId && !ids.includes(messageId)) {
-    const kept = repo.available() ? await repo.endWait(uid, { screen: messageId }).catch(() => false) : false;
+    const kept = await repo.endWait(uid, { screen: messageId }).catch(() => false); // no store: as an end that failed
     if (kept) { ids = kept; ended = true; }
   }
   if (!sure && (!messageId || !ids.includes(messageId))) return;
