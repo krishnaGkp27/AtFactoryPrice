@@ -609,8 +609,12 @@ test('the tab is not in the workbook (never made at a start, or deleted by hand)
     store.rows = ROWS();
     store.ever = 3;
     failWrite = new Error(words);
-    assert.deepEqual(await sheet.flush({ force: true, now: NOW }), { wrote: 3 }, words);
-    assert.deepEqual([writes.length, tabNow()], [2, TABLE()], words);
+    const made = [];
+    const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+    const add = sheetsClient.addSheet;
+    sheetsClient.addSheet = async (name) => { made.push([name, writes.length]); return add(name); };
+    try { assert.deepEqual(await sheet.flush({ force: true, now: NOW }), { wrote: 3 }, words); } finally { sheetsClient.addSheet = add; }
+    assert.deepEqual([made, writes.length, tabNow()], [[[SHEET, 1]], 2, TABLE()], words);
   }
   // no tag was ever sent, and the cell the guard asks for is in no tab: nothing to protect
   sheet._internals.reset();
