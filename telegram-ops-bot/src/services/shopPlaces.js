@@ -17,7 +17,7 @@ const shopTags = require('./shopTags');
 const placeCards = require('./shopPlaceCards');
 
 const MAX_LINES = 5;
-const MAX_LINE = 110; // characters: the card these lines stand on holds a history or notes too
+const MAX_LINE = 140; // characters, for a name as long as it may be: the card these lines stand on holds a history or notes too
 const WAIT_MS = 2000;
 
 /** The lines of a card that is drawn as Markdown by one path and as plain text by another. */
@@ -50,7 +50,7 @@ async function maySee(p, customer) {
  * and never holds the card longer than two seconds: with no answer the card is drawn without.
  * @returns {Promise<{lines: string[], total: number, map: boolean}>}
  */
-async function onCustomerCard(customer, viewerId, chatId = viewerId) {
+async function onCustomerCard(customer, viewerId, { chatId = viewerId, bot } = {}) {
   const none = { lines: [], total: 0, map: false };
   if (!customer || !customer.customer_id || !repo.available()) return none;
   return within((async () => {
@@ -58,11 +58,12 @@ async function onCustomerCard(customer, viewerId, chatId = viewerId) {
     const list = await repo.placesOf(customer.customer_id);
     if (!list.length || !(await maySee(await shopTags.person(viewerId), customer))) return none;
     const shown = list.slice(0, MAX_LINES);
-    const names = await shopTags.namesFor(shown.map((t) => t.by));
+    const names = await shopTags.namesFor(shown.map((t) => t.by), bot);
     const lines = shown.map((t) => `📍 ${placeCards.cut(plainSafe(placeCards.placeLine(t, names)), MAX_LINE)}`);
     if (list.length > shown.length) lines.push(`📍 …and ${list.length - shown.length} more`);
-    // the map opens in the person's own chat only, so its button is drawn there only
-    return { lines, total: list.length, map: String(chatId) === String(viewerId) };
+    // the map opens in the person's own chat only, so its button is drawn there only; and never for
+    // an id too long for a button (typed by hand on the sheet): Telegram would refuse the whole card
+    return { lines, total: list.length, map: String(chatId) === String(viewerId) && placeCards.fitsButton(customer.customer_id) };
   })(), WAIT_MS, none);
 }
 

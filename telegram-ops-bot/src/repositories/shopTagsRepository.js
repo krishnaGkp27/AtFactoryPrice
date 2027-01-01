@@ -844,7 +844,7 @@ const PG = {
                           WHERE status = 'approved' AND own_admin AND admins_told_at IS NULL AND decided_at < ${ago}
                           ORDER BY decided_at, id LIMIT ${OWED_MAX}`, [graceSec]);
     const decided = await q(`SELECT ${COLS} FROM shop_tags
-                              WHERE status IN ('approved', 'rejected') AND NOT own_admin
+                              WHERE status IN ('approved', 'rejected', 'removed') AND NOT own_admin
                                 AND tagger_told_at IS NULL AND decided_at < ${ago}
                               ORDER BY decided_at, id LIMIT ${OWED_MAX}`, [graceSec]);
     // decided, and messages of it still on record with the admins: they were not closed yet
@@ -875,9 +875,7 @@ const PG = {
   async snapshotRows(q, decidedDays, nearM) {
     const r = await q(`
       SELECT t.id, t.status, t.customer_id, t.customer_name, t.shop_name, t.place_name, t.categories, t.hint,
-             t.tagged_by, t.tagged_at, t.sent_at,
-             CASE t.status WHEN 'removed' THEN t.removed_by ELSE t.decided_by END AS decided_by,
-             CASE t.status WHEN 'removed' THEN t.removed_at ELSE t.decided_at END AS decided_at,
+             t.tagged_by, t.tagged_at, t.sent_at, t.decided_by, t.decided_at, t.removed_by, t.removed_at,
              CASE t.status WHEN 'rejected' THEN t.reject_reason WHEN 'removed' THEN t.remove_reason END AS reason,
              n.m AS near_m, n.id AS near_id
         FROM shop_tags t
@@ -909,6 +907,8 @@ const PG = {
       sentAt: iso(x.sent_at),
       decidedBy: idOut(x.decided_by),
       decidedAt: iso(x.decided_at),
+      removedBy: idOut(x.removed_by),
+      removedAt: iso(x.removed_at),
       reason: txt(x.reason),
       nearM: x.near_m === null || x.near_m === undefined ? null : Number(x.near_m),
       nearId: x.near_id === null || x.near_id === undefined ? null : Number(x.near_id),
@@ -1531,7 +1531,7 @@ const MEM = {
     return {
       waiting: take(_rows.filter((r) => r.status === 'waiting' && untold(r) && ms(r.sent_at) < before), 'sent_at'),
       own: take(_rows.filter((r) => r.status === 'approved' && r.own_admin && !given(r.admins_told_at) && ms(r.decided_at) < before), 'decided_at'),
-      decided: take(_rows.filter((r) => ['approved', 'rejected'].includes(r.status) && !r.own_admin
+      decided: take(_rows.filter((r) => ['approved', 'rejected', 'removed'].includes(r.status) && !r.own_admin
         && !given(r.tagger_told_at) && ms(r.decided_at) < before), 'decided_at'),
       cardsLeft: take(_rows.filter((r) => ['approved', 'rejected', 'removed'].includes(r.status)
         && cards(r.admin_cards).length && ms(r.decided_at) < before), 'decided_at'),
@@ -1569,8 +1569,10 @@ const MEM = {
           by: String(r.tagged_by),
           at: iso(r.tagged_at),
           sentAt: iso(r.sent_at),
-          decidedBy: idOut(r.status === 'removed' ? r.removed_by : r.decided_by),
-          decidedAt: iso(r.status === 'removed' ? r.removed_at : r.decided_at),
+          decidedBy: idOut(r.decided_by),
+          decidedAt: iso(r.decided_at),
+          removedBy: idOut(r.removed_by),
+          removedAt: iso(r.removed_at),
           reason: r.status === 'rejected' ? txt(r.reject_reason) : (r.status === 'removed' ? txt(r.remove_reason) : null),
           nearM: near ? near.m : null,
           nearId: near ? near.row.id : null,

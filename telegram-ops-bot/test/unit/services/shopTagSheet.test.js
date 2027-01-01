@@ -180,9 +180,9 @@ const NAMES = { 4242: 'Abdul', 777: 'Krishna' };
 const nameOf = (id) => NAMES[id] || '';
 const TABLE = () => [
   [...HEADERS],
-  ['T-0042', 'approved', 'CUS-0007', 'Bello Fabrics', '', 'Kwari shop', 'Cashmere, Senator', 'Cashmere', 'Abdul (4242)', '30-Dec-2026 09:05', '30-Dec-2026 09:09', 'Krishna (777)', '31-Dec-2026 00:30', '', '12 m · T-0031', WRITTEN],
-  ['T-0043', 'waiting', '', '', 'Blue gate, Kwari', '', '', '', '4343', '31-Dec-2026 10:00', '31-Dec-2026 10:02', '', '', '', '', WRITTEN],
-  ['T-12345', 'rejected', '0746', 'Sani & Sons', '', '', '', 'Chinos, TR', 'Abdul (4242)', '29-Dec-2026 13:00', '29-Dec-2026 13:01', '888', '29-Dec-2026 14:15', 'Wrong customer', '', WRITTEN],
+  ['T-0042', 'approved', 'CUS-0007', 'Bello Fabrics', '', 'Kwari shop', 'Cashmere, Senator', 'Cashmere', 'Abdul (4242)', '30-Dec-2026 09:05', '30-Dec-2026 09:09', 'Krishna (777)', '31-Dec-2026 00:30', '', '12 m · T-0031', WRITTEN, '', ''],
+  ['T-0043', 'waiting', '', '', 'Blue gate, Kwari', '', '', '', '4343', '31-Dec-2026 10:00', '31-Dec-2026 10:02', '', '', '', '', WRITTEN, '', ''],
+  ['T-12345', 'rejected', '0746', 'Sani & Sons', '', '', '', 'Chinos, TR', 'Abdul (4242)', '29-Dec-2026 13:00', '29-Dec-2026 13:01', '888', '29-Dec-2026 14:15', 'Wrong customer', '', WRITTEN, '', ''],
 ];
 
 let bot;
@@ -217,10 +217,10 @@ test.after(() => {
 
 /* ── 1. the tab's shape ─────────────────────────────────────────────── */
 
-test('the header: sixteen names, no position among them, and the list the tab is registered with', () => {
+test('the header: eighteen names, no position among them, and the list the tab is registered with', () => {
   assert.equal(SHEET, 'ShopTags');
   assert.deepEqual([...HEADERS], ['tag', 'status', 'customer_id', 'customer', 'shop_name', 'place_name', 'categories',
-    'tagger_ticks', 'tagged_by', 'tagged_at', 'sent_at', 'decided_by', 'decided_at', 'reason', 'near', 'written_at']);
+    'tagger_ticks', 'tagged_by', 'tagged_at', 'sent_at', 'decided_by', 'decided_at', 'reason', 'near', 'written_at', 'removed_by', 'removed_at']);
   assert.ok(!HEADERS.some((h) => /lat|lng|lon|position|accuracy|coord/i.test(h)), 'no column could hold a position');
   assert.ok(Object.isFrozen(HEADERS), 'the list cannot be changed by a caller');
   const schemaMapper = require(path.join(SRC, 'services/schemaMapper'));
@@ -265,7 +265,18 @@ test('build: the times are Lagos wall-clock times (23:30 UTC is already the next
 
 test('build: a tag with nothing decided, no customer and no name leaves those cells empty (never a dash, never "null")', () => {
   const [, row] = sheet.build([{ id: 7, status: 'waiting', by: '4343', at: '2026-12-31T09:00:00.000Z', sentAt: '2026-12-31T09:02:00.000Z' }], nameOf, NOW);
-  assert.deepEqual(row, ['T-0007', 'waiting', '', '', '', '', '', '', '4343', '31-Dec-2026 10:00', '31-Dec-2026 10:02', '', '', '', '', WRITTEN]);
+  assert.deepEqual(row, ['T-0007', 'waiting', '', '', '', '', '', '', '4343', '31-Dec-2026 10:00', '31-Dec-2026 10:02', '', '', '', '', WRITTEN, '', '']);
+});
+
+test('build and flush: a removed place keeps who approved it, and names who removed it and when in the two last columns', async () => {
+  const gone = { id: 44, status: 'removed', customerId: 'CUS-0007', customerName: 'Bello Fabrics', shopName: null, placeName: null,
+    categories: ['TR'], hint: [], by: '4242', at: '2026-12-28T08:00:00.000Z', sentAt: '2026-12-28T08:01:00.000Z',
+    decidedBy: '888', decidedAt: '2026-12-28T09:00:00.000Z', removedBy: '777', removedAt: '2026-12-30T17:20:00.000Z', reason: 'Shop closed', nearM: null, nearId: null };
+  const row = ['T-0044', 'removed', 'CUS-0007', 'Bello Fabrics', '', '', 'TR', '', 'Abdul (4242)', '28-Dec-2026 09:00', '28-Dec-2026 09:01', '888', '28-Dec-2026 10:00', 'Shop closed', '', WRITTEN, 'Krishna (777)', '30-Dec-2026 18:20'];
+  assert.deepEqual(sheet.build([gone], nameOf, NOW)[1], row);
+  store.rows = [gone];
+  assert.deepEqual(await sheet.flush({ force: true, now: NOW }), { wrote: 1 });
+  assert.deepEqual(writes[0].rows[1], row, 'the one who removed it is looked up too, although they appear nowhere else');
 });
 
 test('build: every cell is a STRING, whatever the store hands over (ids and codes must stay text on the sheet)', () => {
@@ -277,7 +288,7 @@ test('build: every cell is a STRING, whatever the store hands over (ids and code
     assert.equal(row.length, HEADERS.length);
     for (const cell of row) assert.equal(typeof cell, 'string', JSON.stringify(row));
   }
-  assert.deepEqual(table[1], ['T-0005', 'approved', '746', '12', '0', '3', '1, Two', 'Cashmere', 'Abdul (4242)', '31-Dec-2026 10:00', '31-Dec-2026 10:02', 'Krishna (777)', '31-Dec-2026 10:30', '404', '12 m · T-0031', WRITTEN]);
+  assert.deepEqual(table[1], ['T-0005', 'approved', '746', '12', '0', '3', '1, Two', 'Cashmere', 'Abdul (4242)', '31-Dec-2026 10:00', '31-Dec-2026 10:02', 'Krishna (777)', '31-Dec-2026 10:30', '404', '12 m · T-0031', WRITTEN, '', '']);
 });
 
 test('build: the tag is T- and the id padded to four digits; a longer id is not cut', () => {

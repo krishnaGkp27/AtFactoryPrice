@@ -11,11 +11,17 @@
 const crypto = require('crypto');
 const cards = require('./shopTagCards');
 
-const { NS, label, when, day, cut, whoShort, REMOVE_REASONS } = cards;
+const { NS, label, when, day, cut, whoShort, someCategories, REMOVE_REASONS } = cards;
 const { kb, btn, chunk, plural } = cards._internals;
 
 /** The three ways the list is cut, as the buttons name them. */
 const KINDS = { c: 'customer', k: 'category', p: 'person' };
+
+/** A customer's id as a button can carry it. The bot's own ids are short; one typed by hand on the sheet may not be. */
+const ID_BYTES = 40;
+const fitsButton = (id) => Buffer.byteLength(String(id || '')) <= ID_BYTES;
+/** What a button of the lists names a customer by: the id, or (too long for a button) `#` and a short key of it. */
+const customerKey = (id) => (fitsButton(id) && !String(id).startsWith('#') ? String(id) : `#${categoryKey(id)}`);
 
 /** A short key that names a category on a button (a name can be longer than a button carries). Of the name exactly as it is stored: two spellings are two lists. */
 function categoryKey(name) {
@@ -27,12 +33,10 @@ function placeName(t) {
   return t.placeName || `${label(t.id)} · ${day(t.at)}`;
 }
 
-/** `Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by Abdul`. */
+/** `Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by Abdul`, in one line: the first categories, and how many more. */
 function placeLine(t, names) {
   const who = (names && names[t.by]) || 'an employee';
-  return t.placeName
-    ? `${t.placeName} · ${(t.categories || []).join(', ')} · tagged ${day(t.at)} by ${who}`
-    : `${label(t.id)} · ${(t.categories || []).join(', ')} · tagged ${day(t.at)} by ${who}`;
+  return `${t.placeName || label(t.id)} · ${someCategories(t.categories, 30)} · tagged ${day(t.at)} by ${who}`;
 }
 
 const pager = (pg, data) => {
@@ -89,12 +93,16 @@ function places(kind, key, title, pg) {
     keyboard: kb([
       ...pg.items.map((t) => [btn(cut(row(t), 58), `${NS}:pi:${t.id}:${back}`)]),
       pager(pg, (p) => `${NS}:pf:${kind}:${key}:${p}`),
-      [btn(`⬅ By ${KINDS[kind]}`, `${NS}:pg:${kind}:0`), btn('🏠 Menu', 'act:__back__')],
+      [btn(`⬅ By ${KINDS[kind]}`, `${NS}:pg:${kind}:@${key}`), btn('🏠 Menu', 'act:__back__')],
     ]),
   };
 }
 
-/** One place. `back` = `<kind>:<key>:<page>` of the list it was opened from ('' = the figures). */
+/**
+ * One place. `back` = `<kind>:<key>:<page>` of the list it was opened from ('' = the figures).
+ * 🗑 is the last row on purpose: the card that asks for the reason has ⬅ Keep it there, so a second
+ * tap of the same finger removes nothing (each reason is final).
+ */
 function place(t, names, back) {
   const who = (id) => (names && names[id]) || 'an employee';
   const lines = [
@@ -107,8 +115,9 @@ function place(t, names, back) {
   return {
     text: lines.join('\n'),
     keyboard: kb([
-      [btn('🗺 Show on map', `${NS}:pm:${t.id}`), btn('🗑 Remove this place', `${NS}:pr:${t.id}:${back}`)],
+      [btn('🗺 Show on map', `${NS}:pm:${t.id}`)],
       [btn('⬅ Back', back ? `${NS}:pf:${back}` : `${NS}:pl`), btn('🏠 Menu', 'act:__back__')],
+      [btn('🗑 Remove this place', `${NS}:pr:${t.id}:${back}`)],
     ]),
   };
 }
@@ -133,10 +142,10 @@ function removed(t, names, back) {
   };
 }
 
-/** What the other admins are told about a removed place. */
+/** What the other admins are told about a removed place (no day in it: a day beside the reason would read as the day it closed). */
 function removedNotice(t, names) {
   const who = (names && names[t.removedBy]) || 'An admin';
-  return `🗑 ${who} removed a shop of ${whoShort(t)} · ${placeName(t)}${t.placeName ? ` · ${label(t.id)}` : ''} · ${t.removeReason || ''}`;
+  return `🗑 ${who} removed a shop of ${whoShort(t)} · ${t.placeName ? `${t.placeName} · ` : ''}${label(t.id)} · ${t.removeReason || ''}`;
 }
 
 /** A customer's places, opened from 👤 Customer Details (a message of its own, closed by ✖ Close). */
@@ -162,6 +171,6 @@ function mapCaption(t, names) {
 }
 
 module.exports = {
-  KINDS, cut, categoryKey, placeName, placeLine,
+  KINDS, cut, fitsButton, customerKey, categoryKey, placeName, placeLine,
   summary, groups, places, place, removeAsk, removed, removedNotice, customerPlaces, mapCaption,
 };
