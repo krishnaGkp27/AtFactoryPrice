@@ -571,6 +571,8 @@ const server = app.listen(PORT, async () => {
     try { require('./src/services/offsiteBackup').start(bot); } catch (e) { logger.warn(`offsiteBackup boot: ${e.message}`); }
     // PWK-1 — 📷 Photo Work: due reminders and the admins' daily card, every five minutes.
     try { require('./src/services/photoWorkReminder').start(bot); } catch (e) { logger.warn(`photoWorkReminder boot: ${e.message}`); }
+    // AUD-P1 — the audit's final PDF: the weekly request and the reminders, once a working morning.
+    try { require('./src/services/auditFinalPdfReminder').start(bot); } catch (e) { logger.warn(`auditFinalPdfReminder boot: ${e.message}`); }
     // ACA-1 — the add-customer switch (one admin or two): its Settings row
     // is made visible and read once, so the first card after boot is right.
     try {

@@ -183,6 +183,24 @@ const DEFAULTS = {
   // the card says what it is, who raised it and when. 0 = never ask. An
   // empty cell is the default; so is a cell that is not a number.
   APPROVAL_OLD_DAYS: 14,
+  // AUD-P1 (owner, 28 / 29 / 30-Dec-2026) — the audit's final step: when a
+  // store is 100% reconciled, the person who counted is asked for ONE PDF
+  // with the pictures of the goods in the store (BUSINESS_RULES 29).
+  //   AUDIT_FINAL_PDF             1 = on; 0 = the audit as it was before.
+  //   AUDIT_PDF_EVERY_DAYS        7 = each store is asked once a week, from
+  //                               the day it was last asked; 0 = at every
+  //                               return to 100% with a new count. A cell
+  //                               that is not a number is 7.
+  //   AUDIT_PDF_REMINDER_HOUR     the Lagos hour of the morning check (9).
+  //   AUDIT_PDF_FRESH_DAYS        a store never asked before is asked only
+  //                               when its newest count is at most this old.
+  //   AUDIT_PDF_TELL_ADMINS_DAYS  days a PDF may stay unsent before every
+  //                               admin is told (0 = never).
+  AUDIT_FINAL_PDF: 1,
+  AUDIT_PDF_EVERY_DAYS: 7,
+  AUDIT_PDF_REMINDER_HOUR: 9,
+  AUDIT_PDF_FRESH_DAYS: 14,
+  AUDIT_PDF_TELL_ADMINS_DAYS: 3,
   // MNU-2 (owner, 24-Dec-2026) — the main menu's personal row: how many of
   // the person's own most-opened tiles are drawn UNDER the fixed grid. 2 =
   // one row of two (the default), 1 = one tile, 0 = no row. An empty cell is

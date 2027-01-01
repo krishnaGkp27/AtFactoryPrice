@@ -107,22 +107,30 @@ const MARK_MISSING = 'missing';
  *
  * @returns {Promise<string[]>} sorted display names
  */
-async function auditWarehouses({ includeRemoved = false } = {}) {
+async function auditWarehouses({ includeRemoved = false, strict = false } = {}) {
   const seen = new Map();
   const add = (name) => {
     const s = String(name || '').trim();
     if (s && !seen.has(s.toLowerCase())) seen.set(s.toLowerCase(), s);
   };
+  // AUD-P1 — `strict`: a sheet that cannot be read THROWS. The morning check
+  // of the final PDF closes what is owed for a store that is "not audited
+  // any more", and a store must never drop off this list because a read
+  // failed. A screen keeps the lenient reading (a name is shown, not lost).
   try { (await inventoryRepository.getWarehouses()).forEach(add); }
-  catch (e) { logger.warn(`auditWarehouses: Inventory unavailable — ${e.message}`); }
+  catch (e) {
+    if (strict) throw e;
+    logger.warn(`auditWarehouses: Inventory unavailable — ${e.message}`);
+  }
   try {
-    const all = await settingsRepository.getAll();
+    const all = strict ? await settingsRepository.getAllStrict() : await settingsRepository.getAll();
     String((all && all.WAREHOUSE_LIST) || '').split(',').forEach(add);
-  } catch (_) { /* Settings optional */ }
+  } catch (e) { if (strict) throw e; /* Settings optional */ }
   try { onboardingStock.stores().forEach(add); }
   catch (_) { /* dataset optional */ }
   const list = [...seen.values()].sort();
-  return includeRemoved ? list : whReg().pickable(list);
+  if (includeRemoved) return list;
+  return strict ? whReg().pickableIn(await whReg().removedSet('strict'), list) : whReg().pickable(list);
 }
 
 const whReg = () => require('../services/warehouseRegistry');
@@ -343,6 +351,9 @@ async function start(bot, chatId, userId, messageId) {
     type: SESSION_TYPE,
     step: 'pick_location',
     flowMessageId: messageId || null,
+    // AUD-P1 — the chat this audit was opened in (a PDF sent in the person's
+    // own chat takes over the checklist's message only when that is this chat).
+    chatId: String(chatId),
     ttlMs: 60 * 60 * 1000, // physical stocktake — counting a warehouse takes far longer than the default TTL
     startedAt: new Date().toISOString(),
     location: '',
@@ -560,6 +571,16 @@ async function renderChecklist(bot, chatId, userId) {
   session._checklist = list.map((d) => ({ design: d.design, fullBales: d.fullBales, looseThans: d.looseThans, yards: d.yards, reconciled: d.reconciled }));
   sessionStore.set(userId, session);
   const done = list.filter((d) => d.reconciled).length;
+  // AUD-P1 — the audit's final step: what the store's PDF needs now (null =
+  // nothing to say, and the card reads exactly as before).
+  const pdf = await require('./auditFinalPdfFlow').checklistPart(bot, {
+    warehouse: session.warehouse, userId, chatId, list, done,
+  });
+  // A PDF that arrived while this list was being read opened the final step
+  // on this very session: its card is on screen, and the list is not drawn
+  // over or under it.
+  const nowOpen = sessionStore.get(userId);
+  if (nowOpen && nowOpen.type === SESSION_TYPE && nowOpen.step === 'await_pdf') return;
   const rows = list.map((d, i) => {
     const s = state.get(String(d.design).toUpperCase()) || {};
     if (d.reconciled) return [{ text: doneChipLabel(d, auth.isAdmin(userId)), callback_data: 'wai:noop' }];
@@ -567,6 +588,10 @@ async function renderChecklist(bot, chatId, userId) {
     const icon = s.mismatches ? '🔁' : '⬜';
     return [{ text: `${icon} ${d.design}`, callback_data: `wai:ck:${i}` }];
   });
+  // 📎 Attach the PDF leads the card (a chip's own index is unchanged: it
+  // rides the chip); 📎 Show the PDF follows the designs.
+  if (pdf && pdf.topRows.length) rows.unshift(...pdf.topRows);
+  if (pdf && pdf.rows.length) rows.push(...pdf.rows);
   if (onboardingPending) {
     rows.push([{ text: `\u{1F4E5} Add old-stock list (${onboardingPending})`, callback_data: 'wai:onb' }]);
   }
@@ -581,7 +606,8 @@ async function renderChecklist(bot, chatId, userId) {
   rows.push(closeRow());
   await render(bot, chatId, userId,
     `🔍 ${session.warehouse} — ${session.location}\n`
-    + `Reconciled ${done}/${list.length} designs\n\n`
+    + `Reconciled ${done}/${list.length} designs\n`
+    + `${pdf && pdf.lines.length ? `${pdf.lines.join('\n')}\n` : ''}\n`
     + 'Tap a design and enter what you PHYSICALLY count.\n'
     + 'Poor network in the store? Use 📄 Offline count sheet.', rows);
 }
@@ -722,6 +748,9 @@ async function commitPadCount(bot, chatId, userId, query) {
     delete session.countDesign; delete session.padDraft;
     sessionStore.set(userId, session);
     await renderChecklist(bot, chatId, userId);
+    // AUD-P1 — the store may be complete now: its final PDF is asked. After
+    // the count's own reply; it never fails the count.
+    await require('./auditFinalPdfFlow').afterCount(bot, { warehouse: session.warehouse, by: userId });
     return;
   }
   if (out.status === 'recount') {
@@ -920,6 +949,11 @@ async function handleBatchText(bot, msg) {
   if (parsed.errors.length) reply += `\n⚠️ ${parsed.errors.join('\n⚠️ ')}`;
   if (!parsed.entries.length) reply += '\nNo counts were filled in — fill the lines like: 9032 = 12+5';
   await bot.sendMessage(chatId, reply);
+  // AUD-P1 — ONCE after the whole sheet (never per line): when the store is
+  // complete its final PDF is asked, in the person's own chat.
+  if (parsed.entries.length) {
+    await require('./auditFinalPdfFlow').afterCount(bot, { warehouse: parsed.warehouse, by: userId });
+  }
   return true;
 }
 
@@ -1489,6 +1523,10 @@ async function handleCallback(bot, query) {
   if (data.startsWith('wai:aclr:')) return handleFlagClear(bot, query);
   // AUD-D1 — the delta card's view chip: an admin's DM, no audit session.
   if (data.startsWith('wai:dv:')) return require('../services/auditDeltaViews').handleViewTap(bot, query);
+  // AUD-P1 — the final PDF's buttons: a request card, an admin's card, the
+  // step itself. Each re-checks who taps and what is owed; none needs an
+  // audit session to be open.
+  if (data.startsWith('wai:fs:')) return require('./auditFinalPdfFlow').handleCallback(bot, query);
 
   const session = sessionStore.get(userId);
   if (!session || session.type !== SESSION_TYPE) {
@@ -1503,6 +1541,13 @@ async function handleCallback(bot, query) {
     } catch (_) { /* stale query id */ }
     await start(bot, chatId, userId, query.message && query.message.message_id);
     return true;
+  }
+
+  // AUD-P1 — an audit button tapped while the PDF step is open (a button of
+  // an older audit card, ✖ Close included): that step closes first, saying
+  // what became of its files, and the store's checklist is drawn.
+  if (session.step === 'await_pdf') {
+    return require('./auditFinalPdfFlow').backToChecklist(bot, query);
   }
 
   // Pad taps answer their own callback (they often need toast text).
@@ -1749,13 +1794,24 @@ async function handleText(bot, msg) {
   if (!session || session.type !== SESSION_TYPE) return false;
   const text = String(msg.text || '').trim();
   if (!text) return false;
+  // AUD-P1 — `/cancel` closes the PDF step as `cancel` does; every other slash command stays global.
+  if (session.step === 'await_pdf' && /^\/cancel$/i.test(text)) return require('./auditFinalPdfFlow').handleStepText(bot, msg);
   if (text.startsWith('/')) return false; // slash-commands stay global
 
   // A filled count sheet ALWAYS wins. Without this, pasting the manager's
   // reply while the ➕ prompt was open stored the "AUDIT <wh>" header as a
   // design, dropped every "9032 = 12+5" line, and still reported success —
   // the physical counts vanished silently.
-  if (/^AUDIT\s+/i.test(text)) return handleBatchText(bot, msg);
+  if (/^AUDIT\s+/i.test(text)) {
+    const handled = await handleBatchText(bot, msg);
+    // AUD-P1 — the PDF step stays open under the results: its card comes back to the bottom.
+    if (session.step === 'await_pdf') await require('./auditFinalPdfFlow').redrawStep(bot, userId);
+    return handled;
+  }
+
+  // AUD-P1 — the PDF step is open: typed words are not the PDF (a line of the
+  // bot's own typed script is left to its own door).
+  if (session.step === 'await_pdf') return require('./auditFinalPdfFlow').handleStepText(bot, msg);
 
   if (session.step === 'await_extra_designs') {
     // A token carrying '=' is a count, never a design name.

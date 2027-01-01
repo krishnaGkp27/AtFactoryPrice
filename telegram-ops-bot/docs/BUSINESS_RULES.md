@@ -613,6 +613,10 @@ logged bales 867/842/873/863 while the truck carried 869/843/874/864.
   human, never guess.
 - Future: TRF-13 (owner: "later") will machine-read the dispatch PDF
   against the logged bales and flag mismatches before ✅ Received.
+- **Exception (AUD-P1, the owner's go 30-Dec-2026):** the PDF of a store's
+  pictures that ends a warehouse audit is accepted at once, with no admin
+  approval. The counts it stands on are already matched and it moves no
+  stock; every admin receives it and any admin can ask for a new one (§29).
 
 ## 4 · Typed orders pin their numbers; deviation is loud, never silent
 
@@ -2475,6 +2479,105 @@ mistake the day before, and no screen could take a warehouse away.)
   warehouses.
 
 Spec: `specs/WH-R1_REMOVE_WAREHOUSE.md`.
+
+## 29 · An audit ends with a PDF of the store's pictures, asked once a week from the person who counted
+
+**Locked 30-Dec-2026 (owner, AUD-P1).**
+
+> 28-Dec: "the final step would be to add the PDF of a reference showing the
+> physical images of goods present in the warehouse. What I expect from the
+> bot is that it should ask the person who has done the reconciliation for
+> the PDF of the warehouse images for his final submission, attached soon
+> after 100% reconciliation of that particular warehouse is met, with the
+> same person who did in the reconciliation, with his data, must attach the
+> PDFs."
+>
+> 29-Dec: "You may consider asking for the PDF after every 1 week, as soon as
+> the next reconciliation of 100% is met."
+>
+> 30-Dec, asked whether a store where nothing was sold and nothing counted
+> since its last PDF is asked again: "Every week, build and deploy".
+
+- **When a store is asked.** When it is at 100%: its list is not empty and
+  every design on it stands on a matching count (the newest count of the
+  design, of any kind, is a match whose book figures equal the stock now; a
+  later count that did not match keeps the design open until it is counted
+  again; an admin's cleared flag is a tap, not a count). 0 of 0 is never
+  100%.
+- **Once a week, every week.** The first time, as soon as the store is at
+  100%. After that the store has a request day: every 7 days from the day
+  the bot last asked. On that day a store at 100% is asked whether or not
+  anything was sold or counted since the last PDF; a store below 100% is
+  asked as soon as a count completes it. However often a store drops and
+  returns to 100% inside the week, it is asked once. Settings
+  `AUDIT_PDF_EVERY_DAYS` (7; `0` = at every return to 100% with a new count;
+  a cell that is not a number is 7).
+- **The week starts the day the bot asked**, not the day the PDF was sent.
+  The store's request days are fixed from that day (every 7 days); a PDF
+  settles the request of its week, and the next request comes on the first
+  request day after it. So a PDF sent 6 days late is followed by a request
+  the next day, and one sent 8 days late by a request 6 days later. A store
+  that reaches 100% late, or whose request day falls on a day off, is asked
+  on that later day, and its request days count from it. An admin's request
+  for a new PDF starts no new week. A request closed without a PDF is that
+  week's request.
+- **One request at a time.** While a PDF is not sent, no second request is
+  opened for that store.
+- **Who is asked: the person who counted.** The sender of the newest count
+  the store stands on. One design counted again is enough: that person is
+  then asked for the whole store. The bot knows who SENT a count, not who
+  stood in the store. When nobody who counted can be asked (nobody who
+  counted may use the bot any more, the person asked has left, or the card
+  cannot be delivered), every admin is told at once; a person who counts a
+  design of that store afterwards is given the card.
+- **Who may send it:** the person asked, and anyone whose count the store
+  stands on (for a design on its list now: the sender of its newest matching
+  count, unless a later count of that design did not match). Under "every
+  week" a request needs no new count, so this is not limited to counts made
+  since the last PDF. Nobody else: an admin only when the admin counted.
+- **What is sent:** PDF files only, up to 5, in the person's own chat with
+  the bot. A picture or another file is refused and the step stays open.
+- **No admin approval** (the exception to §3). The PDF is recorded at once.
+  Every admin of the Railway `ADMIN_IDS` list, except the sender, receives
+  each PDF and one card: every design with the figure counted and the day,
+  who counted how many, and what changed since. Any admin can ask for a new
+  PDF with one tap and a reason; the first one stays on record.
+- **Stock that moved before the PDF arrived** does not refuse it: the PDF is
+  accepted, and the admins' card names the designs whose figures changed.
+- **The person's cards show no figure.** The count is blind (rulings of
+  20-Jul and 16-Sep-2026) and stays blind here: the request, the step and
+  the receipt name the number of designs and the days they were counted on.
+  The figures are on the admins' card alone.
+- **If it is not sent:** the person is asked again each working morning
+  (the attendance working days; 09:00 Lagos, Settings
+  `AUDIT_PDF_REMINDER_HOUR`, never before 06:00 or after 17:00). After 3
+  days every admin is told, once, and any admin can close it without a PDF
+  with one reason (the notice given at once when nobody can be asked is a
+  separate one). A PDF owed for a store that has no goods left, was removed
+  (§28) or is no longer audited is closed by the bot, and every admin is
+  told.
+- **Nothing is decided on a sheet that could not be read.** The morning
+  check reads the store list strictly: when the stock sheet, the Settings
+  sheet or the Users sheet cannot be read, it closes nothing, opens nothing
+  and tells nobody, and runs again five minutes later. A store never drops
+  off the list, and a person is never taken for "cannot use the bot",
+  because a read failed. A stock sheet that answers with no rows at all is
+  not a store without goods: nothing is closed on it.
+- **A store never asked before** is asked only when its newest count is at
+  most 14 days old, so the first day does not ask for stores counted months
+  ago.
+- **Where it is kept.** The PDF stays in Telegram: the bot keeps its file
+  reference and passes it on, and downloads nothing. The record is four
+  kinds of store-level rows on the StockTakes tab (asked, sent, sent back,
+  closed), with no new column. The PDF is in no backup and cannot be opened
+  from the sheet.
+- **Switch:** Settings `AUDIT_FINAL_PDF` (1; `0` = the audit as it was
+  before, nothing is asked). A step switched off stays off while the
+  Settings sheet cannot be read.
+- **Not changed:** the count, the two-miss flag, the admins' delta card, any
+  approval rule.
+
+Spec: `specs/AUD-P1_AUDIT_FINAL_PDF.md`.
 
 ## Direction recorded (15-Dec-2026): each person sees what concerns their work
 
