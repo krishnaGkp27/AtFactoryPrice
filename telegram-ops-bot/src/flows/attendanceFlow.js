@@ -200,6 +200,7 @@ async function applyPick(bot, chatId, userId, location) {
   await require('./shopTagFlow').leaveTile(bot, chatId, userId, null, { sure: true });
   const live = sessionStore.get(userId);
   const session = live && live.type === 'attendance_flow' ? live : { type: 'attendance_flow' };
+  if (live && live !== session) await require('../services/sessionJanitor').leaveFlow(bot, userId, null); // that screen ends, as a tap on the tile ends it
   session.location = location;
   session.verification = {};
   sessionStore.set(userId, session); // with no verification the mark is written at once, from what the store holds

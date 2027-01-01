@@ -81,6 +81,10 @@ const STILL_UNREAD = 'The customer list could not be read just now. Try again in
 const _screen1 = new Map();
 /** Who tapped 📡 Share again and did not share yet → the message that carries its button (memory; the tag's `ui.kb` keeps it too). */
 const _again = new Map();
+/** How often a person went on to something else (memory): a tile that is still on its way then gives way. */
+const _left = new Map();
+/** What this process last drew on a message of a person's chat: a tag's number, 'home' (screen 1), or 0 = anything else. */
+const _drawn = new Map();
 /** The receipt a person's last finished action left: a double tap is answered, never drawn over it. */
 const _ended = new Map();
 const ENDING = new Set(['s', 'os', 'sa', 'sv', 'dy', 'wb']);
@@ -134,6 +138,14 @@ async function dropOrStrip(bot, chatId, messageId) {
   try { await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: messageId }); return true; } catch (_) { return false; }
 }
 
+function drew(chatId, messageId, what) {
+  if (_drawn.size > 3000) _drawn.clear(); // the numbers in the database are then believed, as after a restart
+  _drawn.set(`${chatId}:${messageId}`, what);
+}
+
+/** Is a message still what its number was kept for, as far as this process knows? It can have become a receipt, another tag's card, or the menu. */
+const stillIs = (chatId, messageId, what) => [undefined, what].includes(_drawn.get(`${chatId}:${messageId}`));
+
 /** The line that answered a position goes; one too old to be deleted stops saying "Not sent yet". */
 const dropAck = (bot, chatId, messageId) => dropOrSay(bot, chatId, messageId, '📍 Position saved.');
 
@@ -143,11 +155,11 @@ const dropAck = (bot, chatId, messageId) => dropOrSay(bot, chatId, messageId, '�
  */
 async function onlyThisCard(bot, chatId, tag, cardId, oldId) {
   const was = tag.ui && tag.ui.card;
-  if (was && was !== cardId && was !== oldId) await dropOrSay(bot, chatId, was, `🏪 ${cards.label(tag.id)} is open on a newer card.`);
+  if (was && was !== cardId && was !== oldId && stillIs(chatId, was, tag.id)) await dropOrSay(bot, chatId, was, `🏪 ${cards.label(tag.id)} is open on a newer card.`);
 }
 
-/** Draw a card: in place on `messageId`, or as a NEW message at the bottom (`fresh`), taking `oldId` down. */
-async function put(bot, chatId, card, { messageId = null, fresh = false, oldId = null } = {}) {
+/** Draw a card: in place on `messageId`, or as a NEW message at the bottom (`fresh`), taking `oldId` down. `of` = the saved tag whose card (or line) it is. */
+async function put(bot, chatId, card, { messageId = null, fresh = false, oldId = null, of = 0 } = {}) {
   let id;
   if (fresh || !messageId) {
     const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard });
@@ -158,6 +170,7 @@ async function put(bot, chatId, card, { messageId = null, fresh = false, oldId =
     id = (out && out.message_id) || messageId;
   }
   if (_ended.get(String(chatId)) === id) _ended.delete(String(chatId)); // a new card stands there now
+  drew(chatId, id, of);
   return id;
 }
 
@@ -356,12 +369,15 @@ async function admit(bot, chatId, userId) {
  */
 async function start(bot, chatId, userId, messageId = null) {
   const uid = String(userId);
+  const left = _left.get(uid);
   return inTurn(uid, () => guarded(bot, chatId, 'start', async () => {
     const p = await admit(bot, chatId, uid);
     if (!p) return true;
     const facts = await homeFacts(p);
     await _ending.get(uid); // an earlier end, still on its way, must not fall on the wait opened now
     const open = await repo.openWait(uid);
+    // Mark Attendance (or another tile) was tapped while this one was on its way: the later tap wins
+    if (_left.get(uid) !== left) { await endWait(uid); return true; }
     _ending.delete(uid);
     // Only now, when the tile can open: no attendance step and no other flow's typed step may take
     // what comes next, so a live flow is ended as a section tap ends it (its own messages come
@@ -373,8 +389,10 @@ async function start(bot, chatId, userId, messageId = null) {
     const line = cards.keyboardLine(false);
     const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
     const ids = [cardId, kbMsg && kbMsg.message_id].filter(Boolean);
+    for (const m of ids) drew(chatId, m, 'home');
     _screen1.set(uid, ids);
     try { await repo.setUi(open.id, { s1: ids }); } catch (_) { /* the ids are kept in memory too */ }
+    if (_left.get(uid) !== left) await leaveTile(bot, chatId, uid);
     return true;
   }));
 }
@@ -383,7 +401,7 @@ async function start(bot, chatId, userId, messageId = null) {
 async function takeScreen1Down(bot, chatId, uid, ids, except = null) {
   const list = ids || _screen1.get(uid) || [];
   _screen1.delete(uid);
-  for (const m of list) if (m !== except) await dropOrSay(bot, chatId, m, '🏪 This card is closed.');
+  for (const m of list) if (m !== except && stillIs(chatId, m, 'home')) await dropOrSay(bot, chatId, m, '🏪 This card is closed.');
 }
 
 /** "👇 Tap the button to share the position again" comes down: something else waits for the next position now, or nothing. */
@@ -431,6 +449,7 @@ async function endLanded(uid) {
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
+  _left.set(uid, (_left.get(uid) || 0) + 1);
   endStep(uid); // what is typed from here on is not a shop's name
   const up = _screen1.has(uid) || _again.has(uid);
   if (!up && !sure) return;
@@ -473,8 +492,10 @@ async function endShareAgain(bot, chatId, tag) {
   if (!_screen1.has(uid) && !_again.has(uid)) await hideShareButton(bot, chatId); // the button on the phone may be the tile's own
 }
 
-/** Take the Share button down without leaving a line in the chat. */
+/** Take the Share button down without leaving a line in the chat. Not while Mark Attendance waits for a position: it is that button now. */
 async function hideShareButton(bot, chatId) {
+  const s = sessionStore.peek(chatId);
+  if (s && /^attendance/.test(String(s.type)) && /gps/.test(String(s.step))) return;
   try {
     const m = await bot.sendMessage(chatId, '…', { reply_markup: { remove_keyboard: true } });
     if (m && m.message_id) await drop(bot, chatId, m.message_id);
@@ -644,7 +665,7 @@ async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, o
     list = { failed: true };
   }
   const typed = mayType(p.id); // asked after the reads: another screen may have been opened meanwhile
-  const cardId = await put(bot, chatId, cards.who(tag, list, { typed }), { messageId, fresh, oldId });
+  const cardId = await put(bot, chatId, cards.who(tag, list, { typed }), { messageId, fresh, oldId, of: tag.id });
   await onlyThisCard(bot, chatId, tag, cardId, oldId);
   await repo.setUi(tag.id, { card: cardId }).catch(() => {});
   if (typed) {
@@ -664,7 +685,7 @@ async function showCheck(bot, chatId, p, tagIn, { messageId = null, fresh = fals
   const s = await shopTags.settings();
   const near = await shopTags.nearOf(tag, s.nearM);
   const names = near.length ? await shopTags.namesFor(near.map((n) => n.by)) : {};
-  const cardId = await put(bot, chatId, cards.check(tag, { isAdmin: p.isAdmin, near, names, roughM: s.roughM }), { messageId, fresh, oldId });
+  const cardId = await put(bot, chatId, cards.check(tag, { isAdmin: p.isAdmin, near, names, roughM: s.roughM }), { messageId, fresh, oldId, of: tag.id });
   await onlyThisCard(bot, chatId, tag, cardId, oldId);
   await repo.setUi(tag.id, { card: cardId }).catch(() => {});
   endStep(p.id);
@@ -718,7 +739,7 @@ async function mySaved(bot, chatId, p, id, messageId) {
 async function settleEarlier(bot, chatId, tag, text, except = null) {
   const ui = (tag && tag.ui) || {};
   for (const m of new Set([ui.line, ui.card])) {
-    if (!m || m === except) continue;
+    if (!m || m === except || !stillIs(chatId, m, tag.id)) continue;
     try { await bot.editMessageText(text, { chat_id: chatId, message_id: m, reply_markup: { inline_keyboard: [] } }); } catch (_) { /* gone */ }
   }
   await dropAck(bot, chatId, ui.ack);
@@ -1187,6 +1208,7 @@ async function handleCallback(bot, cq) {
       }
       endStep(uid);
     });
+    drew(chatId, messageId, 0); // the menu, and whatever is opened from it
     await require('../controllers/telegramController').handleCallbackQuery(bot, { ...cq, data: 'act:__back__' });
     return true;
   }
@@ -1246,7 +1268,7 @@ async function handleCallback(bot, cq) {
         if (!tag) break;
         const kind = verb === 'nc' ? 'new' : 'later';
         await makeRoom(bot, uid, messageId);
-        const cardId = await put(bot, chatId, cards.shopPrompt(tag, kind), { messageId });
+        const cardId = await put(bot, chatId, cards.shopPrompt(tag, kind), { messageId, of: id });
         armStep(uid, chatId, kind === 'new' ? 'shop_new' : 'shop_later', { tagId: id, cardId });
         break;
       }
@@ -1272,7 +1294,7 @@ async function handleCallback(bot, cq) {
           thenHome = await doOwnSave(bot, chatId, p, id, messageId, toast, { next: false });
           break;
         }
-        const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, { messageId });
+        const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, { messageId, of: id });
         if (tag.ui && tag.ui.line !== lineId) await drop(bot, chatId, tag.ui.line);
         await dropAck(bot, chatId, tag.ui && tag.ui.ack);
         await endShareAgain(bot, chatId, tag);
@@ -1285,7 +1307,7 @@ async function handleCallback(bot, cq) {
         const tag = await mySaved(bot, chatId, p, id, messageId);
         if (!tag) break;
         await makeRoom(bot, uid, messageId);
-        const cardId = await put(bot, chatId, cards.placePrompt(tag), { messageId });
+        const cardId = await put(bot, chatId, cards.placePrompt(tag), { messageId, of: id });
         armStep(uid, chatId, 'place', { tagId: id, cardId });
         break;
       }
@@ -1325,7 +1347,7 @@ async function handleCallback(bot, cq) {
       }
       case 'd': {
         const tag = await mySaved(bot, chatId, p, id, messageId);
-        if (tag) { await put(bot, chatId, cards.deleteAsk(tag), { messageId }); endStep(uid); }
+        if (tag) { await put(bot, chatId, cards.deleteAsk(tag), { messageId, of: id }); endStep(uid); }
         break;
       }
       case 'dy': {
@@ -1477,7 +1499,7 @@ async function handleText(bot, msg) {
       if (back) { await showTag(bot, chatId, p, tag, at); return; }
       // "Whose shop is this?" was left: the tag stays saved, and what is typed next is not its answer
       endStep(uid);
-      const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, at);
+      const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, { ...at, of: id });
       await dropAck(bot, chatId, tag.ui && tag.ui.ack);
       await repo.setUi(id, { card: null, ack: null, line: lineId }).catch(() => {});
       await sayNext(bot, chatId, p);
@@ -1506,5 +1528,5 @@ async function handleText(bot, msg) {
 
 module.exports = {
   start, leaveTile, handleCallback, handleText, handleLocation, SESSION_TYPE,
-  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; } },
+  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, drawn: _drawn, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; } },
 };

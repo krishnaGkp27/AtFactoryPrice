@@ -85,7 +85,7 @@ test.beforeEach(() => {
   repo._internals.useMemory(true); repo._internals.reset(); repo._internals.setNow(null);
   shopTags._internals.resetEnabled(); shopTags._internals.resetMissed(); ticker._reset();
   for (const id of PEOPLE) sessionStore.clear(id);
-  flow._internals.screen1.clear(); flow._internals.ended.clear(); flow._internals.setTurnMs(90000);
+  flow._internals.screen1.clear(); flow._internals.ended.clear(); flow._internals.drawn.clear(); flow._internals.setTurnMs(90000);
   newPhones();
 });
 const alive = setInterval(() => {}, 1000); // the flow's own timers do not keep a process alive: a server does
@@ -326,6 +326,49 @@ async function reopen(uid, tag) {
   await tap(uid, find('🗂 My saved tags'));
   await tap(uid, find(tag));
 }
+for (const [what, go] of [
+  ['opened again', async () => { await reopen(ABDUL, 'T-0001'); await tap(ABDUL, '✅ Send for approval'); }],
+  ['sent with ✅ Send all', async () => { await press(ABDUL, 'act:tag_shop', 600 + (n += 1)); await tap(ABDUL, '✅ Send all (1)'); }],
+]) test(`two rows of 🗂 My saved tags are tapped before the first card came, and the other one is ${what}: the receipt of the first stays`, async () => {
+  for (const shop of ['Blue gate', 'Red gate']) { await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, shop); await tap(ABDUL, '➕ Save this, tag another'); }
+  await tap(ABDUL, '🗂 My saved tags (2)');
+  const list = [...phones.get(ABDUL).values()].at(-1);
+  const [first, second] = ['T-0001', 'T-0002'].map((t) => list.rows.flat().find((b) => b.text.includes(t)).callback_data);
+  await Promise.all([press(ABDUL, first, list.id), press(ABDUL, second, list.id)]);
+  assert.deepEqual(repo._internals.rows().filter((r) => r.status === 'saved').map((r) => r.ui.card), [list.id, list.id], 'both hold the same number');
+  await tap(ABDUL, '✅ Send for approval');
+  await go();
+  assert.deepEqual(repo._internals.rows().filter((r) => r.status !== 'open').map((r) => r.status), ['waiting', 'waiting']);
+  assert.match(phones.get(ABDUL).get(list.id).text, /^📨 Sent for approval · T-0002/);
+});
+
+for (const [what, prompt] of [['✏️ Name this place', '✏️ Name this place · T-0001'], ['🆕 New customer', '🆕 New customer · T-0001']]) {
+  test(`a saved tag stands at ${what} and is opened again from the list: that older card goes too`, async () => {
+    await tile(ABDUL); await share(ABDUL);
+    if (what.startsWith('✏️')) await tap(ABDUL, 'Bello Fabrics');
+    await tap(ABDUL, what);
+    assert.ok(reads(ABDUL).some((x) => x.startsWith(prompt)));
+    await reopen(ABDUL, 'T-0001');
+    assert.ok(!reads(ABDUL).some((x) => x.startsWith(prompt)), reads(ABDUL).join(' | '));
+  });
+}
+
+for (const [what, op, toCard] of [
+  ['a saved tag\'s card', 'setUi', () => share(ABDUL)],
+  ['the tile\'s own card', 'endWait', () => {}],
+]) {
+  test(`🏠 Menu on ${what} while the database refuses once: the menu is not taken down later as that card`, async () => {
+    await tile(ABDUL); await toCard();
+    const at = [...phones.get(ABDUL).values()].reverse().find((m) => m.rows.flat().some((b) => b.text === '🏠 Menu')).id;
+    repo._internals.failNext('not_saved', { op });
+    await tap(ABDUL, '🏠 Menu');
+    assert.match(phones.get(ABDUL).get(at).text, /What would you like to do\?/);
+    if (op === 'setUi') await reopen(ABDUL, 'T-0001'); else await press(ABDUL, 'act:tag_shop', 600 + (n += 1));
+    assert.ok(phones.get(ABDUL).has(at), 'the menu still stands');
+    assert.match(phones.get(ABDUL).get(at).text, /What would you like to do\?/);
+  });
+}
+
 /** Another screen of the bot whose half hour ended seconds ago: the minutely look has not seen it yet. */
 async function ranOut(uid, session) { sessionStore.set(uid, { type: 'supply_req_flow', step: 'design', ...session, ttlMs: 1 }); await new Promise((r) => { setTimeout(r, 5); }); }
 const deleted = (uid) => bot.calls.filter((c) => c.method === 'deleteMessage' && String(c.args.chatId) === uid).map((c) => c.args.messageId);
