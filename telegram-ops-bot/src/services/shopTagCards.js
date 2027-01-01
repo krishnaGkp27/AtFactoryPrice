@@ -193,6 +193,11 @@ function notice(text) {
   return { text, keyboard: kb([[btn('🏠 Menu', 'act:__back__')]]) };
 }
 
+/** One line that says something did not work, with the way on: the tile, or an admin's waiting tags. */
+function failed(text, { admin = false } = {}) {
+  return { text, keyboard: kb([[admin ? btn('⏳ Waiting tags', `${NS}:wl`) : btn('🏪 Tag a shop', `${NS}:home`), btn('🏠 Menu', 'act:__back__')]]) };
+}
+
 /* ─────────────────────────────── screen 2 ─────────────────────────────── */
 
 /** The line that answers a shared position (it also takes the Share button down). */
@@ -522,7 +527,7 @@ function adminOpen(tag, c = {}) {
     rows.push([btn('❌ Reject', `${NS}:ar:${id}`)]);
   } else if (tag.customerId) {
     lines.push('Which category?');
-    rows.push(...chunk((tag.options || []).map((name, i) => btn(`${(mask >> i) & 1 ? '☑' : '☐'} ${cut(name, 18)}`, `${NS}:av:${id}:${maskToText(mask ^ (1 << i))}`)), 3));
+    rows.push(...chunk((tag.options || []).map((name, i) => btn(`${(mask >> i) & 1 ? '☑' : '☐'} ${cut(name, 18)}`, `${NS}:av:${id}:${maskToText(mask ^ (1 << i))}:${tag.rev}`)), 3));
     const picked = ticksOf(tag.options, mask);
     if (picked.length) rows.push([btn(cut(`✅ Approve under ${picked.join(', ')}`, 60), `${NS}:ok:${id}:${tag.rev}:${maskToText(mask)}`)]);
     rows.push([btn('👤 Change customer', `${NS}:an:${id}`), btn('❌ Reject', `${NS}:ar:${id}`)]);
@@ -547,7 +552,7 @@ function adminOld(tag, c = {}) {
 function adminRejectAsk(tag) {
   return {
     text: [`❌ Reject ${label(tag.id)} · ${whoAndPlace(tag)}?`, 'Pick the reason. The person who tagged is told.'].join('\n'),
-    keyboard: kb([...chunk(REJECT_REASONS.map((r, k) => btn(r, `${NS}:ax:${tag.id}:${k}`)), 2), [btn('⬅ Back', `${NS}:av:${tag.id}:0`)]]),
+    keyboard: kb([...chunk(REJECT_REASONS.map((r, k) => btn(r, `${NS}:ax:${tag.id}:${k}:${tag.rev}`)), 2), [btn('⬅ Back', `${NS}:av:${tag.id}:0`)]]),
   };
 }
 
@@ -649,7 +654,7 @@ module.exports = {
   unsentReminder, waitingReminder, sweptNotice,
   NS, PER_PAGE, REJECT_REASONS, REMOVE_REASONS, SHARE_LABEL, NOT_AVAILABLE,
   label, when, day, clock, ago, cut, whoLine, whoShort, whoAndPlace, placeLabel, nearLines, isRough,
-  home, keyboardLine, notice, ackLine, who, shopPrompt, placePrompt,
+  home, keyboardLine, notice, failed, ackLine, who, shopPrompt, placePrompt,
   check, deleteAsk, receipt, ownReceipt, nextLine, keptLine, prospectOffer, alreadyListed, sentAll,
   savedList, sentLine, sentList, waitingMine,
   adminNotice, adminBundle, adminOpen, adminOld, adminRejectAsk, decidedText, taggerNotice, ownSavedNotice,

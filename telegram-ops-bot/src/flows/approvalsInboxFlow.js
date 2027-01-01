@@ -404,7 +404,7 @@ async function renderCategories(bot, chatId, userId) {
     rowsNow.push([{ text: '🏠 Menu', callback_data: 'act:__back__' }]);
     await render(bot, chatId, userId,
       `🛂 *Approvals*\n\n✅ _${tagsNow ? 'No request is waiting.' : 'Queue is clear — nothing waiting.'}_${tagsNow
-        ? '\n🏪 _Shop tags wait for approval below._' : ''}${decidedNow.length
+        ? `\n🏪 _${/\(\d+\)/.test(tagsNow.text) ? 'Shop tags wait for approval below.' : 'Shop tags could not be counted just now.'}_` : ''}${decidedNow.length
         ? `\n\n_${decidedNow.length} recent decision${decidedNow.length === 1 ? '' : 's'} below._` : ''}`,
       rowsNow);
     return;

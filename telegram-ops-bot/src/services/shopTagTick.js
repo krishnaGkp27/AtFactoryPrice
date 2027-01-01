@@ -3,9 +3,11 @@
 /**
  * TAG-1 — 🏪 Tag a Shop: the one tick (every five minutes, and shortly after a start).
  *
- *   1. What is OWED is sent: a waiting tag whose admins were not told, an admin's own saved tag
- *      the other admins were not told of, a decided tag whose tagger was not told. (The live
- *      taps send these at once; this is for a send that failed, or a restart in between.)
+ *   1. What is OWED is done: a waiting tag whose admins were not told (or one of them), an admin's
+ *      own saved tag the other admins were not told of, a decided tag whose tagger was not told,
+ *      a decided tag whose cards and maps are still open with an admin, a merge whose tags were
+ *      not moved. (The live taps do these at once; this is for a send that failed, or a restart
+ *      in between.)
  *   2. Once a day, in the morning window: saved tags that were never sent are deleted after
  *      Settings SHOP_TAG_DRAFT_DAYS and each person is told; a wait for a position that nobody
  *      answered is dropped.
@@ -14,9 +16,10 @@
  *   4. The ShopTags tab is rewritten from the database: when a change marked it, once after a
  *      start, and once a day.
  *
- * Every message is claimed before it is sent (the repository's claims, or the day's mark), so a
- * second tick or a second bot process sends nothing twice. Nothing here throws, and nothing
- * waits without a limit on the database.
+ * A card, a decision and a deletion are claimed row by row before they are sent, so a second tick
+ * or a second bot process sends none of them twice. The morning lines go by the day's mark, read
+ * and then written: two processes in the very same second (a deploy at that minute) would send
+ * them twice. Nothing here throws, and nothing waits without a limit on the database.
  */
 
 const logger = require('../utils/logger');
@@ -41,14 +44,30 @@ let _first = null;
 let _running = false;
 let _runningSince = 0;
 const STUCK_MS = 15 * 60 * 1000; // a tick that hangs on a call that never answers does not stop the next ones for ever
-let _lastLog = '';
+const _logged = new Map();
+const LOG_AGAIN_MS = 60 * 60 * 1000;
 let _bootSnapshot = false;
 const _doneDay = {};
 
+/** One line an hour for each thing that goes wrong, however many ticks it lasts. */
 function logOnce(line) {
-  if (line === _lastLog) return;
-  _lastLog = line;
+  const now = Date.now();
+  if (now - (_logged.get(line) || 0) < LOG_AGAIN_MS) return;
+  if (_logged.size > 50) _logged.clear();
+  _logged.set(line, now);
   logger.warn(`shopTagTick: ${line}`);
+}
+
+/**
+ * The tables are not there: the database could not be reached in the second the bot started, and the
+ * migrations run only then. They are run again (each is applied once, in a transaction), or the tile
+ * would say "try again in a few minutes" until the next restart.
+ */
+async function bringTables() {
+  try {
+    const res = await require('../db/migrations').migrate();
+    if (res && res.applied.length) logger.info(`shopTagTick: migrations applied late: ${res.applied.join(', ')}`);
+  } catch (e) { logOnce(`the migrations could not be run: ${shopTags.reasonOf(e)}`); }
 }
 
 /** Wait for a promise at most `ms`; after that answer `fallback` (the call itself is not cancelled). */
@@ -94,7 +113,12 @@ const tooOld = (at, now) => { const t = new Date(at || 0).getTime(); return Numb
 
 async function sendOwed(bot, out, now) {
   await shopTags.settleClaims();
+  await shopTags.settleMerges();
+  await shopTags.retryMissed(bot);
   const owed = await repo.owed({ graceSec: GRACE_SEC });
+  // marked as told with nothing on record: the bot stopped in between, the mark is given back first
+  const marked = (owed.waiting || []).filter((t) => t.adminsToldAt).map((t) => t.id);
+  if (marked.length) await shopTags.settleClaims(marked);
   const byTagger = new Map();
   for (const t of owed.waiting || []) {
     const key = String(t.by);
@@ -115,6 +139,12 @@ async function sendOwed(bot, out, now) {
   for (const t of owed.decided || []) {
     if (tooOld(t.decidedAt, now)) { await repo.claimTaggerTold(t.id); logOnce('a decision notice was given up after three days'); continue; }
     if (await shopTags.tellTagger(bot, t)) out.owed += 1;
+  }
+  // A decision whose clean-up was cut off (a restart, Telegram not reached): the cards that still
+  // offer a decided tag, and its maps, are closed now.
+  for (const t of owed.cardsLeft || []) {
+    if (tooOld(t.decidedAt, now)) await repo.forgetAdminCards(t.id, t.adminCards);
+    else await shopTags.closeCards(bot, t);
   }
 }
 
@@ -170,6 +200,7 @@ async function sweepOnce(bot, p, s, now, out) {
   if (_maybeGone.length) out.swept += await settleMaybeGone();
   if (_untold.length) await tellDeleted(bot, s.draftDays);
   if (await doneOn(JOB_SWEEP, p.day)) return;
+  try { await shopTags.repairMerged(); } catch (e) { logOnce(`merged customers were not looked up: ${shopTags.reasonOf(e)}`); }
   _maybeGone = await expiring(s.draftDays, now);
   let res;
   try {
@@ -258,9 +289,14 @@ async function tick(bot, { now = new Date() } = {}) {
       ['morning', () => morningOnce(bot, p, s, at, out)],
       ['snapshot', () => snapshot(p, at, out)],
     ];
+    let noTables = false;
     for (const [name, run] of steps) {
-      try { await run(); } catch (e) { logOnce(`${name} failed: ${shopTags.reasonOf(e)}`); }
+      try { await run(); } catch (e) {
+        noTables = noTables || !!(e && e.kind === 'not_ready');
+        logOnce(`${name} failed: ${shopTags.reasonOf(e)}`);
+      }
     }
+    if (noTables) await bringTables();
   } catch (e) {
     logOnce(`tick failed: ${shopTags.reasonOf(e)}`);
   } finally {
@@ -289,7 +325,7 @@ function stop() {
 function _reset() {
   stop();
   _running = false;
-  _lastLog = '';
+  _logged.clear();
   _bootSnapshot = false;
   _untold = [];
   _maybeGone = [];
