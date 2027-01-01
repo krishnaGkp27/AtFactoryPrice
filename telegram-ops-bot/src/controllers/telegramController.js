@@ -3631,7 +3631,12 @@ function showReceiptSummary(bot, chatId, userId, session) {
  */
 async function handleLocationMessage(bot, msg) {
   const userId = String(msg.from?.id || '');
-  if (!auth.isAllowed(userId)) return;
+  if (!auth.isAllowed(userId)) {
+    // Right after a restart the staff list may not be read yet, and a shared position was dropped
+    // without a word (TAG-1): wait for that first read, once. Later this costs nothing.
+    await require('../services/auditFinalPdf').ensureUsersRead().catch(() => {});
+    if (!auth.isAllowed(userId)) return;
+  }
   const session = sessionStore.get(userId);
   if (session && session.type === 'attendance_flow' && session.step === 'await_gps') {
     const attendanceFlow = require('../flows/attendanceFlow');
