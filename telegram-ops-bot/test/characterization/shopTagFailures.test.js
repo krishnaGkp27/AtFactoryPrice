@@ -738,14 +738,17 @@ test('tick: saved tags older than 14 days are deleted once a day and each person
 });
 
 // While the feature is switched off, or the bot is down, nobody can send a saved tag and no morning line goes out.
+/** The record of a morning's lines: its day, and what they said (the days a saved tag is kept, and when they went out). */
+const lineOn = (day, draftDays = 14, row = {}) => ({ status: 'ok', day, detail: { draftDays, at: new Date(lagos(day, '09:05')).toISOString() }, ...row });
 for (const [what, runs, first] of [
-  ['no morning line on the five days before', [{ status: 'ok', day: '2027-01-04', detail: { draftDays: 14 } }], 'warns'], // today's own line, a few seconds ago
-  ['a morning line that failed', [{ status: 'failed', day: '2027-01-02', detail: { draftDays: 14 } }], 'warns'],
-  ['a line on the Saturday before, its day as the driver gives it', [{ status: 'ok', day: new Date(2027, 0, 2), detail: { draftDays: 14 } }], 'deletes'],
-  ['a line on the Saturday before, its day as text', [{ status: 'ok', day: '2027-01-02', detail: { draftDays: 14 } }], 'deletes'],
-  ['the last line promised more days, and the number was made smaller since', [{ status: 'ok', day: '2027-01-02', detail: { draftDays: 30 } }, { status: 'ok', day: '2026-12-31', detail: { draftDays: 14 } }], 'warns'],
-  ['the last line named no day, because a saved tag was never deleted then', [{ status: 'ok', day: '2027-01-02', detail: { draftDays: 0 } }], 'warns'],
+  ['no morning line on the five days before', [lineOn('2027-01-04')], 'warns'], // today's own line, a few seconds ago
+  ['a morning line that failed', [lineOn('2027-01-02', 14, { status: 'failed' })], 'warns'],
+  ['a line on the Saturday before, its day as the driver gives it', [lineOn('2027-01-02', 14, { day: new Date(2027, 0, 2) })], 'deletes'],
+  ['a line on the Saturday before, its day as text', [lineOn('2027-01-02')], 'deletes'],
+  ['the last line promised more days, and the number was made smaller since', [lineOn('2027-01-02', 30), lineOn('2026-12-31')], 'warns'],
+  ['the last line named no day, because a saved tag was never deleted then', [lineOn('2027-01-02', 0)], 'warns'],
   ['a line with no number on record', [{ status: 'ok', day: '2027-01-02' }], 'warns'],
+  ['a line with no time on record', [{ status: 'ok', day: '2027-01-02', detail: { draftDays: 14 } }], 'warns'],
   ['no record of jobs at all', null, 'deletes'],
 ]) {
   test(`tick: ${what}: the first morning ${first}`, async (t) => {
@@ -761,7 +764,7 @@ for (const [what, runs, first] of [
     assert.deepEqual([out.swept, statuses(), sent(ABDUL)], [0, ['1 saved'], ['🗂 1 shop tag is saved and not sent. T-0001 is deleted tomorrow.']]);
     later(5 * MIN);
     assert.equal((await tick()).swept, 0, 'and not five minutes later either');
-    known = [...runs.filter((r) => r.day !== '2027-01-04'), { status: 'ok', day: '2027-01-04', detail: { draftDays: 14 } }]; // the line of that morning
+    known = [...runs.filter((r) => r.day !== '2027-01-04'), lineOn('2027-01-04')]; // the line of that morning
     clock = lagos('2027-01-05', '09:00');
     assert.equal((await tick()).swept, 1);
     assert.deepEqual([statuses(), sent(ABDUL).length], [[], 2]);
@@ -771,7 +774,7 @@ for (const [what, runs, first] of [
 test('tick: whether anybody was warned cannot be asked: nothing is deleted until it can be', async (t) => {
   const jobs = src('repositories/jobRunsRepository');
   let down = true;
-  t.mock.method(jobs, 'since', async () => { if (down) throw new Error('database down'); return [{ status: 'ok', day: '2027-01-02', detail: { draftDays: 14 } }]; });
+  t.mock.method(jobs, 'since', async () => { if (down) throw new Error('database down'); return [lineOn('2027-01-02')]; });
   await put(ABDUL, { at: LONG_AGO });
   clock = TEN;
   assert.equal((await tick()).swept, 0);
@@ -823,6 +826,32 @@ test('tick: a tag saved after the last morning line before its day gets a line o
   await tick();
   assert.deepEqual([sent(ABDUL), statuses()], [['🗂 1 shop tag is saved and not sent. T-0001 is deleted tomorrow.'], ['1 saved']]);
   assert.deepEqual(await mornings(ABDUL, '05'), [[DELETED.replace('10-Dec-2026', '01-Jan-2027').replace('14 days', '3 days')]]);
+});
+
+test('tick: two tags saved a day apart over a weekend: the later one is named before it goes, though Saturday\'s line spoke of the first', async (t) => {
+  jobsKept(t);
+  await put(ABDUL, { at: lagos('2026-12-26', '12:00') }); // a Saturday
+  await put(ABDUL, { at: lagos('2026-12-27', '12:00'), name: 'Danjuma Stores' }); // and that Sunday
+  const gone = (tag, name, day) => `🗂 Your saved shop tag ${tag} (${name}, ${day}) was not sent in 14 days and was deleted.`;
+  assert.deepEqual(await mornings(ABDUL, '08', '09', '10', '11', '12'), [
+    ['🗂 2 shop tags are saved and not sent. T-0001 is deleted in 2 days.'],
+    ['🗂 2 shop tags are saved and not sent. T-0001 is deleted tomorrow.'],
+    [gone('T-0001', 'Bello Fabrics', '26-Dec-2026')], // Sunday: no line goes out
+    ['🗂 1 shop tag is saved and not sent. T-0002 is deleted tomorrow.'],
+    [gone('T-0002', 'Danjuma Stores', '27-Dec-2026')],
+  ]);
+});
+
+test('tick: two people\'s tags are due on one morning and the last line named only one of them: both wait a day, and both are told', async (t) => {
+  jobsKept(t);
+  await put(ABDUL, { at: lagos('2026-12-21', '12:00') });
+  await put(BALA, { at: lagos('2026-12-22', '09:30'), shop: 'Blue gate' });
+  await mornings(ABDUL, '04');
+  clock = lagos('2027-01-05', '10:00'); // the bot is late that morning
+  assert.equal((await tick()).swept, 0);
+  assert.deepEqual([sent(ABDUL).at(-1), sent(BALA).at(-1)], ['🗂 1 shop tag is saved and not sent. T-0001 is deleted tomorrow.', '🗂 1 shop tag is saved and not sent. T-0002 is deleted tomorrow.']);
+  clock = lagos('2027-01-06', '09:05');
+  assert.equal((await tick()).swept, 2);
 });
 
 test('tick: the record of the morning lines never answers: nothing is deleted, and the day goes on', async (t) => {
@@ -1129,7 +1158,7 @@ async function life(t) {
     () => { failing('unknown', { landed: true }); return share(ABDUL, { message_id: 6001 }); }, () => share(ABDUL, { message_id: 6001 }), () => share(ABDUL), () => share(BALA),
     // T-0004: an admin's own. Then, 15 days on, T-0003 is deleted, and the tab is written
     () => tile(KRISHNA), () => share(KRISHNA), () => tap(KRISHNA, 'Danjuma Stores'), () => tap(KRISHNA, '☐ Chinos'), () => tap(KRISHNA, '✅ Save'),
-    () => { t.mock.method(src('repositories/jobRunsRepository'), 'since', async () => [{ status: 'ok', day: '2027-01-18', detail: { draftDays: 14 } }]); later(15 * DAY + 120 * MIN); return tick(); }, // a morning line went out before
+    () => { t.mock.method(src('repositories/jobRunsRepository'), 'since', async () => [lineOn('2027-01-18')]); later(15 * DAY + 120 * MIN); return tick(); }, // a morning line went out before
   ]) {
     await step();
     for (const id of PEOPLE) kept.sessions.push(print(sessionStore.get(id)));
