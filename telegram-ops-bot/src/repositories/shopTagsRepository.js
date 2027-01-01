@@ -1773,6 +1773,9 @@ function available() {
   return Boolean(pool.isEnabled()) || _useMemory;
 }
 
+/** PostgreSQL's code for a deadlock: the whole transaction was undone. */
+const DEADLOCK = '40P01';
+
 /**
  * Validate, then run one operation on the store of this call.
  * @param {'read'|'write'} kind  @param {string} op a key of PG and MEM
@@ -1782,8 +1785,15 @@ async function call(kind, op, argsOf) {
   const onPg = Boolean(pool.isEnabled());
   if (!onPg && !_useMemory) throw new ShopTagError('unavailable');
   const args = argsOf();
-  if (onPg) return run(kind, (q) => PG[op](q, ...args));
-  return viaTwin(op, args);
+  if (!onPg) return viaTwin(op, args);
+  const once = () => run(kind, (q) => PG[op](q, ...args));
+  try { return await once(); } catch (e) {
+    // Two calls that reached for the same rows in another order (the daily deletion and a person's
+    // tap, or two bot processes at a deploy): PostgreSQL ends one of them and undoes ALL of it. It is
+    // simply done again, once.
+    if (!e || e.code !== DEADLOCK) throw e;
+    return once();
+  }
 }
 
 /* ── the API ───────────────────────────────────────────────────────── */

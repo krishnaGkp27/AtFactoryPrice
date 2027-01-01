@@ -338,7 +338,9 @@ async function start(bot, chatId, userId, messageId = null) {
     const p = await admit(bot, chatId, uid);
     if (!p) return true;
     const facts = await homeFacts(p);
+    await _ending.get(uid); // an earlier end, still on its way, must not fall on the wait opened now
     const open = await repo.openWait(uid);
+    _ending.delete(uid);
     // Only now, when the tile can open: no attendance step and no other flow's typed step may take
     // what comes next, so a live flow is ended as a section tap ends it (its own messages come
     // down, never the tapped one). And this person's earlier screen 1, also from before a restart.
@@ -369,10 +371,32 @@ async function dropAgainLine(bot, chatId, uid) {
   await drop(bot, chatId, m);
 }
 
-/** Nothing of this person waits for a position any more. Never awaited by others, never throws. */
-async function endWait(uid) {
+/** The end of a person's wait that is still on its way to the database, or did not get there: uid → Promise<did it land> (memory). */
+const _ending = new Map();
+
+/**
+ * Nothing of this person waits for a position any more. Never throws, and whoever draws another
+ * screen does not wait for it: what asks for the wait next does (`endLanded`), so an end that is
+ * slow never falls on a wait that was opened after it.
+ */
+function endWait(uid) {
   _again.delete(uid);
-  try { if (repo.available()) await repo.endWait(uid); } catch (e) { logger.warn(`shopTagFlow: a wait was not ended: ${shopTags.reasonOf(e)}`); }
+  if (!repo.available()) return Promise.resolve(false);
+  const before = _ending.get(uid) || Promise.resolve();
+  const mine = before.then(() => repo.endWait(uid)).then(() => {
+    if (_ending.get(uid) === mine) _ending.delete(uid);
+    return true;
+  }, (e) => { logger.warn(`shopTagFlow: a wait was not ended: ${shopTags.reasonOf(e)}`); return false; });
+  _ending.set(uid, mine);
+  return mine;
+}
+
+/** An earlier end of this person's wait has landed, or is done now. Throws as the store does when it cannot be. */
+async function endLanded(uid) {
+  const mine = _ending.get(uid);
+  if (!mine || await mine) return;
+  await repo.endWait(uid);
+  if (_ending.get(uid) === mine) _ending.delete(uid);
 }
 
 /**
@@ -451,6 +475,7 @@ async function handleLocation(bot, msg) {
   return inTurn(uid, () => guarded(bot, chatId, 'position', async () => {
     let wait;
     try {
+      await endLanded(uid);
       wait = await repo.positionWait(uid, { messageId: Number.isInteger(msg.message_id) ? msg.message_id : undefined, ...WINDOWS });
     } catch (e) {
       // Whether a tag waits cannot be asked: answer only who is known to have the tile open. A
@@ -1234,12 +1259,14 @@ async function handleCallback(bot, cq) {
         const other = sessionStore.get(uid);
         if (other && /^attendance/.test(String(other.type))) await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId);
         let armed;
+        await _ending.get(uid); // as at the tile: an earlier end must not fall on this wait
         try { armed = await repo.armPosition(id, uid); } catch (e) {
           if (!isTagError(e) || e.kind !== 'unknown') throw e;
           await toast('That did not go through. Tap 📡 Share again once more.', true); // nothing was to be saved by this tap
           break;
         }
         if (!armed) { await showTag(bot, chatId, p, tag, { messageId }); break; }
+        _ending.delete(uid);
         // only this tag waits for a position now: the tile's two messages, if they stand, would say otherwise
         await takeScreen1Down(bot, chatId, uid);
         await drop(bot, chatId, tag.ui && tag.ui.kb);
