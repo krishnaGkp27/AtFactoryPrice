@@ -166,7 +166,7 @@ test.beforeEach(() => {
   repo._internals.useMemory(true);
   repo._internals.reset();
   shopTags._internals.resetEnabled();
-  src('flows/shopTagFlow')._internals.screen1.clear();
+  src('flows/shopTagFlow')._internals.screen1.clear(); src('flows/shopTagFlow')._internals.drawn.clear();
   for (const uid of [...STAFF, HAUWA, ILIYA]) { sessionStore.clear(uid); navGuard.rememberHub(uid, null); }
 });
 
@@ -366,7 +366,10 @@ test('a menu tapped in a group takes the tile down in the person\'s own chat, an
 for (const [what, between] of [
   ['the tile opened after it', () => open(ABDUL, '👥 CRM', TILE)],
   ['a shop\'s name asked for after it', async () => { await open(ABDUL, '👥 CRM', TILE); await share(ABDUL); await press(ABDUL, '⏳ Add customer later'); }],
-  ['another screen of the bot open after it', async () => { sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'design', cart: [] }); }],
+  ['another screen of the bot open after it', async () => {
+    const { message_id: id } = await bot.sendMessage(ABDUL, 'Select design', {});
+    sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'design', cart: [], flowMessageId: id });
+  }],
 ]) {
   test(`an older card of Mark Attendance, ${what}: its place still takes the position for attendance, and no tag does`, async () => {
     settings(KANO);
@@ -378,7 +381,7 @@ for (const [what, between] of [
     const place = card.markup.inline_keyboard.flat().find((b) => b.text === '📍 Kano Office');
     await controller.handleCallbackQuery(bot, { id: 'old', data: place.callback_data, from: { id: Number(ABDUL) }, message: { chat: { id: Number(ABDUL), type: 'private' }, message_id: card.id } });
     assert.deepEqual([sessionStore.get(ABDUL).type, sessionStore.get(ABDUL).step], ['attendance_flow', 'await_gps']);
-    assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t)));
+    assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t) || t === 'Select design'), 'that other screen is gone, as after a tap on the tile');
     await share(ABDUL);
     assert.deepEqual([marked(), tags().length], [[`${ABDUL} present Kano Office`], before]);
   });
@@ -395,6 +398,49 @@ for (const [what, between] of [
     assert.ok(!calls.some((c) => /NOT saving|Could not mark/.test(String(c.args.text))), 'no false alarm to the admins');
   });
 }
+
+/** Hold one step of a tap until `go()`. */
+function held(object, name, when = () => true) {
+  const real = object[name];
+  let go; const gate = new Promise((r) => { go = r; });
+  object[name] = async (...a) => { if (!when(...a)) return real.apply(object, a); object[name] = real; const out = await real.apply(object, a); await gate; return out; };
+  return go;
+}
+for (const [what, hold] of [
+  ['while the tile still asks the database', () => held(repo, 'openWait')],
+  ['while the tile\'s card is being drawn', () => held(bot, 'sendMessage', (chatId, text) => text === SCREEN_1[1])],
+]) {
+  test(`📍 Mark Attendance is tapped ${what}: the later tap wins, and the position marks attendance`, async () => {
+    settings(KANO);
+    await type(ABDUL, '/menu');
+    const menu = last(ABDUL);
+    const go = hold();
+    const tile = forge(ABDUL, 'act:tag_shop', menu.mid);
+    for (let i = 0; i < 40; i += 1) await new Promise((r) => { setImmediate(r); });
+    await open(ABDUL, '📍 Mark Attendance'); // from the menu he typed meanwhile
+    go(); await tile;
+    assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t)), reads(ABDUL).join(' | '));
+    await press(ABDUL, '📍 Kano Office');
+    assert.equal(shareButton(ABDUL), true);
+    await share(ABDUL);
+    assert.deepEqual([marked(), tags().filter((t) => !t.includes(' open '))], [[`${ABDUL} present Kano Office`], []]);
+  });
+}
+
+test('an older place of Mark Attendance is tapped while the tile\'s card is being drawn: the Share button of attendance stays', async () => {
+  settings(KANO);
+  await open(ABDUL, '📍 Mark Attendance');
+  const card = last(ABDUL); const place = button(ABDUL, '📍 Kano Office');
+  sessionStore.clear(ABDUL); // a restart
+  const go = held(bot, 'sendMessage', (chatId, text) => text === SCREEN_1[1]);
+  const tile = forge(ABDUL, 'act:tag_shop', 900);
+  for (let i = 0; i < 40; i += 1) await new Promise((r) => { setImmediate(r); });
+  await forge(ABDUL, place.data, card.mid);
+  go(); await tile;
+  assert.deepEqual([shareButton(ABDUL), reads(ABDUL).some((t) => SCREEN_1.includes(t))], [true, false]);
+  await share(ABDUL);
+  assert.deepEqual([marked(), tags().filter((t) => !t.includes(' open '))], [[`${ABDUL} present Kano Office`], []]);
+});
 
 test('an older card of Mark Attendance with nothing open after it marks too, with no verification asked for', async () => {
   settings({ ATTENDANCE_VERIFY_MODE: 'none', ATTENDANCE_LOCATIONS: 'Kano Office,Lagos Office' });
