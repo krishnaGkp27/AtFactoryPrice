@@ -581,9 +581,20 @@ const rowsOf = (r) => (r && Array.isArray(r.rows) ? r.rows : []);
 const moved = (r) => rowsOf(r).length === 1;
 const countOf = (r) => num(rowsOf(r)[0] && rowsOf(r)[0].n);
 
+/**
+ * What one person waits for is changed by one call at a time. Two that overlap
+ * (two bot processes during a deploy) would not see each other's row, and both
+ * an `open` row and an armed tag would wait: the position of a new shop would
+ * then land on the old tag. So each locks the person's unsent rows first.
+ */
+const lockUnsent = (q, by) => q(`SELECT id FROM shop_tags
+                                  WHERE tagged_by = $1::bigint AND status IN ('open', 'saved')
+                                  ORDER BY id FOR UPDATE`, [by]);
+
 /** The statements, one function per API call. `q` is the transaction's query. */
 const PG = {
   async openWait(q, by) {
+    await lockUnsent(q, by);
     await q(`UPDATE shop_tags SET await_position_at = NULL
               WHERE tagged_by = $1::bigint AND status = 'saved' AND await_position_at IS NOT NULL`, [by]);
     const r = await q(`INSERT INTO shop_tags (status, tagged_by) VALUES ('open', $1::bigint)
@@ -594,6 +605,7 @@ const PG = {
   },
 
   async armPosition(q, id, by) {
+    await lockUnsent(q, by);
     const r = await q(`UPDATE shop_tags SET await_position_at = now()
                         WHERE id = $1::bigint AND tagged_by = $2::bigint AND status = 'saved'
                        RETURNING id`, [id, by]);

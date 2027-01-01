@@ -3648,6 +3648,8 @@ async function handleLocationMessage(bot, msg) {
     await attendanceAdminFlow.handleLocation(bot, msg);
     return;
   }
+  // Mark Attendance is open at another of its steps (its places, its photo): nobody's, as before.
+  if (session && session.type === 'attendance_flow') return;
   // TAG-1 — no attendance step waits: the position is 🏪 Tag a Shop's, when that person opened
   // the tile (the flow keeps that in the database, so it is asked with no session too).
   await require('../flows/shopTagFlow').handleLocation(bot, msg);

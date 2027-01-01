@@ -91,6 +91,7 @@ async function isWorkingDay(weekday) {
 const tooOld = (at, now) => { const t = new Date(at || 0).getTime(); return Number.isFinite(t) && now - t > GIVE_UP_MS; };
 
 async function sendOwed(bot, out, now) {
+  await shopTags.settleClaims();
   const owed = await repo.owed({ graceSec: GRACE_SEC });
   const byTagger = new Map();
   for (const t of owed.waiting || []) {

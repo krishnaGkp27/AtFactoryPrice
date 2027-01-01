@@ -67,45 +67,53 @@ async function person(userId) {
 
 /* ─────────────────────────────── settings ─────────────────────────────── */
 
-let _lastEnabled = null;
+/** The Settings map as it was last READ in this process (null = never yet). */
+let _lastMap = null;
 
 const num = (v, d) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : d;
 };
+const within = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const DAYS_MAX = 3650;
+
+/**
+ * Read strictly: while the Settings sheet cannot be read the last map read stands. A lenient read
+ * would answer the in-code defaults: a feature switched off would come on, and a saved tag the
+ * owner keeps for 60 days would be deleted after 14.
+ */
+async function readMap() {
+  try {
+    _lastMap = await require('../repositories/settingsRepository').getAllStrict();
+  } catch (_) { /* the last map read stands */ }
+  return _lastMap;
+}
 
 const OFF_WORDS = ['off', 'no', 'none', 'false', 'zero', 'disabled'];
 
 /**
- * Is tagging switched on (Settings SHOP_TAG_ENABLED)? Read strictly: while the
- * Settings sheet cannot be read the last value read stands, and until it was
- * read once in this process the answer is null = not known, which every caller
- * treats as "not available" (a feature switched off for a restore stays off
- * through an outage and a restart; a lenient read would answer the in-code
- * default, which is on). An empty cell, or a word that is not one of "off", is on.
+ * Is tagging switched on (Settings SHOP_TAG_ENABLED)? Until the sheet was read once in this
+ * process the answer is null = not known, which every caller treats as "not available" (a
+ * feature switched off for a restore stays off through an outage and a restart). An empty cell,
+ * or a word that is not one of "off", is on.
  * @returns {Promise<boolean|null>}
  */
 async function enabled() {
-  const settingsRepository = require('../repositories/settingsRepository');
-  try {
-    const s = await settingsRepository.getAllStrict();
-    const v = s.SHOP_TAG_ENABLED;
-    _lastEnabled = !(OFF_WORDS.includes(String(v === undefined || v === null ? '' : v).trim().toLowerCase()) || num(v, 1) === 0);
-  } catch (_) { /* the last value read stands */ }
-  return _lastEnabled;
+  const s = await readMap();
+  if (!s) return null;
+  const v = s.SHOP_TAG_ENABLED;
+  return !(OFF_WORDS.includes(String(v === undefined || v === null ? '' : v).trim().toLowerCase()) || num(v, 1) === 0);
 }
 
-/** The feature's numbers. Never throws (the plain Settings read answers its defaults). */
+/** The feature's numbers, each held to what the store takes. Never throws. */
 async function settings() {
-  const settingsRepository = require('../repositories/settingsRepository');
-  let s = {};
-  try { s = await settingsRepository.getAll(); } catch (_) { s = {}; }
+  const s = (await readMap()) || {};
   return {
-    nearM: Math.max(0, num(s.SHOP_TAG_NEAR_M, 50)),
+    nearM: within(num(s.SHOP_TAG_NEAR_M, 50), 0, 100000),
     roughM: Math.max(0, num(s.SHOP_TAG_ROUGH_M, 100)),
-    draftDays: Math.max(1, num(s.SHOP_TAG_DRAFT_DAYS, 14)),
-    decidedDays: Math.max(0, num(s.SHOP_TAG_DECIDED_DAYS, 30)),
-    reminderHour: Math.min(17, Math.max(6, num(s.SHOP_TAG_REMINDER_HOUR, 9))),
+    draftDays: within(num(s.SHOP_TAG_DRAFT_DAYS, 14), 1, DAYS_MAX),
+    decidedDays: within(num(s.SHOP_TAG_DECIDED_DAYS, 30), 0, DAYS_MAX),
+    reminderHour: within(num(s.SHOP_TAG_REMINDER_HOUR, 9), 6, 17),
   };
 }
 
@@ -143,8 +151,8 @@ async function customerList(p) {
   if (p.isAdmin) return { kind: 'list', customers: all };
   const transferAudience = require('./transferAudience');
   const customerScope = require('./customerScope');
-  const area = await transferAudience.areaOf(p.id);
-  if (area === null) return { kind: 'list', customers: all };
+  // by the Users row alone: an admin of the Users sheet only is an employee here
+  const area = await transferAudience.areaOfRow(p.user);
   if (!area.size) return { kind: 'none' };
   const stores = [...area.values()];
   return { kind: 'list', customers: all.filter((c) => stores.some((s) => customerScope.inStore(c, s))) };
@@ -259,9 +267,36 @@ function markSheetDirty() {
 }
 
 /**
+ * Claims that must be given back before anybody is told: one whose outcome is not known (the line
+ * broke: the mark may stand with nobody told), or one that could not be given back. The tick
+ * settles them (`settleClaims`) and then sends what is owed: a message twice is better than none.
+ */
+const _unsure = { admins: new Set(), tagger: new Set() };
+
+async function giveBack(kind, ids) {
+  for (const id of ids) _unsure[kind].add(id);
+  try {
+    if (kind === 'admins') await repo.releaseAdminsTold(ids);
+    else for (const id of ids) await repo.releaseTaggerTold(id);
+    for (const id of ids) _unsure[kind].delete(id);
+  } catch (_) { /* the next tick tries again */ }
+}
+
+/** Give back every claim left open (the tick, before it asks what is owed). Never throws. */
+async function settleClaims() {
+  for (const kind of Object.keys(_unsure)) if (_unsure[kind].size) await giveBack(kind, [..._unsure[kind]]);
+}
+
+/** A claim threw: when its outcome is not known it is settled by the next tick, not now (it may still land). */
+function claimLost(kind, ids, e) {
+  if (e && e.kind === 'unknown') for (const id of ids) _unsure[kind].add(id);
+  logger.warn(`shopTags: a claim failed: ${e && e.message}`);
+}
+
+/**
  * Tell every other admin that tags wait. Claimed first (so the tick and a live Send never both
- * send), recorded per card, and released when NOBODY could be reached, so the tick tries again.
- * Three tags or more of one person = ONE message an admin. Never throws.
+ * send), recorded per card, and given back for each tag NOBODY could be told of, so the tick tries
+ * again. Three tags or more of one person = ONE message an admin. Never throws.
  * @param {object} bot
  * @param {object[]} tags waiting tag views, all of one tagger
  * @returns {Promise<{claimed:number, reached:number}>}
@@ -273,20 +308,21 @@ async function tellAdminsWaiting(bot, tags) {
   try {
     claimed = await repo.claimAdminsTold(tags.map((t) => t.id));
   } catch (e) {
-    logger.warn(`shopTags: admins' cards not claimed: ${e && e.message}`);
+    claimLost('admins', tags.map((t) => t.id), e);
     return out;
   }
   const mine = tags.filter((t) => claimed.includes(t.id));
   out.claimed = mine.length;
   if (!mine.length) return out;
   const admins = adminsExcept([mine[0].by]);
+  const untold = new Set(mine.map((t) => t.id));
   try {
     const s = await settings();
     if (mine.length >= BUNDLE_FROM) {
       const names = await namesFor([mine[0].by], bot);
       const card = cards.adminBundle(mine.length, names[mine[0].by]);
       for (const a of admins) {
-        try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.reached += 1; }
+        try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.reached += 1; untold.clear(); }
         catch (e) { logger.warn(`shopTags: bundle to admin failed: ${e && e.message}`); }
       }
     } else {
@@ -298,6 +334,7 @@ async function tellAdminsWaiting(bot, tags) {
           try {
             const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
             out.reached += 1;
+            untold.delete(tag.id);
             if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
           } catch (e) { logger.warn(`shopTags: card to admin failed: ${e && e.message}`); }
         }
@@ -306,9 +343,7 @@ async function tellAdminsWaiting(bot, tags) {
   } catch (e) {
     logger.warn(`shopTags: admins' cards: ${e && e.message}`);
   }
-  if (!out.reached && admins.length) {
-    try { await repo.releaseAdminsTold(mine.map((t) => t.id)); } catch (_) { /* the claim stands; the tag is in the waiting list */ }
-  }
+  if (untold.size && admins.length) await giveBack('admins', [...untold]);
   return out;
 }
 
@@ -316,7 +351,7 @@ async function tellAdminsWaiting(bot, tags) {
 async function tellTagger(bot, tag) {
   if (!bot || !tag || tag.ownAdmin) return false;
   let mine = false;
-  try { mine = await repo.claimTaggerTold(tag.id); } catch (_) { return false; }
+  try { mine = await repo.claimTaggerTold(tag.id); } catch (e) { claimLost('tagger', [tag.id], e); return false; }
   if (!mine) return false;
   try {
     const names = await namesOfTag(tag, [], bot);
@@ -324,7 +359,7 @@ async function tellTagger(bot, tag) {
     return true;
   } catch (e) {
     logger.warn(`shopTags: notice to the tagger failed: ${e && e.message}`);
-    try { await repo.releaseTaggerTold(tag.id); } catch (_) { /* it stays claimed: the decision is on their list */ }
+    await giveBack('tagger', [tag.id]);
     return false;
   }
 }
@@ -333,19 +368,20 @@ async function tellTagger(bot, tag) {
 async function tellAdminsOwnSave(bot, tag) {
   if (!bot || !tag) return 0;
   let claimed = [];
-  try { claimed = await repo.claimAdminsTold([tag.id]); } catch (_) { return 0; }
+  try { claimed = await repo.claimAdminsTold([tag.id]); } catch (e) { claimLost('admins', [tag.id], e); return 0; }
   if (!claimed.length) return 0;
   const admins = adminsExcept([tag.by]);
   let reached = 0;
   try {
-    const names = await namesFor([tag.by], bot);
+    // who saved it is who approved it: rule 27's form of the name
+    const names = await namesFor([tag.by], bot, { approver: true });
     const text = cards.ownSavedNotice(tag, names);
     for (const a of admins) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
       catch (e) { logger.warn(`shopTags: own-save notice failed: ${e && e.message}`); }
     }
   } catch (e) { logger.warn(`shopTags: own-save notice: ${e && e.message}`); }
-  if (!reached && admins.length) { try { await repo.releaseAdminsTold([tag.id]); } catch (_) { /* stays claimed */ } }
+  if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
 }
 
@@ -410,7 +446,7 @@ module.exports = {
   isRailwayAdmin, adminsExcept, person, enabled, settings,
   customerList, orderCustomers, searchCustomers, liveCustomer, categories,
   namesFor, namesOfTag, nearOf,
-  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty,
+  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged,
-  _internals: { isActiveCustomer, resetEnabled: () => { _lastEnabled = null; } },
+  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure },
 };
