@@ -1,8 +1,10 @@
 # EXS-1 — the employee's expense list, pasted as it is
 
 **Status: PROPOSAL, second version (30-Dec-2026), after an independent review. Nothing is built.
-The owner: "No implementation before final sign-off."** Three questions are asked of him (§11); the
-build starts only on his word.
+The owner: "No implementation before final sign-off."** Three questions were asked of him (§11). On
+01-Jan-2027 he answered them with the recommendations and asked for a reduced record tab and a check
+per line, with a final conclusion before his final sign-off: see **§15**, which replaces §8 and the
+record's columns of §6 once he signs off. The build starts only on his word.
 
 Every figure, name and purpose in this file is made up: the repository is public.
 
@@ -365,7 +367,7 @@ callbacks live under `pay:` and are added to the callback registry in CLAUDE.md.
 5. **An approval card over 4,096 characters reaches no admin** while the requester reads "Sent for
    approval" and 🔔 Remind approvers answers "Reminder sent" (the send result is never read).
 6. **Money cells are read back as shown**: with a thousands format on PaymentRequests column G,
-   17,600 would read as 17. Whether the live column carries such a format was not checked.
+   12,500 would read as 12. Whether the live column carries such a format was not checked.
 7. **The Payments door and the typed customer line act in a group chat** when used there.
 
 ## 14. How this was checked, and what was not
@@ -383,3 +385,307 @@ callbacks live under `pay:` and are added to the callback registry in CLAUDE.md.
 - The tape app's text export is known from ONE sample; its manual pages could not be opened from the
   build machine. Three more real pastes (another phone, an iPhone if any, one with a subtotal or a
   note line) would test the reader on real lists before the build.
+
+## 15. Addendum of 01-Jan-2027: the owner's answers, the reduced record, and the check per line
+
+**Status: DRAFT 2, under a second independent attack. Nothing is built. This section replaces §8
+("The same lines twice") and the record's columns of §6 once the owner signs off; until then §8 and §6
+stand as the earlier proposal.**
+
+### 15.1 The owner's words (01-Jan-2027)
+
+> "How will the employee expenses tab be stored in the sheet? Can you give me a reduced format?
+> Go ahead with the recommendation and the fix as you have proposed.
+>
+> I also want you to understand how and what expenses per line are given or pasted by a particular
+> employee being reconciled. For example, the expenses in the last paste have transportation money asked
+> for, and again, the same transportation money is asked for in the new one. Can we do some
+> reconciliation over that so no duplicate payments are raised and being paid to that employee? How are
+> we going to avoid it? Let me know your final conclusion before I give you final sign-off."
+
+Read as:
+
+- **The three questions of §11 are answered with the recommendations:** a NEW list after each one that
+  was sent; TWO admins; yes to the new tab, in a reduced form.
+- **"The fix as you have proposed"** = the older faults named to him on 30-Dec are fixed with the build:
+  the reject-reason step of a supply request that never ends (`approvalEvents.js`, ask-first: this is
+  his word for it, to be named again at the sign-off), the ✔ Mark Done double tap, and the "Approved"
+  label of a payment finance declined.
+- **Still owed before any code:** his final sign-off, after the final conclusion on the reduced tab and
+  on the check per line.
+
+### 15.2 What the first attack showed (four critics, four second readers, 01-Jan-2027)
+
+The first draft of the check compared a line's words and amount (and its day when one was written) and
+refused the same line again. 40 findings, none refuted.
+
+- **Too weak.** Of 103 ways of asking one expense a second time it refused 25, marked 20 and let 56 pass
+  with nothing said. The owner's own case passed as soon as the day was written another way (in
+  figures, as a bare number, as a weekday) or left out; in the one real list about half of the spent
+  lines name no day.
+- **Too strict.** An honest second purchase of the same thing at the same price was refused: 23 to 52%
+  of honest lists in three weeks for the writing habit of the real list, more when one list covers
+  several days; and the rule "the same line twice in one list" refused lists that cover several days.
+- **Its cards led honest staff wrong** in two cases: a correction of a list that still waits (the
+  corrected line went out alone as a second list), and an old received line left in the list.
+- **Money received** is the employee's own statement: a received line left out, written smaller, or
+  written with a plus pays him that money again, and no check of lines can see it.
+- **Preconditions in today's payment code** (§15.6), several of them live faults for every payment: a
+  paid payment can be turned into "declined"; a request can be rejected while its payment is already
+  approved and is then still paid; a pasted list is taken as the reject reason of a supply request; a
+  Submit whose queue write fails leaves a payment row that blocks every retry.
+
+What tells a new expense from a repeat is its DAY, and only a day written ON THE LINE stays with the
+line inside the employee's own list: a line carried over keeps its old day. Draft 2 is built on that.
+
+### 15.3 The rule
+
+#### 15.3.1 Every spent line says its day
+
+A spent line (+) must name ONE day, with the month as a word: `bus 31Dec`, `31 Dec`, `31st
+December`, `Dec 31`, `31-Dec-26`. The bot reads it as a full date: with no year written, the latest
+such date on or before the day of the paste (Lagos).
+
+Not sent, and the line is named with what to do:
+
+| The line | Card says |
+|---|---|
+| names no day the bot can read (none, or `28/12`, `28th`, `Monday`) | write the day it was spent, like `bread 31Dec` |
+| names a day that has not come | `5 Jan has not come` |
+| names a day more than `EXPENSE_LINE_MAX_DAYS_BACK` (90) days back | `more than 90 days back` |
+| names two or more days (`taxi 28-29Dec`, `26 and 27 Dec`) | one line for each day |
+
+A day expression that has not come or is too old is not taken for the line's day; if the line also
+names a good day, that one counts (`May 2 plates 31Dec` on 31 Dec is a line for 31 Dec).
+Received lines (−) need no day.
+
+#### 15.3.2 The same line again is not sent
+
+A spent line is identified by its day, its amount (whole kobo) and its words (letters and digits
+in the order written; capitals, spaces, dots, accents, invisible characters and look-alike letters
+do not count; two groups of digits stay apart; the day words are taken out).
+
+- The same day, amount and words as a line of one of HIS lists that still counts (it waits, is
+  approved and with finance, or was paid): the list is not sent. The card names the lines and the
+  earlier list by its day and state.
+- The same day, amount and words twice inside one list: not sent; both line numbers named.
+- No window is needed: the day is a full date, so the comparison is with every list of his that
+  counts (a day can be at most 90 days back).
+
+A list that an admin rejected or finance declined does not count: its lines may be sent again.
+
+Which lists count is read from BOTH rows, the payment row first: payment `approved` or `done`
+always counts (whatever the request row says); then `declined` frees; then `rejected` on either
+row frees; otherwise waiting counts. A state that cannot be read counts (fail closed).
+
+#### 15.3.3 A line for a day an earlier list already covered is shown to the admins
+
+When the day of a spent line is on or before the day one of his earlier lists (that counts) was
+sent, the list IS sent, and the line is marked ⚠️ on his own check card and on the admins' card,
+with what he already sent for that day under it (or "nothing for that day").
+
+One more mark of the same kind: a spent line whose words were a RECEIVED line in one of his
+earlier lists (`Send from boss` written with + instead of −).
+
+Marks are made against earlier lists only, never inside one list.
+
+#### 15.3.4 What the admins' card adds when it applies
+
+- `received ₦0` is always printed, so a missing received line shows.
+- `↩️ 15 of 15 lines were in his list of 29-Dec, rejected by Amina` when the list repeats lines of
+  a list that was rejected or declined (plus `received then ₦4,000, now ₦0` when that differs).
+- `💳 Also asked outside a list since 29-Dec: ₦1,500 · taxi 30Dec (paid)`: his plain payment
+  requests (waiting, approved or paid) since his last list.
+
+#### 15.3.5 What it cannot catch (said to the owner in these words)
+
+1. A new expense written for a day he has sent nothing for yet (normally today): the bot cannot
+   know whether it happened. The two admins judge it.
+2. Money given to him outside the bot that he does not write down, or writes smaller.
+3. Two people asking for the same expense.
+4. Two lines inside ONE new list that are the same expense in other words: both stand on one
+   card for the admins to read.
+
+#### 15.3.6 Where it runs
+
+At the paste (the card is drawn from it); again at ✅ Submit under one lock per person, with the
+raise inside the lock; again at the last approval (the same line in an earlier-created list that
+counts: nothing is approved, the admin is told which list and to reject this one). Every run reads
+the request queue and the payment register strictly (no cache; a failed read sends and approves
+nothing). The earlier lines live on the request rows (`actionJSON.list.lines`, each with its full
+date stored at Submit). Marks are worked out at Submit and stored on the request; a stored mark
+holds only what cannot change (the earlier lines and the day their list was sent), never a state.
+
+### 15.4 Screens (made-up data)
+
+The door (one row more than the base proposal):
+
+```
+🧮 Send my expenses
+
+Copy your list from the app and paste it here.
+Only what is new since your last list.
+Write the day on every line: (bus 31Dec)
+[❌ Cancel]
+```
+
+Lines that do not say their day (one card for all four cases of 15.3.1; at most ten lines, then
+"…and lines 12, 13, 15"):
+
+```
+🧮 My expenses · not sent
+
+⚠️ 4 lines need their day:
+ 1. ₦1,000 · bread
+ 4. ₦1,500 · taxi 5Jan — 5 Jan has not come
+ 6. ₦3,000 · taxi 28-29Dec — two days: one line for each
+ 9. ₦500 · soap
+
+Write the day each was spent: bread 31Dec
+Change it in the app, then paste again.
+[❌ Cancel]
+```
+
+A line already sent:
+
+```
+🧮 My expenses · not sent
+
+⚠️ 2 lines are in your list of 29-Dec (paid):
+ 2. ₦1,500 · taxi 28Dec
+ 6. ₦1,000 · bread 28Dec
+
+Same expense? Delete that line.
+A second one that day? Add a word: taxi 28Dec back
+Change it in the app, then paste again.
+[❌ Cancel]
+```
+
+- earlier list still waiting, first row under the lines: `That list is still waiting. To change
+  it, ask an admin to reject it, then send the whole list again.`
+- earlier list approved and with finance: `… ask finance to decline it, then send the whole list
+  again.`
+
+The old list still inside (its lines stand together from the top):
+
+```
+🧮 My expenses · not sent
+
+⚠️ Lines 1 to 5 (₦6,300) are your list of 29-Dec (paid).
+Also from that list: 4. − ₦3,000 · Send from boss
+
+Delete them in the app, or start a new list there. Then paste again.
+[❌ Cancel]
+```
+
+The same line twice in one list:
+
+```
+🧮 My expenses · not sent
+
+⚠️ Lines 3 and 7 are the same: ₦1,500 · fuel 30Dec
+
+One expense? Delete one line.
+Two? Add a word to one: fuel 30Dec evening
+Change it in the app, then paste again.
+[❌ Cancel]
+```
+
+His check card with a mark (the list can be sent):
+
+```
+🧮 My expenses · 4 lines
+
+1. ₦1,200 · bus 30Dec
+2. ₦1,500 · Transport 28Dec
+   ⚠️ 28 Dec was in your list of 29-Dec: ₦1,500 · taxi
+3. ₦800 · lunch 30Dec
+4. − ₦3,000 · Send from boss
+
+Spent ₦3,500 − received ₦3,000
+To pay you: ₦500 ✅ = your total
+🏦 GTBank 0123456789
+
+⚠️ The admins see line 2 beside what you sent before.
+Wrong? Correct it in the app and paste again.
+[✅ Submit for approval] [❌ Cancel]
+```
+
+The admins' card, the same list:
+
+```
+🧮 Chidi's expenses · 30-Dec · 4 lines
+1. ₦1,200 · bus 30Dec
+2. ₦1,500 · Transport 28Dec
+   ⚠️ 28 Dec, sent 29-Dec: ₦1,500 taxi · ₦2,000 taxi home
+3. ₦800 · lunch 30Dec
+4. − ₦3,000 · Send from boss
+Spent ₦3,500 − received ₦3,000
+To pay ₦500 ✅ = the list's total
+🏦 GTBank 0123456789
+⚠️ Check line 2 before you approve
+```
+
+Rule for many marks: the earlier lines under the first five marked lines (at most three earlier
+lines a row, then `+2 more`); a sixth and later marked line carries a bare ⚠️; the last line above
+the buttons names the lines (`⚠️ Check lines 2 and 9 before you approve`, from six on `⚠️ 7 lines
+to check before you approve`). The card with its marks must fit one Telegram message (3,300 shown
+characters), tested at Submit; a list that does not fit is not sent and says where to split.
+
+The refusal at the last approval (a pop-up, nothing approved, the card keeps its buttons):
+
+```
+Nothing was approved: line 2 (₦1,500 · taxi 28Dec) is already in his list of 29-Dec. Tap ❌ Reject: he sends a new list without it.
+```
+
+### 15.5 The record, reduced
+
+Tab `EmployeeExpenses`, SIX columns (the first proposal had eleven):
+
+| A `paid_on` | B `employee` | C `spent` | D `received` | E `purpose` | F `payment_id` |
+|---|---|---|---|---|---|
+| 30-Dec-2026 | Chidi | 1,200 | | bus 30Dec | PAY-20261230-7F3A2B1C |
+| 30-Dec-2026 | Chidi | | 3,000 | Send from boss | PAY-20261230-7F3A2B1C |
+
+- one row a line, in the list's order, added at the bottom when finance marks the payment paid;
+  never edited or deleted by the bot;
+- `paid_on` a real date (the Lagos day it was paid), `spent` / `received` real numbers, each with
+  its look sent with the cell in the same write;
+- `employee` = the payee name fixed when his bank account was registered;
+- `payment_id` = column A of the `PaymentRequests` tab, where the approvers, the payer, the bank
+  account and the paying account are;
+- all rows of one payment ride the SAME all-or-nothing write that marks it paid.
+
+### 15.6 What must be true in the build (from the first round's code review)
+
+1. ✔ Mark Done and ✖ Decline under one lock per payment on a fresh strict read; a paid payment can
+   never become declined; the proof write touches its own cell only; the register's cache is
+   emptied after the one write. For EVERY payment.
+2. A ❌ Reject of a request whose payment row already reads approved or done is refused. For every
+   payment.
+3. The typed reject-reason step of a supply request (`approvalEvents.pendingReason`): ends after
+   30 minutes, gives the card its buttons back, and a message of more than one line is never taken
+   as a reason. (Ask-first file.)
+4. The payments' own duplicate source steps aside for lists (two different lists with the same
+   total are two lists); a payment row whose request is not on the queue blocks nothing.
+5. Strict readers for the queue and the register; the state of an earlier list from both rows,
+   payment row first.
+6. The paste step takes one message at a time per person, and ✅ Submit sends exactly the list the
+   card on screen shows.
+7. The first admins' message is built from the stored request.
+8. The refusal at the last approval speaks through the existing quiet path (no false
+   "Approved but execution failed").
+9. 📨 My Requests and the status card show a payment finance declined as declined.
+10. No change in `telegramController.js` or `risk/evaluate.js`; `approvalEvents.js` only for item 3.
+
+### 15.7 Checked so far, and not
+
+- Draft 2's prototype on the first attack's 103 cases (the earlier list paid, the new list of the next
+  day): 82 refused, 17 shown to the admins with a mark, 3 pass unseen and 1 is a received line only. The
+  3 are: a new expense written for the new list's own day (nothing can tell it from a real one), and two
+  pairs of lines inside ONE new list that the admins read on one card. No honest line of the test was
+  touched.
+- The honest side of draft 2 (how often an honest list is stopped or marked once every line carries its
+  day), its flows and its cards are being attacked by three critics with a second reader each. Their
+  result decides the final text of this section.
+- Nothing is built; nothing ran on a phone, on Telegram or in Google Sheets.
