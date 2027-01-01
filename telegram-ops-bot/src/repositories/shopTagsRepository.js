@@ -615,13 +615,15 @@ const PG = {
     return { id: Number(rowsOf(r)[0].id), s1 };
   },
 
-  async endWait(q, by) {
-    await lockUnsent(q, by);
+  async endWait(q, by, screen) {
+    const had = rowsOf(await lockUnsent(q, by)).find((x) => x.status === 'open');
+    const s1 = messageIds(obj(had && had.ui).s1);
+    if (screen !== null && !s1.includes(screen)) return false;
     await q(`UPDATE shop_tags SET await_position_at = NULL
               WHERE tagged_by = $1::bigint AND status = 'saved' AND await_position_at IS NOT NULL`, [by]);
     await q(`UPDATE shop_tags SET ui = '{"left": true}'::jsonb
               WHERE tagged_by = $1::bigint AND status = 'open'`, [by]);
-    return true;
+    return screen === null ? true : s1;
   },
 
   async armPosition(q, id, by) {
@@ -1361,14 +1363,16 @@ const MEM = {
     return { id, s1 };
   },
 
-  endWait(by) {
+  endWait(by, screen) {
     const own = _rows.filter((r) => r.tagged_by === by);
+    const s1 = messageIds(((own.find((r) => r.status === 'open') || {}).ui || {}).s1);
+    if (screen !== null && !s1.includes(screen)) return false;
     const changes = own
       .filter((r) => r.status === 'saved' && given(r.await_position_at))
       .map((old) => ({ old, next: { ...old, await_position_at: null } }));
     for (const old of own.filter((r) => r.status === 'open')) changes.push({ old, next: { ...old, ui: { left: true } } });
     write(changes, [], nowMs());
-    return true;
+    return screen === null ? true : s1;
   },
 
   armPosition(id, by) {
@@ -1798,10 +1802,13 @@ async function openWait(by) {
  * theirs waits for one any more. The `open` row stays, marked as left, and is used again when
  * the tile is opened next.
  * @param {string|number} by
- * @returns {Promise<true>}
+ * @param {{screen?: number}} [o] `screen` = a message: the wait ends only when it is one of the
+ *   tile's own (the ids `setUi` keeps as `s1`, also from before a restart).
+ * @returns {Promise<true|number[]|false>} true; with `screen` the tile's messages, or false = that
+ *   message is not the tile's and nothing was changed
  */
-async function endWait(by) {
-  return call('write', 'endWait', () => [asId(by, 'by')]);
+async function endWait(by, { screen = null } = {}) {
+  return call('write', 'endWait', () => [asId(by, 'by'), screen === null ? null : wholeIn(screen, 1, Number.MAX_SAFE_INTEGER, 'screen')]);
 }
 
 /**

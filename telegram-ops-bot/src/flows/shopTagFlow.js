@@ -82,7 +82,7 @@ const _screen1 = new Map();
 const _again = new Set();
 /** The receipt a person's last finished action left: a double tap is answered, never drawn over it. */
 const _ended = new Map();
-const ENDING = new Set(['s', 'os', 'sa', 'dy', 'wb']);
+const ENDING = new Set(['s', 'os', 'sa', 'sv', 'dy', 'wb']);
 /** What only an admin taps: a failure there is worded, and leads back, as an admin's. */
 const ADMIN_VERBS = new Set(['wl', 'wb', 'ao', 'av', 'ok', 'oy', 'ar', 'ax', 'an', 'ay']);
 /** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it. */
@@ -201,7 +201,9 @@ async function guarded(bot, chatId, what, fn, { typed = false } = {}) {
   } catch (e) {
     logger.warn(`shopTagFlow ${what}: ${shopTags.reasonOf(e)}`);
     const admin = ADMIN_VERBS.has(String(what).replace(/^typed /, ''));
-    const line = cards.failed(failureLine(e, turn.wrote, typed, admin), { admin });
+    // the tile did not open: nothing of the person's was to be saved by that
+    const words = what === 'start' && isTagError(e) ? cards.NOT_AVAILABLE : failureLine(e, turn.wrote, typed, admin);
+    const line = cards.failed(words, { admin });
     await sayQuietly(bot, chatId, line.text, line.keyboard);
     return true;
   }
@@ -383,17 +385,23 @@ async function leaveTile(bot, chatId, userId, messageId = null, { sure = false }
 }
 
 /**
- * A list opened from screen 1's own card: the Share line under it comes down and the button goes,
- * so the list is not followed by a button that belongs to the screen before it. (After a restart
- * the ids are not known here: the line then stays, and its button still starts a tag.)
+ * Screen 1's own card becomes something else (a list, a receipt, the menu): the Share line under it
+ * comes down, the button goes, and nothing waits for a position any more. After a restart only the
+ * row in the database knows the tile's messages; a card that is not the tile's changes nothing,
+ * unless the caller is `sure` (its own 🏠 Menu).
  */
-async function leaveScreen1(bot, chatId, uid, messageId) {
-  const ids = _screen1.get(uid) || [];
-  if (!messageId || !ids.includes(messageId)) return;
+async function leaveScreen1(bot, chatId, uid, messageId, { sure = false } = {}) {
+  let ids = _screen1.get(uid) || [];
+  let ended = false;
+  if (messageId && !ids.includes(messageId)) {
+    const kept = repo.available() ? await repo.endWait(uid, { screen: messageId }).catch(() => false) : false;
+    if (kept) { ids = kept; ended = true; }
+  }
+  if (!sure && (!messageId || !ids.includes(messageId))) return;
   _screen1.delete(uid);
   for (const m of ids) if (m !== messageId) await drop(bot, chatId, m);
   await hideShareButton(bot, chatId);
-  await endWait(uid); // its Share button is gone: a position that comes later is meant for something else
+  if (!ended) await endWait(uid); // its Share button is gone: a position that comes later is meant for something else
 }
 
 /** 📡 Share again was tapped and the person went on without it: its line and the Share button come down. */
@@ -901,6 +909,9 @@ async function adminTag(bot, chatId, p, id, messageId, toast) {
     await dropMyMaps(bot, tag, p.id);
     const names = await shopTags.namesOfTag(tag, [], bot);
     await put(bot, chatId, { text: cards.decidedText(tag, names), keyboard: { inline_keyboard: [[backToList(p.id)]] } }, { messageId });
+    // it says who decided: nothing is left to close on it, and it may become the list next
+    const here = (tag.adminCards || []).filter((c) => c && String(c.a) === p.id && c.m === messageId);
+    if (here.length) await repo.forgetAdminCards(tag.id, here).catch(() => {});
     endStep(p.id);
     return null;
   }
@@ -1063,11 +1074,7 @@ async function handleCallback(bot, cq) {
         const tag = await repo.get(id).catch(() => null);
         if (tag && String(tag.by) === uid) await repo.setUi(id, { card: null }).catch(() => {});
       } else {
-        const ids = (_screen1.get(uid) || []).filter((m) => m !== messageId);
-        _screen1.delete(uid);
-        for (const m of ids) await drop(bot, chatId, m);
-        await hideShareButton(bot, chatId);
-        await endWait(uid);
+        await leaveScreen1(bot, chatId, uid, messageId, { sure: true });
       }
       endStep(uid);
     });
@@ -1161,6 +1168,7 @@ async function handleCallback(bot, cq) {
         await dropAck(bot, chatId, tag.ui && tag.ui.ack);
         await endShareAgain(bot, chatId, tag);
         await repo.setUi(id, { card: null, ack: null, kb: null, line: lineId }).catch(() => {});
+        _ended.set(uid, lineId); // a second tap opens no second tile
         thenHome = true;
         break;
       }
