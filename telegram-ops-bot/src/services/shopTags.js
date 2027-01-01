@@ -74,19 +74,24 @@ const num = (v, d) => {
   return Number.isFinite(n) ? n : d;
 };
 
+const OFF_WORDS = ['off', 'no', 'none', 'false', 'zero', 'disabled'];
+
 /**
  * Is tagging switched on (Settings SHOP_TAG_ENABLED)? Read strictly: while the
- * Settings sheet cannot be read the last value read stands (a feature switched
- * off for a restore stays off through an outage).
+ * Settings sheet cannot be read the last value read stands, and until it was
+ * read once in this process the answer is null = not known, which every caller
+ * treats as "not available" (a feature switched off for a restore stays off
+ * through an outage and a restart; a lenient read would answer the in-code
+ * default, which is on). An empty cell, or a word that is not one of "off", is on.
+ * @returns {Promise<boolean|null>}
  */
 async function enabled() {
   const settingsRepository = require('../repositories/settingsRepository');
   try {
     const s = await settingsRepository.getAllStrict();
-    _lastEnabled = num(s.SHOP_TAG_ENABLED, 1) !== 0;
-  } catch (_) {
-    if (_lastEnabled === null) return true;
-  }
+    const v = s.SHOP_TAG_ENABLED;
+    _lastEnabled = !(OFF_WORDS.includes(String(v === undefined || v === null ? '' : v).trim().toLowerCase()) || num(v, 1) === 0);
+  } catch (_) { /* the last value read stands */ }
   return _lastEnabled;
 }
 
@@ -106,8 +111,21 @@ async function settings() {
 
 /* ─────────────────────────────── customers ─────────────────────────────── */
 
+/** A customer id a chip can carry: with the tag's number the button's data must stay within 64 bytes. */
+const ID_BYTES = 40;
+
 const isActiveCustomer = (c) => !!c && !!c.name && !!c.customer_id
   && String(c.status || 'Active').trim().toLowerCase() === 'active';
+
+/** The active customers a chip can be drawn for. An id too long for a button is logged, never drawn. */
+function pickable(all) {
+  return all.filter((c) => {
+    if (!isActiveCustomer(c)) return false;
+    if (Buffer.byteLength(String(c.customer_id)) <= ID_BYTES) return true;
+    logger.warn('shopTags: a customer id is longer than a button can carry; that customer is not offered');
+    return false;
+  });
+}
 
 /**
  * The customers a person is shown on "Whose shop is this?" (rule 19).
@@ -121,7 +139,7 @@ const isActiveCustomer = (c) => !!c && !!c.name && !!c.customer_id
 async function customerList(p) {
   if (!p || p.fieldRole) return { kind: 'none' };
   const customersRepository = require('../repositories/customersRepository');
-  const all = (await customersRepository.getAll()).filter(isActiveCustomer);
+  const all = pickable(await customersRepository.getAll());
   if (p.isAdmin) return { kind: 'list', customers: all };
   const transferAudience = require('./transferAudience');
   const customerScope = require('./customerScope');

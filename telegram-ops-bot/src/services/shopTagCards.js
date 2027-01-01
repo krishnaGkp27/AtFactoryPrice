@@ -330,7 +330,8 @@ function sentAll(sent, left) {
       ? `Nothing was sent: ${left} saved ${plural(left, 'tag has', 'tags have')} no customer yet. Open each and pick one.`
       : 'Nothing is saved, so nothing was sent.', keyboard: kb([]) };
   }
-  const lines = [`📨 Sent ${sent.length} for approval: ${sent.map((t) => label(t.id)).join(', ')}.`, 'One admin approves each. You will be told.'];
+  const shown = sent.slice(0, 12).map((t) => label(t.id)).join(', ');
+  const lines = [`📨 Sent ${sent.length} for approval: ${shown}${sent.length > 12 ? ` and ${sent.length - 12} more` : ''}.`, 'One admin approves each. You will be told.'];
   if (left) lines.push(`${left} ${plural(left, 'stays', 'stay')} saved: ${plural(left, 'it has', 'they have')} no customer yet.`);
   return { text: lines.join('\n'), keyboard: kb([]) };
 }

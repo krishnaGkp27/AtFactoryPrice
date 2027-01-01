@@ -54,6 +54,8 @@ const TYPED_STEPS = new Set(['who', 'shop_new', 'shop_later', 'place', 'an', 'tn
 const NAME_STEPS = new Set(['shop_new', 'shop_later', 'place']);
 const PER = cards.PER_PAGE;
 const FRESH_MS = 10 * 60 * 1000; // a position older than this is not "where you stand now"
+/** How long the tile waits for a position, and a saved tag for a new one (both calls get these). */
+const WINDOWS = { openMaxHours: 12, replaceWindowMin: 30 };
 const CANCEL_RE = /^\/?cancel$/i;
 
 const ONLY_PRIVATE = '🏪 Tag a Shop works in your own chat with the bot.';
@@ -186,13 +188,21 @@ async function homeFacts(p) {
   return facts;
 }
 
+/** Why this person cannot use the door right now, in one sentence; '' when they can. */
+async function closedLine(p) {
+  if (!p.allowed) return NOT_FOR_YOU;
+  if (!repo.available()) return cards.NOT_AVAILABLE;
+  const on = await shopTags.enabled();
+  if (on === null) return cards.NOT_AVAILABLE; // the switch could not be read yet: never "on" by guess
+  return on ? '' : SWITCHED_OFF;
+}
+
 /** Who is tapping, and may they? Answers for itself when not. */
 async function admit(bot, chatId, userId) {
   if (String(chatId) !== String(userId)) { await say(bot, chatId, ONLY_PRIVATE); return null; }
   const p = await shopTags.person(userId);
-  if (!p.allowed) { await say(bot, chatId, NOT_FOR_YOU, cards.notice('').keyboard); return null; }
-  if (!(await shopTags.enabled())) { await say(bot, chatId, SWITCHED_OFF, cards.notice('').keyboard); return null; }
-  if (!repo.available()) { await say(bot, chatId, cards.NOT_AVAILABLE, cards.notice('').keyboard); return null; }
+  const closed = await closedLine(p);
+  if (closed) { await say(bot, chatId, closed, cards.notice('').keyboard); return null; }
   return p;
 }
 
@@ -205,8 +215,9 @@ async function start(bot, chatId, userId, messageId = null) {
   return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'start', async () => {
     const p = await admit(bot, chatId, uid);
     if (!p) return true;
-    const mine = sessionStore.get(uid);
-    if (mine) sessionStore.clear(uid, 'cancelled'); // no attendance step, no other flow's typed step, may take the position
+    // No attendance step and no other flow's typed step may take what comes next: a live flow
+    // is ended as a section tap ends it (its own messages come down, never the tapped one).
+    await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId);
     await takeScreen1Down(bot, chatId, uid, null, messageId);
     const facts = await homeFacts(p);
     const open = await repo.openWait(uid);
@@ -261,7 +272,16 @@ async function handleLocation(bot, msg) {
   if (!uid || String(chatId) !== uid) return false; // a group: never a tag, and nothing is said
   if (!repo.available()) return false;
   return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'position', async () => {
-    const wait = await repo.positionWait(uid);
+    const wait = await repo.positionWait(uid, { messageId: Number.isInteger(msg.message_id) ? msg.message_id : undefined, ...WINDOWS });
+    if (wait.takenId) {
+      // Telegram delivered this message twice. Its tag is there: say nothing more, unless the
+      // first delivery was cut off before its card was drawn.
+      const t = await repo.get(wait.takenId);
+      if (!t || t.status !== 'saved' || (t.ui && t.ui.card)) return true;
+      const who = await shopTags.person(uid);
+      if (!(await closedLine(who))) await showTag(bot, chatId, who, t, { fresh: true });
+      return true;
+    }
     if (!wait.open && !wait.armedId) {
       // Nothing waits: a late attendance share stays as it is today (nothing is said), unless
       // this person used the tile in the last hours.
@@ -270,7 +290,8 @@ async function handleLocation(bot, msg) {
       return true;
     }
     const p = await shopTags.person(uid);
-    if (!p.allowed || !(await shopTags.enabled())) { await say(bot, chatId, p.allowed ? SWITCHED_OFF : NOT_FOR_YOU); return true; }
+    const closed = await closedLine(p);
+    if (closed) { await say(bot, chatId, closed); return true; }
     const why = refusalOf(msg);
     if (why) { await say(bot, chatId, why); return true; }
     const loc = msg.location;
@@ -278,7 +299,7 @@ async function handleLocation(bot, msg) {
     const given = {
       by: uid, lat: loc.latitude, lng: loc.longitude,
       accuracy: Number.isFinite(loc.horizontal_accuracy) ? loc.horizontal_accuracy : null,
-      messageId: msg.message_id, at,
+      messageId: msg.message_id, at, ...WINDOWS,
     };
     let res;
     let afterUnknown = false;
@@ -404,10 +425,6 @@ async function mySaved(bot, chatId, p, id, messageId) {
 
 /* ─────────────────────────────── sending ─────────────────────────────── */
 
-function maySeeProspectDoor(p) {
-  try { return !!require('../services/prospectDoor').maySee(p.user); } catch (_) { return false; }
-}
-
 async function afterSent(bot, chatId, p, tag, messageId) {
   await put(bot, chatId, cards.receipt(tag), { messageId });
   await drop(bot, chatId, tag.ui && tag.ui.ack);
@@ -415,9 +432,9 @@ async function afterSent(bot, chatId, p, tag, messageId) {
   const c = await repo.counts(p.id).catch(() => ({ saved: 0 }));
   const next = cards.nextLine({ saved: c.saved });
   await say(bot, chatId, next.text, next.keyboard);
-  if (!tag.customerId && tag.shopKind === 'new') {
-    if (maySeeProspectDoor(p)) { const offer = cards.prospectOffer(tag); await say(bot, chatId, offer.text, offer.keyboard); }
-  }
+  // Offered to everyone who tags a new shop (owner, 30-Dec-2026), not only to those who hold the
+  // tile: the customer still needs an admin's approval.
+  if (!tag.customerId && tag.shopKind === 'new') { const offer = cards.prospectOffer(tag); await say(bot, chatId, offer.text, offer.keyboard); }
   await shopTags.tellAdminsWaiting(bot, [tag]);
   shopTags.markSheetDirty();
 }
@@ -436,7 +453,13 @@ async function doSend(bot, chatId, p, id, messageId, toast) {
 
 async function doSendAll(bot, chatId, p, messageId, toast) {
   if (p.isAdmin) { await toast('An admin saves each own tag from its own card.', true); return; }
-  const sent = await repo.sendAll(p.id, await shopTags.categories());
+  const options = await shopTags.categories();
+  const before = (await repo.mine(p.id, { statuses: ['saved'], limit: 200 })).rows.filter((t) => t.customerId || t.shopName);
+  const sent = await write(() => repo.sendAll(p.id, options), async () => {
+    const landed = [];
+    for (const t of before) { const now = await repo.get(t.id); if (now && now.status !== 'saved') landed.push({ id: now.id }); }
+    return landed.sort((a, b) => a.id - b.id);
+  });
   const c = await repo.counts(p.id);
   await put(bot, chatId, cards.sentAll(sent, c.saved), { messageId });
   const next = cards.nextLine({ saved: c.saved });
@@ -598,6 +621,8 @@ async function openCardOf(tag, bot, mask, extra = {}) {
 async function doOpen(bot, chatId, p, id, messageId, toast) {
   const tag = await adminTag(bot, chatId, p, id, messageId, toast);
   if (!tag) return;
+  const mine = (tag.adminCards || []).filter((c) => c && String(c.a) === p.id);
+  const fromNotice = mine.some((c) => c.k === 'n' && c.m === messageId);
   let mapId = null;
   try {
     const pos = await repo.positionOf(id);
@@ -614,6 +639,10 @@ async function doOpen(bot, chatId, p, id, messageId, toast) {
   const card = await openCardOf(tag, bot, 0, { mapFailed: !mapId });
   const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard, ...(mapId ? { reply_to_message_id: mapId } : {}) });
   if (sent && sent.message_id) await repo.addAdminCard(id, { a: p.id, m: sent.message_id, k: 'o' }).catch(() => {});
+  // Only now: this admin's earlier map and card of the tag, and the waiting list it was opened from
+  // (⬅ Waiting tags draws it again). The notice stays: it becomes the record of the decision.
+  for (const c of mine) if (c.k !== 'n') await drop(bot, chatId, c.m);
+  if (!fromNotice && !mine.some((c) => c.m === messageId)) await drop(bot, chatId, messageId);
   endStep(p.id);
 }
 
@@ -715,9 +744,8 @@ async function handleCallback(bot, cq) {
   await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, verb, async () => {
     if (String(chatId) !== uid) { await toast(ONLY_PRIVATE, true); return; }
     const p = await shopTags.person(uid);
-    if (!p.allowed) { await toast(NOT_FOR_YOU, true); return; }
-    if (!(await shopTags.enabled())) { await toast(SWITCHED_OFF, true); return; }
-    if (!repo.available()) { await toast(cards.NOT_AVAILABLE, true); return; }
+    const closed = await closedLine(p);
+    if (closed) { await toast(closed, true); return; }
     const id = parseInt(parts[2], 10);
     const admin = () => (p.isAdmin ? true : (toast(ADMIN_ONLY, true), false));
 
@@ -855,9 +883,12 @@ async function handleCallback(bot, cq) {
       case 'wl': if (admin()) { await leaveScreen1(bot, chatId, uid, messageId); await showWaitingList(bot, chatId, p, parts[2], messageId); } break;
       case 'wb': {
         if (!admin()) break;
+        // The opened card goes with its map, and the list is a message of its OWN: the card stays on
+        // record, and a decision by another admin would be written over whatever it had become.
         const tag = Number.isInteger(id) ? await repo.get(id) : null;
         await dropMyMaps(bot, tag, uid);
-        await showWaitingList(bot, chatId, p, 0, messageId);
+        await showWaitingList(bot, chatId, p, 0, null);
+        await drop(bot, chatId, messageId);
         break;
       }
       case 'ao': if (admin()) await doOpen(bot, chatId, p, id, messageId, toast); break;
@@ -928,7 +959,8 @@ async function handleText(bot, msg) {
     const s = sessionStore.get(uid);
     if (!s || s.type !== SESSION_TYPE || !TYPED_STEPS.has(s.step)) return;
     const p = await shopTags.person(uid);
-    if (!p.allowed || !(await shopTags.enabled()) || !repo.available()) { endStep(uid); await say(bot, chatId, p.allowed ? cards.NOT_AVAILABLE : NOT_FOR_YOU); return; }
+    const closed = await closedLine(p);
+    if (closed) { endStep(uid); await say(bot, chatId, closed); return; }
     const id = s.tagId;
     const at = { fresh: true, oldId: s.cardId };
     if (s.step === 'an' || s.step === 'tn') {
@@ -967,5 +999,5 @@ async function handleText(bot, msg) {
 
 module.exports = {
   start, handleCallback, handleText, handleLocation, SESSION_TYPE,
-  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, TYPED_STEPS, FRESH_MS },
+  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, TYPED_STEPS, FRESH_MS, WINDOWS },
 };
