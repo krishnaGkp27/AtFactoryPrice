@@ -540,6 +540,22 @@ test('one of two admins is not reached: it is said, and the next check reaches t
   assert.ok(!sees(KRISHNA).some((m) => m.includes('Open to approve')), 'that card closes with the tag too');
 });
 
+test('the reminder that missed an admin is drawn from the tag as it is when he is reached: its customer was changed meanwhile', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  now += 3600000;
+  await tickOf(); // both have the first card
+  assert.deepEqual([KRISHNA, MUSA].map((a) => sees(a).length), [1, 1]);
+  now += 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  const send = bot.sendMessage;
+  bot.sendMessage = async (to, ...rest) => { if (String(to) === KRISHNA) throw new Error('ETELEGRAM: 502 Bad Gateway'); return send(to, ...rest); };
+  await tap(ABDUL, '🔔 Remind admins');
+  bot.sendMessage = send;
+  assert.ok(await repo.name(t.id, MUSA, { customerId: 'c2', customerName: 'Danjuma Stores', was: 'c1' }));
+  await tickOf();
+  assert.match(last(KRISHNA), /^🔔 Abdul asks again · waiting 2h\n🏪 Shop tag to approve · T-0001\n(.*\n)*👤 Danjuma Stores/);
+});
+
 test('an admin decides while the reminders go out: no live card is left, and the tagger reads the decision', async () => {
   const t = await place(ABDUL, BELLO, { admin: null });
   now += 2 * 3600000;
@@ -590,7 +606,8 @@ async function asked(who, t) {
   await tap(who, '🗑 Remove this place');
 }
 const DAY = 24 * 3600000;
-const tickOf = () => src('services/shopTagTick').tick(bot, new Date());
+/** A look of the five-minute job in the evening (no morning line goes out), whatever the hour of this run. */
+const tickOf = () => src('services/shopTagTick').tick(bot, { now: new Date(`${new Date().toISOString().slice(0, 10)}T21:00:00Z`) });
 
 test('a second tap in the same spot removes nothing: ⬅ Keep it stands where 🗑 stood, from the top and from the bottom', async () => {
   for (const placeName of [null, 'Kwari shop']) {
