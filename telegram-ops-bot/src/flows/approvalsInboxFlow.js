@@ -317,6 +317,23 @@ async function recentDecided() {
 }
 
 /** DEC-1 — the category chip, shared by the normal and empty-queue screens. */
+/**
+ * TAG-1 — the row for waiting shop tags, or null when none waits (hidden at
+ * zero, like every group) or the feature is off. The count never holds the
+ * home screen (two seconds at most) and a count that cannot be asked draws
+ * the row without a number, so an outage never hides waiting tags.
+ */
+async function shopTagRow() {
+  try {
+    const shopTags = require('../services/shopTags');
+    const n = await shopTags.waitingCountWithin(2000);
+    if (n === 0) return null;
+    return { text: n === null ? '🏪 Shop tags' : `🏪 Shop tags (${n})`, callback_data: 'tgs:wl' };
+  } catch (_) {
+    return null;
+  }
+}
+
 function decidedChipRow(decided) {
   const ok = decided.filter((r) => String(r.status).toLowerCase() === 'approved').length;
   return {
@@ -378,10 +395,15 @@ async function renderCategories(bot, chatId, userId) {
     // when it is the only thing left to show.
     const decidedNow = await recentDecided();
     const rowsNow = [];
+    // TAG-1 — shop tags wait in their own place, not on the queue: their row
+    // has to show here too, or an empty queue would hide them.
+    const tagsNow = await shopTagRow();
+    if (tagsNow) rowsNow.push([tagsNow]);
     if (decidedNow.length) rowsNow.push([decidedChipRow(decidedNow)]);
     rowsNow.push([{ text: '🏠 Menu', callback_data: 'act:__back__' }]);
     await render(bot, chatId, userId,
-      `🛂 *Approvals*\n\n✅ _Queue is clear — nothing waiting._${decidedNow.length
+      `🛂 *Approvals*\n\n✅ _${tagsNow ? 'No request is waiting.' : 'Queue is clear — nothing waiting.'}_${tagsNow
+        ? '\n🏪 _Shop tags wait for approval below._' : ''}${decidedNow.length
         ? `\n\n_${decidedNow.length} recent decision${decidedNow.length === 1 ? '' : 's'} below._` : ''}`,
       rowsNow);
     return;
@@ -444,6 +466,10 @@ async function renderCategories(bot, chatId, userId) {
   if (stale.length) {
     rows.push([{ text: `🧹 Stale (>${STALE_DAYS}d) — ${stale.length}`, callback_data: 'abx:cat:stale' }]);
   }
+  // TAG-1 — 🏪 shop tags that wait for an admin: a row of its own (they are
+  // approved in 🏪 Tag a Shop's own screens, not as queue requests).
+  const tagsRow = await shopTagRow();
+  if (tagsRow) rows.push([tagsRow]);
   // DEC-1 — the decisions themselves. Last in the list on purpose: this is
   // the record, not the work. Hidden at zero like every other group — with
   // nothing decided in the window there is nothing to come looking for.

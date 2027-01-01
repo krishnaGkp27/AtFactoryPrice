@@ -77,6 +77,12 @@ const IN_DEFAULTS = {
   AUDIT_PDF_REMINDER_HOUR: 'number',       // AUD-P1 — default 9 (Lagos); an empty cell is not midnight
   AUDIT_PDF_FRESH_DAYS: 'number',          // AUD-P1 — default 14
   AUDIT_PDF_TELL_ADMINS_DAYS: 'number',    // AUD-P1 — default 3; an empty cell is 3, never "never"
+  SHOP_TAG_ENABLED: 'number',              // TAG-1 — default 1 (on); an empty cell is on
+  SHOP_TAG_NEAR_M: 'number',               // TAG-1 — default 50 metres
+  SHOP_TAG_ROUGH_M: 'number',              // TAG-1 — default 100 metres
+  SHOP_TAG_DRAFT_DAYS: 'number',           // TAG-1 — default 14; an empty cell is 14, never "delete at once"
+  SHOP_TAG_DECIDED_DAYS: 'number',         // TAG-1 — default 30
+  SHOP_TAG_REMINDER_HOUR: 'number',        // TAG-1 — default 9 (Lagos); an empty cell is not midnight
   TYPED_CUSTOMER_LINE: 'number',           // CUS-4 — default 1 (on); an empty cell is still on
   ADD_CUSTOMER_APPROVALS: 'number',        // ACA-1 — default 1 (one admin); an empty cell is one admin, never 0
   WAREHOUSES_REMOVED: 'text',              // WH-R1 — empty = nothing is removed

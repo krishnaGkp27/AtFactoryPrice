@@ -81,6 +81,12 @@ function createFakeBot() {
       record('sendChatAction', { chatId, action });
       return true;
     },
+    // TAG-1 — a map message (the only way the bot shows a position).
+    async sendLocation(chatId, latitude, longitude, opts) {
+      record('sendLocation', { chatId, latitude, longitude, opts });
+      const m = sent(chatId);
+      return { ...m, location: { latitude, longitude } };
+    },
     async deleteMessage(chatId, messageId2) {
       record('deleteMessage', { chatId, messageId: messageId2 });
       return true;

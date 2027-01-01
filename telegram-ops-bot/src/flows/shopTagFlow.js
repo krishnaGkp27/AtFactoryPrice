@@ -1,0 +1,971 @@
+'use strict';
+
+/**
+ * TAG-1 — 🏪 Tag a Shop (BUSINESS_RULES 30; specs/TAG-1_SHOP_TAG.md).
+ *
+ * A person stands at a customer's shop, shares their position (the button
+ * Mark Attendance uses), says whose shop it is and sends the tag; ONE admin
+ * of Railway ADMIN_IDS opens it, sees the map and approves it under product
+ * categories, or rejects it. An admin's own tag is saved by that admin.
+ *
+ * How this flow is built, and what a later change must keep:
+ *
+ *   - The record is the database (shopTagsRepository). Every answer is saved
+ *     the moment it is given; nothing of a tag lives in the session. A
+ *     position passes through here twice only: from the person's message
+ *     into the repository, and from the repository into the map message.
+ *     It is never logged, never put on a session, never printed.
+ *   - Every button carries the tag's number and works with NO session (after
+ *     a restart too). The session exists only while a TYPED step waits (a
+ *     search, a shop's name, a place's name) and never holds `flowMessageId`:
+ *     a tag's card is the person's saved work, and the session janitor would
+ *     delete it or rewrite it to "nothing was saved".
+ *   - The database decides: each write names the status it leaves, so a
+ *     second tap, a stale card or a second admin changes nothing, and the
+ *     flow then reads the tag again and shows what is true. A write whose
+ *     outcome is not known (the connection broke) is never called "not
+ *     saved": the tag is read again first.
+ *   - "Admin" is an id of Railway ADMIN_IDS (shopTags.isRailwayAdmin).
+ *   - No error object is ever logged or rethrown from here: only its message
+ *     (a database error's detail prints the refused row).
+ *
+ * Callbacks (`tgs:`), all re-checked at the tap:
+ *   the person who tags — home · menu · ms[:p] · mt[:p] · sa · o:<id> · v:<id> ·
+ *     c:<id>:<customer> · cp:<id>:<p> · cx:<id> · cr:<id> · nc:<id> · lt:<id> ·
+ *     cc:<id> · h:<id>:<i> · s:<id> · os:<id> · sv:<id> · pn:<id> · px:<id> ·
+ *     ps:<id> · d:<id> · dy:<id> · tw:<id> · tn:<id>[:p[:x]] · ty:<id>:<rev>:<customer>
+ *   the admin — wl[:p] · wb:<id> · ao:<id> · av:<id>:<mask> · ok:<id>:<rev>:<mask> ·
+ *     oy:<id>:<rev>:<mask> · ar:<id> · ax:<id>:<k> · an:<id>[:p[:x]] · ay:<id>:<rev>:<customer>
+ */
+
+const sessionStore = require('../utils/sessionStore');
+const logger = require('../utils/logger');
+const listPager = require('../utils/listPager');
+const { editOrSend } = require('../utils/telegramUI');
+const { runExclusive } = require('../utils/asyncMutex');
+const repo = require('../repositories/shopTagsRepository');
+const shopTags = require('../services/shopTags');
+const cards = require('../services/shopTagCards');
+
+const NS = cards.NS;
+const SESSION_TYPE = 'shop_tag_flow';
+const SESSION_TTL_MS = 30 * 60 * 1000;
+const TYPED_STEPS = new Set(['who', 'shop_new', 'shop_later', 'place', 'an', 'tn']);
+const NAME_STEPS = new Set(['shop_new', 'shop_later', 'place']);
+const PER = cards.PER_PAGE;
+const FRESH_MS = 10 * 60 * 1000; // a position older than this is not "where you stand now"
+const CANCEL_RE = /^\/?cancel$/i;
+
+const ONLY_PRIVATE = '🏪 Tag a Shop works in your own chat with the bot.';
+const NOT_FOR_YOU = '🏪 Tag a Shop is for the company\'s staff.';
+const SWITCHED_OFF = '🏪 Tag a Shop is switched off for now.';
+const NOT_SAVED = '⚠️ That was not saved. Tap again.';
+const CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open 🏪 Tag a Shop again in a minute and look under your saved and sent tags.';
+const WENT_WRONG = '⚠️ That did not work. Nothing was changed. Try again.';
+const GONE = 'This tag is no longer there.';
+const ADMIN_ONLY = 'Only an admin can do this.';
+
+/** Screen-1 message ids by person (memory; the open row keeps them too). */
+const _screen1 = new Map();
+
+const isTagError = (e) => !!e && e.name === 'ShopTagError';
+const blank = { reply_markup: { inline_keyboard: [] } };
+
+/* ─────────────────────────────── small helpers ─────────────────────────────── */
+
+async function say(bot, chatId, text, markup) {
+  return bot.sendMessage(chatId, text, markup ? { reply_markup: markup } : blank);
+}
+
+async function drop(bot, chatId, messageId) {
+  if (!messageId) return;
+  try { await bot.deleteMessage(chatId, messageId); } catch (_) { /* gone, or too old */ }
+}
+
+/** Draw a card: in place on `messageId`, or as a NEW message at the bottom (`fresh`), taking `oldId` down. */
+async function put(bot, chatId, card, { messageId = null, fresh = false, oldId = null } = {}) {
+  if (fresh || !messageId) {
+    const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard });
+    if (oldId && (!sent || sent.message_id !== oldId)) await drop(bot, chatId, oldId);
+    return sent && sent.message_id;
+  }
+  const out = await editOrSend(bot, chatId, messageId, card.text, { reply_markup: card.keyboard });
+  return (out && out.message_id) || messageId;
+}
+
+/** One write. A refusal is `false`; an outcome that is not known is settled by reading (`landed`). */
+async function write(fn, landed) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!isTagError(e) || e.kind !== 'unknown' || !landed) throw e;
+    try {
+      return await landed();
+    } catch (_e) {
+      const err = new Error('shop tags: the outcome could not be read');
+      err.name = 'ShopTagError';
+      err.kind = 'unknown';
+      err.afterUnknown = true;
+      throw err;
+    }
+  }
+}
+
+/** The words for a failure. Only the error's MESSAGE is ever logged. */
+function failureLine(e) {
+  if (!isTagError(e)) return WENT_WRONG;
+  if (e.afterUnknown || e.kind === 'unknown') return CHECK_LATER;
+  if (e.kind === 'bad_input') return WENT_WRONG;
+  if (e.kind === 'not_saved' && !e.down) return NOT_SAVED;
+  return cards.NOT_AVAILABLE;
+}
+
+async function guarded(bot, chatId, what, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    logger.warn(`shopTagFlow ${what}: ${e && e.message ? e.message : 'failed'}`);
+    try { await say(bot, chatId, failureLine(e)); } catch (_) { /* nothing more to do */ }
+    return true;
+  }
+}
+
+function armStep(userId, chatId, step, extra = {}) {
+  sessionStore.set(userId, { type: SESSION_TYPE, ttlMs: SESSION_TTL_MS, chatId, step, ...extra });
+}
+
+function endStep(userId) {
+  const s = sessionStore.get(userId);
+  if (s && s.type === SESSION_TYPE) sessionStore.clear(userId, 'completed');
+}
+
+const pageOf = (rows, total, page) => ({ items: rows, page, pages: Math.max(1, Math.ceil(total / PER)), total });
+
+/** A page of a repository list; a page past the end shows the last one. */
+async function repoPage(read, page) {
+  let p = Math.max(0, parseInt(page, 10) || 0);
+  let res = await read(p * PER);
+  const pages = Math.max(1, Math.ceil(res.total / PER));
+  if (p >= pages) { p = pages - 1; res = await read(p * PER); }
+  return pageOf(res.rows, res.total, p);
+}
+
+/**
+ * Is a typed line left to the rest of the bot instead of the open step? A slash command always.
+ * A line of the bot's own typed script (`Stock 9006`, `Sell 771, 779`): always in a SEARCH step;
+ * in a NAME step (a shop's signboard, a place's name) only when it also carries a digit, because
+ * a signboard can start with one of those words ("Stock House", "Customer Plaza") and the person
+ * was asked to type exactly that.
+ */
+function isScriptLine(step, text) {
+  const t = String(text);
+  if (t.startsWith('/')) return true;
+  let scripted = false;
+  try { scripted = require('../utils/typedRouter').localIntent(t) !== null; } catch (_) { return false; }
+  if (!scripted) return false;
+  return NAME_STEPS.has(step) ? /\d/.test(t) : true;
+}
+
+/* ─────────────────────────────── screen 1 ─────────────────────────────── */
+
+async function homeFacts(p) {
+  const c = await repo.counts(p.id);
+  const facts = {
+    isAdmin: p.isAdmin, saved: c.saved, sendable: c.sendable,
+    sent: (c.waiting || 0) + (c.approved || 0) + (c.rejected || 0),
+    waitingAll: 0, savedByOthers: '', places: 0,
+  };
+  if (p.isAdmin) {
+    facts.waitingAll = await repo.waitingCount();
+    const others = (await repo.savedCounts()).filter((r) => String(r.by) !== p.id).slice(0, 6);
+    if (others.length) {
+      const names = await shopTags.namesFor(others.map((r) => r.by));
+      facts.savedByOthers = others.map((r) => `${names[r.by] || r.by} ${r.n}`).join(' · ');
+    }
+  }
+  return facts;
+}
+
+/** Who is tapping, and may they? Answers for itself when not. */
+async function admit(bot, chatId, userId) {
+  if (String(chatId) !== String(userId)) { await say(bot, chatId, ONLY_PRIVATE); return null; }
+  const p = await shopTags.person(userId);
+  if (!p.allowed) { await say(bot, chatId, NOT_FOR_YOU, cards.notice('').keyboard); return null; }
+  if (!(await shopTags.enabled())) { await say(bot, chatId, SWITCHED_OFF, cards.notice('').keyboard); return null; }
+  if (!repo.available()) { await say(bot, chatId, cards.NOT_AVAILABLE, cards.notice('').keyboard); return null; }
+  return p;
+}
+
+/**
+ * The tile (and 🏪 Tag another shop): the card, and under it the line that carries the Share
+ * button. The wait for a position is written to the database, so a restart loses nothing.
+ */
+async function start(bot, chatId, userId, messageId = null) {
+  const uid = String(userId);
+  return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'start', async () => {
+    const p = await admit(bot, chatId, uid);
+    if (!p) return true;
+    const mine = sessionStore.get(uid);
+    if (mine) sessionStore.clear(uid, 'cancelled'); // no attendance step, no other flow's typed step, may take the position
+    await takeScreen1Down(bot, chatId, uid, null, messageId);
+    const facts = await homeFacts(p);
+    const open = await repo.openWait(uid);
+    const cardId = await put(bot, chatId, cards.home(facts), { messageId });
+    const line = cards.keyboardLine(false);
+    const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
+    const ids = [cardId, kbMsg && kbMsg.message_id].filter(Boolean);
+    _screen1.set(uid, ids);
+    try { await repo.setUi(open.id, { s1: ids }); } catch (_) { /* the ids are kept in memory too */ }
+    return true;
+  }));
+}
+
+/** Take an earlier screen 1 of this person down (its Share line would otherwise pile up). */
+async function takeScreen1Down(bot, chatId, uid, ids, except = null) {
+  const list = ids || _screen1.get(uid) || [];
+  _screen1.delete(uid);
+  for (const m of list) if (m !== except) await drop(bot, chatId, m);
+}
+
+/**
+ * A list opened from screen 1's own card: the Share line under it comes down and the button goes,
+ * so the list is not followed by a button that belongs to the screen before it. (After a restart
+ * the ids are not known here: the line then stays, and its button still starts a tag.)
+ */
+async function leaveScreen1(bot, chatId, uid, messageId) {
+  const ids = _screen1.get(uid) || [];
+  if (!messageId || !ids.includes(messageId)) return;
+  _screen1.delete(uid);
+  for (const m of ids) if (m !== messageId) await drop(bot, chatId, m);
+  await hideShareButton(bot, chatId);
+}
+
+/** Take the Share button down without leaving a line in the chat. */
+async function hideShareButton(bot, chatId) {
+  try {
+    const m = await bot.sendMessage(chatId, '…', { reply_markup: { remove_keyboard: true } });
+    if (m && m.message_id) await drop(bot, chatId, m.message_id);
+  } catch (_) { /* the button stays; it still works */ }
+}
+
+/* ─────────────────────────────── the position ─────────────────────────────── */
+
+/**
+ * A shared position with no attendance step waiting (the controller asks here, also with no
+ * session). Taken only in the person's own chat, only when they opened the tile (or asked to share
+ * again), only a fresh, plain position. Returns true when the message was this flow's.
+ */
+async function handleLocation(bot, msg) {
+  const uid = String((msg && msg.from && msg.from.id) || '');
+  const chatId = msg && msg.chat && msg.chat.id;
+  if (!uid || String(chatId) !== uid) return false; // a group: never a tag, and nothing is said
+  if (!repo.available()) return false;
+  return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'position', async () => {
+    const wait = await repo.positionWait(uid);
+    if (!wait.open && !wait.armedId) {
+      // Nothing waits: a late attendance share stays as it is today (nothing is said), unless
+      // this person used the tile in the last hours.
+      if (!wait.openedToday) return false;
+      await bot.sendMessage(chatId, '📍 That position was not used. Open 🏪 Tag a Shop first, then share.', { reply_markup: { remove_keyboard: true } });
+      return true;
+    }
+    const p = await shopTags.person(uid);
+    if (!p.allowed || !(await shopTags.enabled())) { await say(bot, chatId, p.allowed ? SWITCHED_OFF : NOT_FOR_YOU); return true; }
+    const why = refusalOf(msg);
+    if (why) { await say(bot, chatId, why); return true; }
+    const loc = msg.location;
+    const at = msg.date ? new Date(msg.date * 1000) : new Date();
+    const given = {
+      by: uid, lat: loc.latitude, lng: loc.longitude,
+      accuracy: Number.isFinite(loc.horizontal_accuracy) ? loc.horizontal_accuracy : null,
+      messageId: msg.message_id, at,
+    };
+    let res;
+    let afterUnknown = false;
+    try {
+      res = await repo.takePosition(given);
+    } catch (e) {
+      if (!isTagError(e) || e.kind !== 'unknown') throw e;
+      afterUnknown = true;
+      res = await repo.takePosition(given); // the same message again: "duplicate" = it did land
+    }
+    if (res.outcome === 'duplicate') {
+      if (!afterUnknown) return true; // Telegram delivered the message twice: nothing more to say
+      const landed = await repo.get(res.id);
+      if (!landed || landed.status !== 'saved') return true;
+      res = { outcome: 'saved', id: res.id, ui: {} };
+    }
+    if (res.outcome === 'none') {
+      await bot.sendMessage(chatId, '📍 That position was not used. Open 🏪 Tag a Shop first, then share.', { reply_markup: { remove_keyboard: true } });
+      return true;
+    }
+    const tag = await repo.get(res.id);
+    if (!tag) { await say(bot, chatId, GONE); return true; }
+    if (res.outcome === 'replaced') {
+      await drop(bot, chatId, tag.ui && tag.ui.kb);
+      await drop(bot, chatId, tag.ui && tag.ui.ack);
+      const ack = await bot.sendMessage(chatId, cards.ackLine(at, { replaced: true }), { reply_markup: { remove_keyboard: true } });
+      await repo.setUi(tag.id, { kb: null, ack: ack && ack.message_id }).catch(() => {});
+      await showTag(bot, chatId, p, tag, { fresh: true, oldId: tag.ui && tag.ui.card });
+      return true;
+    }
+    // saved: both messages of screen 1 come down, the line answers, the card is drawn at the bottom
+    await takeScreen1Down(bot, chatId, uid, (res.ui && res.ui.s1) || _screen1.get(uid));
+    const ack = await bot.sendMessage(chatId, cards.ackLine(at), { reply_markup: { remove_keyboard: true } });
+    await repo.setUi(tag.id, { s1: null, ack: ack && ack.message_id }).catch(() => {});
+    await showWho(bot, chatId, p, tag, { fresh: true });
+    return true;
+  }));
+}
+
+/** Why a position message is not taken, in one sentence; '' when it is. */
+function refusalOf(msg) {
+  const loc = msg && msg.location;
+  if (msg.forward_origin || msg.forward_date || msg.forward_from || msg.forward_from_chat) {
+    return `📍 A forwarded position is not taken. Tap ${cards.SHARE_LABEL} while you stand at the shop.`;
+  }
+  if (msg.venue) return `📍 A place picked from the map search is not taken. Tap ${cards.SHARE_LABEL} while you stand at the shop.`;
+  if (loc && loc.live_period) return `📍 A live position is not taken. Tap ${cards.SHARE_LABEL} instead.`;
+  if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude) || !Number.isInteger(msg.message_id)) {
+    return `📍 That position could not be read. Tap ${cards.SHARE_LABEL} again.`;
+  }
+  if (msg.date && Date.now() - msg.date * 1000 > FRESH_MS) return `📍 That position is not fresh. Tap ${cards.SHARE_LABEL} again.`;
+  return '';
+}
+
+/* ─────────────────────────────── screens 2 and 3 ─────────────────────────────── */
+
+/** "Whose shop is this?" for a SAVED tag. Arms the typed step (a search, or the shop's name). */
+async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, oldId = null, page = 0, q = '' } = {}) {
+  let list = null;
+  try {
+    const l = await shopTags.customerList(p);
+    if (l.kind === 'list') {
+      const counts = await repo.placeCounts();
+      const ordered = shopTags.orderCustomers(shopTags.searchCustomers(l.customers, q), counts);
+      list = { pg: listPager.paginate(ordered, page, PER), counts, q };
+    }
+  } catch (e) {
+    if (isTagError(e)) throw e;
+    logger.warn(`shopTagFlow: the customer list could not be read: ${e && e.message}`);
+    list = { failed: true };
+  }
+  const cardId = await put(bot, chatId, cards.who(tag, list), { messageId, fresh, oldId });
+  await repo.setUi(tag.id, { card: cardId }).catch(() => {});
+  armStep(p.id, chatId, list ? 'who' : 'shop_later',
+    { tagId: tag.id, cardId, q: list && list.pg ? q : '', page: list && list.pg ? list.pg.page : 0 });
+  return cardId;
+}
+
+/** The check card of a SAVED tag (its categories are stored the first time they are drawn). */
+async function showCheck(bot, chatId, p, tagIn, { messageId = null, fresh = false, oldId = null } = {}) {
+  let tag = tagIn;
+  if (!(tag.options || []).length) {
+    await repo.setOptions(tag.id, p.id, await shopTags.categories());
+    tag = (await repo.get(tag.id)) || tag;
+  }
+  const s = await shopTags.settings();
+  const near = await shopTags.nearOf(tag, s.nearM);
+  const names = near.length ? await shopTags.namesFor(near.map((n) => n.by)) : {};
+  const cardId = await put(bot, chatId, cards.check(tag, { isAdmin: p.isAdmin, near, names, roughM: s.roughM }), { messageId, fresh, oldId });
+  await repo.setUi(tag.id, { card: cardId }).catch(() => {});
+  endStep(p.id);
+  return cardId;
+}
+
+/** A saved tag's card, wherever it stopped. */
+async function showTag(bot, chatId, p, tag, at = {}) {
+  if (tag.customerId || tag.shopName) return showCheck(bot, chatId, p, tag, at);
+  return showWho(bot, chatId, p, tag, at);
+}
+
+/** A tag that is no longer the person's saved tag: say what it is, on the tapped card. */
+async function showWhatItIs(bot, chatId, p, tag, messageId) {
+  if (!tag || String(tag.by) !== p.id) {
+    await put(bot, chatId, { text: GONE, keyboard: cards.nextLine().keyboard }, { messageId });
+    return;
+  }
+  if (tag.status === 'waiting') {
+    await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), { messageId });
+    return;
+  }
+  const names = await shopTags.namesOfTag(tag, []);
+  await put(bot, chatId, { text: cards.sentLine(tag, names, Date.now()), keyboard: { inline_keyboard: [[{ text: '⬅ My sent tags', callback_data: `${NS}:mt` }]] } }, { messageId });
+}
+
+/** The person's own SAVED tag, or null after saying what the tapped card is now. */
+async function mySaved(bot, chatId, p, id, messageId) {
+  const tag = Number.isInteger(id) ? await repo.get(id) : null;
+  if (tag && String(tag.by) === p.id && tag.status === 'saved') return tag;
+  await showWhatItIs(bot, chatId, p, tag, messageId);
+  endStep(p.id);
+  return null;
+}
+
+/* ─────────────────────────────── sending ─────────────────────────────── */
+
+function maySeeProspectDoor(p) {
+  try { return !!require('../services/prospectDoor').maySee(p.user); } catch (_) { return false; }
+}
+
+async function afterSent(bot, chatId, p, tag, messageId) {
+  await put(bot, chatId, cards.receipt(tag), { messageId });
+  await drop(bot, chatId, tag.ui && tag.ui.ack);
+  endStep(p.id);
+  const c = await repo.counts(p.id).catch(() => ({ saved: 0 }));
+  const next = cards.nextLine({ saved: c.saved });
+  await say(bot, chatId, next.text, next.keyboard);
+  if (!tag.customerId && tag.shopKind === 'new') {
+    if (maySeeProspectDoor(p)) { const offer = cards.prospectOffer(tag); await say(bot, chatId, offer.text, offer.keyboard); }
+  }
+  await shopTags.tellAdminsWaiting(bot, [tag]);
+  shopTags.markSheetDirty();
+}
+
+async function doSend(bot, chatId, p, id, messageId, toast) {
+  const tag = await mySaved(bot, chatId, p, id, messageId);
+  if (!tag) return;
+  if (p.isAdmin) { await toast('An admin saves an own tag with ✅ Save.', true); await showCheck(bot, chatId, p, tag, { messageId }); return; }
+  if (!tag.customerId && !tag.shopName) { await toast('Say whose shop it is first.', true); await showWho(bot, chatId, p, tag, { messageId }); return; }
+  const options = (tag.options || []).length ? tag.options : await shopTags.categories();
+  const sent = await write(() => repo.send(id, p.id, options), async () => ((await repo.get(id)) || {}).status === 'waiting');
+  const now = await repo.get(id);
+  if (!sent || !now || now.status !== 'waiting') { await showWhatItIs(bot, chatId, p, now, messageId); return; }
+  await afterSent(bot, chatId, p, now, messageId);
+}
+
+async function doSendAll(bot, chatId, p, messageId, toast) {
+  if (p.isAdmin) { await toast('An admin saves each own tag from its own card.', true); return; }
+  const sent = await repo.sendAll(p.id, await shopTags.categories());
+  const c = await repo.counts(p.id);
+  await put(bot, chatId, cards.sentAll(sent, c.saved), { messageId });
+  const next = cards.nextLine({ saved: c.saved });
+  await say(bot, chatId, next.text, next.keyboard);
+  if (!sent.length) return;
+  const tags = [];
+  for (const s of sent) { const t = await repo.get(s.id); if (t && t.status === 'waiting') tags.push(t); }
+  await shopTags.tellAdminsWaiting(bot, tags);
+  shopTags.markSheetDirty();
+}
+
+/** An admin's own tag: saved at once under the categories the admin ticked. */
+async function doOwnSave(bot, chatId, p, id, messageId, toast) {
+  const tag = await mySaved(bot, chatId, p, id, messageId);
+  if (!tag) return;
+  if (!p.isAdmin) { await toast(ADMIN_ONLY, true); await showCheck(bot, chatId, p, tag, { messageId }); return; }
+  const picked = (tag.options || []).filter((name) => (tag.hint || []).includes(name));
+  if (!tag.customerId) { await toast('Pick the customer first: ⬅ Change customer.', true); return; }
+  if (!picked.length) { await toast('Tick at least one category first.', true); return; }
+  const live = await shopTags.liveCustomer(tag.customerId);
+  if (!live.ok) {
+    await toast(live.why === 'unread'
+      ? 'The customer list could not be read just now. Nothing was saved. Tap ✅ Save again.'
+      : 'That customer is no longer on the customer list. Tap ⬅ Change customer.', true);
+    return;
+  }
+  const done = await write(() => repo.ownSave(id, p.id, picked), async () => ((await repo.get(id)) || {}).status === 'approved');
+  const now = await repo.get(id);
+  if (!done || !now || now.status !== 'approved') { await showWhatItIs(bot, chatId, p, now, messageId); return; }
+  await put(bot, chatId, cards.ownReceipt(now), { messageId });
+  await drop(bot, chatId, now.ui && now.ui.ack);
+  endStep(p.id);
+  const c = await repo.counts(p.id).catch(() => ({ saved: 0 }));
+  const next = cards.nextLine({ saved: c.saved });
+  await say(bot, chatId, next.text, next.keyboard);
+  await shopTags.tellAdminsOwnSave(bot, now);
+  shopTags.markSheetDirty();
+}
+
+/* ─────────────────────────────── the tagger's lists ─────────────────────────────── */
+
+async function showSaved(bot, chatId, p, page, messageId) {
+  const pg = await repoPage((offset) => repo.mine(p.id, { statuses: ['saved'], limit: PER, offset }), page);
+  const c = await repo.counts(p.id);
+  await put(bot, chatId, cards.savedList(pg, { sendable: c.sendable, isAdmin: p.isAdmin }), { messageId });
+  endStep(p.id);
+}
+
+async function showSent(bot, chatId, p, page, messageId) {
+  const pg = await repoPage((offset) => repo.mine(p.id, { statuses: ['waiting', 'approved', 'rejected', 'removed'], limit: PER, offset }), page);
+  const names = await shopTags.namesFor(pg.items.map((t) => t.decidedBy), bot, { approver: true });
+  await put(bot, chatId, cards.sentList(pg, names, Date.now()), { messageId });
+  endStep(p.id);
+}
+
+/** The person's own WAITING tag, or null after saying what it is now. */
+async function myWaiting(bot, chatId, p, id, messageId) {
+  const tag = Number.isInteger(id) ? await repo.get(id) : null;
+  if (tag && String(tag.by) === p.id && tag.status === 'waiting') return tag;
+  await showWhatItIs(bot, chatId, p, tag, messageId);
+  return null;
+}
+
+/* ─────────────────────────────── naming the customer of a waiting tag ─────────────────────────────── */
+
+/** The picker: `mode` 'an' = an admin (every customer), 'tn' = the tagger (their own area). */
+async function showNamePicker(bot, chatId, p, tag, mode, { messageId = null, fresh = false, oldId = null, page = 0, q = '' } = {}) {
+  const verbs = mode === 'an'
+    ? { page: 'an', pick: 'ay', back: `${NS}:av:${tag.id}:0` }
+    : { page: 'tn', pick: 'ty', back: `${NS}:tw:${tag.id}` };
+  let list;
+  try {
+    const l = await shopTags.customerList(p);
+    if (l.kind !== 'list') {
+      await put(bot, chatId, { text: 'You have no customer list. Ask an admin to name the customer of this tag.', keyboard: { inline_keyboard: [[{ text: '⬅ Back to the tag', callback_data: verbs.back }]] } }, { messageId, fresh, oldId });
+      endStep(p.id);
+      return;
+    }
+    const ordered = shopTags.searchCustomers(l.customers, q).slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'en', { sensitivity: 'base' }));
+    list = { pg: listPager.paginate(ordered, page, PER), q };
+  } catch (e) {
+    if (isTagError(e)) throw e;
+    logger.warn(`shopTagFlow: the customer list could not be read: ${e && e.message}`);
+    list = { failed: true };
+  }
+  const cardId = await put(bot, chatId, cards.namePicker(tag, list, verbs), { messageId, fresh, oldId });
+  armStep(p.id, chatId, mode, { tagId: tag.id, cardId, q: list.pg ? q : '', page: list.pg ? list.pg.page : 0 });
+}
+
+/** Name the customer on a waiting tag (by id, by a person's tap: never by name). → the tag after, or null. */
+async function doName(bot, chatId, p, tag, rev, customerId, toast) {
+  if (tag.rev !== rev) { await toast('This tag changed since that list was drawn. Open it again.', true); return null; }
+  const l = await shopTags.customerList(p);
+  const offered = l.kind === 'list' && l.customers.find((c) => String(c.customer_id) === String(customerId));
+  if (!offered) { await toast('That customer is not on your list.', true); return null; }
+  const live = await shopTags.liveCustomer(customerId);
+  if (!live.ok) {
+    await toast(live.why === 'unread' ? 'The customer list could not be read just now. Nothing was changed.' : 'That customer is no longer on the customer list.', true);
+    return null;
+  }
+  const given = { customerId: live.customer.customer_id, customerName: live.customer.name, was: tag.customerId || null };
+  const done = await write(() => repo.name(tag.id, p.id, given), async () => ((await repo.get(tag.id)) || {}).customerId === given.customerId);
+  const now = await repo.get(tag.id);
+  if (!done || !now) { await toast('This tag changed meanwhile. Open it again.', true); return null; }
+  await refreshAdminNotices(bot, now);
+  shopTags.markSheetDirty();
+  return now;
+}
+
+/** After a waiting tag's customer changed: the admins' notice cards say so (their button stays). */
+async function refreshAdminNotices(bot, tag) {
+  try {
+    const notices = (tag.adminCards || []).filter((c) => c && c.k === 'n');
+    if (!notices.length) return;
+    const s = await shopTags.settings();
+    const near = await shopTags.nearOf(tag, s.nearM);
+    const names = await shopTags.namesOfTag(tag, near, bot);
+    const card = cards.adminNotice(tag, { names, near });
+    for (const c of notices) {
+      try { await bot.editMessageText(card.text, { chat_id: c.a, message_id: c.m, reply_markup: card.keyboard }); } catch (_) { /* gone */ }
+    }
+  } catch (e) { logger.warn(`shopTagFlow: the admins' cards were not refreshed: ${e && e.message}`); }
+}
+
+/* ─────────────────────────────── the admin ─────────────────────────────── */
+
+async function showWaitingList(bot, chatId, p, page, messageId) {
+  const s = sessionStore.get(p.id);
+  // Take the Approvals session over: its janitor would later delete this message as its own card.
+  if (s && s.type !== SESSION_TYPE) sessionStore.clear(p.id, 'cancelled');
+  const pg = await repoPage((offset) => repo.waiting({ limit: PER, offset }), page);
+  const names = await shopTags.namesFor(pg.items.map((t) => t.by), bot);
+  await put(bot, chatId, cards.waitingList(pg, names, Date.now()), { messageId });
+  endStep(p.id);
+}
+
+/** A WAITING tag for an admin who is not its tagger, or null after redrawing the tapped card. */
+async function adminTag(bot, chatId, p, id, messageId, toast) {
+  const tag = Number.isInteger(id) ? await repo.get(id) : null;
+  if (!tag) { await toast(GONE, true); return null; }
+  if (String(tag.by) === p.id) { await toast('Your own tag is decided by another admin.', true); return null; }
+  if (tag.status !== 'waiting') {
+    const names = await shopTags.namesOfTag(tag, [], bot);
+    await put(bot, chatId, { text: cards.decidedText(tag, names), keyboard: { inline_keyboard: [[{ text: '⬅ Waiting tags', callback_data: `${NS}:wl` }]] } }, { messageId });
+    endStep(p.id);
+    return null;
+  }
+  return tag;
+}
+
+async function openCardOf(tag, bot, mask, extra = {}) {
+  const s = await shopTags.settings();
+  const near = await shopTags.nearOf(tag, s.nearM);
+  const names = await shopTags.namesOfTag(tag, near, bot);
+  return cards.adminOpen(tag, { names, near, mask, ...extra });
+}
+
+/** 📍 Open to approve: the tag is read afresh, the map is sent (it cannot be forwarded), then the card. */
+async function doOpen(bot, chatId, p, id, messageId, toast) {
+  const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+  if (!tag) return;
+  let mapId = null;
+  try {
+    const pos = await repo.positionOf(id);
+    if (pos) {
+      const form = { protect_content: true };
+      if (Number.isFinite(pos.accuracy) && pos.accuracy > 0) form.horizontal_accuracy = Math.min(1500, pos.accuracy);
+      const map = await bot.sendLocation(chatId, pos.lat, pos.lng, form);
+      mapId = map && map.message_id;
+    }
+  } catch (e) {
+    logger.warn(`shopTagFlow: the map of ${cards.label(id)} could not be sent: ${isTagError(e) ? e.message : 'the send failed'}`);
+  }
+  if (mapId) await repo.addAdminCard(id, { a: p.id, m: mapId, k: 'm' }).catch(() => {});
+  const card = await openCardOf(tag, bot, 0, { mapFailed: !mapId });
+  const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard, ...(mapId ? { reply_to_message_id: mapId } : {}) });
+  if (sent && sent.message_id) await repo.addAdminCard(id, { a: p.id, m: sent.message_id, k: 'o' }).catch(() => {});
+  endStep(p.id);
+}
+
+/** Take this admin's map messages of a tag down (⬅ Waiting tags, or after a decision). */
+async function dropMyMaps(bot, tag, adminId) {
+  for (const c of (tag && tag.adminCards) || []) {
+    if (c && c.k === 'm' && String(c.a) === String(adminId)) await drop(bot, c.a, c.m);
+  }
+}
+
+async function doDecide(bot, chatId, p, id, messageId, toast, { approve, rev, mask, anyway, reasonIndex }) {
+  const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+  if (!tag) return;
+  let done;
+  if (approve) {
+    if (tag.rev !== rev) {
+      await toast('This tag changed since the card was drawn. Check it again.', true);
+      await put(bot, chatId, await openCardOf(tag, bot, 0), { messageId });
+      return;
+    }
+    const picked = cards.ticksOf(tag.options, mask);
+    if (!tag.customerId) { await toast('It needs its customer first.', true); return; }
+    if (!picked.length) { await toast('Tick a category first.', true); return; }
+    if (!anyway) {
+      const gate = require('../services/oldRequestGate');
+      const limit = await gate.limitDays();
+      const age = gate.ageDaysOf(tag.sentAt);
+      if (limit > 0 && age !== null && age >= limit) {
+        const names = await shopTags.namesFor([tag.by], bot);
+        await put(bot, chatId, cards.adminOld(tag, { ageDays: age, mask, names }), { messageId });
+        return;
+      }
+    }
+    const live = await shopTags.liveCustomer(tag.customerId);
+    if (!live.ok) {
+      await toast(live.why === 'unread'
+        ? 'The customer list could not be read just now. Nothing was approved. Tap again in a moment.'
+        : 'That customer is no longer on the customer list. Tap 👤 Change customer.', true);
+      if (anyway) await put(bot, chatId, await openCardOf(tag, bot, mask), { messageId });
+      return;
+    }
+    done = await write(() => repo.approve(id, p.id, { rev, categories: picked }),
+      async () => { const t = await repo.get(id); return !!t && t.status === 'approved' && String(t.decidedBy) === p.id; });
+  } else {
+    const reason = cards.REJECT_REASONS[reasonIndex];
+    if (!reason) { await toast('Pick one of the reasons.', true); return; }
+    done = await write(() => repo.reject(id, p.id, reason),
+      async () => { const t = await repo.get(id); return !!t && t.status === 'rejected' && String(t.decidedBy) === p.id; });
+  }
+  const now = await repo.get(id);
+  if (!done) {
+    // Another admin was first, or the tag changed: show what is true.
+    if (now && now.status === 'waiting') {
+      await toast('This tag changed meanwhile. Check it again.', true);
+      await put(bot, chatId, await openCardOf(now, bot, 0), { messageId });
+    } else {
+      await adminTag(bot, chatId, p, id, messageId, toast);
+    }
+    return;
+  }
+  const names = await shopTags.namesOfTag(now, [], bot);
+  await put(bot, chatId, { text: cards.decidedText(now, names), keyboard: { inline_keyboard: [[{ text: '⬅ Waiting tags', callback_data: `${NS}:wl` }]] } }, { messageId });
+  endStep(p.id);
+  await shopTags.afterDecision(bot, now, { chat: chatId, message: messageId });
+}
+
+/* ─────────────────────────────── taps ─────────────────────────────── */
+
+async function handleCallback(bot, cq) {
+  const data = String((cq && cq.data) || '');
+  if (!data.startsWith(`${NS}:`)) return false;
+  const uid = String(cq.from.id);
+  const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+  const messageId = cq.message && cq.message.message_id;
+  const parts = data.split(':');
+  const verb = parts[1];
+  let answered = false;
+  let thenHome = false;
+  const toast = async (text, alert = false) => {
+    if (answered) return;
+    answered = true;
+    try { await bot.answerCallbackQuery(cq.id, text ? { text, show_alert: !!alert } : undefined); } catch (_) { /* a stale query */ }
+  };
+
+  if (verb === 'menu') {
+    // Screen 1's own way out: the Share button and its line come down, THEN the card becomes the menu.
+    await runExclusive(`tgs:${uid}`, async () => {
+      const ids = (_screen1.get(uid) || []).filter((m) => m !== messageId);
+      _screen1.delete(uid);
+      for (const m of ids) await drop(bot, chatId, m);
+      await hideShareButton(bot, chatId);
+      endStep(uid);
+    });
+    await require('../controllers/telegramController').handleCallbackQuery(bot, { ...cq, data: 'act:__back__' });
+    return true;
+  }
+  if (verb === 'home') { await toast(); await start(bot, chatId, uid, messageId); return true; }
+
+  await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, verb, async () => {
+    if (String(chatId) !== uid) { await toast(ONLY_PRIVATE, true); return; }
+    const p = await shopTags.person(uid);
+    if (!p.allowed) { await toast(NOT_FOR_YOU, true); return; }
+    if (!(await shopTags.enabled())) { await toast(SWITCHED_OFF, true); return; }
+    if (!repo.available()) { await toast(cards.NOT_AVAILABLE, true); return; }
+    const id = parseInt(parts[2], 10);
+    const admin = () => (p.isAdmin ? true : (toast(ADMIN_ONLY, true), false));
+
+    switch (verb) {
+      /* the tagger's lists */
+      case 'ms': await leaveScreen1(bot, chatId, uid, messageId); await showSaved(bot, chatId, p, parts[2], messageId); break;
+      case 'mt': await leaveScreen1(bot, chatId, uid, messageId); await showSent(bot, chatId, p, parts[2], messageId); break;
+      case 'sa': await leaveScreen1(bot, chatId, uid, messageId); await doSendAll(bot, chatId, p, messageId, toast); break;
+      case 'o':
+      case 'v': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (tag) await showTag(bot, chatId, p, tag, { messageId });
+        break;
+      }
+      /* screen 2 */
+      case 'cp':
+      case 'cx':
+      case 'cr':
+      case 'cc': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const s = sessionStore.get(uid);
+        const q = verb === 'cp' && s && s.type === SESSION_TYPE && s.tagId === id ? (s.q || '') : '';
+        await showWho(bot, chatId, p, tag, { messageId, page: verb === 'cp' ? parseInt(parts[3], 10) || 0 : 0, q });
+        break;
+      }
+      case 'c': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const customerId = parts.slice(3).join(':');
+        const l = await shopTags.customerList(p);
+        const c = l.kind === 'list' && l.customers.find((x) => String(x.customer_id) === customerId);
+        if (!c) { await toast('That customer is not on your list any more.', true); await showWho(bot, chatId, p, tag, { messageId }); break; }
+        const ok = await write(() => repo.setCustomer(id, uid, { customerId: c.customer_id, customerName: c.name }),
+          async () => ((await repo.get(id)) || {}).customerId === c.customer_id);
+        const now = await mySaved(bot, chatId, p, id, messageId);
+        if (ok && now) await showCheck(bot, chatId, p, now, { messageId });
+        break;
+      }
+      case 'nc':
+      case 'lt': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const kind = verb === 'nc' ? 'new' : 'later';
+        const cardId = await put(bot, chatId, cards.shopPrompt(tag, kind), { messageId });
+        armStep(uid, chatId, kind === 'new' ? 'shop_new' : 'shop_later', { tagId: id, cardId });
+        break;
+      }
+      /* screen 3 */
+      case 'h': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const name = (tag.options || [])[parseInt(parts[3], 10)];
+        if (!name) { await showCheck(bot, chatId, p, tag, { messageId }); break; }
+        await write(() => repo.toggleHint(id, uid, name), async () => true);
+        const now = await mySaved(bot, chatId, p, id, messageId);
+        if (now) await showCheck(bot, chatId, p, now, { messageId });
+        break;
+      }
+      case 's': await doSend(bot, chatId, p, id, messageId, toast); break;
+      case 'os': await doOwnSave(bot, chatId, p, id, messageId, toast); break;
+      case 'sv': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        await put(bot, chatId, { text: `🗂 Saved, not sent · ${cards.label(id)} · ${cards.whoShort(tag)}`, keyboard: { inline_keyboard: [] } }, { messageId });
+        await drop(bot, chatId, tag.ui && tag.ui.ack);
+        await repo.setUi(id, { card: null, ack: null }).catch(() => {});
+        thenHome = true; // the next shop: a new screen 1 at the bottom, once this turn's lock is released
+        break;
+      }
+      case 'pn': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const cardId = await put(bot, chatId, cards.placePrompt(tag), { messageId });
+        armStep(uid, chatId, 'place', { tagId: id, cardId });
+        break;
+      }
+      case 'px': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        await write(() => repo.setPlaceName(id, uid, ''), async () => true);
+        const now = await mySaved(bot, chatId, p, id, messageId);
+        if (now) await showCheck(bot, chatId, p, now, { messageId });
+        break;
+      }
+      case 'ps': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const armed = await repo.armPosition(id, uid);
+        if (!armed) { await showTag(bot, chatId, p, tag, { messageId }); break; }
+        await drop(bot, chatId, tag.ui && tag.ui.kb);
+        const line = cards.keyboardLine(true);
+        const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
+        await repo.setUi(id, { kb: kbMsg && kbMsg.message_id, card: messageId }).catch(() => {});
+        break;
+      }
+      case 'd': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (tag) { await put(bot, chatId, cards.deleteAsk(tag), { messageId }); endStep(uid); }
+        break;
+      }
+      case 'dy': {
+        const tag = await mySaved(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const gone = await write(() => repo.del(id, uid), async () => !(await repo.get(id)));
+        if (!gone) { await mySaved(bot, chatId, p, id, messageId); break; }
+        await drop(bot, chatId, tag.ui && tag.ui.ack);
+        await drop(bot, chatId, tag.ui && tag.ui.kb);
+        await put(bot, chatId, { text: `🗑 ${cards.label(id)} deleted. Nothing was sent.`, keyboard: cards.nextLine().keyboard }, { messageId });
+        endStep(uid);
+        break;
+      }
+      /* the tagger's own waiting tag */
+      case 'tw': {
+        const tag = await myWaiting(bot, chatId, p, id, messageId);
+        if (tag) { await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), { messageId }); endStep(uid); }
+        break;
+      }
+      case 'tn': {
+        const tag = await myWaiting(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const s = sessionStore.get(uid);
+        const q = parts[4] === 'x' ? '' : (s && s.type === SESSION_TYPE && s.step === 'tn' && s.tagId === id ? (s.q || '') : '');
+        await showNamePicker(bot, chatId, p, tag, 'tn', { messageId, page: parseInt(parts[3], 10) || 0, q });
+        break;
+      }
+      case 'ty': {
+        const tag = await myWaiting(bot, chatId, p, id, messageId);
+        if (!tag) break;
+        const now = await doName(bot, chatId, p, tag, parseInt(parts[3], 10), parts.slice(4).join(':'), toast);
+        if (now) { await put(bot, chatId, cards.waitingMine(now, { now: Date.now(), canRemind: false }), { messageId }); endStep(uid); }
+        break;
+      }
+      /* the admin */
+      case 'wl': if (admin()) { await leaveScreen1(bot, chatId, uid, messageId); await showWaitingList(bot, chatId, p, parts[2], messageId); } break;
+      case 'wb': {
+        if (!admin()) break;
+        const tag = Number.isInteger(id) ? await repo.get(id) : null;
+        await dropMyMaps(bot, tag, uid);
+        await showWaitingList(bot, chatId, p, 0, messageId);
+        break;
+      }
+      case 'ao': if (admin()) await doOpen(bot, chatId, p, id, messageId, toast); break;
+      case 'av': {
+        if (!admin()) break;
+        const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+        if (tag) { await put(bot, chatId, await openCardOf(tag, bot, cards.textToMask(parts[3])), { messageId }); endStep(uid); }
+        break;
+      }
+      case 'ok':
+      case 'oy':
+        if (admin()) {
+          await doDecide(bot, chatId, p, id, messageId, toast,
+            { approve: true, rev: parseInt(parts[3], 10), mask: cards.textToMask(parts[4]), anyway: verb === 'oy' });
+        }
+        break;
+      case 'ar': {
+        if (!admin()) break;
+        const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+        if (tag) { await put(bot, chatId, cards.adminRejectAsk(tag), { messageId }); endStep(uid); }
+        break;
+      }
+      case 'ax':
+        if (admin()) await doDecide(bot, chatId, p, id, messageId, toast, { approve: false, reasonIndex: parseInt(parts[3], 10) });
+        break;
+      case 'an': {
+        if (!admin()) break;
+        const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+        if (!tag) break;
+        const s = sessionStore.get(uid);
+        const q = parts[4] === 'x' ? '' : (s && s.type === SESSION_TYPE && s.step === 'an' && s.tagId === id ? (s.q || '') : '');
+        await showNamePicker(bot, chatId, p, tag, 'an', { messageId, page: parseInt(parts[3], 10) || 0, q });
+        break;
+      }
+      case 'ay': {
+        if (!admin()) break;
+        const tag = await adminTag(bot, chatId, p, id, messageId, toast);
+        if (!tag) break;
+        const now = await doName(bot, chatId, p, tag, parseInt(parts[3], 10), parts.slice(4).join(':'), toast);
+        if (now) { await put(bot, chatId, await openCardOf(now, bot, 0), { messageId }); endStep(uid); }
+        break;
+      }
+      default:
+        await toast('That button is from an earlier version of this screen.', true);
+    }
+    await toast();
+  }));
+  if (thenHome) await start(bot, chatId, uid, null);
+  return true;
+}
+
+/* ─────────────────────────────── typed steps ─────────────────────────────── */
+
+/**
+ * A typed line. Taken only while one of this flow's typed steps waits, in the person's own chat,
+ * and never a slash command or a line of the bot's own typed script (that goes to its own door).
+ */
+async function handleText(bot, msg) {
+  const uid = String((msg && msg.from && msg.from.id) || '');
+  const chatId = msg && msg.chat && msg.chat.id;
+  const live = sessionStore.get(uid);
+  if (!live || live.type !== SESSION_TYPE || String(chatId) !== String(live.chatId) || !TYPED_STEPS.has(live.step)) return false;
+  const text = String((msg && msg.text) || '').trim();
+  if (!text) return false;
+  const cancel = CANCEL_RE.test(text);
+  if (!cancel && isScriptLine(live.step, text)) return false;
+  await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, `typed ${live.step}`, async () => {
+    const s = sessionStore.get(uid);
+    if (!s || s.type !== SESSION_TYPE || !TYPED_STEPS.has(s.step)) return;
+    const p = await shopTags.person(uid);
+    if (!p.allowed || !(await shopTags.enabled()) || !repo.available()) { endStep(uid); await say(bot, chatId, p.allowed ? cards.NOT_AVAILABLE : NOT_FOR_YOU); return; }
+    const id = s.tagId;
+    const at = { fresh: true, oldId: s.cardId };
+    if (s.step === 'an' || s.step === 'tn') {
+      const tag = await repo.get(id);
+      const mine = tag && tag.status === 'waiting' && (s.step === 'an' ? (p.isAdmin && String(tag.by) !== uid) : String(tag.by) === uid);
+      if (!mine) { endStep(uid); await say(bot, chatId, 'That tag is no longer waiting for its customer.'); return; }
+      if (cancel) {
+        endStep(uid);
+        if (s.step === 'an') await put(bot, chatId, await openCardOf(tag, bot, 0), at);
+        else await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), at);
+        return;
+      }
+      await showNamePicker(bot, chatId, p, tag, s.step, { ...at, q: text.slice(0, 40) });
+      return;
+    }
+    const tag = await repo.get(id);
+    if (!tag || String(tag.by) !== uid || tag.status !== 'saved') { endStep(uid); await say(bot, chatId, 'That tag is no longer open. Nothing was changed.'); return; }
+    if (cancel) { await showTag(bot, chatId, p, tag, at); return; }
+    if (s.step === 'who') { await showWho(bot, chatId, p, tag, { ...at, q: text.slice(0, 40) }); return; }
+    if (s.step === 'place') {
+      if (text.length > 60) { await say(bot, chatId, 'That is too long: 60 characters at most. Type it again.'); return; }
+      await write(() => repo.setPlaceName(id, uid, text), async () => ((await repo.get(id)) || {}).placeName === text);
+      const now = await repo.get(id);
+      if (now && now.status === 'saved') await showCheck(bot, chatId, p, now, at);
+      return;
+    }
+    // shop_new · shop_later
+    if (text.length > 80) { await say(bot, chatId, 'That is too long: 80 characters at most. Type it again.'); return; }
+    const kind = s.step === 'shop_new' ? 'new' : 'later';
+    await write(() => repo.setShop(id, uid, { shopName: text, shopKind: kind }), async () => ((await repo.get(id)) || {}).shopName === text);
+    const now = await repo.get(id);
+    if (now && now.status === 'saved') await showCheck(bot, chatId, p, now, at);
+  }));
+  return true;
+}
+
+module.exports = {
+  start, handleCallback, handleText, handleLocation, SESSION_TYPE,
+  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, TYPED_STEPS, FRESH_MS },
+};

@@ -1,0 +1,215 @@
+'use strict';
+
+/**
+ * TAG-1 — 🏪 Tag a Shop: the one tick (every five minutes, and shortly after a start).
+ *
+ *   1. What is OWED is sent: a waiting tag whose admins were not told, an admin's own saved tag
+ *      the other admins were not told of, a decided tag whose tagger was not told. (The live
+ *      taps send these at once; this is for a send that failed, or a restart in between.)
+ *   2. Once a day, in the morning window: saved tags that were never sent are deleted after
+ *      Settings SHOP_TAG_DRAFT_DAYS and each person is told; a wait for a position that nobody
+ *      answered is dropped.
+ *   3. Once each working morning: one line to every person whose tags are saved and not sent,
+ *      and one line to the admins while any tag waits.
+ *   4. The ShopTags tab is rewritten from the database: when a change marked it, once after a
+ *      start, and once a day.
+ *
+ * Every message is claimed before it is sent (the repository's claims, or the day's mark), so a
+ * second tick or a second bot process sends nothing twice. Nothing here throws, and nothing
+ * waits without a limit on the database.
+ */
+
+const logger = require('../utils/logger');
+const repo = require('../repositories/shopTagsRepository');
+const shopTags = require('./shopTags');
+const cards = require('./shopTagCards');
+
+const TICK_MS = 5 * 60 * 1000;
+const FIRST_TICK_MS = 45 * 1000;
+const GRACE_SEC = 120;
+const OPEN_HOURS = 24;
+const LAST_HOUR = 18; // nothing is sent by the tick from 18:00 Lagos
+const WAIT_MS = 8000;
+const JOB_SWEEP = 'shop_tag_sweep';
+const JOB_MORNING = 'shop_tag_morning';
+const JOB_SNAPSHOT = 'shop_tag_snapshot';
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+let _timer = null;
+let _first = null;
+let _running = false;
+let _lastLog = '';
+let _bootSnapshot = false;
+const _doneDay = {};
+
+function logOnce(line) {
+  if (line === _lastLog) return;
+  _lastLog = line;
+  logger.warn(`shopTagTick: ${line}`);
+}
+
+/** Wait for a promise at most `ms`; after that answer `fallback` (the call itself is not cancelled). */
+function within(promise, ms, fallback) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).catch(() => fallback),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); if (timer.unref) timer.unref(); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function doneOn(job, day) {
+  if (_doneDay[job] === day) return true;
+  const jobRuns = require('../repositories/jobRunsRepository');
+  if (await within(jobRuns.hasOk(job, day), WAIT_MS, false)) { _doneDay[job] = day; return true; }
+  return false;
+}
+
+async function markDone(job, day, detail) {
+  _doneDay[job] = day;
+  const jobRuns = require('../repositories/jobRunsRepository');
+  await within(jobRuns.record(job, day, 'ok', detail || {}), WAIT_MS, null);
+}
+
+function lagosParts(now) {
+  return require('./photoWork').lagosParts(now);
+}
+
+async function isWorkingDay(weekday) {
+  let days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  try {
+    const cfg = await require('./attendanceService').getConfig();
+    if (cfg && Array.isArray(cfg.workingDays) && cfg.workingDays.length) days = cfg.workingDays;
+  } catch (_) { /* the default */ }
+  const today = WEEKDAYS[weekday];
+  return days.some((d) => String(d).trim().slice(0, 3).toLowerCase() === today.toLowerCase());
+}
+
+/* ─────────────────────────────── 1. what is owed ─────────────────────────────── */
+
+async function sendOwed(bot, out) {
+  const owed = await repo.owed({ graceSec: GRACE_SEC });
+  const byTagger = new Map();
+  for (const t of owed.waiting || []) {
+    const key = String(t.by);
+    if (!byTagger.has(key)) byTagger.set(key, []);
+    byTagger.get(key).push(t);
+  }
+  for (const tags of byTagger.values()) {
+    const r = await shopTags.tellAdminsWaiting(bot, tags);
+    if (r.reached) out.owed += tags.length;
+  }
+  for (const t of owed.own || []) if (await shopTags.tellAdminsOwnSave(bot, t)) out.owed += 1;
+  for (const t of owed.decided || []) if (await shopTags.tellTagger(bot, t)) out.owed += 1;
+}
+
+/* ─────────────────────────────── 2. the sweep ─────────────────────────────── */
+
+async function sweepOnce(bot, p, s, out) {
+  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
+  if (await doneOn(JOB_SWEEP, p.day)) return;
+  const res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
+  await markDone(JOB_SWEEP, p.day, { deleted: (res.deleted || []).length, opened: res.opened || 0 });
+  for (const t of res.deleted || []) {
+    out.swept += 1;
+    try {
+      await bot.sendMessage(t.by, cards.sweptNotice(t, s.draftDays), { reply_markup: { inline_keyboard: [] } });
+    } catch (e) { logOnce(`a deleted tag's tagger was not told: ${e && e.message}`); }
+  }
+  if ((res.deleted || []).length) shopTags.markSheetDirty();
+}
+
+/* ─────────────────────────────── 3. the morning lines ─────────────────────────────── */
+
+async function morningOnce(bot, p, s, now, out) {
+  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
+  if (!(await isWorkingDay(p.weekday))) return;
+  if (await doneOn(JOB_MORNING, p.day)) return;
+  const unsent = await repo.unsentByPerson();
+  const waiting = await repo.waitingCount();
+  const oldest = waiting ? ((await repo.waiting({ limit: 1, offset: 0 })).rows || [])[0] : null;
+  await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting });
+  for (const u of unsent) {
+    const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
+    const card = cards.unsentReminder({ n: u.n, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
+    try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
+    catch (e) { logOnce(`a morning line was not delivered: ${e && e.message}`); }
+  }
+  if (waiting && oldest) {
+    const card = cards.waitingReminder(waiting, oldest.sentAt, now.getTime());
+    for (const a of shopTags.adminsExcept([])) {
+      try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
+      catch (e) { logOnce(`the admins' morning line was not delivered: ${e && e.message}`); }
+    }
+  }
+}
+
+/* ─────────────────────────────── 4. the snapshot tab ─────────────────────────────── */
+
+async function snapshot(p, now, out) {
+  const sheet = require('./shopTagSheet');
+  const force = !_bootSnapshot || !(await doneOn(JOB_SNAPSHOT, p.day));
+  const res = await sheet.flush({ force, now });
+  out.snapshot = res;
+  if (force && res && res.skipped !== 'failed' && res.skipped !== 'running') {
+    _bootSnapshot = true;
+    await markDone(JOB_SNAPSHOT, p.day, { rows: res.wrote === undefined ? null : res.wrote, skipped: res.skipped || null });
+  }
+}
+
+/**
+ * One tick. Never throws. `now` can be given by a test.
+ * @returns {Promise<{owed:number, swept:number, morning:number, snapshot:object|null, skipped?:string}>}
+ */
+async function tick(bot, { now = new Date() } = {}) {
+  const out = { owed: 0, swept: 0, morning: 0, snapshot: null };
+  if (_running) { out.skipped = 'running'; return out; }
+  _running = true;
+  try {
+    if (!repo.available()) { out.skipped = 'no store'; return out; }
+    if (!(await shopTags.enabled())) { out.skipped = 'off'; return out; }
+    const at = now instanceof Date ? now : new Date(now);
+    const p = lagosParts(at);
+    const s = await shopTags.settings();
+    const steps = [
+      ['owed', () => sendOwed(bot, out)],
+      ['sweep', () => sweepOnce(bot, p, s, out)],
+      ['morning', () => morningOnce(bot, p, s, at, out)],
+      ['snapshot', () => snapshot(p, at, out)],
+    ];
+    for (const [name, run] of steps) {
+      try { await run(); } catch (e) { logOnce(`${name} failed: ${e && e.message}`); }
+    }
+  } catch (e) {
+    logOnce(`tick failed: ${e && e.message}`);
+  } finally {
+    _running = false;
+  }
+  return out;
+}
+
+/** Start the tick (once). */
+function start(bot) {
+  if (_timer) return;
+  const run = () => tick(bot).catch((e) => logOnce(`tick failed: ${e && e.message}`));
+  _first = setTimeout(run, FIRST_TICK_MS);
+  if (_first.unref) _first.unref();
+  _timer = setInterval(run, TICK_MS);
+  if (_timer.unref) _timer.unref();
+}
+
+function stop() {
+  if (_first) clearTimeout(_first);
+  if (_timer) clearInterval(_timer);
+  _first = null;
+  _timer = null;
+}
+
+function _reset() {
+  stop();
+  _running = false;
+  _lastLog = '';
+  _bootSnapshot = false;
+  for (const k of Object.keys(_doneDay)) delete _doneDay[k];
+}
+
+module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC } };

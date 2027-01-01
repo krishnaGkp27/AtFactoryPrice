@@ -230,6 +230,12 @@ const ACTIVITIES = [
   // marketers, salesmen and the Sales / Marketing departments without a
   // sheet edit (prospectDoor.maySee); any other department may list it.
   { code: 'add_prospect',          label: 'Add Prospect',              icon: '🆕', callback: 'act:add_prospect',       hub: 'crm' },
+  // TAG-1 — 🏪 Tag a Shop: a customer's place on the map. The person stands at
+  // the shop, shares their position, says whose shop it is and sends it; one
+  // admin approves it under a product category. Offered to EVERY employee
+  // without a sheet edit (the controller injects it, as it does Payments and
+  // My Requests). The sign is 🏪 because 📍 is Mark Attendance's.
+  { code: 'tag_shop',              label: 'Tag a Shop',                icon: '🏪', callback: 'act:tag_shop',           hub: 'crm' },
   // CUS-1 Phase E — the typo-cleanup tool: fold a duplicate into the real
   // customer (merge, not delete — owner 29-Jul). Admin-gated in the flow.
   { code: 'merge_customers',       label: 'Merge Customers',           icon: '🔀', callback: 'act:merge_customers',    hub: 'crm' },
