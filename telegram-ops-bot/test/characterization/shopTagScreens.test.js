@@ -798,7 +798,12 @@ for (const [fate, act, says] of [
     await tile(ABDUL); await share(ABDUL); keep('Danjuma Stores', '🆕 New customer', '⏳ Add customer later');
     await tap(ABDUL, 'Bello Fabrics'); keep('☐ TR', '✅ Send for approval', '➕ Save this, tag another', '✏️ Name this place', '⬅ Change customer', '🗑 Delete');
     await tap(ABDUL, '🗑 Delete'); keep('🗑 Yes, delete', '⬅ Keep it');
-    await tile(ABDUL); await tap(ABDUL, '🗂 My saved tags (1)'); await tap(ABDUL, SAVED_ROW('T-0001', 'Bello Fabrics')); await act(); // the same tag, from a second card
+    // the same tag, from a second card; the first one is too old for Telegram to take down
+    const { deleteMessage } = bot;
+    bot.deleteMessage = async (c, id) => { if (id === old[0].id) throw new Error("ETELEGRAM: 400 Bad Request: message can't be deleted for everyone"); return deleteMessage(c, id); };
+    await tile(ABDUL); await tap(ABDUL, '🗂 My saved tags (1)'); await tap(ABDUL, SAVED_ROW('T-0001', 'Bello Fabrics'));
+    shown(ABDUL, '🏪 T-0001 is open on a newer card.'); // and it has no button left
+    await act();
     const was = [stored(), sees(MUSA), sees(ABDUL).slice(1)];
     for (const b of old) {
       await press(b);
