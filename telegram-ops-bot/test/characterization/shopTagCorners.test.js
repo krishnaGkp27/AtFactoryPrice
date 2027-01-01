@@ -136,12 +136,25 @@ test('a marketer\'s waiting tag: no button that cannot work, and the card says w
   assert.deepEqual(card.rows.flat().map((b) => b.text), ['⬅ My sent tags']);
 });
 
+test('the tagger looks for the customer while an admin names it: the tag is shown, not a list that only refuses', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, 'Blue gate'); await tap(ABDUL, '✅ Send for approval');
+  await tile(ABDUL); await tap(ABDUL, '📨 My sent tags'); await tap(ABDUL, '👤 Name T-0001');
+  await tap(ABDUL, '👤 Name the customer');
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '👤 Name the customer'); await tap(KRISHNA, 'Bello Fabrics');
+  await say(ABDUL, 'limited');
+  const card = [...phones.get(ABDUL).values()].at(-1);
+  assert.match(card.text, /^⏳ Waiting for an admin · T-0001\n👤 Bello Fabrics\nTyped at the shop: "Blue gate"\n/);
+  assert.ok(!card.rows.flat().some((b) => /Limited/.test(b.text)));
+  await say(ABDUL, 'limited'); // the search is over: the line is the bot's own again
+  assert.equal([...phones.get(ABDUL).values()].filter((m) => m.text.startsWith('⏳ Waiting for an admin')).length, 1);
+});
+
 test('an employee whose store has no customer yet is not told to tap one', async () => {
   fake._store.get('Customers').splice(1, 2, customer('c9', 'Okoro Clothing').map((v, i) => (i === 13 ? 'Lagos' : v)));
   src('repositories/customersRepository').invalidateCache();
   await tile('4444'); await share('4444');
   assert.ok(reads('4444').includes('👤 Whose shop is this?\nNo customer is listed for your store yet.'));
-  assert.deepEqual(labels('4444'), ['🆕 New customer', '⏳ Add customer later', '🏠 Menu']);
+  assert.deepEqual(labels('4444'), ['🆕 New customer', '⏳ Add customer later', '🗑 Delete', '🏠 Menu']);
 });
 
 test('a long name is shortened in the lists; the number, the day and the age stay', async () => {

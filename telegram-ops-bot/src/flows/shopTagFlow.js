@@ -1320,6 +1320,11 @@ async function handleText(bot, msg) {
       const tag = await repo.get(id);
       const mine = tag && tag.status === 'waiting' && (s.step === 'an' ? (p.isAdmin && String(tag.by) !== uid) : String(tag.by) === uid);
       if (!mine) { endStep(uid); await say(bot, chatId, 'That tag is no longer waiting for its customer.'); return; }
+      if (s.step === 'tn' && tag.customerId) { // an admin named it while the person was typing
+        endStep(uid);
+        await put(bot, chatId, cards.waitingMine(tag, waitingFacts(p, tag)), at);
+        return;
+      }
       if (cancel) {
         endStep(uid);
         if (s.step === 'an') await recordCard(id, uid, await put(bot, chatId, await openCardOf(tag, bot, 0, uid), at), 'o');
