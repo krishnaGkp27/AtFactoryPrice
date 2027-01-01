@@ -244,7 +244,7 @@ function who(tag, list, { typed = true } = {}) {
     // No list for this person (a marketer, a salesman, or no store on their row). The button asks
     // for the typed name again after a restart, or half an hour later: a typed line alone is not
     // this card's then.
-    lines.push("Type the name on the shop's signboard.");
+    lines.push(typed ? "Type the name on the shop's signboard." : "Tap ✏️ Type the name, then type the name on the shop's signboard.");
     rows.push([btn('✏️ Type the name', `${NS}:lt:${id}`)]);
   }
   rows.push([btn('🗑 Delete', `${NS}:d:${id}`), btn('🏠 Menu', `${NS}:menu:${id}`)]);
@@ -324,7 +324,7 @@ function deleteAsk(tag) {
 function receipt(tag) {
   const lines = [
     `📨 Sent for approval · ${label(tag.id)}`,
-    `${whoLine(tag)} · 🕙 ${when(tag.at)}`,
+    `${whoLine(tag)}${tag.placeName ? ` · ${tag.placeName}` : ''} · 🕙 ${when(tag.at)}`,
     tag.customerId
       ? 'One admin approves it. You will be told.'
       : 'One admin approves it once the customer is named. You will be told.',

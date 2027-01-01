@@ -71,6 +71,7 @@ const ADMIN_CHECK_LATER = '⚠️ It could not be checked just now whether that 
 const WENT_WRONG = '⚠️ That did not work. Nothing was changed. Try again.';
 const SAVED_NOT_SHOWN = '⚠️ That was saved, but the screen could not be drawn. Open 🏪 Tag a Shop again.';
 const ADMIN_NOT_SHOWN = '⚠️ That was saved, but the screen could not be drawn. Open ⏳ Waiting tags again.';
+const TILE_NOT_SHOWN = '⚠️ 🏪 Tag a Shop could not be opened just now. Try again.';
 const CHANGED = 'This tag changed since the card was drawn. Check it again.';
 const GONE = 'This tag is no longer there.';
 const ADMIN_ONLY = 'Only an admin can do this.';
@@ -78,8 +79,8 @@ const STILL_UNREAD = 'The customer list could not be read just now. Try again in
 
 /** Screen-1 message ids by person (memory; the open row keeps them too). */
 const _screen1 = new Map();
-/** Who tapped 📡 Share again and did not share yet (memory: only for what to say when the store cannot be asked). */
-const _again = new Set();
+/** Who tapped 📡 Share again and did not share yet → the message that carries its button (memory; the tag's `ui.kb` keeps it too). */
+const _again = new Map();
 /** The receipt a person's last finished action left: a double tap is answered, never drawn over it. */
 const _ended = new Map();
 const ENDING = new Set(['s', 'os', 'sa', 'sv', 'dy', 'wb']);
@@ -143,12 +144,13 @@ async function put(bot, chatId, card, { messageId = null, fresh = false, oldId =
 }
 
 /** Draw a card AFTER a write: what was saved stays saved, and what follows it (the admins, the tagger) still runs when Telegram refuses. */
-async function putAfter(bot, chatId, card, at) {
+async function putAfter(bot, chatId, card, at, { admin = false } = {}) {
   try {
     return await put(bot, chatId, card, at);
   } catch (e) {
     logger.warn(`shopTagFlow: a card could not be drawn: ${shopTags.reasonOf(e)}`);
-    try { await say(bot, chatId, SAVED_NOT_SHOWN); } catch (_) { /* nothing more to do */ }
+    const line = cards.failed(admin ? ADMIN_NOT_SHOWN : SAVED_NOT_SHOWN, { admin });
+    await sayQuietly(bot, chatId, line.text, line.keyboard);
     return null;
   }
 }
@@ -202,7 +204,7 @@ async function guarded(bot, chatId, what, fn, { typed = false } = {}) {
     logger.warn(`shopTagFlow ${what}: ${shopTags.reasonOf(e)}`);
     const admin = ADMIN_VERBS.has(String(what).replace(/^typed /, ''));
     // the tile did not open: nothing of the person's was to be saved by that
-    const words = what === 'start' && isTagError(e) ? cards.NOT_AVAILABLE : failureLine(e, turn.wrote, typed, admin);
+    const words = what === 'start' ? (isTagError(e) ? cards.NOT_AVAILABLE : TILE_NOT_SHOWN) : failureLine(e, turn.wrote, typed, admin);
     const line = cards.failed(words, { admin });
     await sayQuietly(bot, chatId, line.text, line.keyboard);
     return true;
@@ -341,6 +343,7 @@ async function start(bot, chatId, userId, messageId = null) {
     // down, never the tapped one). And this person's earlier screen 1, also from before a restart.
     await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId);
     await takeScreen1Down(bot, chatId, uid, [...new Set([...(_screen1.get(uid) || []), ...(open.s1 || [])])], messageId);
+    await dropAgainLine(bot, chatId, uid);
     const cardId = await put(bot, chatId, cards.home(facts), { messageId });
     const line = cards.keyboardLine(false);
     const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
@@ -358,6 +361,13 @@ async function takeScreen1Down(bot, chatId, uid, ids, except = null) {
   for (const m of list) if (m !== except) await drop(bot, chatId, m);
 }
 
+/** "👇 Tap the button to share the position again" comes down: something else waits for the next position now, or nothing. */
+async function dropAgainLine(bot, chatId, uid) {
+  const m = _again.get(uid);
+  _again.delete(uid);
+  await drop(bot, chatId, m);
+}
+
 /** Nothing of this person waits for a position any more. Never awaited by others, never throws. */
 async function endWait(uid) {
   _again.delete(uid);
@@ -365,22 +375,24 @@ async function endWait(uid) {
 }
 
 /**
- * The person went on to something else: screen 1 and its Share button go, and NOTHING of theirs
- * waits for a position any more. Mark Attendance has a Share button with the same words: a position
- * meant for it must never become a shop tag. Costs nothing when no screen 1 is up; `sure` (Mark
- * Attendance) ends the wait in the database also when this process does not know of one (a
- * restart). Only Telegram is waited for, never the database, and never another turn. Screen 1 stands
+ * The person went on to something else: screen 1 (or the line of 📡 Share again) and its Share
+ * button go, and NOTHING of theirs waits for a position any more. Mark Attendance has a Share button
+ * with the same words: a position meant for it must never become a shop tag, nor move a saved one.
+ * Costs nothing when neither is up; `sure` (Mark Attendance) ends the wait in the database also when
+ * this process does not know of one (a restart). Only Telegram is waited for, never the database, and never another turn. Screen 1 stands
  * in the person's own chat only, wherever they tapped (a message number of it means another message
  * in a group).
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
   endStep(uid); // what is typed from here on is not a shop's name
-  const up = _screen1.has(uid);
+  const up = _screen1.has(uid) || _again.has(uid);
   if (!up && !sure) return;
+  const line = _again.get(uid);
   endWait(uid);
   if (!up) return;
   try {
+    await drop(bot, uid, line);
     await takeScreen1Down(bot, uid, uid, null, String(chatId) === uid ? messageId : null);
     await hideShareButton(bot, uid);
   } catch (e) { logger.warn(`shopTagFlow: screen 1 could not be taken down: ${shopTags.reasonOf(e)}`); }
@@ -409,8 +421,10 @@ async function leaveScreen1(bot, chatId, uid, messageId, { sure = false } = {}) 
 /** 📡 Share again was tapped and the person went on without it: its line and the Share button come down. */
 async function endShareAgain(bot, chatId, tag) {
   if (!tag || !tag.ui || !tag.ui.kb) return;
+  const uid = String(chatId);
+  if (_again.get(uid) === tag.ui.kb) _again.delete(uid);
   await drop(bot, chatId, tag.ui.kb);
-  await hideShareButton(bot, chatId);
+  if (!_screen1.has(uid) && !_again.has(uid)) await hideShareButton(bot, chatId); // the button on the phone may be the tile's own
 }
 
 /** Take the Share button down without leaving a line in the chat. */
@@ -458,7 +472,7 @@ async function handleLocation(bot, msg) {
       // Nothing waits: a late attendance share stays as it is today (nothing is said), unless
       // this person used the tile in the last hours, or its Share button still stands.
       if (!wait.openedToday && !_screen1.has(uid)) return false;
-      const line = await notUsedLine(uid);
+      const line = await notUsedLine(bot, uid);
       if (!line) return false;
       await bot.sendMessage(chatId, line, { reply_markup: { remove_keyboard: true } });
       return true;
@@ -496,7 +510,7 @@ async function handleLocation(bot, msg) {
     _again.delete(uid);
     if (res.outcome !== 'none') noteWrite();
     if (res.outcome === 'none') {
-      const line = await notUsedLine(uid);
+      const line = await notUsedLine(bot, uid);
       if (line) await bot.sendMessage(chatId, line, { reply_markup: { remove_keyboard: true } });
       return true;
     }
@@ -530,10 +544,11 @@ function attendanceWasLast(uid) {
  * counts (a few minutes later it may be the NEXT shop, and the person must hear it was not taken).
  * 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
  */
-async function notUsedLine(uid) {
+async function notUsedLine(bot, uid) {
   const own = (await repo.mine(uid, { statuses: ['saved'], limit: 200 }).catch(() => ({ rows: [] }))).rows;
   const late = own.find((t) => t.awaitingPosition);
   if (late) {
+    await drop(bot, uid, late.ui && late.ui.kb);
     await endWait(uid);
     return `📍 That came too late for ${cards.label(late.id)}: it keeps its first position. Open it under 🗂 My saved tags and tap 📡 Share again.`;
   }
@@ -855,7 +870,11 @@ async function recordCard(tagId, adminId, messageId, kind) {
 
 /** Name the customer on a waiting tag (by id, by a person's tap: never by name). → the tag after, or null. */
 async function doName(bot, chatId, p, tag, rev, customerId, toast) {
-  if (tag.rev !== rev) { await toast('This tag changed since that list was drawn. Open it again.', true); return null; }
+  if (tag.rev !== rev) {
+    if (customerId && String(tag.customerId) === String(customerId)) { await refreshAdminNotices(bot, tag); return tag; } // it is named so already: the card after the first tap could not be drawn
+    await toast('This tag changed since that list was drawn. Open it again.', true);
+    return null;
+  }
   const l = await shopTags.customerList(p);
   const offered = l.kind === 'list' && l.customers.find((c) => String(c.customer_id) === String(customerId));
   if (!offered) { await toast('That customer is not on your list.', true); return null; }
@@ -1053,7 +1072,7 @@ async function doDecide(bot, chatId, p, id, messageId, toast, { approve, rev, ma
     return;
   }
   const names = await shopTags.namesOfTag(now, [], bot);
-  const drawn = await putAfter(bot, chatId, { text: cards.decidedText(now, names), keyboard: { inline_keyboard: [[backToList(p.id)]] } }, { messageId });
+  const drawn = await putAfter(bot, chatId, { text: cards.decidedText(now, names), keyboard: { inline_keyboard: [[backToList(p.id)]] } }, { messageId }, { admin: true });
   endStep(p.id);
   // the card that says so is done; the tapped one is not, when Telegram refused it or answered with a new message
   await shopTags.afterDecision(bot, now, drawn ? { chat: chatId, message: drawn } : {});
@@ -1206,12 +1225,21 @@ async function handleCallback(bot, cq) {
         // Mark Attendance would take the position that comes next: it ends here, as when the tile is opened
         const other = sessionStore.get(uid);
         if (other && /^attendance/.test(String(other.type))) await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId);
-        const armed = await repo.armPosition(id, uid);
+        let armed;
+        try { armed = await repo.armPosition(id, uid); } catch (e) {
+          if (!isTagError(e) || e.kind !== 'unknown') throw e;
+          await toast('That did not go through. Tap 📡 Share again once more.', true); // nothing was to be saved by this tap
+          break;
+        }
         if (!armed) { await showTag(bot, chatId, p, tag, { messageId }); break; }
+        // only this tag waits for a position now: the tile's two messages, if they stand, would say otherwise
+        await takeScreen1Down(bot, chatId, uid);
         await drop(bot, chatId, tag.ui && tag.ui.kb);
-        _again.add(uid);
+        await dropAgainLine(bot, chatId, uid);
+        _again.set(uid, null);
         const line = cards.keyboardLine(true);
         const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
+        _again.set(uid, (kbMsg && kbMsg.message_id) || null);
         await repo.setUi(id, { kb: kbMsg && kbMsg.message_id, card: messageId }).catch(() => {});
         break;
       }
@@ -1363,8 +1391,9 @@ async function handleText(bot, msg) {
     const tag = await repo.get(id);
     if (!tag || String(tag.by) !== uid || tag.status !== 'saved') { endStep(uid); await say(bot, chatId, 'That tag is no longer open. Nothing was changed.'); return; }
     if (cancel) {
-      const named = !!(tag.customerId || tag.shopName);
-      if (named || (NAME_STEPS.has(s.step) && shopTags.hasCustomerList(p))) { await showTag(bot, chatId, p, tag, at); return; }
+      // one step back where there is one: the check card, the customer list, the whole list after a search
+      const back = tag.customerId || tag.shopName || s.q || (NAME_STEPS.has(s.step) && shopTags.hasCustomerList(p));
+      if (back) { await showTag(bot, chatId, p, tag, at); return; }
       // "Whose shop is this?" was left: the tag stays saved, and what is typed next is not its answer
       endStep(uid);
       const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, at);

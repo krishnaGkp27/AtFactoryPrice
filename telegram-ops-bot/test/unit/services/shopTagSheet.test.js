@@ -600,6 +600,37 @@ test('a failing write: the tab keeps what it held, the mark is kept, and the nex
   assert.equal(state().dirty, false);
 });
 
+test('the tab is not in the workbook (never made at a start, or deleted by hand): it is made and written', async () => {
+  const MISSING = [`Sheet "${SHEET}" was not found in the workbook`, `Unable to parse range: ${SHEET}!A1:P4`];
+  for (const words of MISSING) {
+    sheet._internals.reset();
+    fake._store.delete(SHEET);
+    writes.length = 0;
+    store.rows = ROWS();
+    store.ever = 3;
+    failWrite = new Error(words);
+    assert.deepEqual(await sheet.flush({ force: true, now: NOW }), { wrote: 3 }, words);
+    assert.deepEqual([writes.length, tabNow()], [2, TABLE()], words);
+  }
+  // no tag was ever sent, and the cell the guard asks for is in no tab: nothing to protect
+  sheet._internals.reset();
+  fake._store.delete(SHEET);
+  store.rows = [];
+  store.ever = 0;
+  const real = fake.readRange;
+  const sheetsClient = require(path.join(SRC, 'repositories/sheetsClient'));
+  const bound = sheetsClient.readRange;
+  sheetsClient.readRange = async (name, range) => { if (name === SHEET) throw new Error(MISSING[1]); return real(name, range); };
+  try { assert.deepEqual(await sheet.flush({ force: true, now: NOW }), { wrote: 0 }); } finally { sheetsClient.readRange = bound; }
+  assert.deepEqual(tabNow(), [[...HEADERS]]);
+  // any other refusal is still a failure: no second tab, and the mark is kept
+  store.rows = ROWS();
+  store.ever = 3;
+  writes.length = 0;
+  failWrite = new Error('Quota exceeded');
+  assert.deepEqual([await sheet.flush({ force: true, now: NOW }), writes.length], [{ skipped: 'failed' }, 1]);
+});
+
 test('a failed flush prints ONE line, the message only: no value of a row, and nothing else the error carries', async () => {
   store.rows = ROWS();
   // An error that is NOT the repository's own, thrown while the store is read, quoting a position:

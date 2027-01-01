@@ -287,6 +287,10 @@ async function theRules() {
     return eachAlone([
       ...twin.EVENTS.map((e) => ({ name: e, run: () => add(e, { reason: 'x' }), want: '' })),
       { name: 'an unknown event', run: () => add('moved', {}), want: '23514 shop_tag_events_event_check' },
+      ...['tag_id', 'at', 'event', 'actor', 'detail'].map((col) => ({
+        name: `no ${col}`, want: '23502', run: () => admin.query(`INSERT INTO shop_tag_events (tag_id, event, ${['tag_id', 'event'].includes(col) ? 'actor' : col}) VALUES ($1, $2, $3)`,
+          [col === 'tag_id' ? null : 1, col === 'event' ? null : 'named', ['tag_id', 'event'].includes(col) ? '' : null]),
+      })),
       ...twin.POSITION_KEYS.map((key) => ({ name: key, run: () => add('named', { a: 1, [key]: 1 }), want: '23514 shop_tag_events_detail_check' })),
       ...["UPDATE shop_tag_events SET actor = '1'", 'DELETE FROM shop_tag_events'].map((sql) => ({
         name: sql, run: async () => { await add('named', {}); await admin.query(sql); }, want: '23514 shop_tag_events_append_only',
@@ -348,6 +352,11 @@ async function walk(steps, seed) {
   const own = (status) => { const t = tag(status); return [t.id, random() < 0.9 ? t.tagged_by : who()]; };
   const ops = [ // [how often, the call, its arguments]
     [8, 'openWait', () => [who()]],
+    [2, 'endWait', () => {
+      const by = who();
+      const tile = twin.rows().find((r) => r.tagged_by === by && r.status === 'open' && r.ui.s1);
+      return random() < 0.4 ? [by] : [by, { screen: tile && random() < 0.8 ? Number(pick(tile.ui.s1)) : message }];
+    }],
     [10, 'takePosition', () => [{
       by: who(), ...contract.north(Math.round(random() * 120)), accuracy: pick([null, 5, 12.3456789]), messageId: random() < 0.1 ? message : (message += 1),
       at: new Date(Date.now() - pick([0.1, 3.1, 400.1]) * 3600000),
@@ -359,6 +368,7 @@ async function walk(steps, seed) {
     [6, 'setOptions', () => [...own('saved'), names()]],
     [4, 'toggleHint', () => [...own('saved'), pick([...OPTIONS, 'Lace'])]],
     [2, 'setUi', () => [id(), pick([{ card: message }, { card: null, line: 1 }])]],
+    [4, 'setUi', () => { const tile = pick(twin.rows().filter((r) => r.status === 'open')); return [tile ? tile.id : id(), { s1: [message, String(message - 1)] }]; }],
     [6, 'send', () => [...own('saved'), names()]],
     [0.5, 'sendAll', () => [who(), names()]],
     [3, 'ownSave', () => [...own('saved'), some(OPTIONS)]],
@@ -370,7 +380,8 @@ async function walk(steps, seed) {
     [1, 'del', () => own('saved')],
     [0.3, 'reassignCustomer', () => [pick(['c1', 'c2']), 'c3', 'Alhaji Sani']],
     [0.3, 'sweep', () => []],
-    [1, 'addAdminCard', () => [id(), { a: boss(), m: message, k: pick(['n', 'o', 'm']) }]],
+    [3, 'addAdminCard', () => [id(), { a: boss(), m: message, k: pick(['n', 'b', 'o', 'm']) }]],
+    [1, 'forgetAdminCards', () => { const t = pick(twin.rows().filter((r) => r.admin_cards.length)); return t ? [t.id, [...some(t.admin_cards), { a: MUSA, m: 1, k: 'n' }]] : [id(), []]; }],
     [1, 'claimAdminsTold', () => [[id(), id()]]],
     [1, 'releaseAdminsTold', () => [[id(), id()]]],
     [1, 'claimTaggerTold', () => [id()]],
@@ -382,7 +393,7 @@ async function walk(steps, seed) {
     [1, 'mine', () => [who(), { statuses: pick([['saved'], ['waiting', 'approved'], ['rejected', 'removed', 'saved']]), limit: 3, offset: pick([0, 2]) }]],
     [1, 'placesList', () => [{ customerId: pick([undefined, 'c1']), category: pick([undefined, 'Chinos']), by: pick([undefined, ABDUL]), limit: 5 }]],
     [0.5, 'waiting', () => [{ limit: 4, offset: pick([0, 3]) }]],
-    [0.5, 'owed', () => [{ graceSec: pick([0, 120]) }]],
+    [1, 'owed', () => [{ graceSec: pick([0, 120]) }]],
     [0.5, 'snapshotRows', () => [{ nearM: pick([5, 50]) }]],
     [0.5, 'placesOf', () => [pick(['c1', 'c2', 'c3'])]],
     [0.5, 'counts', () => [who()]],
@@ -533,23 +544,70 @@ async function atTheSameMoment() {
       [{ outcome: 'replaced', id }, { outcome: 'none', openedToday: true }]);
     assert.deepEqual(await repo.positionOf(id), { ...contract.north(10), accuracy: 17.5 });
   });
+  await check('at the same moment · a position, and the tag that waits for it is sent: a sent tag never moves', async () => {
+    const [there, newer] = [contract.north(10), { ...contract.north(10), accuracy: 17.5 }];
+    for (const [sendFirst, answers] of [[true, [true, { outcome: 'none', openedToday: true }]], [false, [{ outcome: 'replaced', id: 1 }, true]]]) {
+      await h.reset();
+      const id = await k.ready();
+      await repo.armPosition(id, ABDUL);
+      const before = await repo.positionOf(id);
+      const calls = [() => repo.send(id, ABDUL, OPTIONS), () => k.take(ABDUL, there)];
+      assert.deepEqual(await overlap(...(sendFirst ? calls : calls.reverse())), answers);
+      assert.deepEqual([(await repo.get(id)).status, await repo.positionOf(id)], ['waiting', sendFirst ? before : newer]);
+    }
+  });
+  await check('at the same moment · a position, and the tile is opened again or left: it is a tag, or it is not used', async () => {
+    const waits = async () => { const w = await repo.positionWait(ABDUL); return [w.open, w.armedId]; };
+    const take = () => k.take(ABDUL);
+    const [again, leave] = [() => repo.openWait(ABDUL), () => repo.endWait(ABDUL)];
+    for (const [calls, answers, waiting] of [
+      [[again, take], [{ id: 1, s1: [31] }, { outcome: 'saved', id: 1, ui: {} }], [false, null]],
+      [[take, again], [{ outcome: 'saved', id: 1, ui: { s1: [31] } }, { id: 2, s1: [] }], [true, null]],
+      [[leave, take], [true, { outcome: 'none', openedToday: true }], [false, null]],
+      [[take, leave], [{ outcome: 'saved', id: 1, ui: { s1: [31] } }, true], [false, null]],
+    ]) {
+      await h.reset();
+      const { id } = await repo.openWait(ABDUL);
+      await repo.setUi(id, { s1: [31] });
+      assert.deepEqual(await overlap(...calls), answers);
+      assert.deepEqual(await waits(), waiting);
+    }
+  });
+  await check('two saved tags that wait (no call of the bot leaves it so): the one told last takes the position', async () => {
+    await h.reset();
+    const [a, b, c] = [await k.saved(), await k.saved(), await k.saved()];
+    await admin.query("UPDATE shop_tags SET await_position_at = now() - CASE WHEN id = $1 THEN interval '1 minute' ELSE interval '5 minutes' END", [a]);
+    for (const id of [a, c, b]) {
+      assert.equal((await repo.positionWait(ABDUL)).armedId, id);
+      assert.deepEqual(await k.take(ABDUL), { outcome: 'replaced', id });
+    }
+  });
   await check('at the same moment · the tile opened twice: one row waits', async () => {
     await h.reset();
     const [a, b] = await overlap(() => repo.openWait(ABDUL), () => repo.openWait(ABDUL));
     assert.deepEqual(a, b);
     assert.equal((await admin.query('SELECT count(*)::int AS n FROM shop_tags')).rows[0].n, 1);
   });
-  await check('at the same moment · the tile opened, or a tag told to wait again: only what was asked for last waits', async () => {
-    const waits = async () => (await admin.query("SELECT id::int AS id FROM shop_tags WHERE status = 'open' OR await_position_at IS NOT NULL")).rows.map((r) => r.id);
+  await check('at the same moment · the tile opened or left, a tag told to wait again: only what was asked for last waits', async () => {
+    const waits = async () => (await admin.query("SELECT id::int AS id FROM shop_tags WHERE (status = 'open' AND NOT (ui ? 'left')) OR await_position_at IS NOT NULL")).rows.map((r) => r.id);
     await h.reset();
     const [one, two] = [await k.saved(), await k.saved()];
     const arm = (id) => () => repo.armPosition(id, ABDUL);
     const open = () => repo.openWait(ABDUL);
+    const leave = () => repo.endWait(ABDUL);
     assert.deepEqual([await overlap(arm(one), arm(two)), await waits()], [[true, true], [two]]);
     const [, { id }] = await overlap(arm(one), open);
     assert.deepEqual(await waits(), [id]);
     await overlap(open, arm(one));
     assert.deepEqual(await waits(), [one]);
+    await overlap(arm(two), leave);
+    assert.deepEqual(await waits(), []);
+    await overlap(leave, arm(one));
+    assert.deepEqual(await waits(), [one]);
+    await overlap(open, leave);
+    assert.deepEqual(await waits(), []);
+    const [, opened] = await overlap(leave, open);
+    assert.deepEqual(await waits(), [opened.id]);
   });
   await check('at the same moment · two cards recorded on one tag: both are kept', async () => {
     await h.reset();
@@ -557,6 +615,23 @@ async function atTheSameMoment() {
     const cards = [{ a: KRISHNA, m: 21, k: 'n' }, { a: MUSA, m: 22, k: 'n' }];
     assert.deepEqual(await overlap(...cards.map((c) => () => repo.addAdminCard(id, c))), [true, true]);
     assert.deepEqual((await repo.get(id)).adminCards, cards);
+  });
+  await check('at the same moment · a card is closed and another recorded: only the closed one leaves the record', async () => {
+    const [old, later] = [{ a: KRISHNA, m: 21, k: 'n' }, { a: MUSA, m: 22, k: 'o' }];
+    for (const closeFirst of [true, false]) {
+      await h.reset();
+      const id = await k.waiting();
+      await repo.addAdminCard(id, old);
+      const calls = [() => repo.forgetAdminCards(id, [old]), () => repo.addAdminCard(id, later)];
+      assert.deepEqual(await overlap(...(closeFirst ? calls : calls.reverse())), [true, true]);
+      assert.deepEqual((await repo.get(id)).adminCards, [later]);
+    }
+  });
+  await check('at the same moment · two kinds of goods ticked: both ticks count', async () => {
+    await h.reset();
+    const id = await k.ready();
+    assert.deepEqual(await overlap(() => repo.toggleHint(id, ABDUL, 'Senator'), () => repo.toggleHint(id, ABDUL, 'Chinos')), [true, true]);
+    assert.deepEqual((await repo.get(id)).hint, ['Senator', 'Chinos']);
   });
   await check('at the same moment · a notice claimed twice, a reminder asked twice: one of them sends it', async () => {
     await h.reset();
@@ -799,7 +874,7 @@ async function roundTrip(db) {
   const top = async (table) => Number((await db.query(`SELECT max(id) AS n FROM ${table}`)).rows[0].n);
   const [lastTag, lastEvent] = [await top('shop_tags'), await top('shop_tag_events')];
   await elsewhere(addressOf({ database: second }), async () => {
-    assert.deepEqual(await repo.openWait(MUSA), { id: lastTag + 1 });
+    assert.deepEqual(await repo.openWait(MUSA), { id: lastTag + 1, s1: [] });
     assert.equal((await k.take(MUSA)).id, lastTag + 1);
   });
   assert.equal(await top('shop_tag_events'), lastEvent + 1);

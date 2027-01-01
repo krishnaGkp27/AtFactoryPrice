@@ -80,6 +80,20 @@ test('mergeInto folds the typo into the canonical and hides it', async () => {
   assert.match(writes[1].fields.notes, /Merged into Ketu madam/);
 });
 
+test('mergeInto does not wait for a database of shop tags that never answers (TAG-1)', async (t) => {
+  const shopTags = require(path.join(ROOT, 'src/services/shopTags'));
+  const asked = [];
+  t.mock.method(shopTags, 'onCustomersMerged', (...a) => { asked.push(a); return new Promise(() => {}); });
+  const wait = setInterval(() => {}, 200); // the two seconds are a timer that keeps no process alive
+  const from = Date.now();
+  try {
+    const r = await entity.mergeInto('CUST-2', 'CUST-4');
+    assert.equal(r.ok, true);
+    assert.ok(Date.now() - from < 4000);
+  } finally { clearInterval(wait); }
+  assert.deepEqual(asked, [['CUST-4', 'CUST-2', 'Ketu madam']]);
+});
+
 test('mergeInto refuses self-merge and re-merge', async () => {
   assert.equal((await entity.mergeInto('CUST-1', 'CUST-1')).reason, 'same_customer');
   assert.equal((await entity.mergeInto('CUST-1', 'CUST-3')).reason, 'already_merged');

@@ -7,9 +7,6 @@
  * The REAL controller over fake sheets and the repository's in-memory twin. The clock stands still
  * (a Monday, 08:05 in Lagos: before the tick's morning window) until a test moves it, so every card
  * is asserted word for word.
- *
- * `finding(…)` marks a test that states the right behaviour while the product does something else:
- * it is skipped, with what happens today. RUN_FINDINGS=1 runs those as well.
  */
 
 process.env.ADMIN_IDS = '777,888';
@@ -31,7 +28,6 @@ const MONDAY = lagos('2027-01-04', '08:05');
 let clock = MONDAY;
 Date.now = () => clock;
 const later = (ms) => { clock += ms; };
-const finding = (why) => (process.env.RUN_FINDINGS ? {} : { skip: why });
 
 /* ── the sheets, the controller, the store ── */
 
@@ -165,7 +161,8 @@ const fresh = () => {
   shopTags._internals.resetEnabled();
   ticker._reset();
   snapshot._internals.reset();
-  for (const kept of [flow._internals.screen1, flow._internals.ended, ...Object.values(shopTags._internals.unsure || {})]) if (kept) kept.clear();
+  shopTags._internals.resetMissed();
+  for (const kept of [flow._internals.screen1, flow._internals.ended, ...Object.values(shopTags._internals.unsure)]) kept.clear();
   src('services/approvalCards')._resetNameCacheForTests();
   bot = makeBot();
   log = [];
@@ -175,10 +172,12 @@ test.beforeEach(fresh);
 /* ── 1. every write: its answer is lost, it is refused, or what follows it is ── */
 
 const NOT_SAVED = '⚠️ That was not saved. Tap again.';
+const TYPE_AGAIN = '⚠️ That was not saved. Type it again.';
 const NOT_AVAILABLE = '🏪 Tagging is not available right now. Try again in a few minutes.';
 const WENT_WRONG = '⚠️ That did not work. Nothing was changed. Try again.';
-const SAVED_NOT_SHOWN = '⚠️ That was saved, but the screen could not be drawn. Open 🏪 Tag a Shop again.';
+const SAVED_NOT_SHOWN = ['🏪 Tag a Shop', '⏳ Waiting tags'].map((where) => `⚠️ That was saved, but the screen could not be drawn. Open ${where} again.`);
 const CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open 🏪 Tag a Shop again in a minute and look under your saved and sent tags.';
+const ADMIN_CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open ⏳ Waiting tags in a minute: a tag that is not there any more was decided.';
 const AT = '04-Jan-2027 08:05';
 const HOME = '🏪 Tag a shop\nStand at the shop, then tap 📡 Share my position.';
 const QUESTION = '👤 Whose shop is this?\nTap the customer, or type part of the name.';
@@ -217,6 +216,7 @@ const picking = async () => { // an admin at the customer list of a waiting tag 
 /**
  * Every write of the door: the card before it and after it, and who is told what by it. When its answer
  * is lost and nothing was written: `lost` is the toast, `still` the card, `again` the taps that do it.
+ * `unshown`: what may be said when it was written and the card cannot be drawn.
  */
 const WRITES = [
   { op: 'takePosition', label: '📡 Share my position', who: ABDUL, arrange: () => tile(ABDUL), before: HOME, after: QUESTION, told: [], still: QUESTION, again: async () => {} }, // tried once more by itself
@@ -228,11 +228,11 @@ const WRITES = [
     after: `✅ Saved · T-0001\n👤 Bello Fabrics\n🏷 Cashmere · 🕙 ${AT}\nThe other admins are told.`, told: [[MUSA, OWN_NOTICE]], lost: 'It is not saved yet. Tap ✅ Save again.' },
   { op: 'del', label: '🗑 Yes, delete', who: ABDUL, arrange: async () => { await saved(); await tap(ABDUL, '🗑 Delete'); }, before: `🗑 Delete T-0001?\nBello Fabrics · 🕙 ${AT}\nThe saved position is deleted with it.`,
     after: '🗑 T-0001 deleted. Nothing was sent.', told: [], lost: 'It is not deleted yet. Tap again.' },
-  { op: 'name', label: 'Bello Fabrics', who: KRISHNA, arrange: picking, before: '👤 Name the customer · T-0001\nTyped at the shop: "Blue gate"\nTap the customer, or type part of the name.', after: OPENED, told: [] },
-  { op: 'approve', label: '✅ Approve under Cashmere', who: KRISHNA, arrange: ticked, before: OPENED, after: APPROVED, told: [[ABDUL, TOLD_APPROVED]], lost: 'That did not go through. Try again.',
+  { op: 'name', label: 'Bello Fabrics', who: KRISHNA, arrange: picking, before: '👤 Name the customer · T-0001\nTyped at the shop: "Blue gate"\nTap the customer, or type part of the name.', after: OPENED.replace('Which', 'Typed at the shop: "Blue gate"\nWhich'), told: [], lost: 'It is not named yet. Tap the customer again.', unshown: SAVED_NOT_SHOWN.slice(1) },
+  { op: 'approve', label: '✅ Approve under Cashmere', who: KRISHNA, arrange: ticked, before: OPENED, after: APPROVED, told: [[ABDUL, TOLD_APPROVED]], lost: 'That did not go through. Try again.', unshown: SAVED_NOT_SHOWN,
     again: async () => { await tap(KRISHNA, '☐ Cashmere'); await tap(KRISHNA, '✅ Approve under Cashmere'); } },
   { op: 'reject', label: 'Wrong position', who: KRISHNA, arrange: async () => { await opened(); await tap(KRISHNA, '❌ Reject'); }, before: '❌ Reject T-0001 · Bello Fabrics?\nPick the reason. The person who tagged is told.',
-    after: `🏪 T-0001 · Bello Fabrics\n❌ Rejected by Krishna · Wrong position · ${AT}`, told: [[ABDUL, '❌ Rejected by Krishna · T-0001 · Wrong position']], lost: 'That did not go through. Try again.',
+    after: `🏪 T-0001 · Bello Fabrics\n❌ Rejected by Krishna · Wrong position · ${AT}`, told: [[ABDUL, '❌ Rejected by Krishna · T-0001 · Wrong position']], lost: 'That did not go through. Try again.', unshown: SAVED_NOT_SHOWN,
     still: OPENED, again: async () => { await tap(KRISHNA, '❌ Reject'); await tap(KRISHNA, 'Wrong position'); } },
 ];
 const act = (w, message) => (w.op === 'takePosition' ? share(w.who, message) : tap(w.who, w.label));
@@ -287,7 +287,8 @@ for (const w of WRITES) {
     await w.arrange();
     for (const m of ['editMessageText', 'sendMessage']) bot.refuse(m, (c) => c.text === w.after || c.text.startsWith('📍 Position saved'), { times: 1 });
     await act(w);
-    sees(w.who, SAVED_NOT_SHOWN);
+    const said = reads(w.who).filter((x) => x.startsWith('⚠️'));
+    assert.ok(said.length === 1 && (w.unshown || SAVED_NOT_SHOWN.slice(0, 1)).includes(said[0]), said.join('\n'));
     told(w, 1); // at once: nobody waits for the next tick
     await ticks();
     told(w, 1);
@@ -366,20 +367,22 @@ function blindOnceMoved(t, from) {
   t.mock.method(repo, 'get', async (id) => { if (row(id).status !== from) throw new repo.ShopTagError('read_failed', { down: true }); return get(id); });
 }
 
-test('a Send whose outcome cannot be read says where to look, and the tick tells the admins once', async (t) => {
-  await saved();
-  blindOnceMoved(t, 'saved');
-  repo._internals.failNext('unknown', { landed: true, op: 'send' });
-  await tap(ABDUL, '✅ Send for approval');
-  assert.equal(last(ABDUL).text, CHECK_LATER);
-  assert.deepEqual([denials(), sent(KRISHNA), sent(MUSA)], [[], [], []]);
-  t.mock.restoreAll();
-  await ticks();
-  assert.deepEqual([sent(KRISHNA), sent(MUSA)], [[NOTICE], [NOTICE]]);
-  await tile(ABDUL);
-  await tap(ABDUL, '📨 My sent tags');
-  sees(ABDUL, '📨 My sent tags · 1\n⏳ T-0001 · Bello Fabrics · waiting 3 min');
-});
+for (const [op, arrange, from, label, who, line, toTell] of [
+  ['send', () => saved(), 'saved', '✅ Send for approval', ABDUL, CHECK_LATER, [[KRISHNA, NOTICE], [MUSA, NOTICE]]],
+  ['approve', ticked, 'waiting', '✅ Approve under Cashmere', KRISHNA, ADMIN_CHECK_LATER, [[ABDUL, TOLD_APPROVED]]],
+]) {
+  test(`${label} (${op}): an outcome that cannot be read is not denied: the line says where to look, and the tick tells who must know, once`, async (t) => {
+    await arrange();
+    blindOnceMoved(t, from);
+    repo._internals.failNext('unknown', { landed: true, op });
+    await tap(who, label);
+    const heard = () => toTell.map(([uid, text]) => sent(uid, text).length);
+    assert.deepEqual([last(who).text, denials(), heard()], [line, [], toTell.map(() => 0)]);
+    t.mock.restoreAll();
+    await ticks();
+    assert.deepEqual(heard(), toTell.map(() => 1));
+  });
+}
 
 test('a position that was written, its answer lost, and the second try fails: it says where to look', async (t) => {
   await tile(ABDUL);
@@ -390,60 +393,81 @@ test('a position that was written, its answer lost, and the second try fails: it
   assert.deepEqual([last(ABDUL).text, statuses(), denials()], [CHECK_LATER, ['1 saved'], []]);
 });
 
-test('📡 Share again with a lost answer: the new position is taken and the customer is not asked again', async () => {
+const askedAgain = async () => { // a rough position, and the person is asked to share it again
   await tile(ABDUL);
   await share(ABDUL, { location: { latitude: 12.345678, longitude: 8.765432, horizontal_accuracy: 250 } });
   await tap(ABDUL, 'Bello Fabrics');
   await tap(ABDUL, '📡 Share again');
+};
+
+test('📡 Share again with a lost answer: the new position is taken and the customer is not asked again', async () => {
+  await askedAgain();
   repo._internals.failNext('unknown', { landed: true, op: 'takePosition' });
   await share(ABDUL);
   assert.deepEqual([reads(ABDUL), statuses()], [['📍 New position saved · 08:05.', CHECK], ['1 saved']]);
 });
 
-test('a typed shop name: after "not saved" the same line typed again works, also when its answer is lost', async () => {
-  await saved(ABDUL, null);
-  await tap(ABDUL, '⏳ Add customer later');
-  repo._internals.failNext('not_saved', { op: 'setShop' });
-  await say(ABDUL, 'Blue gate');
-  assert.equal(last(ABDUL).text, NOT_SAVED);
-  repo._internals.failNext('unknown', { landed: true, op: 'setShop' });
-  await say(ABDUL, 'Blue gate');
-  assert.equal(last(ABDUL).text, CHECK.replace('Bello Fabrics', 'Customer to add later: "Blue gate"'));
+test('📡 Share again, and the store cannot be asked when the position comes: the person is answered', async () => {
+  await askedAgain();
+  repo._internals.failNext('read_failed', { op: 'positionWait', down: true });
+  await share(ABDUL);
+  assert.equal(last(ABDUL).text, NOT_AVAILABLE);
 });
 
-test('a typed shop name that was not written, its answer lost: typed again, it is taken', finding('the check card reads "No customer yet" without a word, the step is over, and the line typed again is answered with the menu hint'), async () => {
-  await saved(ABDUL, null);
-  await tap(ABDUL, '⏳ Add customer later');
-  repo._internals.failNext('unknown', { op: 'setShop' });
-  await say(ABDUL, 'Blue gate');
-  await say(ABDUL, 'Blue gate');
-  assert.equal(row(1).shop_name, 'Blue gate');
-});
+for (const [op, label, arrange, name, card] of [
+  ['setShop', '⏳ Add customer later', () => saved(ABDUL, null), 'Blue gate', CHECK.replace('Bello Fabrics', 'Customer to add later: "Blue gate"')],
+  ['setPlaceName', '✏️ Name this place', () => saved(), 'Back gate', CHECK.replace('Bello Fabrics', 'Bello Fabrics\n📍 Back gate')],
+]) {
+  test(`a typed name (${op}): refused, or not written and its answer lost: one line asks for it again, and it is taken then`, async () => {
+    await arrange();
+    await tap(ABDUL, label);
+    for (const kind of ['not_saved', 'unknown']) {
+      repo._internals.failNext(kind, { op });
+      await say(ABDUL, name);
+      assert.equal(last(ABDUL).text, TYPE_AGAIN);
+    }
+    repo._internals.failNext('unknown', { landed: true, op });
+    await say(ABDUL, name);
+    assert.equal(last(ABDUL).text, card);
+  });
+}
 
-test('the store cannot be read: the tile and a position say "not available", and each works afterwards', async () => {
-  for (const [op, go, done] of [['counts', () => tile(ABDUL), HOME], ['positionWait', () => share(ABDUL), QUESTION]]) {
-    repo._internals.failNext('read_failed', { op, down: true });
+test('the store cannot be asked: the tile and a position say "not available", and each works afterwards', async () => {
+  for (const [kind, op, go, done] of [
+    ['read_failed', 'counts', () => tile(ABDUL), HOME], ['not_saved', 'openWait', () => tile(ABDUL), HOME],
+    ['unknown', 'openWait', () => tile(ABDUL), HOME], ['read_failed', 'positionWait', () => share(ABDUL), QUESTION],
+  ]) {
+    repo._internals.failNext(kind, { op });
     await go();
     assert.equal(last(ABDUL).text, NOT_AVAILABLE);
-    if (op === 'counts') assert.deepEqual(labels(last(ABDUL)), [['🏠 Menu']]);
+    assert.deepEqual(labels(last(ABDUL)), [['🏪 Tag a shop', '🏠 Menu']]); // a way on
     await go();
     sees(ABDUL, done);
   }
 });
 
+for (const [who, arrange, status] of [[ABDUL, () => saved(), '1 saved'], [KRISHNA, () => ownTicked(), '1 approved']]) {
+  test(`➕ Save this, tag another (${who === KRISHNA ? 'an admin' : 'an employee'}), and the next shop cannot be opened: nothing says that this one was not saved`, async () => {
+    await arrange();
+    repo._internals.failNext('not_saved', { op: 'openWait' });
+    await tap(who, '➕ Save this, tag another');
+    assert.deepEqual([last(who).text, statuses(), denials()], [NOT_AVAILABLE, [status], []]);
+  });
+}
+
 test('the store cannot be asked and the person did not open the tile: their position is left alone, as it always was', async () => {
   repo._internals.failNext('read_failed', { op: 'positionWait', down: true });
-  await share(ABDUL);
+  await share(BALA);
   assert.deepEqual(bot.calls, []);
 });
 
 /* ── 4. a sheet that cannot be read ── */
 
 test('the Users sheet cannot be read: the tile, a position and a tap say "try again", never "not for you", and each works afterwards', async () => {
-  for (const [go, done] of [[() => tile(ABDUL), HOME], [() => share(ABDUL), QUESTION], [() => tap(ABDUL, 'Bello Fabrics'), CHECK]]) {
+  for (const [go, done, line] of [[() => tile(ABDUL), HOME, '⚠️ 🏪 Tag a Shop could not be opened just now. Try again.'], [() => share(ABDUL), QUESTION, WENT_WRONG], [() => tap(ABDUL, 'Bello Fabrics'), CHECK, WENT_WRONG]]) {
     unreadable('Users');
     await go();
-    assert.equal(last(ABDUL).text, WENT_WRONG);
+    assert.equal(last(ABDUL).text, line);
     unreadable('Users', false);
     await go();
     sees(ABDUL, done);
@@ -463,11 +487,11 @@ test('the customer list cannot be read on screen 2: 🔄 Try again, or the custo
   unreadable('Customers');
   await share(ABDUL);
   assert.equal(last(ABDUL).text, '👤 Whose shop is this?\nThe customer list could not be read just now.');
-  assert.deepEqual(labels(last(ABDUL)), [['🔄 Try again', '⏳ Add customer later'], ['🏠 Menu']]);
+  assert.deepEqual(labels(last(ABDUL)), [['🔄 Try again', '⏳ Add customer later'], ['🗑 Delete', '🏠 Menu']]);
   bot.refuse('editMessageText', undefined, { times: 1, why: 'ETELEGRAM: 400 Bad Request: message is not modified' });
   const before = reads(ABDUL);
-  await tap(ABDUL, '🔄 Try again'); // still unreadable: the same card, and not a second one
-  assert.deepEqual(reads(ABDUL), before);
+  await tap(ABDUL, '🔄 Try again'); // still unreadable: the same card, not a second one, and the tap is answered
+  assert.deepEqual([reads(ABDUL), toasts().at(-1)], [before, 'The customer list could not be read just now. Try again in a minute.']);
   unreadable('Customers', false);
   await tap(ABDUL, '🔄 Try again');
   assert.equal(last(ABDUL).text, QUESTION);
@@ -516,6 +540,7 @@ test('no message can be deleted and every tap is too old to answer: nothing brea
   for (const label of ['📍 Open to approve', '☐ Cashmere', '✅ Approve under Cashmere']) await tap(KRISHNA, label);
   for (const [uid, text] of [[ABDUL, RECEIPT], [ABDUL, TOLD_APPROVED], [KRISHNA, APPROVED], [MUSA, APPROVED]]) sees(uid, text);
   assert.deepEqual([...reads(ABDUL), ...reads(KRISHNA)].filter((t) => t.startsWith('⚠️')), []);
+  assert.deepEqual(reads(ABDUL).filter((t) => t.startsWith('📍')), ['📍 Position saved.']); // it no longer says "Not sent yet"
 });
 
 test('everything is refused: no tap, no position and no tick throws, and what was written stays', async () => {
@@ -527,15 +552,6 @@ test('everything is refused: no tap, no position and no tick throws, and what wa
   later(3 * MIN);
   await tick();
   assert.deepEqual(statuses(), ['1 waiting', '2 saved']);
-});
-
-test('one admin cannot be reached: the other is told, and the tick does not send it again', async () => {
-  bot.refuse('sendMessage', (c) => c.chat === KRISHNA);
-  await waiting();
-  bot.allow();
-  later(3 * MIN);
-  await tick();
-  assert.deepEqual([sent(KRISHNA), sent(MUSA)], [[], [NOTICE]]);
 });
 
 test('no admin can be reached, at a Send and at an admin\'s own Save: the tick tells them later, once', async () => {
@@ -625,6 +641,79 @@ test('tick: three owed tags of one person are one message an admin', async () =>
   assert.deepEqual(labels(last(MUSA)), [['⏳ Open the waiting tags']]);
 });
 
+test('tick: one of the admins cannot be reached at a Send: the other is told once, and the first one as soon as it works, once', async () => {
+  bot.refuse('sendMessage', (c) => c.chat === KRISHNA, { times: 2 });
+  await waiting();
+  assert.deepEqual([sent(KRISHNA), sent(MUSA)], [[], [NOTICE]]);
+  for (let i = 0; i < 3; i += 1) { later(5 * MIN); await tick(); }
+  assert.deepEqual([sent(KRISHNA), sent(MUSA)], [[NOTICE], [NOTICE]]);
+});
+
+for (const op of ['send', 'ownSave', 'approve']) {
+  test(`tick: nobody could be told of it (${op}), and the line broke twice as that was noted: told later, once`, async (t) => {
+    const w = WRITES.find((x) => x.op === op);
+    await w.arrange();
+    for (const f of ['releaseAdminsTold', 'releaseTaggerTold']) {
+      const real = repo[f];
+      let calls = 0;
+      t.mock.method(repo, f, async (...a) => { calls += 1; const out = await real(...a); if (calls <= 2) throw new repo.ShopTagError('unknown'); return out; });
+    }
+    bot.refuse('sendMessage', (c) => w.told.some(([uid, text]) => c.chat === uid && c.text === text));
+    await act(w);
+    bot.allow();
+    await ticks();
+    await ticks();
+    told(w, 1);
+  });
+}
+
+test('tick: the bot stopped between the mark "the admins are told" and the message: after ten minutes they are told, once', async () => {
+  await put(ABDUL, { send: true });
+  await repo.claimAdminsTold([1]);
+  for (const [minutes, times] of [[9, 0], [2, 1], [20, 1]]) {
+    later(minutes * MIN);
+    await tick();
+    assert.deepEqual([KRISHNA, MUSA].map((uid) => sent(uid, NOTICE).length), [times, times]);
+  }
+});
+
+test('tick: at the decision another admin could not be reached: that admin\'s cards say what was decided later, and the map goes', async () => {
+  await opened();
+  await tap(MUSA, '📍 Open to approve');
+  await tap(KRISHNA, '☐ Cashmere');
+  bot.refuse('*', (c) => c.chat === MUSA, { times: 3, why: 'EFATAL: Error: socket hang up' }); // the notice, the map, the opened card
+  await tap(KRISHNA, '✅ Approve under Cashmere');
+  assert.deepEqual(reads(MUSA), [NOTICE, '<map>', OPENED]);
+  await ticks();
+  assert.deepEqual([reads(MUSA), row(1).admin_cards], [[APPROVED, APPROVED], []]);
+});
+
+test('tick: the tables are not there, because the database was down at the start: the migrations are run again until they are', async (t) => {
+  const migrate = t.mock.method(src('db/migrations'), 'migrate', async () => ({ applied: [] }));
+  for (const [kind, runs] of [['not_ready', 1], ['not_ready', 2], ['read_failed', 2], ['', 2]]) { // not for another failure
+    if (kind) repo._internals.failNext(kind, { op: 'owed' });
+    await tick();
+    assert.equal(migrate.mock.callCount(), runs);
+  }
+});
+
+test('tick: the tags of a merged customer that could not be moved at the merge are moved by the next tick; after a restart, by the daily look', async () => {
+  await put(ABDUL, { send: true });
+  repo._internals.failNext('not_saved', { op: 'reassignCustomer' });
+  await shopTags.onCustomersMerged('Bello', 'c2', 'Danjuma Stores');
+  assert.equal(row(1).customer_id, 'Bello');
+  await tick();
+  assert.deepEqual([row(1).customer_id, row(1).customer_name], ['c2', 'Danjuma Stores']);
+  await repo.reassignCustomer('c2', 'c1', 'Bello Fabrics'); // as a merge leaves it that the bot did not live to repeat
+  Object.assign(fake._store.get('Customers')[1], { 8: 'Merged into Danjuma Stores (c2)', 9: 'Merged' });
+  SHEETS.Customers.invalidateCache();
+  await tick();
+  assert.equal(row(1).customer_id, 'c1');
+  clock = TEN;
+  await tick();
+  assert.deepEqual([row(1).customer_id, row(1).customer_name], ['c2', 'Danjuma Stores']);
+});
+
 test('tick: saved tags older than 14 days are deleted once a day and each person is told; a waiting or approved one never', async () => {
   const at = lagos('2026-12-20', '09:00');
   await put(ABDUL, { at });
@@ -646,6 +735,47 @@ test('tick: saved tags older than 14 days are deleted once a day and each person
   clock = lagos('2027-01-05', '09:00');
   assert.equal((await tick()).swept, 1);
   assert.deepEqual(statuses().slice(0, 2), ['3 waiting', '4 approved']);
+});
+
+// While the feature is switched off, or the bot is down, nobody can send a saved tag and no morning line goes out.
+for (const [what, runs, first] of [
+  ['no morning line on the five days before', [{ status: 'ok', day: '2027-01-04' }], 'warns'], // today's own line, a few seconds ago
+  ['a morning line that failed', [{ status: 'failed', day: '2027-01-02' }], 'warns'],
+  ['a line on the Saturday before, its day as the driver gives it', [{ status: 'ok', day: new Date(2027, 0, 2) }], 'deletes'],
+  ['a line on the Saturday before, its day as text', [{ status: 'ok', day: '2027-01-02' }], 'deletes'],
+  ['no record of jobs at all', null, 'deletes'],
+]) {
+  test(`tick: ${what}: the first morning ${first}`, async (t) => {
+    const jobs = src('repositories/jobRunsRepository');
+    const asked = [];
+    let known = runs;
+    t.mock.method(jobs, 'since', async (job, from) => { asked.push([job, new Date(from).toISOString().slice(0, 10)]); return known; });
+    await put(ABDUL, { at: LONG_AGO });
+    clock = TEN;
+    const out = await tick();
+    assert.deepEqual(asked, [['shop_tag_morning', '2026-12-30']]);
+    if (first === 'deletes') { assert.deepEqual([out.swept, statuses(), sent(ABDUL)], [1, [], [DELETED]]); return; }
+    assert.deepEqual([out.swept, statuses(), sent(ABDUL)], [0, ['1 saved'], ['🗂 1 shop tag is saved and not sent. T-0001 is deleted tomorrow.']]);
+    later(5 * MIN);
+    assert.equal((await tick()).swept, 0, 'and not five minutes later either');
+    known = [{ status: 'ok', day: '2027-01-04' }]; // the line of that morning
+    clock = lagos('2027-01-05', '09:00');
+    assert.equal((await tick()).swept, 1);
+    assert.deepEqual([statuses(), sent(ABDUL).length], [[], 2]);
+  });
+}
+
+test('tick: whether anybody was warned cannot be asked: nothing is deleted until it can be', async (t) => {
+  const jobs = src('repositories/jobRunsRepository');
+  let down = true;
+  t.mock.method(jobs, 'since', async () => { if (down) throw new Error('database down'); return [{ status: 'ok', day: '2027-01-02' }]; });
+  await put(ABDUL, { at: LONG_AGO });
+  clock = TEN;
+  assert.equal((await tick()).swept, 0);
+  assert.deepEqual(statuses(), ['1 saved']);
+  down = false;
+  later(5 * MIN);
+  assert.equal((await tick()).swept, 1);
 });
 
 test('tick: an old tag is deleted, its answer is lost and the store cannot be read just then: the person is told by a later tick', async (t) => {
@@ -694,7 +824,7 @@ test('tick: the morning lines, once a working day: to who has unsent tags, and t
   const WAITS = '🏪 1 shop tag waits for approval. The oldest has waited 2d.';
   assert.deepEqual(sent(ABDUL), ['🗂 2 shop tags are saved and not sent. T-0002 is deleted in 13 days.']);
   assert.deepEqual(labels(last(ABDUL)), [['🗂 My saved tags', '✅ Send all']]);
-  assert.deepEqual(sent(KRISHNA).slice(1), ['🗂 1 shop tag is saved and not sent. T-0003 is deleted in 13 days.', WAITS]);
+  assert.deepEqual(sent(KRISHNA).slice(1), ['🗂 1 shop tag is not finished. T-0003 is deleted in 13 days.', WAITS]);
   assert.deepEqual(bot.on(KRISHNA).slice(1).map(labels), [[['🗂 My saved tags']], [['⏳ Waiting tags']]]); // an admin has no Send all
   assert.deepEqual(sent(MUSA).slice(1), [WAITS]);
   await tap(ABDUL, '✅ Send all'); // the button of the line itself
@@ -770,21 +900,23 @@ test('tick: any one call of the store fails: the steps after it still run, and e
     await put(ABDUL, { at: SATURDAY + DAY, send: true });
     await put(KRISHNA, { at: SATURDAY + DAY, own: true });
     await put(BALA, { at: SATURDAY + DAY, approvedBy: MUSA });
+    for (const k of ['n', 'm']) await repo.addAdminCard(5, { a: KRISHNA, m: 9000, k }); // and its card and map are still open
     clock = TEN;
   };
   /** What each person was sent, without the figures of a morning line: a deletion five minutes later changes them. */
   const heard = () => PEOPLE.map((uid) => sent(uid).map((x) => x.split('\n')[0].replace(/\d+ shop tags? .*/, 'shop tags')).sort());
+  const state = () => [heard(), stored(), row(5).admin_cards];
   await setUp();
   const calls = await storeFails(0, '', tick);
-  const all = [heard(), stored()];
-  assert.deepEqual(all[0].map((x) => x.length), [2, 1, 2, 3]);
+  const all = state();
+  assert.deepEqual([all[0].map((x) => x.length), all[2]], [[2, 1, 2, 3], []]);
   for (const [k, way, at] of everyFailure(calls, WAYS)) {
     await setUp();
     let out;
     await storeFails(k, way, async () => { out = await tick(); });
     assert.ok(out.snapshot && (out.snapshot.wrote === 3 || calls[k - 1] === 'snapshotRows'), at);
     for (let i = 0; i < 3; i += 1) { later(5 * MIN); await tick(); }
-    assert.deepEqual([heard(), stored()], all, at);
+    assert.deepEqual(state(), all, at);
   }
 });
 
@@ -805,8 +937,20 @@ for (const [who, status, told3] of [['who is still there is told everything then
   });
 }
 
-test('tick: a person who cannot be reached does not stop the others; the days come from SHOP_TAG_DRAFT_DAYS', async () => {
+test('tick: a tag was deleted and the staff list cannot be read for more than an hour: the person is told once it can be', async () => {
+  await put(ABDUL, { at: LONG_AGO });
+  clock = TEN;
+  unreadable('Users');
+  for (let i = 0; i < 15; i += 1) { await tick(); later(5 * MIN); }
+  unreadable('Users', false);
+  await tick();
+  assert.deepEqual([statuses(), sent(ABDUL)], [[], [DELETED]]);
+});
+
+test('tick: a person who cannot be reached does not stop the others; the days come from SHOP_TAG_DRAFT_DAYS, also while Settings cannot be read', async () => {
   setting('SHOP_TAG_DRAFT_DAYS', 20);
+  await tick(); // read once
+  unreadable('Settings'); // from here on the last figure read stands: the built-in 14 would delete two tags too early
   for (const [by, shop] of [[ABDUL, ''], [BALA, 'Blue gate']]) for (const at of [LONG_AGO, SATURDAY - 14 * DAY]) await put(by, { at, shop });
   clock = TEN;
   bot.refuse('sendMessage', (c) => c.chat === ABDUL);
@@ -870,7 +1014,7 @@ async function life(t) {
     () => { failing('unknown', { landed: true }); return share(ABDUL, { message_id: 6001 }); }, () => share(ABDUL, { message_id: 6001 }), () => share(ABDUL), () => share(BALA),
     // T-0004: an admin's own. Then, 15 days on, T-0003 is deleted, and the tab is written
     () => tile(KRISHNA), () => share(KRISHNA), () => tap(KRISHNA, 'Danjuma Stores'), () => tap(KRISHNA, '☐ Chinos'), () => tap(KRISHNA, '✅ Save'),
-    () => { later(15 * DAY + 120 * MIN); return tick(); },
+    () => { t.mock.method(src('repositories/jobRunsRepository'), 'since', async () => [{ status: 'ok', day: '2026-12-31' }]); later(15 * DAY + 120 * MIN); return tick(); }, // a morning line went out before
   ]) {
     await step();
     for (const id of PEOPLE) kept.sessions.push(print(sessionStore.get(id)));
@@ -888,7 +1032,7 @@ for (const [where, proof, read] of [
   ['the usage events', /INSERT INTO usage_events.*'tag_shop'/s, (kept) => kept.statements.filter((x) => x.includes('INTO usage_events'))],
   ['any other statement sent to the database', /shop_tag_sweep/, (kept) => kept.statements],
   ['any sheet: the AuditLog, the ApprovalQueue, the ShopTags tab', /'T-0002',\s+'rejected'/, () => [...fake._store]],
-  ['any text, button or toast of the bot', /📍 That position was not used/, () => bot.calls.filter((c) => c.method !== 'sendLocation')],
+  ['any text, button or toast of the bot', /📍 A forwarded position is not taken/, () => bot.calls.filter((c) => c.method !== 'sendLocation')],
   ['any session, at any step', /type: 'shop_tag_flow'.*step: 'shop_later'/s, (kept) => kept.sessions],
   ['the trail of the tags', /event: 'rejected'/, () => repo._internals.events()],
 ]) {

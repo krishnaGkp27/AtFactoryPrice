@@ -180,6 +180,9 @@ test('screen 2 while another screen of the bot is open: for tapping only, and it
   const list = { pg: pageOf(REGISTER.slice(0, 1)), counts: {} };
   assert.deepEqual(linesOf(cards.who(tag(), list, { typed: false })), [ASK[0], 'Tap the customer.']);
   assert.deepEqual(rowsOf(cards.who(tag(), list, { typed: false })), rowsOf(cards.who(tag(), list)));
+  // the same for a person with no customer list: the words name the button that takes the typed line
+  assert.deepEqual(linesOf(cards.who(tag(), null, { typed: false })), [ASK[0], "Tap ✏️ Type the name, then type the name on the shop's signboard."]);
+  assert.deepEqual(rowsOf(cards.who(tag(), null, { typed: false })), rowsOf(cards.who(tag(), null)));
 });
 
 test('screen 2 for an employee whose store has no customer yet: nothing to tap, and it says so', () => {
@@ -266,6 +269,7 @@ test('Delete asks once, and names what goes', () => {
 /* ─────────────────────────────── sent ─────────────────────────────── */
 test('the receipt is the person\'s record: the signed-off words and no button', () => {
   is(cards.receipt(tag()), ['📨 Sent for approval · T-0042', '👤 Bello Fabrics · 🕙 31-Dec-2026 10:41', 'One admin approves it. You will be told.']);
+  is(cards.receipt(tag({ placeName: 'Kwari shop' })), ['📨 Sent for approval · T-0042', '👤 Bello Fabrics · Kwari shop · 🕙 31-Dec-2026 10:41', 'One admin approves it. You will be told.']);
   for (const [over, whose] of [[typedNew, 'New customer'], [typedLater, 'Customer to add later']]) {
     is(cards.receipt(tag(over)), ['📨 Sent for approval · T-0042', `👤 ${whose}: "Blue gate, Kwari" · 🕙 31-Dec-2026 10:41`, 'One admin approves it once the customer is named. You will be told.']);
   }
