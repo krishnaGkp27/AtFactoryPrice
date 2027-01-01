@@ -49,6 +49,7 @@ const drawn = (card) => [...linesOf(card), ...rowsOf(card)];
 const is = (card, lines) => assert.deepEqual(drawn(card), lines);
 
 const MENU = '🏠 Menu <act:__back__>';
+const DROP_OR_MENU = '🗑 Delete <tgs:d:42> | 🏠 Menu <tgs:menu:42>'; // screen 2: the tag forgets the message that becomes the menu
 const CHIPS = ['☐ Cashmere <tgs:h:42:0> | ☐ Chinos <tgs:h:42:1> | ☐ Gaberdine <tgs:h:42:2>', '☐ Senator <tgs:h:42:3> | ☐ TR <tgs:h:42:4>'];
 const SEND = '✅ Send for approval <tgs:s:42>';
 const KEEP = ['➕ Save this, tag another <tgs:sv:42>', '✏️ Name this place <tgs:pn:42> | ⬅ Change customer <tgs:cc:42>'];
@@ -138,7 +139,7 @@ test('screen 1 with saved and sent tags: how many, and where they are', () => {
 
 test('screen 1 of an admin: what waits, what others saved, and no Send all', () => {
   is(cards.home({ isAdmin: true, saved: 2, sendable: 2, sent: 1, waitingAll: 3, savedByOthers: 'Abdul 2 · Chidi 1' }), [
-    ...FIRST, '🗂 2 saved, not sent', '⏳ 3 tags wait for an admin', '🗂 Saved by others, not sent: Abdul 2 · Chidi 1',
+    ...FIRST, '🗂 2 not finished', '⏳ 3 tags wait for an admin', '🗂 Saved by others, not sent: Abdul 2 · Chidi 1',
     '🗂 My saved tags (2) <tgs:ms>', '📨 My sent tags <tgs:mt> | ⏳ Waiting tags (3) <tgs:wl>', TILE_MENU]);
   is(cards.home({ isAdmin: true, waitingAll: 1, places: 1 }), [...FIRST, '⏳ 1 tag waits for an admin', '⏳ Waiting tags (1) <tgs:wl>', '🗂 Tagged shops (1) <tgs:pl>', TILE_MENU]);
   is(cards.home({ isAdmin: true, saved: 0, sent: 0, waitingAll: 0, savedByOthers: '', places: 0 }), [...FIRST, TILE_MENU]);
@@ -166,18 +167,28 @@ test('screen 2: eight customers a page, how many places a tagged one has, each c
   is(whoOf(REGISTER, { counts: { c4: 1, c30: 9 } }), [...ASK, 'page 1 of 4',
     'Bello Fabrics <tgs:c:42:c1> | Danjuma Stores <tgs:c:42:c2>', 'Garba & Sons <tgs:c:42:c3> | Halima Textiles 📍1 <tgs:c:42:c4>',
     'Ibrahim Tex <tgs:c:42:c5> | Lawal Stores <tgs:c:42:c6>', 'Nasiru Fabrics <tgs:c:42:c7> | Okoro Clothing <tgs:c:42:c8>',
-    'Next ▶ <tgs:cp:42:1>', NEW_OR_LATER, MENU]);
+    'Next ▶ <tgs:cp:42:1>', NEW_OR_LATER, DROP_OR_MENU]);
 });
 
 test('screen 2 on a middle page, on the last page, and with one page only', () => {
   const at = (page) => { const card = whoOf(REGISTER, { page }); return [linesOf(card)[2], ...turning(card, 'cp')]; };
   assert.deepEqual([at(2), at(3)], [['page 3 of 4', '◀ Back <tgs:cp:42:1> | Next ▶ <tgs:cp:42:3>'], ['page 4 of 4', '◀ Back <tgs:cp:42:2>']]);
-  is(whoOf(REGISTER.slice(0, 3)), [...ASK, 'Bello Fabrics <tgs:c:42:c1> | Danjuma Stores <tgs:c:42:c2>', 'Garba & Sons <tgs:c:42:c3>', NEW_OR_LATER, MENU]);
+  is(whoOf(REGISTER.slice(0, 3)), [...ASK, 'Bello Fabrics <tgs:c:42:c1> | Danjuma Stores <tgs:c:42:c2>', 'Garba & Sons <tgs:c:42:c3>', NEW_OR_LATER, DROP_OR_MENU]);
+});
+
+test('screen 2 while another screen of the bot is open: for tapping only, and it does not ask to type', () => {
+  const list = { pg: pageOf(REGISTER.slice(0, 1)), counts: {} };
+  assert.deepEqual(linesOf(cards.who(tag(), list, { typed: false })), [ASK[0], 'Tap the customer.']);
+  assert.deepEqual(rowsOf(cards.who(tag(), list, { typed: false })), rowsOf(cards.who(tag(), list)));
+});
+
+test('screen 2 for an employee whose store has no customer yet: nothing to tap, and it says so', () => {
+  is(whoOf([]), [ASK[0], 'No customer is listed for your store yet.', NEW_OR_LATER, DROP_OR_MENU]);
 });
 
 test('screen 2 after a search: what was typed, how many were found, and the way to clear it', () => {
-  is(whoOf(REGISTER.slice(0, 1), { q: 'bel' }), [ASK[0], '🔎 "bel": 1 found. Tap the customer, or type again.', 'Bello Fabrics <tgs:c:42:c1>', '✖ Clear search <tgs:cx:42>', NEW_OR_LATER, MENU]);
-  is(whoOf([], { q: 'zzz' }), [ASK[0], '🔎 "zzz": nobody found. Type again, or add the customer later.', '✖ Clear search <tgs:cx:42>', NEW_OR_LATER, MENU]);
+  is(whoOf(REGISTER.slice(0, 1), { q: 'bel' }), [ASK[0], '🔎 "bel": 1 found. Tap the customer, or type again.', 'Bello Fabrics <tgs:c:42:c1>', '✖ Clear search <tgs:cx:42>', NEW_OR_LATER, DROP_OR_MENU]);
+  is(whoOf([], { q: 'zzz' }), [ASK[0], '🔎 "zzz": nobody found. Type again, or add the customer later.', '✖ Clear search <tgs:cx:42>', NEW_OR_LATER, DROP_OR_MENU]);
   const many = whoOf(REGISTER.slice(8, 20), { q: 'shop', page: 1 });
   assert.deepEqual(linesOf(many).slice(1), ['🔎 "shop": 12 found. Tap the customer, or type again.', 'page 2 of 2']);
   assert.deepEqual(turning(many, 'cp'), ['◀ Back <tgs:cp:42:0>']);
@@ -186,8 +197,8 @@ test('screen 2 after a search: what was typed, how many were found, and the way 
 });
 
 test('screen 2 for a person with no customer list, and when the list could not be read', () => {
-  for (const none of [null, undefined, {}]) is(cards.who(tag(), none), [ASK[0], 'Type the name on the shop\'s signboard.', MENU]);
-  is(cards.who(tag(), { failed: true }), [ASK[0], 'The customer list could not be read just now.', '🔄 Try again <tgs:cr:42> | ⏳ Add customer later <tgs:lt:42>', MENU]);
+  for (const none of [null, undefined, {}]) is(cards.who(tag(), none), [ASK[0], 'Type the name on the shop\'s signboard.', '✏️ Type the name <tgs:lt:42>', DROP_OR_MENU]);
+  is(cards.who(tag(), { failed: true }), [ASK[0], 'The customer list could not be read just now.', '🔄 Try again <tgs:cr:42> | ⏳ Add customer later <tgs:lt:42>', DROP_OR_MENU]);
 });
 
 test('a long name on a chip is shortened, and its number of places stays', () => {
@@ -270,11 +281,45 @@ test('under a receipt: another shop or the menu, what is still saved, and ✅ Se
   const again = '🏪 Tag another shop <tgs:home> | 🏠 Menu <act:__back__>';
   for (const facts of [undefined, {}, { saved: 0, sendable: 0 }]) is(cards.nextLine(facts), ['Another shop?', again]);
   for (const n of [1, 2]) is(cards.nextLine({ saved: n, sendable: n }), [`🗂 ${n} saved, not sent.`, `🗂 My saved tags (${n}) <tgs:ms> | ✅ Send all (${n}) <tgs:sa>`, again]);
-  for (const facts of [{}, { sendable: 0 }, { sendable: 3, isAdmin: true }]) is(cards.nextLine({ saved: 3, ...facts }), ['🗂 3 saved, not sent.', '🗂 My saved tags (3) <tgs:ms>', again]);
+  for (const facts of [{}, { sendable: 0 }]) is(cards.nextLine({ saved: 3, ...facts }), ['🗂 3 saved, not sent.', '🗂 My saved tags (3) <tgs:ms>', again]);
+  is(cards.nextLine({ saved: 3, sendable: 3, isAdmin: true }), ['🗂 3 not finished.', '🗂 My saved tags (3) <tgs:ms>', again]); // an admin sends nothing
 });
 
-test('a new customer: the offer to add it as a prospect, through the one door', () => {
-  is(cards.prospectOffer(tag(typedNew)), ['🆕 "Blue gate, Kwari" is not on the customer list yet.', 'Add it as a prospect: the tag can be approved once the customer is there.', '🆕 Add Prospect <act:add_prospect>']);
+test('something did not work: one line, and a way on for who reads it', () => {
+  is(cards.failed('⚠️ No.'), ['⚠️ No.', '🏪 Tag a shop <tgs:home> | 🏠 Menu <act:__back__>']);
+  is(cards.failed('⚠️ No.', { admin: true }), ['⚠️ No.', '⏳ Waiting tags <tgs:wl> | 🏠 Menu <act:__back__>']);
+});
+
+test('an admin finishes a tag, an employee sends it: every line says the one that is meant', () => {
+  assert.deepEqual([cards.ackLine(AT), cards.ackLine(AT, { isAdmin: true })], ['📍 Position saved · 10:41. Not sent yet.', '📍 Position saved · 10:41. Not finished yet.']);
+  assert.equal(linesOf(cards.savedList(pageOf([tag()]), { isAdmin: true }))[1], 'Not finished yet. Tap one to open it.');
+  const line = (o) => drawn(cards.unsentReminder({ n: 1, oldestId: 42, daysLeft: 12, ...o }));
+  assert.deepEqual(line({ isAdmin: true }), ['🗂 1 shop tag is not finished. T-0042 is deleted in 12 days.', '🗂 My saved tags <tgs:ms>']);
+  assert.deepEqual(line({ sendable: 0 }), ['🗂 1 shop tag is saved and not sent. T-0042 is deleted in 12 days.', '🗂 My saved tags <tgs:ms>'], 'nothing can be sent: no button that only refuses');
+  assert.match(cards.sweptNotice(tag(), 14, { isAdmin: true }), /was not finished in 14 days and was deleted\.$/);
+  assert.equal(linesOf(cards.ownReceipt(tag(approved), { others: 0 })).includes('The other admins are told.'), false, 'the only admin: nobody is told');
+});
+
+test('a tag on the person\'s own screen, in one line: kept, not finished, sent', () => {
+  assert.equal(cards.keptLine(tag({ placeName: 'Kwari shop' })), '🗂 Saved, not sent · T-0042 · Bello Fabrics · Kwari shop');
+  assert.equal(cards.keptLine(tag(nobody), { isAdmin: true }), '🗂 Not finished · T-0042 · no customer yet');
+  assert.equal(cards.keptLine(tag(typedNew), { sent: true }), '📨 Sent · T-0042 · "Blue gate, Kwari"');
+});
+
+test('a new customer: the offer to add it as a prospect, through the one door, and what has to follow', () => {
+  const ADD = '🆕 Add Prospect <act:add_prospect>';
+  const mine = (n) => `Add it as a prospect. Once an admin has approved that, name the customer on ${n} under 📨 My sent tags.`;
+  is(cards.prospectOffer(tag(typedNew)), ['🆕 "Blue gate, Kwari" is not on the customer list yet.', mine('T-0042'), ADD]);
+  is(cards.prospectOffer([tag(typedNew)], { canName: false }), ['🆕 "Blue gate, Kwari" is not on the customer list yet.', 'Add it as a prospect. Once an admin has approved that, an admin names the customer on T-0042.', ADD]);
+  const many = Array.from({ length: 8 }, (_, i) => tag({ ...typedNew, id: i + 1, shopName: `Shop ${i + 1}` }));
+  is(cards.prospectOffer(many.slice(0, 2)), ['🆕 "Shop 1", "Shop 2" are not on the customer list yet.', 'Add each as a prospect. Once an admin has approved that, name the customer on its tag under 📨 My sent tags.', ADD]);
+  assert.equal(linesOf(cards.prospectOffer(many))[0], '🆕 "Shop 1", "Shop 2", "Shop 3", "Shop 4", "Shop 5", "Shop 6" and 2 more are not on the customer list yet.');
+});
+
+test('a "new" customer who is on the list already: nobody has to be added', () => {
+  const t = tag({ ...typedNew, shopName: 'Bello Fabrics' });
+  is(cards.alreadyListed(t), ['👤 "Bello Fabrics" is on the customer list already. Name it on T-0042 under 📨 My sent tags, or an admin does.', '👤 Name T-0042 <tgs:tw:42>']);
+  is(cards.alreadyListed(t, { canName: false }), ['👤 "Bello Fabrics" is on the customer list already. An admin names it on T-0042.']);
 });
 
 test('Send all: what went, and what stays saved', () => {
@@ -283,6 +328,9 @@ test('Send all: what went, and what stays saved', () => {
   is(cards.sentAll([{ id: 41 }, { id: 42 }], 0), ['📨 Sent 2 for approval: T-0041, T-0042.', 'One admin approves each. You will be told.']);
   is(cards.sentAll([{ id: 41 }, { id: 42 }], 1), ['📨 Sent 2 for approval: T-0041, T-0042.', 'One admin approves each. You will be told.', '1 stays saved: it has no customer yet.']);
   assert.equal(linesOf(cards.sentAll(ids(1), 3)).at(-1), '3 stay saved: they have no customer yet.');
+  const some = [{ id: 41, customerId: 'c1' }, { id: 42, customerId: null }, { id: 43, customerId: null }];
+  assert.equal(linesOf(cards.sentAll(some.slice(0, 2), 0))[2], 'T-0042 needs its customer named first: 📨 My sent tags.');
+  assert.equal(linesOf(cards.sentAll(some, 0, { canName: false }))[2], 'T-0042, T-0043 need their customer named first: an admin does that.');
   assert.deepEqual([12, 13, 15].map((n) => linesOf(cards.sentAll(ids(n), 0))[0]), [`📨 Sent 12 for approval: ${twelve}.`, `📨 Sent 13 for approval: ${twelve} and 1 more.`, `📨 Sent 15 for approval: ${twelve} and 3 more.`]);
 });
 
@@ -384,12 +432,21 @@ test('three tags or more from one Send are one message', () => {
 
 test('the opened tag: every chip unticked, what the tagger ticked only printed, no Approve yet', () => {
   is(cards.adminOpen(tag(spoken), { names: NAMES }), [...OPENED, 'Which category?',
-    '☐ Cashmere <tgs:av:42:1> | ☐ Chinos <tgs:av:42:2> | ☐ Gaberdine <tgs:av:42:4>', '☐ Senator <tgs:av:42:8> | ☐ TR <tgs:av:42:g>', ...DECIDE]);
+    '☐ Cashmere <tgs:av:42:1:3> | ☐ Chinos <tgs:av:42:2:3> | ☐ Gaberdine <tgs:av:42:4:3>', '☐ Senator <tgs:av:42:8:3> | ☐ TR <tgs:av:42:g:3>', ...DECIDE]);
+});
+
+test('the name typed at the shop stays on every admin\'s card once a customer was picked, and on the tagger\'s', () => {
+  const named = tag({ ...spoken, shopName: 'Blue gate', shopKind: 'later', sentAt: AT });
+  const line = 'Typed at the shop: "Blue gate"';
+  for (const card of [cards.adminNotice(named, { names: NAMES }), cards.adminOpen(named, { names: NAMES }), cards.waitingMine(named, { now: NOW }),
+    cards.namePicker(named, { pg: pageOf([]), q: '' }, BY_ADMIN)]) assert.equal(linesOf(card).filter((l) => l === line).length, 1);
+  for (const card of [cards.adminNotice(tag(spoken), { names: NAMES }), cards.adminOpen(tag(spoken), { names: NAMES })]) assert.equal(card.text.includes('Typed at the shop'), false);
+  assert.equal(cards.adminNotice(tag(typedLater)).text.includes('Typed at the shop'), false, 'without a customer the name is on the card already');
 });
 
 test('the opened tag once a category is ticked: Approve names it and carries the tag\'s rev', () => {
   is(cards.adminOpen(tag(spoken), { names: NAMES, mask: 0b10001 }), [...OPENED, 'Which category?',
-    '☑ Cashmere <tgs:av:42:g> | ☐ Chinos <tgs:av:42:j> | ☐ Gaberdine <tgs:av:42:l>', '☐ Senator <tgs:av:42:p> | ☑ TR <tgs:av:42:1>', '✅ Approve under Cashmere, TR <tgs:ok:42:3:h>', ...DECIDE]);
+    '☑ Cashmere <tgs:av:42:g:3> | ☐ Chinos <tgs:av:42:j:3> | ☐ Gaberdine <tgs:av:42:l:3>', '☐ Senator <tgs:av:42:p:3> | ☑ TR <tgs:av:42:1:3>', '✅ Approve under Cashmere, TR <tgs:ok:42:3:h>', ...DECIDE]);
   assert.deepEqual(cards.adminOpen(tag(spoken), { mask: 0b1100001 }), cards.adminOpen(tag(spoken)), 'a mask of another list opens it unticked');
 });
 
@@ -397,7 +454,7 @@ test('24 categories: each has its chip, ticked and unticked one by one with the 
   const options = Array.from({ length: 24 }, (_, i) => `Category ${i + 1}`);
   const open = tag({ ...spoken, options });
   const find = (mask, start) => buttonsOf(cards.adminOpen(open, { mask })).find((b) => `${b.text} `.startsWith(`${start} `));
-  const maskIn = (b) => cards.textToMask(b.callback_data.split(':').at(-1));
+  const maskIn = (b) => cards.textToMask(b.callback_data.split(':').at(b.callback_data.startsWith('tgs:av:') ? 3 : -1));
   let mask = 0;
   options.forEach((name, i) => {
     mask = maskIn(find(mask, `☐ ${name}`));
@@ -443,7 +500,7 @@ test('a tag that waited too long says its age, and keeps the ticks on both butto
 test('Reject asks one of four reasons, each by its position', () => {
   assert.deepEqual([cards.REJECT_REASONS, cards.REMOVE_REASONS], [['Not relevant', 'Wrong customer', 'Already tagged', 'Wrong position'], ['Shop closed', 'Wrong position', 'Wrong customer', 'Tagged twice']]);
   is(cards.adminRejectAsk(tag(spoken)), ['❌ Reject T-0042 · Bello Fabrics · Kwari shop?', 'Pick the reason. The person who tagged is told.',
-    'Not relevant <tgs:ax:42:0> | Wrong customer <tgs:ax:42:1>', 'Already tagged <tgs:ax:42:2> | Wrong position <tgs:ax:42:3>', '⬅ Back <tgs:av:42:0>']);
+    'Not relevant <tgs:ax:42:0:3> | Wrong customer <tgs:ax:42:1:3>', 'Already tagged <tgs:ax:42:2:3> | Wrong position <tgs:ax:42:3:3>', '⬅ Back <tgs:av:42:0>']);
 });
 
 test('after the decision: every admin\'s card says who decided, and the tagger is told', () => {
@@ -533,11 +590,12 @@ const inEach = (build) => ['waiting', 'approved', 'rejected', 'removed'].map((st
 /** Every builder in its largest forms. A new builder is added here. */
 const EVERY = {
   home: [cards.home({ saved: 999, sendable: 999, sent: 999 }), cards.home({ isAdmin: true, saved: 999, sent: 999, waitingAll: 999, places: 999, savedByOthers: LONG.slice(0, 6).map((c) => `${c.name} 99`).join(' · ') })],
-  keyboardLine: [cards.keyboardLine(), cards.keyboardLine(true)], notice: [cards.notice(cards.NOT_AVAILABLE)], ackLine: [plain(cards.ackLine(AT)), plain(cards.ackLine(AT, { replaced: true }))],
+  keyboardLine: [cards.keyboardLine(), cards.keyboardLine(true)], notice: [cards.notice(cards.NOT_AVAILABLE)], failed: [cards.failed(cards.NOT_AVAILABLE), cards.failed(cards.NOT_AVAILABLE, { admin: true })], ackLine: [plain(cards.ackLine(AT)), plain(cards.ackLine(AT, { replaced: true }))],
   who: [cards.who(big(), eight), cards.who(big(), { pg: eight.pg }), cards.who(big(), { failed: true }), cards.who(big(), null)],
   shopPrompt: [cards.shopPrompt(big(), 'new'), cards.shopPrompt(big(), 'later')], placePrompt: [cards.placePrompt(big())],
   check: whoever.flatMap((t) => [cards.check(t, around), cards.check(t, { ...around, isAdmin: true })]), deleteAsk: whoever.map(cards.deleteAsk),
-  receipt: whoever.map(cards.receipt), ownReceipt: [cards.ownReceipt(big())], nextLine: [cards.nextLine({ saved: 999, sendable: 999 })], prospectOffer: [cards.prospectOffer(whoever[1])],
+  receipt: whoever.map(cards.receipt), ownReceipt: [cards.ownReceipt(big())], nextLine: [cards.nextLine({ saved: 999, sendable: 999 })], prospectOffer: [cards.prospectOffer(whoever[1]), cards.prospectOffer(Array.from({ length: 9 }, () => whoever[1]))],
+  keptLine: whoever.map((t) => plain(cards.keptLine(t))), alreadyListed: [cards.alreadyListed(whoever[1])],
   sentAll: [cards.sentAll(Array.from({ length: 200 }, (_, i) => ({ id: 9999000 + i })), 99), cards.sentAll([], 99)],
   savedList: [cards.savedList(bigList(), { sendable: 999 }), cards.savedList(bigList(bigShop), { isAdmin: true })],
   sentLine: inEach((t) => cards.sentLine(t, people, NOW)),

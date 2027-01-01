@@ -161,6 +161,7 @@ test.beforeEach(async () => {
   clock(NOW);
   shopTags._internals.resetEnabled();
   for (const ids of Object.values(shopTags._internals.unsure)) ids.clear();
+  shopTags._internals.resetMissed();
   snapshot.reset();
   approvalCards._resetNameCacheForTests();
   await auth.invalidate(); // the Users-sheet admins are known, as in the running bot
@@ -495,9 +496,52 @@ test('a merged customer: nothing to move marks nothing; a store that fails, or i
   assert.equal(await shopTags.onCustomersMerged('c1', 'c2', 'Danjuma Stores'), 0);
   assert.equal((await repo.get(1)).customerId, 'c1');
   assert.equal(snapshot.state().dirty, false);
+  await shopTags.settleMerges(); // the tick
+  assert.deepEqual([(await repo.get(1)).customerId, snapshot.state().dirty], ['c2', true]);
+  snapshot.reset();
+  await shopTags.settleMerges();
+  assert.equal(snapshot.state().dirty, false, 'done once');
   repo._internals.useMemory(false);
   assert.equal(await shopTags.onCustomersMerged('c1', 'c2', 'Danjuma Stores'), 0);
-  assert.deepEqual(logged, ["WARN shopTags: a merged customer's tags were not moved: shop tags: not_saved"], 'no store is no news');
+  assert.deepEqual(logged.filter((line) => !line.startsWith('INFO')), ["WARN shopTags: a merged customer's tags were not moved yet: shop tags: not_saved"], 'no store is no news');
+});
+
+test('a merge whose tags were left behind is found in the sheet, also after a restart: by the id in the note, through a second merge', async () => {
+  await waitingTag('4242'); // of c1
+  await waitingTag('4242', { who: DANJUMA });
+  await waitingTag('4242', { who: { customerId: 'c3', customerName: 'Garba & Sons' } });
+  assert.equal(await shopTags.repairMerged(), 0, 'nobody of theirs is merged');
+  edit('Customers', 'c1', 'status', 'Merged');
+  edit('Customers', 'c1', 'notes', 'Cash only · Merged into Danjuma (Kwari) Stores (c2)'); // brackets in the name too
+  edit('Customers', 'c2', 'status', 'merged');
+  edit('Customers', 'c2', 'notes', 'Merged into Halima Textiles (c4) · called on 2-Dec');
+  dropCaches();
+  assert.equal(await shopTags.repairMerged(), 2);
+  assert.deepEqual(await Promise.all([1, 2, 3].map(async (id) => (await repo.get(id)).customerName)), ['Halima Textiles', 'Halima Textiles', 'Garba & Sons']);
+  assert.equal(snapshot.state().dirty, true);
+  assert.equal(await shopTags.repairMerged(), 0);
+  edit('Customers', 'c4', 'status', 'Merged');
+  edit('Customers', 'c4', 'notes', 'Merged into nobody we know (c99)');
+  dropCaches();
+  assert.equal(await shopTags.repairMerged(), 0, 'no customer to hand them to: they stay');
+  unreadable('Customers');
+  await assert.rejects(shopTags.repairMerged());
+});
+
+test('a name sent as new: on the list already (the name or an alias, whatever the letters), or not; unread says neither', async () => {
+  const as = (id, shopName) => ({ id, shopName });
+  const split = async (...tags) => { const r = await shopTags.splitListed(tags); return [r.listed.map((x) => [x.tag.id, x.customer.customer_id]), r.unlisted.map((t) => t.id)]; };
+  assert.deepEqual(await split(as(1, 'bello fabrics'), as(2, 'DAN KWARI'), as(3, 'Blue gate'), as(4, 'Lawal Stores')), [[[1, 'c1'], [2, 'c2']], [3, 4]]); // c6 is switched off
+  assert.deepEqual(await split(), [[], []]);
+  unreadable('Customers');
+  assert.deepEqual(await split(as(1, 'Bello Fabrics')), [[], []]);
+});
+
+test('adding customers: open unless Settings says so', async () => {
+  const settings = (rows) => put('Settings', [SETTINGS, ...rows]);
+  assert.equal(await shopTags.mayAddCustomers(), true);
+  settings([['CUSTOMER_CREATION_ENABLED', '0', '']]);
+  assert.equal(await shopTags.mayAddCustomers(), false);
 });
 
 /* ── the admins are told ── */
@@ -573,10 +617,43 @@ for (const [n, what] of [[1, 'a card'], [3, 'the one message of three tags']]) {
     const bot = newBot((method, chat) => chat === '777');
     assert.deepEqual(await shopTags.tellAdminsWaiting(bot, tags), { claimed: n, reached: 1 });
     assert.deepEqual(sent(bot).map(([chat]) => chat), ['888']);
-    assert.deepEqual((await repo.get(1)).adminCards, n === 1 ? [{ a: '888', m: 1001, k: 'n' }] : []);
+    assert.deepEqual((await repo.get(1)).adminCards, [{ a: '888', m: 1001, k: n === 1 ? 'n' : 'b' }]);
     assert.deepEqual(await owed('waiting'), []);
+    // the admin it did not reach is tried again, alone, and only until it worked
+    const next = newBot();
+    assert.deepEqual([await shopTags.retryMissed(next), await shopTags.retryMissed(next)], [1, 0]);
+    assert.deepEqual(sent(next).map(([chat]) => chat), ['777']);
+    assert.deepEqual((await repo.get(n)).adminCards.map((c) => c.a), ['888', '777']);
+  });
+
+  test(`${what}, an admin never reached: tried for an hour of ticks, and not for a tag decided meanwhile`, async () => {
+    const tags = [];
+    for (let i = 0; i < n; i += 1) tags.push(await waitingTag('4242'));
+    let tries = 0;
+    const deaf = newBot((method, chat) => { if (chat === '777') tries += 1; return chat === '777'; });
+    await shopTags.tellAdminsWaiting(deaf, tags);
+    for (let i = 0; i < 20; i += 1) await shopTags.retryMissed(deaf);
+    assert.equal(tries, 1 + 12);
+    await shopTags.tellAdminsWaiting(deaf, [await waitingTag('4242')]);
+    await decided(await repo.get(n + 1), '888');
+    const before = tries;
+    await shopTags.retryMissed(deaf);
+    assert.equal(tries, before);
   });
 }
+
+test('marked as told and nothing sent (the bot stopped in between): owed again after ten minutes, and then sent once', async () => {
+  const tag = await waitingTag('4242');
+  await repo.claimAdminsTold([tag.id]);
+  const found = async (minutes) => { clock(new Date(NOW.getTime() + minutes * 60000)); const r = (await repo.owed({ graceSec: 120 })).waiting; return r; };
+  assert.deepEqual((await found(9)).map((t) => t.id), []);
+  const late = await found(11);
+  assert.deepEqual(late.map((t) => t.id), [1]);
+  await shopTags.settleClaims(late.map((t) => t.id));
+  const bot = newBot();
+  assert.deepEqual(await shopTags.tellAdminsWaiting(bot, late), { claimed: 1, reached: 2 });
+  assert.deepEqual(await found(40), [], 'its cards are on record');
+});
 
 test('a store that does not take the claim, or fails right after it: nothing is sent and the tag stays owed', async () => {
   const tag = await waitingTag('4242');
@@ -709,7 +786,7 @@ test('a claim that could not be given back is given back later, however long the
 
 // FINDING (small): a claim given back whose answer was lost stays on the list of claims to give back even when the
 // admins were told since: the next tick gives it back once more, and every admin gets the same card a second time.
-test.skip('a claim given back, its answer lost, is not given back again once the admins were told', async () => {
+test('a claim given back, its answer lost, is not given back again once the admins were told', async () => {
   const tag = await waitingTag('4242');
   repo._internals.failNext('unknown', { landed: true, op: 'releaseAdminsTold' });
   await shopTags.tellAdminsWaiting(newBot(() => true), [tag]); // nobody was reached
@@ -781,6 +858,33 @@ test('a decision: a card that cannot be changed and a map that cannot be deleted
   assert.deepEqual(edits(bot), [['888', 21, APPROVED]]);
   assert.deepEqual(deletes(bot), [['888', 22]]);
   assert.deepEqual(sent(bot).map(([chat]) => chat), ['4242']);
+});
+
+test('a decision: what Telegram could not do just now stays on record for the next try; what is gone for good leaves it', async () => {
+  const left = async () => (await repo.get(1)).adminCards.map((c) => `${c.a}:${c.m}${c.k}`);
+  const tag = await openedByBoth('888');
+  await shopTags.afterDecision(newBot((method, chat) => method !== 'sendMessage' && chat === '777'), tag, { chat: '888', message: 23 });
+  assert.deepEqual(await left(), ['777:11n', '777:12m', '777:23o']);
+  assert.deepEqual(await owed('cardsLeft'), [1]);
+  const bot = newBot();
+  for (const method of ['editMessageText', 'deleteMessage']) {
+    const real = bot[method].bind(bot);
+    bot[method] = async (a, b) => {
+      if ((method === 'deleteMessage' ? b : b.message_id) !== 11) return real(a, b);
+      throw Object.assign(new Error('ETELEGRAM: 400 Bad Request: message to edit not found'), { response: { body: { error_code: 400 } } });
+    };
+  }
+  await shopTags.closeCards(bot, await repo.get(1));
+  assert.deepEqual([edits(bot).map((e) => e.slice(0, 2)), deletes(bot)], [[['777', 23]], [['777', 12]]], 'only what was left');
+  assert.deepEqual([await left(), await owed('cardsLeft')], [[], []]);
+});
+
+test('a decision leaves the one message about several tags alone: it opens the list', async () => {
+  const tag = await waitingTag('4242');
+  await repo.addAdminCard(tag.id, { a: '777', m: 31, k: 'b' });
+  const bot = newBot();
+  await shopTags.afterDecision(bot, await decided(tag, '888'));
+  assert.deepEqual([edits(bot), deletes(bot), (await repo.get(1)).adminCards], [[], [], []]);
 });
 
 test('a decision finished twice tells the tagger once; a refused notice stays owed; no tag is nothing', async () => {

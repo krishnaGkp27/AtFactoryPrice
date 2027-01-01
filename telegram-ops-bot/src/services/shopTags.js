@@ -429,6 +429,7 @@ async function tellAdminsWaiting(bot, tags) {
     claimLost('admins', tags.map((t) => t.id), e);
     return out;
   }
+  for (const id of claimed) _unsure.admins.delete(id); // this claim stands: nothing is given back behind it
   const mine = tags.filter((t) => claimed.includes(t.id));
   out.claimed = mine.length;
   if (!mine.length) return out;
@@ -480,6 +481,7 @@ async function tellTagger(bot, tag) {
   if (staff === null) return false; // the tick asks again
   let mine = false;
   try { mine = await repo.claimTaggerTold(tag.id); } catch (e) { claimLost('tagger', [tag.id], e); return false; }
+  if (mine) _unsure.tagger.delete(tag.id);
   if (!mine || !staff) return false;
   try {
     const names = await namesOfTag(tag, [], bot);
@@ -498,6 +500,7 @@ async function tellAdminsOwnSave(bot, tag) {
   let claimed = [];
   try { claimed = await repo.claimAdminsTold([tag.id]); } catch (e) { claimLost('admins', [tag.id], e); return 0; }
   if (!claimed.length) return 0;
+  _unsure.admins.delete(tag.id);
   const admins = adminsExcept([tag.by]);
   let reached = 0;
   try {
@@ -628,5 +631,5 @@ module.exports = {
   namesFor, namesOfTag, nearOf,
   tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, closeCards, retryMissed, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged, settleMerges, repairMerged,
-  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; } },
+  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _merges.clear(); } },
 };
