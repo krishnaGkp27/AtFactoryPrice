@@ -39,6 +39,8 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 let _timer = null;
 let _first = null;
 let _running = false;
+let _runningSince = 0;
+const STUCK_MS = 15 * 60 * 1000; // a tick that hangs on a call that never answers does not stop the next ones for ever
 let _lastLog = '';
 let _bootSnapshot = false;
 const _doneDay = {};
@@ -176,8 +178,10 @@ async function snapshot(p, now, out) {
  */
 async function tick(bot, { now = new Date() } = {}) {
   const out = { owed: 0, swept: 0, morning: 0, snapshot: null };
-  if (_running) { out.skipped = 'running'; return out; }
+  const began = Date.now();
+  if (_running && began - _runningSince < STUCK_MS) { out.skipped = 'running'; return out; }
   _running = true;
+  _runningSince = began;
   try {
     if (!repo.available()) { out.skipped = 'no store'; return out; }
     if (!(await shopTags.enabled())) { out.skipped = 'off'; return out; }
@@ -196,7 +200,7 @@ async function tick(bot, { now = new Date() } = {}) {
   } catch (e) {
     logOnce(`tick failed: ${e && e.message}`);
   } finally {
-    _running = false;
+    if (_runningSince === began) _running = false; // not when a later tick took over from this one
   }
   return out;
 }
