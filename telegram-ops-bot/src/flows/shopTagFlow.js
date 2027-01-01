@@ -32,7 +32,7 @@
  *
  * Callbacks (`tgs:`), all re-checked at the tap:
  *   the person who tags — home · menu[:<id>] · ms[:p] · mt[:p] · sa · o:<id> · v:<id> ·
- *     c:<id>:<customer> · cp:<id>:<p> · cx:<id> · cr:<id> · nc:<id> · lt:<id> ·
+ *     c:<id>:<customer> · cp:<id>:<p> · cs:<id> · cx:<id> · cr:<id> · nc:<id> · lt:<id> ·
  *     cc:<id> · h:<id>:<i> · s:<id> · os:<id> · sv:<id> · pn:<id> · px:<id> ·
  *     ps:<id> · d:<id> · dy:<id> · tw:<id> · tn:<id>[:p[:x]] · ty:<id>:<rev>:<customer>
  *   the admin — wl[:p] · wb:<id> · ao:<id> · av:<id>:<mask>[:<rev>] · ok:<id>:<rev>:<mask> ·
@@ -65,6 +65,7 @@ const ONLY_PRIVATE = '🏪 Tag a Shop works in your own chat with the bot.';
 const NOT_FOR_YOU = '🏪 Tag a Shop is for the company\'s staff.';
 const SWITCHED_OFF = '🏪 Tag a Shop is switched off for now.';
 const NOT_SAVED = '⚠️ That was not saved. Tap again.';
+const TYPE_A_NAME = 'Type part of the name.';
 const TYPE_AGAIN = '⚠️ That was not saved. Type it again.';
 const CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open 🏪 Tag a Shop again in a minute and look under your saved and sent tags.';
 const ADMIN_CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open ⏳ Waiting tags in a minute: a tag that is not there any more was decided.';
@@ -84,7 +85,7 @@ const STILL_UNREAD = 'The customer list could not be read just now. Try again in
 const _screen1 = new Map();
 /** Who tapped 📡 Share again and did not share yet → the message that carries its button (memory; the tag's `ui.kb` keeps it too). */
 const _again = new Map();
-/** How often a person went on to something else (memory): a tile that is still on its way then gives way. */
+/** A person's last going on to something else, { on: the message they tapped } (memory): a tile that is still on its way then gives way. */
 const _left = new Map();
 /** What this process last drew on a message of a person's chat: a tag's number, 'home' (screen 1), or 0 = anything else. */
 const _drawn = new Map();
@@ -99,8 +100,15 @@ const PLACE_VERBS = new Set(['pl', 'pg', 'pf', 'pi', 'pr', 'pd']);
 const sideOf = (verb) => (PLACE_VERBS.has(verb) ? 'places' : ADMIN_VERBS.has(verb));
 const laterLine = (admin) => (admin === 'places' ? PLACE_CHECK_LATER : (admin ? ADMIN_CHECK_LATER : CHECK_LATER));
 const notShownLine = (admin) => (admin === 'places' ? PLACE_NOT_SHOWN : (admin ? ADMIN_NOT_SHOWN : SAVED_NOT_SHOWN));
-/** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it. */
+/** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it; `left` = `_left` as it stood at its tap. */
 const _turn = new AsyncLocalStorage();
+
+/** What the person went on to after this turn's own tap came in, or null: that later tap wins. */
+function wentOn(userId) {
+  const t = _turn.getStore();
+  const now = _left.get(String(userId));
+  return t && 'left' in t && now !== t.left ? now : null;
+}
 
 /**
  * One turn of a person at a time. A call that never answers (Telegram, a sheet) gives the turn up
@@ -119,6 +127,20 @@ function inTurn(uid, fn) {
   });
 }
 
+/**
+ * What 🏠 Menu waits for at most: a database that does not answer keeps nobody from the menu. What
+ * is given up here goes on behind it.
+ */
+let _menuMs = 1500;
+function shortly(work, otherwise) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), _menuMs);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 const isTagError = (e) => !!e && e.name === 'ShopTagError';
 const blank = { reply_markup: { inline_keyboard: [] } };
 
@@ -128,9 +150,10 @@ async function say(bot, chatId, text, markup) {
   return bot.sendMessage(chatId, text, markup ? { reply_markup: markup } : blank);
 }
 
+/** → did Telegram take it down? */
 async function drop(bot, chatId, messageId) {
-  if (!messageId) return;
-  try { await bot.deleteMessage(chatId, messageId); } catch (_) { /* gone, or too old */ }
+  if (!messageId) return false;
+  try { await bot.deleteMessage(chatId, messageId); return true; } catch (_) { return false; /* gone, or too old */ }
 }
 
 /** ✖ Close: the message goes. One older than 48 hours Telegram keeps: its button goes, and the person is told. */
@@ -195,7 +218,8 @@ async function put(bot, chatId, card, { messageId = null, fresh = false, oldId =
     id = (out && out.message_id) || messageId;
   }
   if (_ended.get(String(chatId)) === id) _ended.delete(String(chatId)); // a new card stands there now
-  drew(chatId, id, of);
+  const later = wentOn(chatId);
+  drew(chatId, id, later && later.on === id ? 0 : of); // 🏠 Menu tapped there meanwhile: in the end it is the menu's message
   return id;
 }
 
@@ -251,8 +275,8 @@ function failureLine(e, wrote = false, typed = false, admin = false) {
 }
 
 /** One handler. Whatever fails is said in one line, with a way on: nobody is left without a button. */
-async function guarded(bot, chatId, what, fn, { typed = false } = {}) {
-  const turn = { wrote: false };
+async function guarded(bot, chatId, what, fn, { typed = false, ...at } = {}) {
+  const turn = { wrote: false, ...at };
   try {
     return await _turn.run(turn, fn);
   } catch (e) {
@@ -289,16 +313,17 @@ function approvalWaits(userId, since) {
 
 /**
  * Would a typed line be this flow's? Not while another screen of the bot is open (a supply cart, a
- * transfer): a LIST is then drawn for tapping only, and that other work is never thrown away.
+ * transfer): a LIST is then drawn for tapping only, and that other work is never thrown away. Nor
+ * once the person went on to something else.
  */
 function mayType(userId) {
   const s = sessionStore.get(userId);
-  return !s || s.type === SESSION_TYPE;
+  return (!s || s.type === SESSION_TYPE) && !wentOn(userId);
 }
 
 /** A step that can only be typed was asked for: another open flow ends, as a section tap ends it (its own messages come down). */
 async function makeRoom(bot, userId, messageId) {
-  if (!mayType(userId)) await require('../services/sessionJanitor').leaveFlow(bot, userId, messageId);
+  if (!mayType(userId) && !wentOn(userId)) await require('../services/sessionJanitor').leaveFlow(bot, userId, messageId);
 }
 
 function endStep(userId) {
@@ -402,7 +427,7 @@ async function start(bot, chatId, userId, messageId = null) {
     await _ending.get(uid); // an earlier end, still on its way, must not fall on the wait opened now
     const open = await repo.openWait(uid);
     // Mark Attendance (or another tile) was tapped while this one was on its way: the later tap wins
-    if (_left.get(uid) !== left) { await endWait(uid); return true; }
+    if (wentOn(uid)) { await endWait(uid); return true; }
     _ending.delete(uid);
     // Only now, when the tile can open: no attendance step and no other flow's typed step may take
     // what comes next, so a live flow is ended as a section tap ends it (its own messages come
@@ -410,6 +435,7 @@ async function start(bot, chatId, userId, messageId = null) {
     await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId, { ranOut: true });
     await takeScreen1Down(bot, chatId, uid, [...new Set([...(_screen1.get(uid) || []), ...(open.s1 || [])])], messageId);
     await dropAgainLine(bot, chatId, uid);
+    if (wentOn(uid)) { await endWait(uid); return true; }
     const cardId = await put(bot, chatId, cards.home(facts), { messageId });
     const line = cards.keyboardLine(false);
     const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
@@ -417,9 +443,9 @@ async function start(bot, chatId, userId, messageId = null) {
     for (const m of ids) drew(chatId, m, 'home');
     _screen1.set(uid, ids);
     try { await repo.setUi(open.id, { s1: ids }); } catch (_) { /* the ids are kept in memory too */ }
-    if (_left.get(uid) !== left) await leaveTile(bot, chatId, uid);
+    if (wentOn(uid)) await leaveTile(bot, chatId, uid, wentOn(uid).on); // never the message of that later tap: its screen stands there
     return true;
-  }));
+  }, { left }));
 }
 
 /** Take an earlier screen 1 of this person down (its Share line would otherwise pile up). */
@@ -474,7 +500,8 @@ async function endLanded(uid) {
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
-  _left.set(uid, (_left.get(uid) || 0) + 1);
+  _left.set(uid, { on: messageId });
+  if (messageId) drew(chatId, messageId, 0); // whatever stood there, it becomes the menu or another screen
   endStep(uid); // what is typed from here on is not a shop's name
   const up = _screen1.has(uid) || _again.has(uid);
   if (!up && !sure) return;
@@ -498,14 +525,14 @@ async function leaveScreen1(bot, chatId, uid, messageId, { sure = false } = {}) 
   let ids = _screen1.get(uid) || [];
   let ended = false;
   if (messageId && !ids.includes(messageId)) {
-    const kept = await repo.endWait(uid, { screen: messageId }).catch(() => false); // no store: as an end that failed
+    const kept = await shortly(repo.endWait(uid, { screen: messageId }).catch(() => false), false); // no store, or no answer: as an end that failed
     if (kept) { ids = kept; ended = true; }
   }
   if (!sure && (!messageId || !ids.includes(messageId))) return;
   _screen1.delete(uid);
   for (const m of ids) if (m !== messageId) await drop(bot, chatId, m);
   await hideShareButton(bot, chatId);
-  if (!ended) await endWait(uid); // its Share button is gone: a position that comes later is meant for something else
+  if (!ended) endWait(uid); // its Share button is gone: a position that comes later is meant for something else
 }
 
 /** 📡 Share again was tapped and the person went on without it: its line and the Share button come down. */
@@ -565,6 +592,7 @@ async function handleLocation(bot, msg) {
       // Nothing waits: a late attendance share stays as it is today (nothing is said), unless
       // this person used the tile in the last hours, or its Share button still stands.
       if (!wait.openedToday && !_screen1.has(uid)) return false;
+      if (!_screen1.has(uid) && (await shopTags.enabled()) === false) return false; // switched off: it names no tile
       const line = await notUsedLine(bot, uid);
       if (!line) return false;
       await bot.sendMessage(chatId, line, { reply_markup: { remove_keyboard: true } });
@@ -692,7 +720,7 @@ async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, o
   const typed = mayType(p.id); // asked after the reads: another screen may have been opened meanwhile
   const cardId = await put(bot, chatId, cards.who(tag, list, { typed }), { messageId, fresh, oldId, of: tag.id });
   await onlyThisCard(bot, chatId, tag, cardId, oldId);
-  await repo.setUi(tag.id, { card: cardId }).catch(() => {});
+  await repo.setUi(tag.id, { card: stillIs(chatId, cardId, tag.id) ? cardId : null }).catch(() => {});
   if (typed) {
     armStep(p.id, chatId, list ? 'who' : 'shop_later',
       { tagId: tag.id, cardId, q: list && list.pg ? q : '', page: list && list.pg ? list.pg.page : 0 });
@@ -712,7 +740,7 @@ async function showCheck(bot, chatId, p, tagIn, { messageId = null, fresh = fals
   const names = near.length ? await shopTags.namesFor(near.map((n) => n.by)) : {};
   const cardId = await put(bot, chatId, cards.check(tag, { isAdmin: p.isAdmin, near, names, roughM: s.roughM }), { messageId, fresh, oldId, of: tag.id });
   await onlyThisCard(bot, chatId, tag, cardId, oldId);
-  await repo.setUi(tag.id, { card: cardId }).catch(() => {});
+  await repo.setUi(tag.id, { card: stillIs(chatId, cardId, tag.id) ? cardId : null }).catch(() => {});
   endStep(p.id);
   return cardId;
 }
@@ -1053,7 +1081,7 @@ async function adminTag(bot, chatId, p, id, messageId, toast) {
   if (!tag || tag.status === 'open' || (tag.status === 'saved' && String(tag.by) !== p.id)) { await toast(GONE, true); return null; }
   if (String(tag.by) === p.id) { await toast('Your own tag is decided by another admin.', true); return null; }
   if (tag.status !== 'waiting') {
-    await dropMyMaps(bot, tag, p.id);
+    await dropMine(bot, tag, p.id, ['m']);
     const names = await shopTags.namesOfTag(tag, [], bot);
     const drawnOn = await put(bot, chatId, decidedCard(tag, names), { messageId });
     // it says who decided: nothing is left to close on it (when Telegram drew it on a new message, the tapped one is)
@@ -1129,7 +1157,7 @@ async function doOpen(bot, chatId, p, id, messageId, toast) {
   await recordCard(id, p.id, cardId, 'o');
   // Only now: this admin's earlier map and card of the tag, and the waiting list it was opened from
   // (⬅ Waiting tags draws it again). The notice stays: it becomes the record of the decision.
-  for (const c of mine) if (c.k === 'm' || c.k === 'o') await drop(bot, chatId, c.m);
+  await dropMine(bot, tag, p.id, ['m', 'o']);
   if (!fromNotice && !mine.some((c) => c.k !== 'b' && c.m === messageId)) await drop(bot, chatId, messageId);
   endStep(p.id);
   // Another admin may have decided while the map was on its way: these two messages were not on
@@ -1138,11 +1166,13 @@ async function doOpen(bot, chatId, p, id, messageId, toast) {
   if (now && now.status !== 'waiting') await adminTag(bot, chatId, p, id, cardId, toast);
 }
 
-/** Take this admin's map messages of a tag down (⬅ Waiting tags, or after a decision). */
-async function dropMyMaps(bot, tag, adminId) {
+/** Take this admin's messages of a tag down (its maps; its opened cards too). What is gone leaves the record: a map on record is a map on the phone. */
+async function dropMine(bot, tag, adminId, kinds) {
+  const gone = [];
   for (const c of (tag && tag.adminCards) || []) {
-    if (c && c.k === 'm' && String(c.a) === String(adminId)) await drop(bot, c.a, c.m);
+    if (c && kinds.includes(c.k) && String(c.a) === String(adminId) && await drop(bot, c.a, c.m)) gone.push(c);
   }
+  if (gone.length) await repo.forgetAdminCards(tag.id, gone).catch(() => {});
 }
 
 async function doDecide(bot, chatId, p, id, messageId, toast, { approve, rev, mask, anyway, reasonIndex }) {
@@ -1218,6 +1248,7 @@ async function handleCallback(bot, cq) {
   const messageId = cq.message && cq.message.message_id;
   const parts = data.split(':');
   const verb = parts[1];
+  const left = _left.get(uid); // as it stands at the tap
   let answered = false;
   let thenHome = false;
   const toast = async (text, alert = false) => {
@@ -1232,8 +1263,10 @@ async function handleCallback(bot, cq) {
     await inTurn(uid, async () => {
       const id = parseInt(parts[2], 10);
       if (Number.isInteger(id)) {
-        const tag = await repo.get(id).catch(() => null);
-        if (tag && String(tag.by) === uid) await repo.setUi(id, { card: null }).catch(() => {});
+        await shortly((async () => {
+          const tag = await repo.get(id);
+          if (tag && String(tag.by) === uid && tag.ui && tag.ui.card === messageId) await repo.setUi(id, { card: null });
+        })().catch(() => {}));
       } else {
         await leaveScreen1(bot, chatId, uid, messageId, { sure: true });
       }
@@ -1269,11 +1302,13 @@ async function handleCallback(bot, cq) {
       }
       /* screen 2 */
       case 'cp':
+      case 'cs':
       case 'cx':
       case 'cr':
       case 'cc': {
         const tag = await mySaved(bot, chatId, p, id, messageId);
         if (!tag) break;
+        if (verb === 'cs') { await makeRoom(bot, uid, messageId); await toast(TYPE_A_NAME); }
         const s = sessionStore.get(uid);
         const q = verb === 'cp' && s && s.type === SESSION_TYPE && s.tagId === id ? (s.q || '') : '';
         const read = await showWho(bot, chatId, p, tag, { messageId, page: verb === 'cp' ? parseInt(parts[3], 10) || 0 : 0, q });
@@ -1310,7 +1345,8 @@ async function handleCallback(bot, cq) {
         if (!tag) break;
         const name = (tag.options || [])[parseInt(parts[3], 10)];
         if (!name) { await showCheck(bot, chatId, p, tag, { messageId }); break; }
-        await write(() => repo.toggleHint(id, uid, name), async () => true);
+        const had = (tag.hint || []).includes(name);
+        await write(() => repo.toggleHint(id, uid, name), async () => (((await repo.get(id)) || {}).hint || []).includes(name) !== had);
         const now = await mySaved(bot, chatId, p, id, messageId);
         if (now) await showCheck(bot, chatId, p, now, { messageId });
         break;
@@ -1346,7 +1382,7 @@ async function handleCallback(bot, cq) {
       case 'px': {
         const tag = await mySaved(bot, chatId, p, id, messageId);
         if (!tag) break;
-        await write(() => repo.setPlaceName(id, uid, ''), async () => true);
+        await write(() => repo.setPlaceName(id, uid, ''), async () => !((await repo.get(id)) || tag).placeName);
         const now = await mySaved(bot, chatId, p, id, messageId);
         if (now) await showCheck(bot, chatId, p, now, { messageId });
         break;
@@ -1354,6 +1390,8 @@ async function handleCallback(bot, cq) {
       case 'ps': {
         const tag = await mySaved(bot, chatId, p, id, messageId);
         if (!tag) break;
+        // what was opened after this tap, while it was on its way, stands: the later tap wins, as at the tile
+        if (wentOn(uid)) break;
         // Mark Attendance would take the position that comes next: it ends here, as when the tile is opened
         const other = sessionStore.get(uid);
         if (other && /^attendance/.test(String(other.type))) await require('../services/sessionJanitor').leaveFlow(bot, uid, messageId);
@@ -1365,6 +1403,7 @@ async function handleCallback(bot, cq) {
           break;
         }
         if (!armed) { await showTag(bot, chatId, p, tag, { messageId }); break; }
+        if (wentOn(uid)) { await endWait(uid); break; }
         _ending.delete(uid);
         // only this tag waits for a position now: the tile's two messages, if they stand, would say otherwise
         await takeScreen1Down(bot, chatId, uid);
@@ -1375,6 +1414,7 @@ async function handleCallback(bot, cq) {
         const kbMsg = await bot.sendMessage(chatId, line.text, { reply_markup: line.keyboard });
         _again.set(uid, (kbMsg && kbMsg.message_id) || null);
         await repo.setUi(id, { kb: kbMsg && kbMsg.message_id, card: messageId }).catch(() => {});
+        if (wentOn(uid)) await leaveTile(bot, chatId, uid, wentOn(uid).on);
         break;
       }
       case 'd': {
@@ -1401,6 +1441,7 @@ async function handleCallback(bot, cq) {
       case 'tn': {
         const tag = await myUnnamed(bot, chatId, p, id, messageId, toast);
         if (!tag) break;
+        if (parts[4] === 's') { await makeRoom(bot, uid, messageId); await toast(TYPE_A_NAME); }
         const s = sessionStore.get(uid);
         const q = parts[4] === 'x' ? '' : (s && s.type === SESSION_TYPE && s.step === 'tn' && s.tagId === id ? (s.q || '') : '');
         if (!(await showNamePicker(bot, chatId, p, tag, 'tn', { messageId, page: parseInt(parts[3], 10) || 0, q }))) await toast(STILL_UNREAD, true);
@@ -1420,7 +1461,7 @@ async function handleCallback(bot, cq) {
         // The opened card goes with its map, and the list is a message of its OWN: the card stays on
         // record, and a decision by another admin would be written over whatever it had become.
         const tag = Number.isInteger(id) ? await repo.get(id) : null;
-        await dropMyMaps(bot, tag, uid);
+        await dropMine(bot, tag, uid, ['m']);
         await showWaitingList(bot, chatId, p, _listPage.get(uid) || 0, null);
         // a second tap on the card that just went draws no second list; one too old to go keeps its words and loses its buttons
         if (await dropOrStrip(bot, chatId, messageId)) _ended.set(uid, messageId);
@@ -1458,6 +1499,7 @@ async function handleCallback(bot, cq) {
         if (!admin()) break;
         const tag = await adminTag(bot, chatId, p, id, messageId, toast);
         if (!tag) break;
+        if (parts[4] === 's') { await makeRoom(bot, uid, messageId); await toast(TYPE_A_NAME); }
         const s = sessionStore.get(uid);
         const q = parts[4] === 'x' ? '' : (s && s.type === SESSION_TYPE && s.step === 'an' && s.tagId === id ? (s.q || '') : '');
         if (!(await showNamePicker(bot, chatId, p, tag, 'an', { messageId, page: parseInt(parts[3], 10) || 0, q }))) await toast(STILL_UNREAD, true);
@@ -1480,7 +1522,7 @@ async function handleCallback(bot, cq) {
         }
     }
     await toast();
-  }));
+  }, { left }));
   if (thenHome) await start(bot, chatId, uid, null);
   return true;
 }
@@ -1567,5 +1609,5 @@ module.exports = {
   /** The small helpers shopPlacesFlow shares (the second half of this flow). */
   ui: { say, drop, put, putAfter, write, myWaiting, waitingFacts },
   start, leaveTile, handleCallback, handleText, handleLocation, SESSION_TYPE,
-  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, drawn: _drawn, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; } },
+  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, drawn: _drawn, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; }, setMenuMs: (ms) => { _menuMs = ms; } },
 };

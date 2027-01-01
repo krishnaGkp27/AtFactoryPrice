@@ -458,8 +458,12 @@ it('positionWait · openedToday: any row of the person in the last 12 hours, and
   assert.equal(await today(), true, 'a moment before the end');
   await h.age(id, 'tagged_at', INSIDE);
   assert.equal(await today(), false, 'at the end');
-  await repo.openWait(ABDUL);
+  const { id: open } = await repo.openWait(ABDUL);
   assert.equal(await today(), true, 'an open row counts');
+  await h.age(open, 'tagged_at', 13 * HOUR);
+  assert.equal(await today(), true, 'for as long as it stands');
+  await repo.endWait(ABDUL);
+  assert.equal(await today(), false, 'and not once the person went on to something else');
 
   const old = await k.saved(BALA, { at: new Date(Date.now() - 2 * DAY) });
   assert.equal(await today(BALA), false, 'a saved tag of two days ago');

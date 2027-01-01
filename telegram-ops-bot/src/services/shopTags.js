@@ -320,6 +320,29 @@ function markSheetDirty() {
   try { require('./shopTagSheet').markDirty(); } catch (_) { /* the snapshot is best effort */ }
 }
 
+/** A promise that may take `ms` at most; no answer is an error (the call itself is not cancelled). */
+function answered(promise, ms, who) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${who} did not answer`)), ms); if (timer.unref) timer.unref(); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+let _callMs = 30 * 1000;
+const LIMITED = Symbol('limited');
+/** The bot, each call of it limited: one that never answers counts as refused, so the people behind it are still told. */
+function limited(bot) {
+  if (!bot || bot[LIMITED]) return bot;
+  return new Proxy(bot, {
+    get(target, name) {
+      if (name === LIMITED) return true;
+      const f = target[name];
+      return typeof f === 'function' ? (...a) => answered(f.apply(target, a), _callMs, 'Telegram') : f;
+    },
+  });
+}
+
 /**
  * Claims that must be given back before anybody is told: one whose outcome is not known (the line
  * broke: the mark may stand with nobody told), or one that could not be given back. The tick
@@ -456,7 +479,8 @@ async function closeIfDecided(bot, id, sent) {
  * @param {object[]} tags waiting tag views, all of one tagger
  * @returns {Promise<{claimed:number, reached:number}>}
  */
-async function tellAdminsWaiting(bot, tags) {
+async function tellAdminsWaiting(rawBot, tags) {
+  const bot = limited(rawBot);
   const out = { claimed: 0, reached: 0 };
   if (!bot || !tags || !tags.length) return out;
   let claimed = [];
@@ -511,7 +535,8 @@ async function tellAdminsWaiting(bot, tags) {
  * right to remind was taken before (repo.remind: once a day a tag). Never throws.
  * @returns {Promise<number>} the admins reached
  */
-async function remindAdmins(bot, tag) {
+async function remindAdmins(rawBot, tag) {
+  const bot = limited(rawBot);
   const admins = adminsExcept([tag.by]);
   let r = { reached: [], failed: [] };
   try { r = await sendNotice(bot, tag, admins, { throws: false, again: true }); } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
@@ -525,7 +550,8 @@ async function stillStaff(userId) {
 }
 
 /** Tell the person who tagged what was decided, once. A person who left is told nothing. Never throws. */
-async function tellTagger(bot, tag) {
+async function tellTagger(rawBot, tag) {
+  const bot = limited(rawBot);
   if (!bot || !tag || tag.ownAdmin) return false;
   const staff = await stillStaff(tag.by);
   if (staff === null) return false; // the tick asks again
@@ -545,7 +571,8 @@ async function tellTagger(bot, tag) {
 }
 
 /** One line to every admin but `by` about a tag, once (the claim on the row), given back when nobody was reached. Never throws. */
-async function tellOtherAdmins(bot, tag, by, what, textOf) {
+async function tellOtherAdmins(rawBot, tag, by, what, textOf) {
+  const bot = limited(rawBot);
   if (!bot || !tag) return 0;
   let claimed = [];
   try { claimed = await repo.claimAdminsTold([tag.id]); } catch (e) { claimLost('admins', [tag.id], e); return 0; }
@@ -585,7 +612,8 @@ function refusedForGood(e) {
  * on it, and the tick does it. `skip` = { chat, message }: the card the flow drew itself.
  * The one message about several tags (`b`) is left as it is: it opens the list. Never throws.
  */
-async function closeCards(bot, tag, skip = {}) {
+async function closeCards(rawBot, tag, skip = {}) {
+  const bot = limited(rawBot);
   const all = (tag && tag.adminCards) || [];
   if (!bot || !all.length) return;
   const done = [];
@@ -687,6 +715,6 @@ module.exports = {
   reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
   tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, tellAdminsRemoved, afterDecision, closeCards, retryMissed, recordLater, settleCards, markSheetDirty, settleClaims,
-  waitingCountWithin, onCustomersMerged, settleMerges, repairMerged,
-  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _offRecord = []; _merges.clear(); } },
+  waitingCountWithin, onCustomersMerged, settleMerges, repairMerged, answered, limited,
+  _internals: { setCallMs: (ms) => { _callMs = ms; }, isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _offRecord = []; _merges.clear(); } },
 };

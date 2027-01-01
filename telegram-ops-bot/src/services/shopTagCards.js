@@ -89,6 +89,9 @@ function someCategories(list, room = 120) {
 
 const kb = (rows) => ({ inline_keyboard: rows.filter((r) => Array.isArray(r) && r.length) });
 const btn = (text, data) => ({ text, callback_data: data });
+
+/** On a customer list of more than one page that is for tapping only: the other open screen is closed, then a typed name finds the customer. */
+const SEARCH = '🔎 Search by name';
 const chunk = (list, n) => { const out = []; for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); return out; };
 const plural = (n, one, many) => (n === 1 ? one : (many || `${one}s`));
 
@@ -210,7 +213,7 @@ function ackLine(at, { replaced = false, isAdmin = false } = {}) {
  * "Whose shop is this?" `list` = { pg (listPager page of customers), counts: { customerId: n }, q }.
  * A chip carries the customer's ID: a list that changed since the card was drawn cannot make a
  * tap pick another customer. `typed` false = the person has another screen of the bot open, so a
- * typed line is not this card's.
+ * typed line is not this card's: a long list then offers 🔎 Search by name, which makes it so.
  */
 function who(tag, list, { typed = true } = {}) {
   const id = tag.id;
@@ -236,6 +239,7 @@ function who(tag, list, { typed = true } = {}) {
     if (pg.page > 0) nav.push(btn('◀ Back', `${NS}:cp:${id}:${pg.page - 1}`));
     if (pg.page < pg.pages - 1) nav.push(btn('Next ▶', `${NS}:cp:${id}:${pg.page + 1}`));
     rows.push(nav);
+    if (!typed && pg.pages > 1) rows.push([btn(SEARCH, `${NS}:cs:${id}`)]);
     if (q) rows.push([btn('✖ Clear search', `${NS}:cx:${id}`)]);
     rows.push([btn('🆕 New customer', `${NS}:nc:${id}`), btn('⏳ Add customer later', `${NS}:lt:${id}`)]);
   } else if (list && list.failed) {
@@ -624,6 +628,7 @@ function namePicker(tag, list, verbs, { typed = true } = {}) {
     if (pg.page > 0) nav.push(btn('◀ Back', `${NS}:${verbs.page}:${id}:${pg.page - 1}`));
     if (pg.page < pg.pages - 1) nav.push(btn('Next ▶', `${NS}:${verbs.page}:${id}:${pg.page + 1}`));
     rows.push(nav);
+    if (!typed && pg.pages > 1) rows.push([btn(SEARCH, `${NS}:${verbs.page}:${id}:0:s`)]);
     if (q) rows.push([btn('✖ Clear search', `${NS}:${verbs.page}:${id}:0:x`)]);
   }
   rows.push([btn('⬅ Back to the tag', verbs.back)]);
