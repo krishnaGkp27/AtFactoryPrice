@@ -133,6 +133,7 @@ const tooOld = (at, now) => { const t = new Date(at || 0).getTime(); return Numb
 async function sendOwed(bot, out, now) {
   await shopTags.settleClaims();
   await shopTags.settleMerges();
+  await shopTags.settleCards(bot);
   await shopTags.retryMissed(bot);
   const owed = await repo.owed({ graceSec: GRACE_SEC });
   // marked as told with nothing on record: the bot stopped in between, the mark is given back first

@@ -913,10 +913,14 @@ async function showNamePicker(bot, chatId, p, tag, mode, { messageId = null, fre
   return !list.failed;
 }
 
-/** Keep an admin's message of a tag on record, so that a decision closes it wherever it stands. → false = it is not on record. */
+/** Keep an admin's message of a tag on record, so that a decision closes it wherever it stands. → false = it is not on record (the next look of the five-minute job puts a card there; a map is taken back by the caller). */
 async function recordCard(tagId, adminId, messageId, kind) {
   if (!messageId) return false;
-  try { await repo.addAdminCard(tagId, { a: adminId, m: messageId, k: kind }); return true; } catch (_) { return false; }
+  const card = { a: adminId, m: messageId, k: kind };
+  try { await repo.addAdminCard(tagId, card); return true; } catch (_) {
+    if (kind !== 'm') shopTags.recordLater(tagId, card);
+    return false;
+  }
 }
 
 /** Name the customer on a waiting tag (by id, by a person's tap: never by name). → the tag after, or null. */

@@ -381,7 +381,29 @@ async function retryMissed(bot) {
 }
 
 async function remember(id, admin, sent, kind) {
-  if (sent && sent.message_id) await repo.addAdminCard(id, { a: admin, m: sent.message_id, k: kind }).catch(() => {});
+  if (!sent || !sent.message_id) return;
+  const card = { a: admin, m: sent.message_id, k: kind };
+  await repo.addAdminCard(id, card).catch(() => recordLater(id, card));
+}
+
+/** Cards an admin has on the phone that could not be put on record just then: [{ id, card, tries }] (memory). A decision would not find them, and they would ask for an approval for good. */
+let _offRecord = [];
+const recordLater = (id, card, tries = 0) => { _offRecord.push({ id, card, tries }); };
+
+/** Put them on record now; one whose tag was decided meanwhile is closed. Never throws. */
+async function settleCards(bot) {
+  const list = _offRecord;
+  _offRecord = [];
+  for (const x of list) {
+    try {
+      await repo.addAdminCard(x.id, x.card);
+      const tag = await repo.get(x.id);
+      if (tag && tag.status !== 'waiting') await closeCards(bot, { ...tag, adminCards: [x.card] });
+    } catch (e) {
+      logger.warn(`shopTags: a card is not on record yet: ${reasonOf(e)}`);
+      if (x.tries + 1 < MISSED_TRIES) recordLater(x.id, x.card, x.tries + 1);
+    }
+  }
 }
 
 /** The card of ONE waiting tag to these admins, each on record. → { reached: [admin], failed: [admin] } */
@@ -644,7 +666,7 @@ module.exports = {
   isRailwayAdmin, adminsExcept, person, stillStaff, enabled, settings,
   reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
-  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, closeCards, retryMissed, markSheetDirty, settleClaims,
+  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, closeCards, retryMissed, recordLater, settleCards, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged, settleMerges, repairMerged,
-  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _merges.clear(); } },
+  _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _offRecord = []; _merges.clear(); } },
 };
