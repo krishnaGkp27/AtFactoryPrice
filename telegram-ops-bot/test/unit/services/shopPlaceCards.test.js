@@ -35,11 +35,11 @@ test('one line a place on the customer\'s card: by its name, or by its number', 
   assert.deepEqual([cards.placeName(place()), cards.placeName(place(unnamed))], ['Kwari shop', 'T-0042 · 31-Dec-2026']);
 });
 
-test('the figures: three ways in; with nothing approved one sentence', () => {
+test('the figures: three ways in; with nothing on the list one sentence', () => {
   const s = { total: 3, byCustomer: [{}, {}], byCategory: [{}], byPerson: [{}] };
   is(cards.summary(s), ['🗂 Tagged shops · 3', '2 customers · 1 category · tagged by 1 person',
     '👤 By customer <tgs:pg:c:0> | 🏷 By category <tgs:pg:k:0>', '🧑 By person <tgs:pg:p:0>', `⬅ Tag a shop <tgs:home> | ${MENU}`]);
-  is(cards.summary({ total: 0, byCustomer: [], byCategory: [], byPerson: [] }), ['🗂 Tagged shops · 0', 'No shop is approved yet.', `⬅ Tag a shop <tgs:home> | ${MENU}`]);
+  is(cards.summary({ total: 0, byCustomer: [], byCategory: [], byPerson: [] }), ['🗂 Tagged shops · 0', 'No shop is on the list.', `⬅ Tag a shop <tgs:home> | ${MENU}`]);
 });
 
 test('by customer, by category, by person: the words, the counts, the pages', () => {
@@ -71,7 +71,8 @@ test('one place: who tagged it, who approved or saved it, the map, Remove, and b
 
 test('Remove asks the reason once; then the card and the other admins read who removed it and why', () => {
   const ask = cards.removeAsk(place(), 'c:c1:0');
-  assert.equal(ask.text.split('\n')[0], '🗑 Remove Bello Fabrics · Kwari shop?');
+  assert.deepEqual(ask.text.split('\n'), ['🗑 Remove Bello Fabrics · Kwari shop?', 'Pick the reason. It is no longer shown as a place; who tagged and approved it stays on record. The other admins are told.']);
+  assert.equal(cards.removeAsk(place(), '', { others: false }).text.split('\n')[1], 'Pick the reason. It is no longer shown as a place; who tagged and approved it stays on record.', 'the only admin is promised nothing');
   assert.deepEqual(rowsOf(ask), ['Shop closed <tgs:pd:42:0:c:c1:0> | Wrong position <tgs:pd:42:1:c:c1:0>', 'Wrong customer <tgs:pd:42:2:c:c1:0> | Tagged twice <tgs:pd:42:3:c:c1:0>', '⬅ Keep it <tgs:pi:42:c:c1:0>']);
   is(cards.removed(place(gone), NAMES, 'c:c1:0'), ['📍 Bello Fabrics · Kwari shop', '🗑 Removed by Krishna · Shop closed · 02-Jan-2027 09:00', `⬅ Back <tgs:pf:c:c1:0> | ${MENU}`]);
   assert.equal(cards.removedNotice(place(gone), NAMES), '🗑 Krishna removed a shop of Bello Fabrics · Kwari shop · T-0042 · Shop closed');
@@ -85,9 +86,9 @@ test('from the customer\'s card: a row a place, and the map with two lines under
   assert.deepEqual([cap.title, cap.address, rowsOf(cap)], ['Bello Fabrics · Kwari shop', 'Cashmere, TR · tagged 31-Dec-2026 by Abdul', ['✖ Close <tgs:pz>']]);
 });
 
-test('a category is named on a button by a short key: the same for other letters, another for another name', () => {
-  assert.equal(cards.categoryKey('Cashmere'), cards.categoryKey(' cashmere '));
-  assert.notEqual(cards.categoryKey('Cashmere'), cards.categoryKey('Chinos'));
+test('a category is named on a button by a short key of the name as it is stored: two spellings are two lists', () => {
+  assert.equal(cards.categoryKey('Cashmere'), cards.categoryKey('Cashmere'));
+  for (const other of ['cashmere', 'CASHMERE', 'Cashmere ', 'Chinos']) assert.notEqual(cards.categoryKey('Cashmere'), cards.categoryKey(other), other);
   assert.match(cards.categoryKey('Gaberdine: 2 × 3'), /^[0-9a-f]{8}$/);
 });
 

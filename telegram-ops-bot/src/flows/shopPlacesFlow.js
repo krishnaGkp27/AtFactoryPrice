@@ -11,10 +11,12 @@
  *
  * It is the second half of shopTagFlow: that flow owns the `tgs:` taps, the person's lock, the
  * switch and the error handling, and hands the verbs of this file here (`handle`). Every button
- * carries what it needs and works with no session.
+ * carries what it needs and works with no session. A customer is named as the Customers sheet names
+ * it now (`shopPlaces.named`); the name stored on the tag stands when the row is gone.
  *
  * Callbacks (`tgs:`): pl · pg:<c|k|p>:<page> · pf:<c|k|p>:<key>:<page> · pi:<id>:<kind>:<key>:<page> ·
- *   pm:<id> · pr:<id>:<back> · pd:<id>:<reason>:<back> · pc:<customerId>:<page> · pz · rn:<id>
+ *   pm:<id> · pr:<id>:<back> · pd:<id>:<reason>:<back> · pc:<customerId>:<page, or x = tapped on the
+ *   customer's card> · pz · rn:<id>
  */
 
 const logger = require('../utils/logger');
@@ -29,19 +31,28 @@ const PER = cards.PER_PAGE;
 const VERBS = new Set(['pl', 'pg', 'pf', 'pi', 'pm', 'pr', 'pd', 'pc', 'rn']);
 const ADMIN_VERBS = new Set(['pl', 'pg', 'pf', 'pi', 'pr', 'pd']);
 const REMIND_HOURS = 20; // "once a day": the same hour the next morning is allowed
+const NOT_YOURS = 'That customer is not in your region.';
+
+/**
+ * The reasons stand where 🗑 Remove this place stood, and each of them is final: a second tap of the
+ * same finger is not a choice. uid → { id, at } of the card that asks (memory).
+ */
+const _asked = new Map();
+let _quickMs = 1500;
 
 const ui = () => require('./shopTagFlow').ui;
 const backOf = (parts, from) => parts.slice(from).join(':');
+const named = async (tag) => (await shopPlaces.named([tag]))[0];
 
 /** The places of one group, a page of them; a page past the end shows the last one. */
-async function groupPage(kind, key, page) {
+async function groupPage(bot, kind, key, page) {
   let filter = null;
   let title = '';
   if (kind === 'c') {
     filter = { customerId: key };
   } else if (kind === 'p') {
     filter = { by: key };
-    title = (await shopTags.namesFor([key]))[key] || key;
+    title = (await shopTags.namesFor([key], bot))[key] || key;
   } else if (kind === 'k') {
     const hit = (await repo.placeSummary()).byCategory.find((c) => placeCards.categoryKey(c.category) === key);
     if (!hit) return null;
@@ -55,14 +66,15 @@ async function groupPage(kind, key, page) {
   let res = await read(p * PER);
   const pages = Math.max(1, Math.ceil(res.total / PER));
   if (p >= pages) { p = pages - 1; res = await read(p * PER); }
-  if (kind === 'c') title = (res.rows[0] && res.rows[0].customerName) || 'This customer';
-  return { title, pg: { items: res.rows, page: p, pages, total: res.total } };
+  const rows = await shopPlaces.named(res.rows);
+  if (kind === 'c') title = (rows[0] && rows[0].customerName) || (await named({ customerId: key, customerName: 'This customer' })).customerName;
+  return { title, pg: { items: rows, page: p, pages, total: res.total } };
 }
 
 async function showGroups(bot, c, kind, page) {
   const s = await repo.placeSummary();
   let items;
-  if (kind === 'c') items = s.byCustomer.map((x) => ({ key: x.customerId, name: x.customerName || x.customerId, n: x.n }));
+  if (kind === 'c') items = (await shopPlaces.named(s.byCustomer)).map((x) => ({ key: x.customerId, name: x.customerName || x.customerId, n: x.n }));
   else if (kind === 'k') items = s.byCategory.map((x) => ({ key: placeCards.categoryKey(x.category), name: x.category, n: x.n }));
   else if (kind === 'p') {
     const names = await shopTags.namesFor(s.byPerson.map((x) => x.by), bot);
@@ -75,15 +87,13 @@ async function showGroups(bot, c, kind, page) {
 /** An approved place, or null after saying what the tapped card is now. */
 async function approved(bot, c, id, back) {
   const t = Number.isInteger(id) ? await repo.get(id) : null;
-  if (t && t.status === 'approved') return t;
-  if (t && t.status === 'removed') {
-    const names = await shopTags.namesFor([t.removedBy], bot, { approver: true });
-    await ui().put(bot, c.chatId, placeCards.removed(t, names, back), { messageId: c.messageId });
-  } else {
-    await c.toast('This place is no longer there.', true);
-  }
+  if (t && t.status === 'approved') return named(t);
+  if (t && t.status === 'removed') await ui().put(bot, c.chatId, await removedCard(bot, await named(t), back), { messageId: c.messageId });
+  else await c.toast('This place is no longer there.', true);
   return null;
 }
+
+const removedCard = async (bot, t, back) => placeCards.removed(t, await shopTags.namesFor([t.removedBy], bot, { approver: true }), back);
 
 /** The map of one place: a message of its own that cannot be forwarded, closed by ✖ Close. */
 async function sendMap(bot, chatId, t) {
@@ -100,16 +110,46 @@ async function sendMap(bot, chatId, t) {
   }
 }
 
-/** Tell every admin but the one who removed it. Never throws. */
-async function tellRemoved(bot, t) {
-  try {
-    const names = await shopTags.namesFor([t.removedBy], bot, { approver: true });
-    const text = placeCards.removedNotice(t, names);
-    for (const a of shopTags.adminsExcept([t.removedBy])) {
-      try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); }
-      catch (e) { logger.warn(`shopPlacesFlow: notice to an admin failed: ${shopTags.reasonOf(e)}`); }
-    }
-  } catch (e) { logger.warn(`shopPlacesFlow: removed notice: ${shopTags.reasonOf(e)}`); }
+/** 🗑 … and a reason: the place is removed once, and the other admins are told (by this tap, or later by the tick). */
+async function doRemove(bot, c, id, back) {
+  const { uid, parts, toast } = c;
+  const t = await approved(bot, c, id, back);
+  if (!t) return;
+  const reason = cards.REMOVE_REASONS[parseInt(parts[3], 10)];
+  if (!reason) { await toast('Pick one of the reasons.', true); return; }
+  const asked = _asked.get(uid);
+  if (asked && asked.id === id && Date.now() - asked.at < _quickMs) { await toast('Tap the reason once more.', true); return; }
+  const done = await ui().write(() => repo.remove(id, uid, reason),
+    async () => { const x = await repo.get(id); return !!x && x.status === 'removed' && String(x.removedBy) === uid; });
+  if (done) { _asked.delete(uid); shopTags.markSheetDirty(); } // before the read that can fail
+  const now = await repo.get(id);
+  if (!now || now.status !== 'removed') { await toast('That did not go through. Tap the reason again.', true); return; }
+  const shown = await named(now);
+  await ui().putAfter(bot, c.chatId, await removedCard(bot, shown, back), { messageId: c.messageId }, { admin: 'places' });
+  if (done) await shopTags.tellAdminsRemoved(bot, shown);
+}
+
+/** 🔔 Remind admins: the day is used up only when an admin was reached. */
+async function doRemind(bot, c, id) {
+  const { chatId, uid, messageId, p, toast } = c;
+  const { write, putAfter, myWaiting, waitingFacts } = ui();
+  const t = await myWaiting(bot, chatId, p, id, messageId); // a decided tag is drawn as what it is
+  if (!t) { await toast('This tag no longer waits for an admin.', true); return; }
+  const was = t.remindedAt;
+  const mine = await write(() => repo.remind(id, uid, { everyHours: REMIND_HOURS }),
+    async () => { const x = await repo.get(id); return !!x && !!x.remindedAt && x.remindedAt !== was; });
+  let reached = 0;
+  if (mine) {
+    reached = await shopTags.remindAdmins(bot, t);
+    if (!reached) await repo.releaseRemind(id, uid, was).catch((e) => logger.warn(`shopPlacesFlow: a reminder was not given back: ${shopTags.reasonOf(e)}`));
+    await toast(reached ? 'The admins are reminded.' : 'No admin could be reached just now. Try again in a few minutes.', true);
+  }
+  // an admin may have decided while the reminders went out, or just before this tap
+  const now = await myWaiting(bot, chatId, p, id, messageId);
+  if (!mine) {
+    await toast(now && now.remindedAt ? `The admins were reminded ${cards.ago(now.remindedAt)} ago. Once a day is enough.` : 'This tag no longer waits for an admin.', true);
+  }
+  if (now) await putAfter(bot, chatId, cards.waitingMine(now, waitingFacts(p, now)), { messageId });
 }
 
 /**
@@ -120,7 +160,7 @@ async function handle(bot, c) {
   const { verb, parts, chatId, uid, messageId, p, toast } = c;
   if (!VERBS.has(verb)) return false;
   if (ADMIN_VERBS.has(verb) && !p.isAdmin) { await toast('Only an admin can do this.', true); return true; }
-  const { put, say, write } = ui();
+  const { put } = ui();
   const id = parseInt(parts[2], 10);
 
   switch (verb) {
@@ -133,9 +173,10 @@ async function handle(bot, c) {
     case 'pf': {
       // the key is everything between the kind and the page (a customer id may hold a colon)
       const kind = parts[2];
-      const g = await groupPage(kind, parts.slice(3, -1).join(':'), parts[parts.length - 1]);
+      const key = parts.slice(3, -1).join(':');
+      const g = await groupPage(bot, kind, key, parts[parts.length - 1]);
       if (!g) { await showGroups(bot, c, kind, 0); break; }
-      await put(bot, chatId, placeCards.places(kind, parts.slice(3, -1).join(':'), g.title, g.pg), { messageId });
+      await put(bot, chatId, placeCards.places(kind, key, g.title, g.pg), { messageId });
       break;
     }
     case 'pi': {
@@ -150,56 +191,38 @@ async function handle(bot, c) {
     case 'pm': {
       const t = Number.isInteger(id) ? await repo.get(id) : null;
       if (!t || t.status !== 'approved') { await toast('This place is no longer there.', true); break; }
-      if (!p.isAdmin && !(await shopPlaces.customerFor(p, t.customerId))) { await toast('That customer is not in your region.', true); break; }
-      await sendMap(bot, chatId, t);
+      if (!p.isAdmin && !(await shopPlaces.customerFor(p, t.customerId)).may) { await toast(NOT_YOURS, true); break; }
+      await sendMap(bot, chatId, await named(t));
       break;
     }
     case 'pr': {
       const back = backOf(parts, 3);
       const t = await approved(bot, c, id, back);
-      if (t) await put(bot, chatId, placeCards.removeAsk(t, back), { messageId });
-      break;
-    }
-    case 'pd': {
-      const back = backOf(parts, 4);
-      const t = await approved(bot, c, id, back);
       if (!t) break;
-      const reason = cards.REMOVE_REASONS[parseInt(parts[3], 10)];
-      if (!reason) { await toast('Pick one of the reasons.', true); break; }
-      const done = await write(() => repo.remove(id, uid, reason),
-        async () => { const x = await repo.get(id); return !!x && x.status === 'removed' && String(x.removedBy) === uid; });
-      const now = await repo.get(id);
-      if (!now || now.status !== 'removed') { await toast('This place changed meanwhile. Open it again.', true); break; }
-      const names = await shopTags.namesFor([now.removedBy], bot, { approver: true });
-      await ui().putAfter(bot, chatId, placeCards.removed(now, names, back), { messageId });
-      if (done) { await tellRemoved(bot, now); shopTags.markSheetDirty(); }
+      await put(bot, chatId, placeCards.removeAsk(t, back, { others: shopTags.adminsExcept([uid]).length > 0 }), { messageId });
+      _asked.set(uid, { id, at: Date.now() });
       break;
     }
+    case 'pd': await doRemove(bot, c, id, backOf(parts, 4)); break;
     case 'pc': {
-      const customerId = parts.length > 3 ? parts.slice(2, -1).join(':') : parts[2];
-      const page = parts.length > 3 ? parseInt(parts[parts.length - 1], 10) || 0 : null;
-      const cust = await shopPlaces.customerFor(p, customerId);
-      if (!cust) { await toast('That customer is not in your region.', true); break; }
-      const list = await repo.placesOf(customerId);
-      if (!list.length) { await toast('No place of this customer is approved yet.', true); break; }
-      if (list.length === 1 && page === null) { await sendMap(bot, chatId, { ...list[0], customerId, customerName: cust.name }); break; }
-      const card = placeCards.customerPlaces(customerId, cust.name, listPager.paginate(list, page || 0, PER));
+      // the last part is always the page; `x` = tapped on the customer's card
+      const customerId = parts.slice(2, -1).join(':');
+      const tail = parts[parts.length - 1];
+      const onCard = tail === 'x';
+      const { row, may } = await shopPlaces.customerFor(p, customerId);
+      if (!may) { await toast(!row && p.isAdmin ? 'This customer is not on the customer list any more.' : NOT_YOURS, true); break; }
+      const list = (await repo.placesOf(customerId)).map((t) => ({ ...t, customerId, customerName: row.name }));
+      if (!list.length) { await toast('This customer has no place on the map now. Open the customer again.', true); break; }
+      if (list.length === 1 && onCard) { await sendMap(bot, chatId, list[0]); break; }
+      const card = placeCards.customerPlaces(customerId, row.name, listPager.paginate(list, parseInt(tail, 10) || 0, PER));
       // from the customer's card: a message of its own, so that card stays; a page tap redraws it
-      await put(bot, chatId, card, { messageId: page === null ? null : messageId });
+      await put(bot, chatId, card, { messageId: onCard ? null : messageId });
       break;
     }
-    case 'rn': {
-      const t = Number.isInteger(id) ? await repo.get(id) : null;
-      if (!t || String(t.by) !== uid || t.status !== 'waiting') { await toast('This tag no longer waits for an admin.', true); break; }
-      if (!(await repo.remind(id, uid, { everyHours: REMIND_HOURS }))) { await toast('The admins were reminded of this tag already today.', true); break; }
-      const reached = await shopTags.remindAdmins(bot, t);
-      await toast(reached ? 'The admins are reminded.' : 'No admin could be reached just now.', true);
-      await put(bot, chatId, cards.waitingMine(await repo.get(id), { now: Date.now(), canRemind: false, canName: shopTags.hasCustomerList(p) }), { messageId });
-      break;
-    }
+    case 'rn': await doRemind(bot, c, id); break;
     default: return false;
   }
   return true;
 }
 
-module.exports = { handle, VERBS, REMIND_HOURS, _internals: { groupPage } };
+module.exports = { handle, VERBS, REMIND_HOURS, _internals: { groupPage, setQuickMs: (ms) => { _quickMs = ms; }, asked: _asked } };

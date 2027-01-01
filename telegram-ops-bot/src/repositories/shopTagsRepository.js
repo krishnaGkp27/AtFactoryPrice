@@ -764,10 +764,11 @@ const PG = {
              count(*) FILTER (WHERE status = 'saved' AND ${SENDABLE}) AS sendable,
              count(*) FILTER (WHERE status = 'waiting') AS waiting,
              count(*) FILTER (WHERE status = 'approved') AS approved,
-             count(*) FILTER (WHERE status = 'rejected') AS rejected
+             count(*) FILTER (WHERE status = 'rejected') AS rejected,
+             count(*) FILTER (WHERE status = 'removed') AS removed
         FROM shop_tags WHERE tagged_by = $1::bigint`, [by]);
     const x = rowsOf(r)[0] || {};
-    return { saved: num(x.saved), sendable: num(x.sendable), waiting: num(x.waiting), approved: num(x.approved), rejected: num(x.rejected) };
+    return { saved: num(x.saved), sendable: num(x.sendable), waiting: num(x.waiting), approved: num(x.approved), rejected: num(x.rejected), removed: num(x.removed) };
   },
 
   async waiting(q, limit, offset) {
@@ -851,9 +852,14 @@ const PG = {
                                 WHERE status IN ('approved', 'rejected', 'removed') AND admin_cards <> '[]'::jsonb
                                   AND decided_at < ${ago}
                                 ORDER BY decided_at, id LIMIT ${OWED_MAX}`, [graceSec]);
+    // a place was removed and the other admins were not told of it
+    const removed = await q(`SELECT ${COLS} FROM shop_tags
+                              WHERE status = 'removed' AND admins_told_at IS NULL AND removed_at < ${ago}
+                              ORDER BY removed_at, id LIMIT ${OWED_MAX}`, [graceSec]);
     return {
       waiting: rowsOf(waiting).map(viewOf), own: rowsOf(own).map(viewOf),
       decided: rowsOf(decided).map(viewOf), cardsLeft: rowsOf(cardsLeft).map(viewOf),
+      removed: rowsOf(removed).map(viewOf),
     };
   },
 
@@ -869,7 +875,9 @@ const PG = {
   async snapshotRows(q, decidedDays, nearM) {
     const r = await q(`
       SELECT t.id, t.status, t.customer_id, t.customer_name, t.shop_name, t.place_name, t.categories, t.hint,
-             t.tagged_by, t.tagged_at, t.sent_at, t.decided_by, t.decided_at,
+             t.tagged_by, t.tagged_at, t.sent_at,
+             CASE t.status WHEN 'removed' THEN t.removed_by ELSE t.decided_by END AS decided_by,
+             CASE t.status WHEN 'removed' THEN t.removed_at ELSE t.decided_at END AS decided_at,
              CASE t.status WHEN 'rejected' THEN t.reject_reason WHEN 'removed' THEN t.remove_reason END AS reason,
              n.m AS near_m, n.id AS near_id
         FROM shop_tags t
@@ -1049,7 +1057,8 @@ const PG = {
     return moved(await q(`
       WITH mv AS (
         UPDATE shop_tags
-           SET status = 'removed', removed_by = $2::bigint, removed_at = now(), remove_reason = $3::text
+           SET status = 'removed', removed_by = $2::bigint, removed_at = now(), remove_reason = $3::text,
+               admins_told_at = NULL
          WHERE id = $1::bigint AND status = 'approved'
         RETURNING id)
       INSERT INTO shop_tag_events (tag_id, event, actor, detail)
@@ -1088,6 +1097,12 @@ const PG = {
                                                   FROM jsonb_array_elements(admin_cards) WITH ORDINALITY AS c(v, n)
                                                  WHERE NOT ($2::jsonb @> jsonb_build_array(c.v)))
                            WHERE id = $1::bigint RETURNING id`, [id, JSON.stringify(gone)]));
+  },
+
+  async releaseRemind(q, id, by, was) {
+    return moved(await q(`UPDATE shop_tags SET reminded_at = $3::timestamptz
+                           WHERE id = $1::bigint AND tagged_by = $2::bigint AND status = 'waiting' AND reminded_at IS NOT NULL
+                          RETURNING id`, [id, by, was]));
   },
 
   async claimAdminsTold(q, ids) {
@@ -1451,7 +1466,7 @@ const MEM = {
   counts(by) {
     const mine = _rows.filter((r) => r.tagged_by === by);
     const n = (s) => mine.filter((r) => r.status === s).length;
-    return { saved: n('saved'), sendable: mine.filter((r) => r.status === 'saved' && sendable(r)).length, waiting: n('waiting'), approved: n('approved'), rejected: n('rejected') };
+    return { saved: n('saved'), sendable: mine.filter((r) => r.status === 'saved' && sendable(r)).length, waiting: n('waiting'), approved: n('approved'), rejected: n('rejected'), removed: n('removed') };
   },
 
   waiting(limit, offset) {
@@ -1520,6 +1535,7 @@ const MEM = {
         && !given(r.tagger_told_at) && ms(r.decided_at) < before), 'decided_at'),
       cardsLeft: take(_rows.filter((r) => ['approved', 'rejected', 'removed'].includes(r.status)
         && cards(r.admin_cards).length && ms(r.decided_at) < before), 'decided_at'),
+      removed: take(_rows.filter((r) => r.status === 'removed' && !given(r.admins_told_at) && ms(r.removed_at) < before), 'removed_at'),
     };
   },
 
@@ -1553,8 +1569,8 @@ const MEM = {
           by: String(r.tagged_by),
           at: iso(r.tagged_at),
           sentAt: iso(r.sent_at),
-          decidedBy: idOut(r.decided_by),
-          decidedAt: iso(r.decided_at),
+          decidedBy: idOut(r.status === 'removed' ? r.removed_by : r.decided_by),
+          decidedAt: iso(r.status === 'removed' ? r.removed_at : r.decided_at),
           reason: r.status === 'rejected' ? txt(r.reject_reason) : (r.status === 'removed' ? txt(r.remove_reason) : null),
           nearM: near ? near.m : null,
           nearId: near ? near.row.id : null,
@@ -1682,8 +1698,15 @@ const MEM = {
     const at = nowMs();
     const old = rowOf(id);
     if (!old || old.status !== 'approved') return false;
-    write([{ old, next: { ...old, status: 'removed', removed_by: admin, removed_at: stamp(at), remove_reason: reason } }],
+    write([{ old, next: { ...old, status: 'removed', removed_by: admin, removed_at: stamp(at), remove_reason: reason, admins_told_at: null } }],
       [{ tag: old.id, event: 'removed', actor: admin, detail: { reason } }], at);
+    return true;
+  },
+
+  releaseRemind(id, by, was) {
+    const old = rowOf(id);
+    if (!old || old.tagged_by !== by || old.status !== 'waiting' || !given(old.reminded_at)) return false;
+    write([{ old, next: { ...old, reminded_at: was === null ? null : new Date(was).toISOString() } }], [], nowMs());
     return true;
   },
 
@@ -2190,6 +2213,19 @@ async function remind(id, by, o) {
 }
 
 /**
+ * Give a reminder back that reached no admin: the tag says again when it was reminded before
+ * (`was`: the time read before the tap, or null), so the person may try again.
+ * @returns {Promise<boolean>}
+ */
+async function releaseRemind(id, by, was) {
+  return call('write', 'releaseRemind', () => {
+    const at = was === null || was === undefined ? null : new Date(was);
+    if (at && !Number.isFinite(at.getTime())) throw bad('was');
+    return [tagId(id), asId(by, 'by'), at ? at.toISOString() : null];
+  });
+}
+
+/**
  * A customer was merged: every tag of `fromId`, whatever its status, follows
  * to `toId`. Trail `merged` per tag.
  * @returns {Promise<number>} the tags that moved
@@ -2367,7 +2403,7 @@ module.exports = {
   get, positionOf, near, mine, counts, waiting, waitingCount, savedCounts,
   placeCounts, placesOf, placesList, placeSummary, owed, unsentByPerson, snapshotRows, everSent,
   setCustomer, setShop, setPlaceName, setOptions, toggleHint, del, setUi,
-  send, sendAll, ownSave, name: nameCustomer, approve, reject, remove, remind, reassignCustomer,
+  send, sendAll, ownSave, name: nameCustomer, approve, reject, remove, remind, releaseRemind, reassignCustomer,
   addAdminCard, forgetAdminCards, claimAdminsTold, releaseAdminsTold, claimTaggerTold, releaseTaggerTold,
   sweep,
   ShopTagError,
