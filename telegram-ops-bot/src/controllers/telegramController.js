@@ -2814,6 +2814,8 @@ function _cdTabFooter(customerName, opts = {}) {
     ...(opts.changeStore ? [[{ text: '🏙 Change store', callback_data: `cd:cs:${safe}` }]] : []),
     // PRS-1 — the business card kept with the request that added them.
     ...(opts.businessCard ? [[{ text: '📇 Business card', callback_data: `cd:bc:${safe}` }]] : []),
+    // TAG-1 — the customer's approved places (shopPlacesFlow checks who may open the map).
+    ...(opts.placesOf ? [[{ text: '🗺 Places on map', callback_data: `tgs:pc:${opts.placesOf}` }]] : []),
     [
       { text: '📋 History',  callback_data: `cd:t:h:${safe}` },
       { text: '🔍 Pattern',  callback_data: `cd:t:p:${safe}` },
@@ -2965,6 +2967,7 @@ async function renderCustomerCard(bot, chatId, messageId, customerName, tab = 'h
   let topLine = '';
   let changeStore = false;
   let businessCard = false;
+  let placesOf = '';
   try {
     const region = require('../services/customerRegion');
     const c = await customersRepo.findByName(customerName);
@@ -2981,9 +2984,13 @@ async function renderCustomerCard(bot, chatId, messageId, customerName, tab = 'h
       const map = await region.regionMap();
       const scope = await region.viewerRegions(viewer, map.placeRegion);
       changeStore = !region.hasBought(c) && region.mayTouch(scope, c, map.placeRegion);
+      // TAG-1 — one line for each approved place, and the map button for who may open it.
+      const shops = await require('../services/shopPlaces').onCustomerCard(c, viewer);
+      if (shops.lines.length) topLine += `\n${shops.lines.join('\n')}`;
+      if (shops.map) placesOf = c.customer_id;
     }
   } catch (_) { topLine = ''; }
-  const footer = _cdTabFooter(customerName, { changeStore, businessCard });
+  const footer = _cdTabFooter(customerName, { changeStore, businessCard, placesOf });
   const baseOpts = { editMessageId: messageId, extraButtons: footer, topLine };
   if (tab === 'p') {
     await sendCustomerPatternReport(bot, chatId, customerName, baseOpts);
