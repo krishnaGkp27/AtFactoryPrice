@@ -379,6 +379,22 @@ test('📡 Share again on a second tag: the first one\'s line goes, and only the
   assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.lat]), [[1, 12.3], [2, 12.345678]]);
 });
 
+test('a bot with no database settings at all: every other tile and a typed menu open as ever', async () => {
+  const config = src('config');
+  const kept = config.postgres;
+  repo._internals.useMemory(false);
+  config.postgres = undefined; // the offline smoke check runs the controller on such a stand-in
+  try {
+    await flow.leaveTile(bot, ABDUL, ABDUL, null, { sure: true });
+    await flow.leaveTile(bot, ABDUL, ABDUL);
+    await say(ABDUL, '/menu');
+  } finally {
+    config.postgres = kept;
+    repo._internals.useMemory(true);
+  }
+  assert.match(reads(ABDUL).at(-1), /What would you like to do\?/);
+});
+
 test('a typed menu leaves the tile as a tap on any tile does', async () => {
   for (const typed of ['hi', 'menu', '/menu', '/start', '/home']) {
     await tile(ABDUL);
