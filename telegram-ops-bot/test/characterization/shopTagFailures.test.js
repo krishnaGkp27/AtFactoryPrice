@@ -913,13 +913,21 @@ test('an admin\'s own saved tag: one other admin could not be told just then; th
   assert.deepEqual([sent(MUSA).length, sent(third).length], [0, 1]);
   for (let i = 0; i < 3; i += 1) { later(5 * MIN); await tick(); }
   assert.deepEqual([sent(MUSA), sent(third).length], [[OWN_NOTICE], 1]);
+  // the place is removed before the next look comes: the line would call it saved
+  const lines = (uid) => sent(uid, '🏪 Krishna tagged').length;
+  await ownTicked('Danjuma Stores');
+  bot.refuse('sendMessage', (c) => c.chat === MUSA, { times: 1 });
+  await tap(KRISHNA, '✅ Save');
+  assert.ok(await repo.remove(2, KRISHNA, 'Wrong position'));
+  for (let i = 0; i < 2; i += 1) { later(5 * MIN); await tick(); }
+  assert.deepEqual([lines(MUSA), lines(third)], [1, 2]);
   // one who is no admin any more when the next look comes is not told
   await ownTicked('Danjuma Stores');
   bot.refuse('sendMessage', (c) => c.chat === third, { times: 1 });
   await tap(KRISHNA, '✅ Save');
   noAdminAnyMore();
   for (let i = 0; i < 2; i += 1) { later(5 * MIN); await tick(); }
-  assert.deepEqual([sent(MUSA).length, sent(third).length], [2, 1]);
+  assert.deepEqual([lines(MUSA), lines(third)], [2, 2]);
 });
 
 test('tick: an old tag is deleted, its answer is lost and the store cannot be read just then: the person is told by a later tick', async (t) => {

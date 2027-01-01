@@ -76,6 +76,8 @@ const share = (uid) => controller.handleLocationMessage(bot, {
 });
 const say = (uid, text) => controller.handleMessage(bot, { message_id: 7000 + (n += 1), text, from: { id: Number(uid), first_name: 'X' }, chat: { id: Number(uid), type: 'private' } });
 const never = () => new Promise(() => {});
+/** A look of the five-minute job in the evening (no morning line goes out), whatever the hour of this run. */
+const look = () => ticker.tick(bot, { now: new Date(`${new Date().toISOString().slice(0, 10)}T21:00:00Z`) });
 
 test.beforeEach(() => {
   for (const [name, rows] of Object.entries(seed())) fake._store.set(name, rows);
@@ -109,13 +111,13 @@ test('the tick: a message that never answers stops it for a quarter of an hour, 
   const real = shopTags.settleClaims;
   let hang = true;
   t.mock.method(shopTags, 'settleClaims', () => (hang ? never() : real()));
-  ticker.tick(bot);
+  look();
   await new Promise((r) => { setImmediate(r); });
-  assert.equal((await ticker.tick(bot)).skipped, 'running');
+  assert.equal((await look()).skipped, 'running');
   const now = Date.now();
   t.mock.method(Date, 'now', () => now + 16 * 60 * 1000);
   hang = false;
-  assert.equal((await ticker.tick(bot)).skipped, undefined);
+  assert.equal((await look()).skipped, undefined);
 });
 
 test('the card of an opened tag cannot be sent: its map does not stay alone in the chat', async () => {
@@ -221,7 +223,7 @@ test('a claim that could not be given back is settled by the next tick, and the 
   bot.sendMessage = real;
   assert.deepEqual([...shopTags._internals.unsure.admins], [1]);
   repo._internals.age(1, 'sent_at', 5 * 60 * 1000);
-  await ticker.tick(bot);
+  await look();
   assert.deepEqual([reads(KRISHNA).length, reads(MUSA).length, shopTags._internals.unsure.admins.size], [1, 1, 0]);
 });
 
@@ -386,7 +388,7 @@ test('the database stops answering right after it saved: the person is told it i
   await lost(ABDUL, 'send', () => tap(ABDUL, '✅ Send for approval'));
   assert.equal(repo._internals.rows()[0].status, 'waiting');
   repo._internals.age(1, 'sent_at', 5 * 60 * 1000);
-  await ticker.tick(bot); // the admins are told by the next look
+  await look(); // the admins are told by the next look
   await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ TR');
   await lost(KRISHNA, 'approve', () => tap(KRISHNA, '✅ Approve under TR'), DONE.replace('🏪 Tag a Shop', '⏳ Waiting tags'));
   assert.equal(repo._internals.rows()[0].status, 'approved');
@@ -508,7 +510,7 @@ for (const [what, first] of [
       bot.sendLocation = async () => { bot.sendLocation = sendLocation; throw new Error('EFATAL: socket hang up'); };
       await tap(KRISHNA, '📍 Open to approve');
     }
-    await ticker.tick(bot); // what could not be put on record is now: never a map that is gone
+    await look(); // what could not be put on record is now: never a map that is gone
     await tap(KRISHNA, '❌ Reject'); await tap(KRISHNA, '⬅ Back');
     assert.deepEqual(chips(openedCard(KRISHNA, 'T-0001')), ['❌ Reject', '⬅ Waiting tags']);
   });
@@ -538,7 +540,7 @@ test('a notice that could not be closed is tapped, and Telegram answers with a n
   bot.editMessageText = editMessageText;
   assert.ok(chips(phones.get(MUSA).get(notice)).includes('📍 Open to approve'));
   repo._internals.age(1, 'decided_at', 5 * 60 * 1000);
-  await ticker.tick(bot);
+  await look();
   assert.match(phones.get(MUSA).get(notice).text, /\n✅ Approved by Krishna · TR · /);
 });
 
@@ -556,9 +558,9 @@ for (const [what, when] of [['the card of a new tag', 'notice'], ['an opened car
     const live = () => [...phones.get(KRISHNA).values()].filter((m) => chips(m).some((x) => x === '📍 Open to approve' || x.startsWith('☐'))).length;
     assert.equal(live(), 1, 'nobody knew of it');
     repo._internals.failNext('not_saved', { op: 'addAdminCard' }); // and it is refused once more
-    await ticker.tick(bot);
+    await look();
     assert.equal(live(), 1);
-    await ticker.tick(bot);
+    await look();
     assert.equal(live(), 0);
     assert.ok(reads(KRISHNA).some((x) => x.includes('✅ Approved by Musa · TR')));
     assert.deepEqual(repo._internals.rows()[0].admin_cards, []);

@@ -346,7 +346,7 @@ async function settleClaims(ids = []) {
   for (const kind of Object.keys(_unsure)) if (_unsure[kind].size) await giveBack(kind, [..._unsure[kind]]);
 }
 
-/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, tries }] (memory). `text` = a line about what is done: owed whatever becomes of the tag. */
+/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, status, again, tries }] (memory). `text` = a line about what is done, owed while the tag still has that `status`; `again` = a reminder. */
 let _missed = [];
 const MISSED_TRIES = 12; // an hour of ticks; an admin who blocked the bot is then left alone
 
@@ -358,7 +358,8 @@ async function retryMissed(bot) {
   for (const m of list) {
     try {
       if (m.text) {
-        if (!isRailwayAdmin(m.a)) continue;
+        const t = await repo.get(m.ids[0]);
+        if (!isRailwayAdmin(m.a) || !t || t.status !== m.status) continue; // what it says is no longer so
         await bot.sendMessage(m.a, m.text, { reply_markup: { inline_keyboard: [] } });
         reached += 1;
         continue;
@@ -368,9 +369,9 @@ async function retryMissed(bot) {
       if (!waiting.length) continue; // decided meanwhile, or no admin any more
       if (m.card) {
         const sent = await bot.sendMessage(m.a, m.card.text, { reply_markup: m.card.keyboard });
-        for (const t of waiting) await remember(t.id, m.a, sent, m.kind || 'b');
-      } else if (!(waiting[0].adminCards || []).some((c) => String(c.a) === m.a && c.k === 'n')) {
-        await sendNotice(bot, waiting[0], [m.a]);
+        for (const t of waiting) await remember(t.id, m.a, sent, 'b');
+      } else if (m.again || !(waiting[0].adminCards || []).some((c) => String(c.a) === m.a && c.k === 'n')) {
+        await sendNotice(bot, waiting[0], [m.a], { again: m.again });
       }
       reached += 1;
     } catch (e) {
@@ -407,12 +408,12 @@ async function settleCards(bot) {
   }
 }
 
-/** The card of ONE waiting tag to these admins, each on record. → { reached: [admin], failed: [admin] } */
-async function sendNotice(bot, tag, admins, { throws = true } = {}) {
+/** The card of ONE waiting tag to these admins, each on record (`again` = headed by who asks again). → { reached: [admin], failed: [admin] } */
+async function sendNotice(bot, tag, admins, { throws = true, again = false } = {}) {
   const s = await settings();
   const near = await nearOf(tag, s.nearM);
   const names = await namesOfTag(tag, near, bot);
-  const card = cards.adminNotice(tag, { names, near });
+  const card = cards.adminNotice(tag, { names, near, ...(again ? { again, now: Date.now() } : {}) });
   const out = { reached: [], failed: [] };
   const gone = [];
   for (const a of admins) {
@@ -512,26 +513,10 @@ async function tellAdminsWaiting(bot, tags) {
  */
 async function remindAdmins(bot, tag) {
   const admins = adminsExcept([tag.by]);
-  const failed = [];
-  let reached = 0;
-  try {
-    const s = await settings();
-    const near = await nearOf(tag, s.nearM);
-    const names = await namesOfTag(tag, near, bot);
-    const card = cards.adminNotice(tag, { names, near, again: true, now: Date.now() });
-    const gone = [];
-    for (const a of admins) {
-      try {
-        const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
-        reached += 1;
-        if (sent && sent.message_id) gone.push({ a, m: sent.message_id });
-        await remember(tag.id, a, sent, 'n');
-      } catch (e) { failed.push(a); logger.warn(`shopTags: reminder to an admin failed: ${reasonOf(e)}`); }
-    }
-    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], card, kind: 'n', tries: 0 }); // the tick tries them again
-    await closeIfDecided(bot, tag.id, gone); // an admin decided while the reminders went out
-  } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
-  return { reached, of: admins.length };
+  let r = { reached: [], failed: [] };
+  try { r = await sendNotice(bot, tag, admins, { throws: false, again: true }); } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
+  if (r.reached.length) for (const a of r.failed) _missed.push({ a, ids: [tag.id], again: true, tries: 0 }); // the tick tries them again
+  return { reached: r.reached.length, of: admins.length };
 }
 
 /** May this person still be written to about a tag? null = the Users sheet cannot be read just now. */
@@ -576,7 +561,7 @@ async function tellOtherAdmins(bot, tag, by, what, textOf) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
       catch (e) { failed.push(a); logger.warn(`shopTags: ${what} notice failed: ${reasonOf(e)}`); }
     }
-    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, tries: 0 }); // the tick tries them again
+    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, status: tag.status, tries: 0 }); // the tick tries them again
   } catch (e) { logger.warn(`shopTags: ${what} notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
