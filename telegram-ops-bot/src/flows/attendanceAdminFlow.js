@@ -262,6 +262,8 @@ async function renderGpsList(bot, chatId, userId) {
 }
 
 async function promptGpsShare(bot, chatId, userId, location) {
+  // TAG-1 — the position asked for here is the place's: a shop tag no longer waits for one.
+  await require('./shopTagFlow').leaveTile(bot, chatId, userId, null, { sure: true });
   const session = sessionStore.get(userId) || { type: 'attendance_admin_flow' };
   session.type = 'attendance_admin_flow';
   session.step = 'await_gps_admin';

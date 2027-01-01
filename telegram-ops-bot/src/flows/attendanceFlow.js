@@ -87,6 +87,9 @@ function homeRow() { return [{ text: '🏠 Back to menu', callback_data: 'act:__
  * @param {number|null} messageId  anchor for editing
  */
 async function start(bot, chatId, userId, messageId = null) {
+  // TAG-1 — from here a shared position is attendance's: a shop tag no longer waits for one, and
+  // its Share button goes. (Nothing here waits for the tags' database.)
+  await require('./shopTagFlow').leaveTile(bot, chatId, userId, messageId, { sure: true });
   // Always set the session so render() can anchor to messageId.
   sessionStore.set(userId, {
     type: 'attendance_flow',
