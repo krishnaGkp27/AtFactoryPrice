@@ -119,11 +119,11 @@ test('twin · a grace, a reminder, the sweep and the snapshot turn a millisecond
   await repo.addAdminCard(removed, { a: KRISHNA, m: 21, k: 'm' });
   await repo.openWait(ABDUL);
   await repo.remind(sent, ABDUL);
-  const owed = async () => { const r = await repo.owed(); return [ids(r.waiting), ids(r.own), ids(r.decided), ids(r.cardsLeft)]; };
+  const owed = async () => { const r = await repo.owed(); return [ids(r.waiting), ids(r.own), ids(r.decided), ids(r.cardsLeft), ids(r.removed)]; };
   now.at(120 * SECOND);
-  assert.deepEqual(await owed(), [[], [], [], []]);
+  assert.deepEqual(await owed(), [[], [], [], [], []]);
   now.at(120 * SECOND + 1);
-  assert.deepEqual(await owed(), [[sent], [own], [rejected], [removed]]);
+  assert.deepEqual(await owed(), [[sent], [own], [rejected, removed], [removed], [removed]]);
   now.at(10 * MINUTE);
   assert.deepEqual(ids((await repo.owed()).waiting), [sent]);
   now.at(10 * MINUTE + 1);

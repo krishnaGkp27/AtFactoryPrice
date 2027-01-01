@@ -4,7 +4,8 @@
  * TAG-1 — 🏪 Tag a Shop: the one tick (every five minutes, and shortly after a start).
  *
  *   1. What is OWED is done: a waiting tag whose admins were not told (or one of them), an admin's
- *      own saved tag the other admins were not told of, a decided tag whose tagger was not told,
+ *      own saved tag or a removed place the other admins were not told of, a decided tag whose
+ *      tagger was not told,
  *      a decided tag whose cards and maps are still open with an admin, a merge whose tags were
  *      not moved. (The live taps do these at once; this is for a send that failed, or a restart
  *      in between.)
@@ -137,6 +138,10 @@ async function sendOwed(bot, out, now) {
   for (const t of owed.own || []) {
     if (tooOld(t.decidedAt, now)) { await repo.claimAdminsTold([t.id]); logOnce('an own-save notice was given up after three days'); continue; }
     if (await shopTags.tellAdminsOwnSave(bot, t)) out.owed += 1;
+  }
+  for (const t of owed.removed || []) {
+    if (tooOld(t.removedAt, now)) { await repo.claimAdminsTold([t.id]); logOnce('a removal notice was given up after three days'); continue; }
+    if (await shopTags.tellAdminsRemoved(bot, t)) out.owed += 1;
   }
   for (const t of owed.decided || []) {
     if (tooOld(t.decidedAt, now)) { await repo.claimTaggerTold(t.id); logOnce('a decision notice was given up after three days'); continue; }

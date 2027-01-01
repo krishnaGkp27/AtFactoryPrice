@@ -927,7 +927,7 @@ test('a decision marks the ShopTags tab: its next rewrite has the status and who
   await press(KRISHNA, '❌ Reject', 'Wrong position');
   assert.ok(tab._internals.state().dirty, 'the rejection marks the tab');
   assert.deepEqual(await tab.flush(), { wrote: 2 });
-  const both = { shop_name: '', tagged_by: 'Abdul (4242)', tagged_at: '31-Dec-2026 10:41', sent_at: '31-Dec-2026 10:41', decided_at: '31-Dec-2026 11:05', near: '', written_at: '31-Dec-2026 11:05' };
+  const both = { shop_name: '', tagged_by: 'Abdul (4242)', tagged_at: '31-Dec-2026 10:41', sent_at: '31-Dec-2026 10:41', decided_at: '31-Dec-2026 11:05', near: '', written_at: '31-Dec-2026 11:05', removed_by: '', removed_at: '' };
   assert.deepEqual(onTab(), [
     { tag: 'T-0001', status: 'rejected', customer_id: 'c1', customer: 'Bello Fabrics', place_name: 'Kwari shop', categories: '', tagger_ticks: '', decided_by: 'Krishna (777)', reason: 'Wrong position', ...both },
     { tag: 'T-0002', status: 'approved', customer_id: 'c2', customer: 'Danjuma Stores', place_name: '', categories: 'Cashmere, TR', tagger_ticks: 'Senator', decided_by: 'Musa (888)', reason: '', ...both },

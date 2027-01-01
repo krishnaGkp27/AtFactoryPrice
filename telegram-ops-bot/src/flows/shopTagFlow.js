@@ -72,6 +72,9 @@ const ADMIN_CHECK_LATER = '⚠️ It could not be checked just now whether that 
 const WENT_WRONG = '⚠️ That did not work. Nothing was changed. Try again.';
 const SAVED_NOT_SHOWN = '⚠️ That is done, but the screen could not be drawn. Open 🏪 Tag a Shop again.';
 const ADMIN_NOT_SHOWN = '⚠️ That is done, but the screen could not be drawn. Open ⏳ Waiting tags again.';
+const PLACE_CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open 🗂 Tagged shops in a minute: a place that is not there any more was removed.';
+const PLACE_NOT_SHOWN = '⚠️ That is done, but the screen could not be drawn. Open 🗂 Tagged shops again.';
+const TOO_OLD = 'This message is too old for the bot to delete. Hold it and delete it yourself.';
 const TILE_NOT_SHOWN = '⚠️ 🏪 Tag a Shop could not be opened just now. Try again.';
 const CHANGED = 'This tag changed since the card was drawn. Check it again.';
 const GONE = 'This tag is no longer there.';
@@ -91,6 +94,12 @@ const _ended = new Map();
 const ENDING = new Set(['s', 'os', 'sa', 'sv', 'dy', 'wb']);
 /** What only an admin taps: a failure there is worded, and leads back, as an admin's. */
 const ADMIN_VERBS = new Set(['wl', 'wb', 'ao', 'av', 'ok', 'oy', 'ar', 'ax', 'an', 'ay']);
+/** …and about the APPROVED places (shopPlacesFlow): the way back is 🗂 Tagged shops. */
+const PLACE_VERBS = new Set(['pl', 'pg', 'pf', 'pi', 'pr', 'pd']);
+/** Whose tap it is, for the words of a failure: `false` a tagger's · `true` an admin's on a waiting tag · `'places'` an admin's on an approved place. */
+const sideOf = (verb) => (PLACE_VERBS.has(verb) ? 'places' : ADMIN_VERBS.has(verb));
+const laterLine = (admin) => (admin === 'places' ? PLACE_CHECK_LATER : (admin ? ADMIN_CHECK_LATER : CHECK_LATER));
+const notShownLine = (admin) => (admin === 'places' ? PLACE_NOT_SHOWN : (admin ? ADMIN_NOT_SHOWN : SAVED_NOT_SHOWN));
 /** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it; `left` = `_left` as it stood at its tap. */
 const _turn = new AsyncLocalStorage();
 
@@ -145,6 +154,22 @@ async function say(bot, chatId, text, markup) {
 async function drop(bot, chatId, messageId) {
   if (!messageId) return false;
   try { await bot.deleteMessage(chatId, messageId); return true; } catch (_) { return false; /* gone, or too old */ }
+}
+
+/** ✖ Close: the message goes. One older than 48 hours Telegram keeps: its button goes, and the person is told. */
+async function closeMessage(bot, chatId, messageId, toast) {
+  try {
+    await bot.deleteMessage(chatId, messageId);
+  } catch (e) {
+    const why = String((e && e.message) || '');
+    if (!/not found/i.test(why)) { // "not found" = it is gone already
+      if (!/can't be deleted/i.test(why)) { await toast('That did not work. Try again.', true); return; }
+      try { await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: messageId }); } catch (_) { /* gone */ }
+      await toast(TOO_OLD, true);
+      return;
+    }
+  }
+  await toast();
 }
 
 /** A message goes; one Telegram does not delete (it is too old) says `text` instead and has no button left. */
@@ -204,7 +229,7 @@ async function putAfter(bot, chatId, card, at, { admin = false } = {}) {
     return await put(bot, chatId, card, at);
   } catch (e) {
     logger.warn(`shopTagFlow: a card could not be drawn: ${shopTags.reasonOf(e)}`);
-    const line = cards.failed(admin ? ADMIN_NOT_SHOWN : SAVED_NOT_SHOWN, { admin });
+    const line = cards.failed(notShownLine(admin), { admin });
     await sayQuietly(bot, chatId, line.text, line.keyboard);
     return null;
   }
@@ -239,15 +264,14 @@ async function write(fn, landed) {
   return out;
 }
 
-/** The words for a failure. Only the error's MESSAGE is ever logged. `wrote` = this turn saved something before it failed; `typed` = it was a typed line, not a tap; `admin` = it was an admin's tap on a waiting tag. */
+/** The words for a failure. Only the error's MESSAGE is ever logged. `wrote` = this turn saved something before it failed; `typed` = it was a typed line, not a tap; `admin` = whose tap it was (`sideOf`). */
 function failureLine(e, wrote = false, typed = false, admin = false) {
   if (isTagError(e)) {
-    if (e.afterUnknown || e.kind === 'unknown') return admin ? ADMIN_CHECK_LATER : CHECK_LATER;
+    if (e.afterUnknown || e.kind === 'unknown') return laterLine(admin);
     if (!wrote && e.kind !== 'bad_input' && (e.kind !== 'not_saved' || e.down)) return cards.NOT_AVAILABLE;
     if (!wrote) return e.kind === 'not_saved' ? (typed ? TYPE_AGAIN : NOT_SAVED) : WENT_WRONG;
   }
-  if (!wrote) return WENT_WRONG;
-  return admin ? ADMIN_NOT_SHOWN : SAVED_NOT_SHOWN;
+  return wrote ? notShownLine(admin) : WENT_WRONG;
 }
 
 /** One handler. Whatever fails is said in one line, with a way on: nobody is left without a button. */
@@ -257,7 +281,7 @@ async function guarded(bot, chatId, what, fn, { typed = false, ...at } = {}) {
     return await _turn.run(turn, fn);
   } catch (e) {
     logger.warn(`shopTagFlow ${what}: ${shopTags.reasonOf(e)}`);
-    const admin = ADMIN_VERBS.has(String(what).replace(/^typed /, ''));
+    const admin = sideOf(String(what).replace(/^typed /, ''));
     // the tile did not open: nothing of the person's was to be saved by that
     const words = what === 'start' ? (isTagError(e) ? cards.NOT_AVAILABLE : TILE_NOT_SHOWN) : failureLine(e, turn.wrote, typed, admin);
     const line = cards.failed(words, { admin });
@@ -354,11 +378,12 @@ async function homeFacts(p) {
   const c = await repo.counts(p.id);
   const facts = {
     isAdmin: p.isAdmin, saved: c.saved, sendable: c.sendable,
-    sent: (c.waiting || 0) + (c.approved || 0) + (c.rejected || 0),
+    sent: (c.waiting || 0) + (c.approved || 0) + (c.rejected || 0) + (c.removed || 0),
     waitingAll: 0, savedByOthers: '', places: 0,
   };
   if (p.isAdmin) {
     facts.waitingAll = await repo.waitingCount();
+    facts.places = Object.values(await repo.placeCounts()).reduce((a, n) => a + n, 0);
     const others = (await repo.savedCounts()).filter((r) => String(r.by) !== p.id);
     if (others.length) {
       const shown = others.slice(0, 6);
@@ -735,7 +760,7 @@ async function stillSaved(bot, chatId, p, tag, messageId, toast, text) {
 }
 
 /** What a person may do from their own waiting tag's card. */
-const waitingFacts = (p, _tag) => ({ now: Date.now(), canRemind: false, canName: shopTags.hasCustomerList(p) });
+const waitingFacts = (p, tag) => ({ now: Date.now(), canRemind: canRemind(tag), canName: shopTags.hasCustomerList(p) });
 
 /** A tag that is no longer the person's saved tag: say what it is, on the tapped card. */
 async function showWhatItIs(bot, chatId, p, tag, messageId) {
@@ -913,6 +938,12 @@ async function showSent(bot, chatId, p, page, messageId) {
   const names = await shopTags.namesFor(pg.items.map((t) => t.decidedBy), bot, { approver: true });
   await put(bot, chatId, cards.sentList(pg, names, Date.now(), { canName: shopTags.hasCustomerList(p) }), { messageId });
   endStep(p.id);
+}
+
+/** Is 🔔 Remind admins offered? Once a day a tag, and not in the first hour after Send (or a reminder). */
+function canRemind(tag, now = Date.now()) {
+  const since = (at) => (at ? now - new Date(at).getTime() : Infinity);
+  return since(tag.sentAt) >= 3600000 && since(tag.remindedAt) >= require('./shopPlacesFlow').REMIND_HOURS * 3600000;
 }
 
 /** The person's own WAITING tag, or null after saying what it is now. */
@@ -1246,6 +1277,7 @@ async function handleCallback(bot, cq) {
     return true;
   }
   if (verb === 'home') { await toast(); await start(bot, chatId, uid, messageId); return true; }
+  if (verb === 'pz') { await closeMessage(bot, chatId, messageId, toast); return true; } // ✖ Close on a map or a list of places
 
   await inTurn(uid, () => guarded(bot, chatId, verb, async () => {
     if (String(chatId) !== uid) { await toast(ONLY_PRIVATE, true); return; }
@@ -1482,7 +1514,12 @@ async function handleCallback(bot, cq) {
         break;
       }
       default:
-        await toast('That button is from an earlier version of this screen.', true);
+        // what can be done with an approved place, and 🔔 Remind admins
+        if (!(await require('./shopPlacesFlow').handle(bot, { verb, parts, chatId, uid, messageId, p, toast }))) {
+          await toast('That button is from an earlier version of this screen.', true);
+        } else if (verb === 'pl') {
+          await leaveScreen1(bot, chatId, uid, messageId);
+        }
     }
     await toast();
   }, { left }));
@@ -1569,6 +1606,8 @@ async function handleText(bot, msg) {
 }
 
 module.exports = {
+  /** The small helpers shopPlacesFlow shares (the second half of this flow). */
+  ui: { say, drop, put, putAfter, write, myWaiting, waitingFacts },
   start, leaveTile, handleCallback, handleText, handleLocation, SESSION_TYPE,
   _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, drawn: _drawn, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; }, setMenuMs: (ms) => { _menuMs = ms; } },
 };

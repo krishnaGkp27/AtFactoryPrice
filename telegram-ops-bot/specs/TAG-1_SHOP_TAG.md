@@ -1,9 +1,11 @@
 # TAG-1 · Tag a customer's shop on the map
 
 **Status: SIGNED OFF by the owner on 01-Jan-2027 ("Go with your recommendation, build and deploy":
-the layout of sections 3 to 6, and choice A of section 8). Step 1 is built: section 16, with the
-owner's live check in section 17.** Sections 1 to 15 are the proposal as he read it; what was decided
-while building, and the words that differ from the drawings, are in section 16.
+the layout of sections 3 to 6, and choice A of section 8), and DEPLOYED on 02-Jan-2027, both steps
+together. Step 1 is section 16, with the owner's live check in section 17; how both were checked is
+section 18.4.** Sections 1 to 15 are the proposal as he read it; what was decided
+while building, and the words that differ from the drawings, are in section 16. Step 2 (the places on
+👤 Customer Details and their map, 🗂 Tagged shops, 🗑 Remove a place, 🔔 Remind admins) is section 18.
 
 The names in the examples are made up.
 
@@ -707,3 +709,82 @@ them):
    must be recorded, and no tag may appear from it.
 7. **The sheet.** A new tab `ShopTags` with one row for each sent tag, and no position on it.
 8. **Railway.** Switch on the daily backups of the Postgres database (your step).
+
+## 18. The build, step 2 (01-Jan-2027)
+
+What the layout's section 6 promised, on top of step 1: no new table, no new sheet, no new
+Settings key. The controller gained the lines on 👤 Customer Details (one line a place, the button,
+and the card drawn without the places when long notes and places together pass one message).
+
+| Part | File |
+|---|---|
+| The taps of an approved place and 🔔 Remind admins (`pl` · `pg` · `pf` · `pi` · `pm` · `pr` · `pd` · `pc` · `rn`) | `src/flows/shopPlacesFlow.js`, handed its taps by `shopTagFlow` (which owns the person's turn, the switch and the error handling) |
+| Their words and buttons (pure) | `src/services/shopPlaceCards.js` |
+| Who may see where a shop is; the lines on 👤 Customer Details; the customer's present name | `src/services/shopPlaces.js` |
+| Tests | `test/characterization/shopPlaces.test.js`, `test/unit/services/shopPlaceCards.test.js`, and the new cases of `test/contracts/shopTagsContract.js` |
+
+### 18.1 What it does
+
+1. **👤 Customer Details**, for an admin and for the staff of the customer's region: one line a
+   place (`📍 Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by Abdul`, five at most, then
+   `📍 …and 2 more`) and `🗺 Places on map`. One place opens its map at once; with several a list
+   opens first, each row its map. The map cannot be forwarded and closes with ✖ Close.
+2. **🗂 Tagged shops (n)** on the tile, admins only: the figures, then by customer, by category
+   or by person (most places first, eight a page), the places of one, and one place: its
+   categories, who tagged it, who approved it, `🗺 Show on map`, `🗑 Remove this place`.
+3. **🗑 Remove this place** asks one reason (`Shop closed` · `Wrong position` · `Wrong customer` ·
+   `Tagged twice`). The row stays in the database with its tagger and its approver; it is no
+   place any more; every other admin is told who removed what and why; the `ShopTags` tab shows
+   it as removed for 30 days, and names who removed it and when in its two last columns
+   (`removed_by`, `removed_at`). There is no way back from it but tagging the shop again on the spot.
+   🗑 stands in the last row of the place's card, where the next card has `⬅ Keep it`: a second tap
+   of the same finger removes nothing.
+4. **🔔 Remind admins** on the tagger's own waiting tag: not in the first hour after Send, then once
+   in 20 hours. The admins get the tag's card again with `🔔 Abdul asks again · waiting 2h`. The day is
+   used up only when an admin was reached; an admin who was missed is tried again by the next checks.
+
+### 18.2 What a later change must respect
+
+(a) who may see where a shop is, is `shopPlaces.maySee` and nothing else (the lines, the list and
+the map all ask it, at every tap); a customer with no store on record is in nobody's region, so
+admins only; (b) a removal is told from the ROW: removing clears `admins_told_at`, the notice is
+claimed before it goes out (`shopTags.tellAdminsRemoved`) and given back when nobody was reached,
+and the tick sends what is still owed (`owed().removed`) for three days; (c) a reminder uses the
+day up only when an admin was reached (`releaseRemind`); (d) a customer is named as the Customers
+sheet names it now (`shopPlaces.named`), the name stored on the tag stands when the row is gone;
+(e) a category on a button is the hash of its name exactly as stored, a customer is the id, or a
+hash when the id (typed by hand on the sheet) is too long for a button; (f) 🗑 Remove this place and
+⬅ Keep it stand in the same spot, and no reason stands there; (g) an outcome that is not known is
+never called "did not go through": the removal may still arrive, and the tick then tells the others.
+
+### 18.3 The owner's live check (step 2)
+
+1. 👥 CRM → 👤 Customer Details → a customer whose shop you approved: the `📍` line is there;
+   `🗺 Places on map` opens the map; ✖ Close takes it down.
+2. 👥 CRM → 🏪 Tag a Shop → `🗂 Tagged shops (n)` → 👤 By customer → a shop → `🗺 Show on map`.
+3. On a test tag: `🗑 Remove this place` → a reason. The other admin reads who removed it and why;
+   the shop is gone from Customer Details; its row in the `ShopTags` tab reads `removed`.
+4. An employee with a tag that has waited over an hour: `📨 My sent tags` → the tag →
+   `🔔 Remind admins`: every admin gets the card again; the button is gone until the next day.
+5. An employee of another city opens that customer by an old button: no `📍` line and no map.
+
+### 18.4 How both steps were checked
+
+- **Step 1:** four readers of different sides (who may do what, the owner's words, the bot's other
+  screens, the flow), each finding attacked by a second reader: 68 points, all confirmed, seven filed
+  as major with three causes: an attendance position could become a shop tag; the admin's waiting list
+  could throw away an open supply cart; an admin's screen could later be written over.
+- **Step 2:** two readers, a second one each: 19 points, none major.
+- **The corrections:** three fresh readers, a second one each: 32 points and what the second readers
+  found besides. The major ones: a customer list that arrived late took the place of an attendance
+  step; a place tapped on an older attendance card was not marked when attendance asks for neither a
+  position nor a photo; a saved tag could be deleted without a line that had said so.
+- **The last corrections:** two more readers, a second one each: 9 points, none major.
+- Each point is closed with a test or is a limit in section 16.3. The very last changes (the later of
+  two taps wins, `🔎 Search by name`, a Telegram call that never answers during a live Send) were
+  checked by their tests, by faults planted in the code and by the readers' own scripts, not by
+  another reader.
+- Every statement and the whole contract ran on a real PostgreSQL 18.7, and so did three simulated
+  weeks of the morning job. The server itself was run with a stand-in for Telegram and for Google,
+  from the shared position to the approval: the position was in its row and in the map message only.
+- **Nothing had run on a phone, on live Telegram, on the live sheet or on the live database.**

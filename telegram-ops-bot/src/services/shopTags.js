@@ -297,9 +297,10 @@ async function namesFor(ids, bot, { approver = false } = {}) {
 /** The names a tag's cards need: its tagger, its decider (approver form), the taggers near it. */
 async function namesOfTag(tag, near, bot) {
   const plain = await namesFor([tag.by, ...(near || []).map((n) => n.by)], bot);
-  const deciders = tag.decidedBy ? await namesFor([tag.decidedBy], bot, { approver: true }) : {};
+  const deciders = await namesFor([tag.decidedBy, tag.removedBy], bot, { approver: true });
   // a tagger who is also the decider keeps the plain name under their id
-  return { ...deciders, ...plain, ...(tag.decidedBy && tag.decidedBy !== tag.by ? deciders : {}) };
+  const own = { [tag.by]: plain[tag.by] };
+  return { ...plain, ...deciders, ...own };
 }
 
 /** The tags near this one (same customer), or [] when that cannot be worked out: a flag, never a refusal. */
@@ -368,7 +369,7 @@ async function settleClaims(ids = []) {
   for (const kind of Object.keys(_unsure)) if (_unsure[kind].size) await giveBack(kind, [..._unsure[kind]]);
 }
 
-/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, status, tries }] (memory). `text` = a line about what is done, owed while the tag still has that `status`. */
+/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, status, again, tries }] (memory). `text` = a line about what is done, owed while the tag still has that `status`; `again` = a reminder. */
 let _missed = [];
 const MISSED_TRIES = 12; // an hour of ticks; an admin who blocked the bot is then left alone
 
@@ -392,8 +393,8 @@ async function retryMissed(bot) {
       if (m.card) {
         const sent = await bot.sendMessage(m.a, m.card.text, { reply_markup: m.card.keyboard });
         for (const t of waiting) await remember(t.id, m.a, sent, 'b');
-      } else if (!(waiting[0].adminCards || []).some((c) => String(c.a) === m.a && c.k === 'n')) {
-        await sendNotice(bot, waiting[0], [m.a]);
+      } else if (m.again || !(waiting[0].adminCards || []).some((c) => String(c.a) === m.a && c.k === 'n')) {
+        await sendNotice(bot, waiting[0], [m.a], { again: m.again });
       }
       reached += 1;
     } catch (e) {
@@ -430,12 +431,12 @@ async function settleCards(bot) {
   }
 }
 
-/** The card of ONE waiting tag to these admins, each on record. → { reached: [admin], failed: [admin] } */
-async function sendNotice(bot, tag, admins, { throws = true } = {}) {
+/** The card of ONE waiting tag to these admins, each on record (`again` = headed by who asks again). → { reached: [admin], failed: [admin] } */
+async function sendNotice(bot, tag, admins, { throws = true, again = false } = {}) {
   const s = await settings();
   const near = await nearOf(tag, s.nearM);
   const names = await namesOfTag(tag, near, bot);
-  const card = cards.adminNotice(tag, { names, near });
+  const card = cards.adminNotice(tag, { names, near, ...(again ? { again, now: Date.now() } : {}) });
   const out = { reached: [], failed: [] };
   const gone = [];
   for (const a of admins) {
@@ -529,6 +530,20 @@ async function tellAdminsWaiting(rawBot, tags) {
   return out;
 }
 
+/**
+ * 🔔 The tagger reminds: every other admin is sent the tag's card again, headed by who asks. The
+ * right to remind was taken before (repo.remind: once a day a tag). Never throws.
+ * @returns {Promise<number>} the admins reached
+ */
+async function remindAdmins(rawBot, tag) {
+  const bot = limited(rawBot);
+  const admins = adminsExcept([tag.by]);
+  let r = { reached: [], failed: [] };
+  try { r = await sendNotice(bot, tag, admins, { throws: false, again: true }); } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
+  if (r.reached.length) for (const a of r.failed) _missed.push({ a, ids: [tag.id], again: true, tries: 0 }); // the tick tries them again
+  return { reached: r.reached.length, of: admins.length };
+}
+
 /** May this person still be written to about a tag? null = the Users sheet cannot be read just now. */
 async function stillStaff(userId) {
   try { return (await person(userId)).allowed; } catch (_) { return null; }
@@ -555,30 +570,35 @@ async function tellTagger(rawBot, tag) {
   }
 }
 
-/** Tell the other admins that an admin saved an own tag, once. Never throws. */
-async function tellAdminsOwnSave(rawBot, tag) {
+/** One line to every admin but `by` about a tag, once (the claim on the row), given back when nobody was reached. Never throws. */
+async function tellOtherAdmins(rawBot, tag, by, what, textOf) {
   const bot = limited(rawBot);
   if (!bot || !tag) return 0;
   let claimed = [];
   try { claimed = await repo.claimAdminsTold([tag.id]); } catch (e) { claimLost('admins', [tag.id], e); return 0; }
   if (!claimed.length) return 0;
   _unsure.admins.delete(tag.id);
-  const admins = adminsExcept([tag.by]);
+  const admins = adminsExcept([by]);
   let reached = 0;
   try {
-    // who saved it is who approved it: rule 27's form of the name
-    const names = await namesFor([tag.by], bot, { approver: true });
-    const text = cards.ownSavedNotice(tag, names);
+    // who saved or removed it is who decided: rule 27's form of the name
+    const text = textOf(await namesFor([by], bot, { approver: true }));
     const failed = [];
     for (const a of admins) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
-      catch (e) { failed.push(a); logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
+      catch (e) { failed.push(a); logger.warn(`shopTags: ${what} notice failed: ${reasonOf(e)}`); }
     }
     if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, status: tag.status, tries: 0 }); // the tick tries them again
-  } catch (e) { logger.warn(`shopTags: own-save notice: ${reasonOf(e)}`); }
+  } catch (e) { logger.warn(`shopTags: ${what} notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
 }
+
+/** Tell the other admins that an admin saved an own tag, once. Never throws. */
+const tellAdminsOwnSave = (bot, tag) => tellOtherAdmins(bot, tag, tag && tag.by, 'own-save', (names) => cards.ownSavedNotice(tag, names));
+
+/** Tell the other admins that a place was removed, once (the removal itself clears the mark). Never throws. */
+const tellAdminsRemoved = (bot, tag) => tellOtherAdmins(bot, tag, tag && tag.removedBy, 'removal', (names) => require('./shopPlaceCards').removedNotice(tag, names));
 
 /** Did Telegram refuse for good (the message is gone, or too old)? Everything else is tried again. */
 function refusedForGood(e) {
@@ -694,7 +714,7 @@ module.exports = {
   isRailwayAdmin, adminsExcept, person, stillStaff, enabled, settings,
   reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
-  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, closeCards, retryMissed, recordLater, settleCards, markSheetDirty, settleClaims,
+  tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, tellAdminsRemoved, afterDecision, closeCards, retryMissed, recordLater, settleCards, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged, settleMerges, repairMerged, answered, limited,
   _internals: { setCallMs: (ms) => { _callMs = ms; }, isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _offRecord = []; _merges.clear(); } },
 };

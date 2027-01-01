@@ -519,7 +519,9 @@ test('Reject asks one of four reasons, each by its position', () => {
 test('after the decision: every admin\'s card says who decided, and the tagger is told', () => {
   assert.equal(cards.decidedText(tag({ ...spoken, ...approved }), NAMES), '🏪 T-0042 · Bello Fabrics · Kwari shop\n✅ Approved by Musa · Cashmere, TR · 31-Dec-2026 11:05');
   assert.equal(cards.decidedText(tag(rejected), NAMES), '🏪 T-0042 · Bello Fabrics\n❌ Rejected by Musa · Not relevant · 31-Dec-2026 11:05');
-  assert.equal(cards.decidedText(tag({ ...approved, status: 'removed' }), {}), '🏪 T-0042 · Bello Fabrics\n✅ Approved by an admin · Cashmere, TR · 31-Dec-2026 11:05');
+  const removed = { ...approved, status: 'removed', removedBy: '777', removeReason: 'Shop closed', removedAt: '2027-01-02T08:00:00.000Z' };
+  assert.equal(cards.decidedText(tag(removed), NAMES), '🏪 T-0042 · Bello Fabrics\n✅ Approved by Musa · Cashmere, TR · 31-Dec-2026 11:05\n🗑 Removed by Krishna · Shop closed · 02-Jan-2027 09:00', 'a place that was removed since says both');
+  assert.equal(cards.taggerNotice(tag(removed), NAMES), '✅ Approved by Musa · T-0042 · Bello Fabrics · Cashmere, TR\n🗑 Removed since then · Shop closed');
   assert.equal(cards.decidedText(tag({ status: 'waiting' }), NAMES), '🏪 T-0042 · Bello Fabrics', 'nothing decided, nothing said');
   assert.equal(cards.taggerNotice(tag(approved), NAMES), '✅ Approved by Musa · T-0042 · Bello Fabrics · Cashmere, TR');
   assert.equal(cards.taggerNotice(tag({ ...rejected, placeName: 'Kwari shop' }), NAMES), '❌ Rejected by Musa · T-0042 · Not relevant');
@@ -624,7 +626,7 @@ const EVERY = {
   namePicker: [cards.namePicker(big(), eight, { ...BY_ADMIN, back: 'tgs:av:9999999:0' }), cards.namePicker(whoever[1], { pg: eight.pg }, { ...BY_TAGGER, back: 'tgs:tw:9999999' }), cards.namePicker(big(), { failed: true }, BY_ADMIN)],
   unsentReminder: [cards.unsentReminder({ n: 999, oldestId: 9999999, daysLeft: 99 })], waitingReminder: [cards.waitingReminder(999, AT, NOW)], sweptNotice: whoever.map((t) => plain(cards.sweptNotice(t, 99))),
 };
-const HELPERS = ['label', 'when', 'day', 'clock', 'ago', 'cut', 'whoLine', 'whoShort', 'whoAndPlace', 'placeLabel', 'nearLines', 'isRough', 'maskToText', 'textToMask', 'ticksOf'];
+const HELPERS = ['label', 'when', 'day', 'clock', 'ago', 'cut', 'someCategories', 'whoLine', 'whoShort', 'whoAndPlace', 'placeLabel', 'nearLines', 'isRough', 'maskToText', 'textToMask', 'ticksOf'];
 const FORMS = Object.entries(EVERY).flatMap(([builder, list]) => list.map((card, i) => ({ where: `${builder} #${i + 1}`, card, text: card.text, buttons: buttonsOf(card) })));
 /** The forms that break a rule, by name: a rule holds when there is none. */
 const breaking = (rule) => FORMS.filter(rule).map((f) => f.where);

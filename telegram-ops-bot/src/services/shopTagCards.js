@@ -198,7 +198,8 @@ function notice(text) {
 
 /** One line that says something did not work, with the way on: the tile, or an admin's waiting tags. */
 function failed(text, { admin = false } = {}) {
-  return { text, keyboard: kb([[admin ? btn('⏳ Waiting tags', `${NS}:wl`) : btn('🏪 Tag a shop', `${NS}:home`), btn('🏠 Menu', 'act:__back__')]]) };
+  const on = admin === 'places' ? btn('🗂 Tagged shops', `${NS}:pl`) : (admin ? btn('⏳ Waiting tags', `${NS}:wl`) : btn('🏪 Tag a shop', `${NS}:home`));
+  return { text, keyboard: kb([[on, btn('🏠 Menu', 'act:__back__')]]) };
 }
 
 /* ─────────────────────────────── screen 2 ─────────────────────────────── */
@@ -479,7 +480,7 @@ function waitingMine(tag, c = {}) {
 
 /* ─────────────────────────────── the admin ─────────────────────────────── */
 
-/** The message every other admin is sent for ONE waiting tag. `c` = { names, near }. */
+/** The message every other admin is sent for ONE waiting tag. `c` = { names, near, again, now }: `again` = the tagger asked again. */
 function adminNotice(tag, c = {}) {
   const from = (c.names && c.names[tag.by]) || 'An employee';
   const lines = [
@@ -490,6 +491,7 @@ function adminNotice(tag, c = {}) {
   ];
   if ((tag.hint || []).length) lines.push(`🏷 ${from} ticked: ${tag.hint.join(', ')}`);
   lines.push(...nearLines(tag, c.near, c.names, { admin: true }));
+  if (c.again) lines.unshift(`🔔 ${from} asks again · waiting ${ago(tag.sentAt, c.now)}`);
   return { text: lines.join('\n'), keyboard: kb([[btn('📍 Open to approve', `${NS}:ao:${tag.id}`)]]) };
 }
 
@@ -562,9 +564,13 @@ function adminRejectAsk(tag) {
 
 /** What a decided tag reads on every admin's card. */
 function decidedText(tag, names) {
-  const byName = (names && names[tag.decidedBy]) || 'an admin';
+  const nameOf = (id) => (names && names[id]) || 'an admin';
+  const byName = nameOf(tag.decidedBy);
   const head = `🏪 ${label(tag.id)} · ${whoAndPlace(tag)}`;
-  if (tag.status === 'approved' || tag.status === 'removed') return `${head}\n✅ Approved by ${byName} · ${(tag.categories || []).join(', ')} · ${when(tag.decidedAt)}`;
+  if (tag.status === 'approved' || tag.status === 'removed') {
+    const gone = tag.status === 'removed' ? `\n🗑 Removed by ${nameOf(tag.removedBy)} · ${tag.removeReason || ''} · ${when(tag.removedAt)}` : '';
+    return `${head}\n✅ Approved by ${byName} · ${(tag.categories || []).join(', ')} · ${when(tag.decidedAt)}${gone}`;
+  }
   if (tag.status === 'rejected') return `${head}\n❌ Rejected by ${byName} · ${tag.rejectReason || ''} · ${when(tag.decidedAt)}`;
   return head;
 }
@@ -573,7 +579,8 @@ function decidedText(tag, names) {
 function taggerNotice(tag, names) {
   const byName = (names && names[tag.decidedBy]) || 'an admin';
   if (tag.status === 'rejected') return `❌ Rejected by ${byName} · ${label(tag.id)} · ${tag.rejectReason || ''}`;
-  return `✅ Approved by ${byName} · ${label(tag.id)} · ${whoAndPlace(tag)} · ${(tag.categories || []).join(', ')}`;
+  const gone = tag.status === 'removed' ? `\n🗑 Removed since then · ${tag.removeReason || ''}` : ''; // told late: Telegram had refused the first time
+  return `✅ Approved by ${byName} · ${label(tag.id)} · ${whoAndPlace(tag)} · ${(tag.categories || []).join(', ')}${gone}`;
 }
 
 /** What the other admins are told about an admin's own saved tag. */
@@ -662,7 +669,7 @@ function sweptNotice(t, draftDays, { isAdmin = false } = {}) {
 module.exports = {
   unsentReminder, waitingReminder, sweptNotice,
   NS, PER_PAGE, REJECT_REASONS, REMOVE_REASONS, SHARE_LABEL, NOT_AVAILABLE,
-  label, when, day, clock, ago, cut, whoLine, whoShort, whoAndPlace, placeLabel, nearLines, isRough,
+  label, when, day, clock, ago, cut, someCategories, whoLine, whoShort, whoAndPlace, placeLabel, nearLines, isRough,
   home, keyboardLine, notice, failed, ackLine, who, shopPrompt, placePrompt,
   check, deleteAsk, receipt, ownReceipt, nextLine, keptLine, prospectOffer, alreadyListed, sentAll,
   savedList, sentLine, sentList, waitingMine,

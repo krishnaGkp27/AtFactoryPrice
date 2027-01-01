@@ -2601,10 +2601,17 @@ waiting in the database: *"Go with your recommendation, build and deploy"*.
 - **The position.** Latitude and longitude live in the tag's own database row and in the map
   message Telegram shows, and nowhere else: not on a sheet, not in a log line, not on a card, not
   on a customer's paper, not with a linked customer or linked marketer. The map is opened by
-  admins, and (step 2) by the staff of the customer's region. A rejected tag's position is deleted
-  with the decision. A forwarded position, a live position, a place picked from the map search, a
+  admins, and by the staff of the customer's region (rule 19: the people whose own area holds one of
+  the customer's stores; a customer with no store on record is opened by admins only; never by a
+  marketer or salesman). A rejected tag's position is deleted with the decision. A forwarded position, a live position, a place picked from the map search, a
   position that is not fresh and a position sent in a group are not taken. The bot cannot prove
   the person stood at the shop; it records who tagged and when.
+- **An approved place.** For those who may open the map, 👤 Customer Details prints one line for each
+  place of the customer (its name or number, its categories, who tagged it and when) and
+  `🗺 Places on map`. 🗂 Tagged shops (admins of `ADMIN_IDS`) lists the places by customer, by category and by person.
+  `🗑 Remove this place` takes one admin and one reason: the row, its tagger and its approver stay on
+  record, it is no longer shown as a place, and the other admins are told. The tagger of a waiting
+  tag may remind the admins once a day.
 - **Switch:** Settings `SHOP_TAG_ENABLED` (1; `0` = nothing can be tagged, sent or decided). A
   feature switched off stays off while the Settings sheet cannot be read.
 
