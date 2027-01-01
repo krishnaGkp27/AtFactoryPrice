@@ -396,7 +396,7 @@ function waitingMine(tag, c = {}) {
 
 /* ─────────────────────────────── the admin ─────────────────────────────── */
 
-/** The message every other admin is sent for ONE waiting tag. `c` = { names, near }. */
+/** The message every other admin is sent for ONE waiting tag. `c` = { names, near, again, now }: `again` = the tagger asked again. */
 function adminNotice(tag, c = {}) {
   const from = (c.names && c.names[tag.by]) || 'An employee';
   const lines = [
@@ -406,6 +406,7 @@ function adminNotice(tag, c = {}) {
   ];
   if ((tag.hint || []).length) lines.push(`🏷 ${from} ticked: ${tag.hint.join(', ')}`);
   lines.push(...nearLines(tag, c.near, c.names, { admin: true }));
+  if (c.again) lines.unshift(`🔔 ${from} asks again · waiting ${ago(tag.sentAt, c.now)}`);
   return { text: lines.join('\n'), keyboard: kb([[btn('📍 Open to approve', `${NS}:ao:${tag.id}`)]]) };
 }
 

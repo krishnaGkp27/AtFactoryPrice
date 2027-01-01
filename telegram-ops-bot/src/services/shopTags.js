@@ -312,6 +312,29 @@ async function tellAdminsWaiting(bot, tags) {
   return out;
 }
 
+/**
+ * 🔔 The tagger reminds: every other admin is sent the tag's card again, headed by who asks. The
+ * right to remind was taken before (repo.remind: once a day a tag). Never throws.
+ * @returns {Promise<number>} the admins reached
+ */
+async function remindAdmins(bot, tag) {
+  let reached = 0;
+  try {
+    const s = await settings();
+    const near = await nearOf(tag, s.nearM);
+    const names = await namesOfTag(tag, near, bot);
+    const card = cards.adminNotice(tag, { names, near, again: true, now: Date.now() });
+    for (const a of adminsExcept([tag.by])) {
+      try {
+        const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
+        reached += 1;
+        if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
+      } catch (e) { logger.warn(`shopTags: reminder to an admin failed: ${e && e.message}`); }
+    }
+  } catch (e) { logger.warn(`shopTags: reminder: ${e && e.message}`); }
+  return reached;
+}
+
 /** Tell the person who tagged what was decided, once. Never throws. */
 async function tellTagger(bot, tag) {
   if (!bot || !tag || tag.ownAdmin) return false;
@@ -410,7 +433,7 @@ module.exports = {
   isRailwayAdmin, adminsExcept, person, enabled, settings,
   customerList, orderCustomers, searchCustomers, liveCustomer, categories,
   namesFor, namesOfTag, nearOf,
-  tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty,
+  tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty,
   waitingCountWithin, onCustomersMerged,
   _internals: { isActiveCustomer, resetEnabled: () => { _lastEnabled = null; } },
 };

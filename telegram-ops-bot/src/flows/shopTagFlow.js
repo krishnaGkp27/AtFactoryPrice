@@ -179,6 +179,7 @@ async function homeFacts(p) {
   };
   if (p.isAdmin) {
     facts.waitingAll = await repo.waitingCount();
+    facts.places = Object.values(await repo.placeCounts()).reduce((a, n) => a + n, 0);
     const others = (await repo.savedCounts()).filter((r) => String(r.by) !== p.id).slice(0, 6);
     if (others.length) {
       const names = await shopTags.namesFor(others.map((r) => r.by));
@@ -407,7 +408,7 @@ async function showWhatItIs(bot, chatId, p, tag, messageId) {
     return;
   }
   if (tag.status === 'waiting') {
-    await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), { messageId });
+    await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), { messageId });
     return;
   }
   const names = await shopTags.namesOfTag(tag, []);
@@ -513,6 +514,12 @@ async function showSent(bot, chatId, p, page, messageId) {
   const names = await shopTags.namesFor(pg.items.map((t) => t.decidedBy), bot, { approver: true });
   await put(bot, chatId, cards.sentList(pg, names, Date.now()), { messageId });
   endStep(p.id);
+}
+
+/** Is 🔔 Remind admins offered? Once a day a tag, and not in the first hour after Send (or a reminder). */
+function canRemind(tag, now = Date.now()) {
+  const since = (at) => (at ? now - new Date(at).getTime() : Infinity);
+  return since(tag.sentAt) >= 3600000 && since(tag.remindedAt) >= require('./shopPlacesFlow').REMIND_HOURS * 3600000;
 }
 
 /** The person's own WAITING tag, or null after saying what it is now. */
@@ -740,6 +747,7 @@ async function handleCallback(bot, cq) {
     return true;
   }
   if (verb === 'home') { await toast(); await start(bot, chatId, uid, messageId); return true; }
+  if (verb === 'pz') { await toast(); await drop(bot, chatId, messageId); return true; } // ✖ Close on a map or a list of places
 
   await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, verb, async () => {
     if (String(chatId) !== uid) { await toast(ONLY_PRIVATE, true); return; }
@@ -861,7 +869,7 @@ async function handleCallback(bot, cq) {
       /* the tagger's own waiting tag */
       case 'tw': {
         const tag = await myWaiting(bot, chatId, p, id, messageId);
-        if (tag) { await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), { messageId }); endStep(uid); }
+        if (tag) { await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), { messageId }); endStep(uid); }
         break;
       }
       case 'tn': {
@@ -876,7 +884,7 @@ async function handleCallback(bot, cq) {
         const tag = await myWaiting(bot, chatId, p, id, messageId);
         if (!tag) break;
         const now = await doName(bot, chatId, p, tag, parseInt(parts[3], 10), parts.slice(4).join(':'), toast);
-        if (now) { await put(bot, chatId, cards.waitingMine(now, { now: Date.now(), canRemind: false }), { messageId }); endStep(uid); }
+        if (now) { await put(bot, chatId, cards.waitingMine(now, { now: Date.now(), canRemind: canRemind(now) }), { messageId }); endStep(uid); }
         break;
       }
       /* the admin */
@@ -932,7 +940,12 @@ async function handleCallback(bot, cq) {
         break;
       }
       default:
-        await toast('That button is from an earlier version of this screen.', true);
+        // what can be done with an approved place, and 🔔 Remind admins
+        if (!(await require('./shopPlacesFlow').handle(bot, { verb, parts, chatId, uid, messageId, p, toast }))) {
+          await toast('That button is from an earlier version of this screen.', true);
+        } else if (verb === 'pl') {
+          await leaveScreen1(bot, chatId, uid, messageId);
+        }
     }
     await toast();
   }));
@@ -970,7 +983,7 @@ async function handleText(bot, msg) {
       if (cancel) {
         endStep(uid);
         if (s.step === 'an') await put(bot, chatId, await openCardOf(tag, bot, 0), at);
-        else await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: false }), at);
+        else await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), at);
         return;
       }
       await showNamePicker(bot, chatId, p, tag, s.step, { ...at, q: text.slice(0, 40) });
@@ -999,5 +1012,7 @@ async function handleText(bot, msg) {
 
 module.exports = {
   start, handleCallback, handleText, handleLocation, SESSION_TYPE,
+  /** The small helpers shopPlacesFlow shares (the second half of this flow). */
+  ui: { say, drop, put, write },
   _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, TYPED_STEPS, FRESH_MS, WINDOWS },
 };

@@ -8603,8 +8603,8 @@ function runS57() {
 
   // ... and only the repository reads a position out of a row.
   const readers = files.filter((f) => /\.positionOf\(/.test(fs.readFileSync(f, 'utf8'))).map(rel)
-    .filter((r) => !['repositories/shopTagsRepository.js', 'flows/shopTagFlow.js', 'services/shopTags.js'].includes(r));
-  if (!readers.length) pass('S57.2 TAG-1: a tag\'s position is read by the tag flow and its service only');
+    .filter((r) => !['repositories/shopTagsRepository.js', 'flows/shopTagFlow.js', 'flows/shopPlacesFlow.js'].includes(r));
+  if (!readers.length) pass('S57.2 TAG-1: a tag\'s position is read by the two tag flows only (for a map message)');
   else fail('S57.2', `positionOf is called from: ${readers.join(', ')}`);
 
   // Rule 30: approved in the database, outside the gate: no action code, no executor branch.
