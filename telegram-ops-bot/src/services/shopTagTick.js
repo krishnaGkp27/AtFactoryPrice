@@ -66,7 +66,7 @@ function logOnce(line) {
  */
 async function bringTables() {
   try {
-    const res = await answered(require('../db/migrations').migrate(), 60 * 1000, 'the database');
+    const res = await shopTags.answered(require('../db/migrations').migrate(), 60 * 1000, 'the database');
     if (res && res.applied.length) logger.info(`shopTagTick: migrations applied late: ${res.applied.join(', ')}`);
   } catch (e) { logOnce(`the migrations could not be run: ${shopTags.reasonOf(e)}`); }
 }
@@ -78,26 +78,6 @@ function within(promise, ms, fallback) {
     Promise.resolve(promise).catch(() => fallback),
     new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); if (timer.unref) timer.unref(); }),
   ]).finally(() => clearTimeout(timer));
-}
-
-/** The same where there is nothing to fall back on: no answer is an error, and the caller does nothing. */
-function answered(promise, ms, who) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${who} did not answer`)), ms); if (timer.unref) timer.unref(); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-let _callMs = 30 * 1000;
-/** The bot, each call of it limited: one that never answers must not keep the people behind it from their line. */
-function limited(bot) {
-  return new Proxy(bot, {
-    get(target, name) {
-      const f = target[name];
-      return typeof f === 'function' ? (...a) => answered(f.apply(target, a), _callMs, 'Telegram') : f;
-    },
-  });
 }
 
 async function doneOn(job, day) {
@@ -235,7 +215,7 @@ const daysLeftAt = (taggedAt, when, draftDays) => draftDays - Math.floor((new Da
  * days. Throws when it cannot be asked.
  */
 async function warned(tags, day, now) {
-  const runs = await answered(require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000)), _waitMs, 'job_runs');
+  const runs = await shopTags.answered(require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000)), _waitMs, 'job_runs');
   if (!runs) return true; // no record of jobs at all (no database): nothing to go by
   // the driver hands a DATE over as that day's midnight on the machine's own clock
   const two = (n) => String(n).padStart(2, '0');
@@ -335,7 +315,7 @@ async function snapshot(p, now, out) {
  * @returns {Promise<{owed:number, swept:number, morning:number, snapshot:object|null, skipped?:string}>}
  */
 async function tick(rawBot, { now = new Date() } = {}) {
-  const bot = rawBot ? limited(rawBot) : rawBot;
+  const bot = shopTags.limited(rawBot);
   const out = { owed: 0, swept: 0, morning: 0, snapshot: null };
   const began = Date.now();
   if (_running && began - _runningSince < STUCK_MS) { out.skipped = 'running'; return out; }
@@ -395,9 +375,9 @@ function _reset() {
   _maybeGone = [];
   _maybeDays = 0;
   _heldDay = '';
-  _callMs = 30 * 1000;
+  shopTags._internals.setCallMs(30 * 1000);
   _waitMs = 8000;
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 
-module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC, setCallMs: (ms) => { _callMs = ms; }, setWaitMs: (ms) => { _waitMs = ms; } } };
+module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC, setCallMs: shopTags._internals.setCallMs, setWaitMs: (ms) => { _waitMs = ms; } } };

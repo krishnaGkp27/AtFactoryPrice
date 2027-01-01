@@ -633,8 +633,10 @@ S57.3).
     (`_drawn` in `shopTagFlow`, memory).
 20. **A card that arrives late** (the customer list of a cold start takes seconds) never takes the
     place of a screen the person opened meanwhile: it is then for tapping only. Of two quick taps the
-    later one wins: 📍 Mark Attendance tapped while the tile is on its way leaves attendance alone on
-    the screen.
+    later one wins: 📍 Mark Attendance tapped while the tile (or 📡 Share again) is on its way leaves
+    attendance alone on the screen. A customer list of more than one page that is for tapping only
+    offers `🔎 Search by name`, for the tagger and for an admin alike: it closes the other open
+    screen (🛂 Approvals, a supply request), and a typed part of the name then finds the customer.
 21. **When the tab cannot be written** the same cause is logged once an hour, and after about an hour
     of refusals by Google (a protected tab) the admins are told once a day. A request Google never
     answers is given up after ten minutes.
@@ -683,6 +685,8 @@ them):
 - A notice for an admin who could not be reached, and the notice of a deleted tag, are tried again
   from memory: a restart in between loses them (the morning line still says that tags wait, and a
   deletion was announced the mornings before).
+- The line `📍 Position saved · 10:41. Not sent yet.` stays above a tag that is sent more than two
+  days after its position was shared: Telegram neither deletes nor edits it then.
 - To take the feature away: `SHOP_TAG_ENABLED = 0`, not a rollback. The tables, the tab and the
   Settings rows do no harm to older code.
 

@@ -911,6 +911,78 @@ test('tick: Telegram never answers for one person: everybody behind them gets th
   assert.deepEqual([sent(BALA).length, sent(ABDUL)], [1, [DELETED.replace('T-0001', 'T-0002')]]);
 });
 
+/** Telegram never answers what is sent to that person (or the edit of their card), until the returned function is called. */
+function silent(t, chat) {
+  const alive = setInterval(() => {}, 1000); // the flow's own timers keep no process alive: a server does
+  const { sendMessage, editMessageText } = bot;
+  bot.sendMessage = (...a) => (String(a[0]) === chat ? new Promise(() => {}) : sendMessage(...a));
+  bot.editMessageText = (...a) => (String(a[1].chat_id) === chat ? new Promise(() => {}) : editMessageText(...a));
+  const back = () => { clearInterval(alive); Object.assign(bot, { sendMessage, editMessageText }); };
+  t.after(back);
+  ticker._internals.setCallMs(20);
+  return back;
+}
+/** What must happen although a call never answers, within a moment: a test that waits for ever says nothing. */
+const soon = (p) => Promise.race([p, new Promise((_, no) => { setTimeout(no, 3000, new Error('it waits for a call that never answers')); })]);
+
+test('a Send, and Telegram never answers for the first admin: the second one is told at once, the first by the next look', async (t) => {
+  await saved();
+  const back = silent(t, KRISHNA);
+  await soon(tap(ABDUL, '✅ Send for approval'));
+  assert.deepEqual([sent(KRISHNA).length, sent(MUSA, '🏪 Shop tag to approve').length], [0, 1]);
+  back();
+  later(5 * MIN); await tick();
+  assert.deepEqual([sent(KRISHNA, '🏪 Shop tag to approve').length, sent(MUSA, '🏪 Shop tag to approve').length], [1, 1]);
+});
+
+test('an approval, and Telegram never answers for the person who tagged: they are told by the next look, once', async (t) => {
+  await waiting();
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ Chinos');
+  const back = silent(t, ABDUL);
+  await soon(tap(KRISHNA, '✅ Approve under Chinos'));
+  assert.deepEqual([statuses(), sent(ABDUL, '✅ Approved')], [['1 approved'], []]);
+  back();
+  for (let i = 0; i < 3; i += 1) { later(5 * MIN); await tick(); }
+  assert.equal(sent(ABDUL, '✅ Approved').length, 1);
+});
+
+test('an approval, and Telegram never answers for another admin\'s card: the person who tagged is told at once, the card is closed by the next look', async (t) => {
+  await waiting();
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ Chinos');
+  const back = silent(t, MUSA);
+  await soon(tap(KRISHNA, '✅ Approve under Chinos'));
+  assert.equal(sent(ABDUL, '✅ Approved').length, 1);
+  back();
+  later(5 * MIN); await tick();
+  assert.ok(bot.calls.some((c) => c.method === 'editMessageText' && String(c.args.opts.chat_id) === MUSA && c.args.text.includes('✅ Approved by Krishna')));
+});
+
+test('an admin\'s own saved tag, and Telegram never answers for one other admin: the next one is told at once, that one by the next look', async (t) => {
+  const third = '999';
+  const { adminIds } = src('config').access;
+  adminIds.push(third);
+  t.after(() => adminIds.splice(adminIds.indexOf(third), 1));
+  await ownTicked();
+  const back = silent(t, MUSA);
+  await soon(tap(KRISHNA, '✅ Save'));
+  assert.deepEqual([sent(MUSA).length, sent(third)], [0, [OWN_NOTICE]]);
+  back();
+  later(5 * MIN); await tick();
+  assert.deepEqual([sent(MUSA), sent(third).length], [[OWN_NOTICE], 1]);
+});
+
+test('a position nobody asked for while the feature is switched off: nothing is said, and no tile is named', async () => {
+  await waiting();
+  setting('SHOP_TAG_ENABLED', 0);
+  later(40 * MIN);
+  const before = bot.calls.length;
+  await share(ABDUL);
+  assert.equal(bot.calls.length, before);
+  setting('SHOP_TAG_ENABLED', 1);
+  await share(ABDUL);
+  assert.equal(sent(ABDUL).at(-1), '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.');
+});
+
 test('an admin\'s own saved tag: one other admin could not be told just then; the next look tells them, once', async (t) => {
   const third = '999';
   const { adminIds } = src('config').access;
