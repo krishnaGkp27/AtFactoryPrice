@@ -8594,9 +8594,10 @@ function runS57() {
   const rel = (f) => path.relative(srcDir, f).split(path.sep).join('/');
   const read57 = (r) => fs.readFileSync(path.join(srcDir, r), 'utf8');
 
-  // A position lives in its own row: ONE file names the two tables and the view.
+  // A position lives in its own row: ONE file names the two tables and the view (a comment may).
+  const code57 = (f) => require('./stock-writers-scan').codeOf(fs.readFileSync(f, 'utf8'));
   const MAY_NAME = ['repositories/shopTagsRepository.js', 'db/migrations.js'];
-  const namers = files.filter((f) => /\bshop_tags\b|\bshop_tag_events\b|\bshop_places\b/.test(fs.readFileSync(f, 'utf8')))
+  const namers = files.filter((f) => /\bshop_tags\b|\bshop_tag_events\b|\bshop_places\b/.test(code57(f)))
     .map(rel).filter((r) => !MAY_NAME.includes(r));
   if (!namers.length) pass('S57.1 TAG-1: only shopTagsRepository (and the migration) names shop_tags / shop_tag_events / shop_places');
   else fail('S57.1', `the shop-tag tables are named outside the repository: ${namers.join(', ')}`);
@@ -8632,7 +8633,12 @@ function runS57() {
     pass(`S57.6 the ShopTags tab is registered and carries no position (${sheet57.HEADERS.length} columns)`);
   } else fail('S57.6', `tab ${sheet57.SHEET}; position-like headers: ${positionish.join(', ') || 'none'}; registered: ${/ShopTags/.test(schema57)}`);
 
-  const D57 = require('../src/repositories/settingsRepository').DEFAULTS;
+  // An earlier section may have put a stand-in for the Settings in the cache: the real file is read here.
+  const setPath57 = require.resolve('../src/repositories/settingsRepository');
+  const kept57 = require.cache[setPath57];
+  delete require.cache[setPath57];
+  const D57 = require(setPath57).DEFAULTS || {};
+  if (kept57) require.cache[setPath57] = kept57; else delete require.cache[setPath57];
   const want57 = { SHOP_TAG_ENABLED: 1, SHOP_TAG_NEAR_M: 50, SHOP_TAG_ROUGH_M: 100, SHOP_TAG_DRAFT_DAYS: 14, SHOP_TAG_DECIDED_DAYS: 30, SHOP_TAG_REMINDER_HOUR: 9 };
   const off57 = Object.entries(want57).filter(([k, v]) => D57[k] !== v).map(([k]) => k);
   if (!off57.length) pass('S57.7 settings: the six SHOP_TAG_* defaults');
