@@ -825,6 +825,19 @@ test('tick: a tag saved after the last morning line before its day gets a line o
   assert.deepEqual(await mornings(ABDUL, '05'), [[DELETED.replace('10-Dec-2026', '01-Jan-2027').replace('14 days', '3 days')]]);
 });
 
+test('tick: the record of the morning lines never answers: nothing is deleted, and the day goes on', async (t) => {
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
+  const jobs = src('repositories/jobRunsRepository');
+  t.mock.method(jobs, 'since', () => new Promise(() => {}));
+  ticker._internals.setWaitMs(20);
+  await put(ABDUL, { at: LONG_AGO });
+  clock = TEN;
+  const out = await tick();
+  assert.deepEqual([out.swept, statuses()], [0, ['1 saved']]);
+  assert.equal(sent(ABDUL, '🗂 1 shop tag is saved').length, 1, 'the morning line still goes out');
+});
+
 test('tick: several tags go on the same morning: the line says how many, and a later one is not counted', async (t) => {
   jobsKept(t);
   for (let i = 0; i < 5; i += 1) await put(ABDUL, { at: lagos('2026-12-21', `11:${i}0`), name: i % 2 ? 'Danjuma Stores' : 'Bello Fabrics' });

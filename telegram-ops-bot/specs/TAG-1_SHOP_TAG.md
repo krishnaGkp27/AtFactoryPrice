@@ -632,6 +632,14 @@ S57.3).
     deleted): an older card would send the tag under the customer it still names.
 20. **A card that arrives late** (the customer list of a cold start takes seconds) never takes the
     place of a screen the person opened meanwhile: it is then for tapping only.
+21. **When the tab cannot be written** the same cause is logged once an hour, and after about an hour
+    of refusals by Google (a protected tab) the admins are told once a day. A request Google never
+    answers is given up after ten minutes.
+
+Limits that stay: a customer's name on a tag is the name at the time it was picked (a merge is
+followed, a name corrected by hand on the Customers tab is not; the customer's number is right); a
+bot that is killed in the very moment between a decision and its message to the tagger does not send
+that message again (the decision stands under 📨 My sent tags).
 
 **Words that differ from the drawings of sections 3 to 5** (the drawings stay as the owner signed
 them):
