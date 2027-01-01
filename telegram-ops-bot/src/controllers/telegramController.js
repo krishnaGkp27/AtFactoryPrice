@@ -2986,7 +2986,7 @@ async function renderCustomerCard(bot, chatId, messageId, customerName, tab = 'h
       const scope = await region.viewerRegions(viewer, map.placeRegion);
       changeStore = !region.hasBought(c) && region.mayTouch(scope, c, map.placeRegion);
       // TAG-1 — one line for each approved place, and the map button for who may open it.
-      const shops = await require('../services/shopPlaces').onCustomerCard(c, viewer, chatId);
+      const shops = await require('../services/shopPlaces').onCustomerCard(c, viewer, { chatId, bot });
       if (shops.lines.length) placeLines = `\n${shops.lines.join('\n')}`;
       if (shops.map) placesOf = c.customer_id;
     }

@@ -36,7 +36,7 @@ const SHEET = 'ShopTags';
 const HEADERS = Object.freeze([
   'tag', 'status', 'customer_id', 'customer', 'shop_name', 'place_name', 'categories',
   'tagger_ticks', 'tagged_by', 'tagged_at', 'sent_at', 'decided_by', 'decided_at',
-  'reason', 'near', 'written_at',
+  'reason', 'near', 'written_at', 'removed_by', 'removed_at',
 ]);
 
 /** How long a change waits before the tab is rewritten: several changes make one write. */
@@ -141,6 +141,8 @@ function build(snapshotRows, nameOf, now) {
       text(r.reason),
       nearText(r),
       written,
+      personText(r.removedBy, nameOf),
+      when(r.removedAt),
     ]);
   }
   return out;
@@ -220,7 +222,7 @@ async function namesOf(rows) {
   const ids = new Set();
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
-    for (const id of [r.by, r.decidedBy]) {
+    for (const id of [r.by, r.decidedBy, r.removedBy]) {
       const key = text(id).trim();
       if (key) ids.add(key);
     }

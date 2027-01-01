@@ -58,7 +58,6 @@ installFakeSheets(fake);
 installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
 const controller = loadController();
 const src = (rel) => require(path.join(SRC, rel));
-const places = src('flows/shopPlacesFlow')._internals;
 const repo = src('repositories/shopTagsRepository');
 const sessionStore = src('utils/sessionStore');
 const logs = [];
@@ -136,7 +135,6 @@ test.beforeEach(() => {
   newPhone();
   PEOPLE.forEach((u) => sessionStore.clear(u));
   src('flows/shopTagFlow')._internals.screen1.clear();
-  places.asked.clear(); places.setQuickMs(0); // these taps follow each other at once; one test below is about that
 });
 
 test.afterEach(() => {
@@ -185,8 +183,9 @@ T-0001
 🏷 Cashmere, TR
 Tagged by Abdul · 31-Dec-2026 10:41
 ✅ Approved by Krishna · 31-Dec-2026 10:41
-[🗺 Show on map] [🗑 Remove this place]
-[⬅ Back] [🏠 Menu]`);
+[🗺 Show on map]
+[⬅ Back] [🏠 Menu]
+[🗑 Remove this place]`);
 
   await tap(KRISHNA, '🗺 Show on map');
   assert.equal(last(KRISHNA), `(map)
@@ -325,17 +324,17 @@ test('the answer of a removal is lost: it is looked up, told once, and the tab n
   const onTab = () => {
     const [head, ...rows] = fake._store.get('ShopTags');
     const row = Object.fromEntries(head.map((h, i) => [h, rows[0][i]]));
-    return [rows.length, row.status, row.decided_by, row.reason];
+    return [rows.length, row.status, row.decided_by, row.reason, row.removed_by, row.removed_at];
   };
   await tickOf(); // the tab is written at every start; from here on only when something changed
-  assert.deepEqual(onTab(), [1, 'approved', 'Krishna (777)', '']);
+  assert.deepEqual(onTab(), [1, 'approved', 'Krishna (777)', '', '', '']);
   await asked(MUSA, t);
   repo._internals.failNext('unknown', { op: 'remove', landed: true });
   await tap(MUSA, 'Wrong position');
   assert.match(last(MUSA), /\n🗑 Removed by Musa · Wrong position · /);
   assert.deepEqual(sees(KRISHNA), ['🗑 Musa removed a shop of Bello Fabrics · Kwari shop · T-0001 · Wrong position']);
   await tickOf();
-  assert.deepEqual(onTab(), [1, 'removed', 'Musa (888)', 'Wrong position']);
+  assert.deepEqual(onTab(), [1, 'removed', 'Krishna (777)', 'Wrong position', 'Musa (888)', '31-Dec-2026 10:41']);
   assert.equal(sees(KRISHNA).length, 1);
 });
 
@@ -521,6 +520,26 @@ test('no admin could be reached: the day is not used up, and 🔔 stays', async 
   assert.deepEqual([sees(KRISHNA).length, sees(MUSA).length], [1, 1]);
 });
 
+test('one of two admins is not reached: it is said, and the next check reaches them, once', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  await repo.claimAdminsTold([t.id]); // the first cards went out long ago
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  const send = bot.sendMessage;
+  bot.sendMessage = async (to, ...rest) => { if (String(to) === KRISHNA) throw new Error('ETELEGRAM: 502 Bad Gateway'); return send(to, ...rest); };
+  assert.equal(await tap(ABDUL, '🔔 Remind admins'), '1 of 2 admins is reminded. The bot tries again to reach the rest.');
+  bot.sendMessage = send;
+  assert.deepEqual([sees(KRISHNA).length, sees(MUSA).length], [0, 1]);
+  const asks = () => sees(KRISHNA).filter((m) => m.startsWith('🔔 Abdul asks again')).length;
+  await tickOf();
+  assert.deepEqual([asks(), sees(MUSA).filter((m) => m.startsWith('🔔')).length], [1, 1]);
+  await tickOf();
+  assert.equal(asks(), 1);
+  await repo.reject(t.id, MUSA, 'Not relevant');
+  await src('services/shopTags').closeCards(bot, await repo.get(t.id));
+  assert.ok(!sees(KRISHNA).some((m) => m.includes('Open to approve')), 'that card closes with the tag too');
+});
+
 test('an admin decides while the reminders go out: no live card is left, and the tagger reads the decision', async () => {
   const t = await place(ABDUL, BELLO, { admin: null });
   now += 2 * 3600000;
@@ -573,16 +592,16 @@ async function asked(who, t) {
 const DAY = 24 * 3600000;
 const tickOf = () => src('services/shopTagTick').tick(bot, new Date());
 
-test('a second tap in the same spot is not a choice: a reason counts only after a moment', async () => {
-  places.setQuickMs(1500);
-  const t = await place(ABDUL, BELLO);
-  await asked(KRISHNA, t);
-  now += 400;
-  assert.equal(await tap(KRISHNA, 'Wrong position'), 'Tap the reason once more.');
-  assert.equal((await repo.get(t.id)).status, 'approved');
-  now += 1500;
-  await tap(KRISHNA, 'Wrong position');
-  assert.equal((await repo.get(t.id)).status, 'removed');
+test('a second tap in the same spot removes nothing: ⬅ Keep it stands where 🗑 stood, from the top and from the bottom', async () => {
+  for (const placeName of [null, 'Kwari shop']) {
+    const t = await place(ABDUL, BELLO, { placeName });
+    await open(KRISHNA, `tgs:pi:${t.id}:c:c1:0`);
+    const rows = () => [...chat(KRISHNA).values()].at(-1).rows;
+    const at = rows().findIndex((r) => r.some((b) => b.text === '🗑 Remove this place'));
+    const fromBottom = rows().length - at;
+    await tap(KRISHNA, '🗑 Remove this place');
+    for (const row of [rows()[at], rows()[rows().length - fromBottom]]) assert.deepEqual(row.map((b) => b.text), ['⬅ Keep it']);
+  }
 });
 
 test('a removal nobody was told of is told later, once: the process stopped, or Telegram refused', async () => {
@@ -625,7 +644,7 @@ test('a removal that did not go through, and one whose outcome is not known: the
   const t = await place(ABDUL, BELLO);
   await asked(KRISHNA, t);
   repo._internals.failNext('unknown', { op: 'remove' });
-  assert.equal(await tap(KRISHNA, 'Shop closed'), 'That did not go through. Tap the reason again.');
+  assert.equal(await tap(KRISHNA, 'Shop closed'), 'It could not be confirmed. Open the place again in a minute: if it is not there, it was removed.');
   assert.match(last(KRISHNA), /^🗑 Remove Bello Fabrics/, 'the reasons stay');
   const remove = repo.remove;
   repo.remove = async () => { repo._internals.failNext('read_failed', { op: 'get' }); throw Object.assign(new repo.ShopTagError('unknown', {}), {}); };
@@ -684,6 +703,40 @@ test('two spellings of one category are two lists, and each opens its own', asyn
   }
 });
 
+test('an admin\'s older button of a tag whose place was removed: the card says both, who approved and who removed', async () => {
+  const t = await place(ABDUL, BELLO, { placeName: 'Kwari shop' });
+  await repo.remove(t.id, MUSA, 'Wrong customer');
+  await open(KRISHNA, `tgs:ao:${t.id}`);
+  assert.equal(last(KRISHNA), `🏪 T-0001 · Bello Fabrics · Kwari shop
+✅ Approved by Krishna · Cashmere · 31-Dec-2026 10:41
+🗑 Removed by Musa · Wrong customer · 31-Dec-2026 10:41
+[⬅ Waiting tags]`);
+});
+
+test('a decision the tagger could not be told of, and the place removed before the next check: both are told then', async () => {
+  const t = await place(ABDUL, BELLO);
+  await repo.remove(t.id, MUSA, 'Wrong position');
+  await repo.claimAdminsTold([t.id]);
+  now += 10 * 60000;
+  await tickOf();
+  assert.deepEqual(sees(ABDUL), ['✅ Approved by Krishna · T-0001 · Bello Fabrics · Cashmere\n🗑 Removed since then · Wrong position']);
+});
+
+test('⬅ By customer leads back to the page that customer stands on', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => customer(`m${i}`, `Shop owner ${String(i + 1).padStart(2, '0')}`));
+  fake._store.set('Customers', [...clone(SEED.Customers), ...many]);
+  src('repositories/customersRepository').invalidateCache();
+  for (const [id, name] of many) await place(ABDUL, [id, name]);
+  await open(KRISHNA, 'tgs:pg:c:0');
+  await tap(KRISHNA, 'Next ▶'); await tap(KRISHNA, 'Next ▶');
+  assert.match(last(KRISHNA), /\npage 3 of 3\n/);
+  await tap(KRISHNA, 'Shop owner 18 · 1');
+  await tap(KRISHNA, '⬅ By customer');
+  assert.match(last(KRISHNA), /\npage 3 of 3\n/);
+  await open(KRISHNA, 'tgs:pg:c:@nobody');
+  assert.match(last(KRISHNA), /\npage 1 of 3\n/, 'a customer who is not there any more: the first page');
+});
+
 test('a tagger whose only tag was removed still finds it among the sent ones', async () => {
   const t = await place(ABDUL, BELLO);
   await repo.remove(t.id, MUSA, 'Wrong position');
@@ -717,11 +770,46 @@ test('a person whose row is switched off, and a card in a group: no map button',
   await place(ABDUL, BELLO);
   const c = { customer_id: 'c1', name: 'Bello Fabrics', stores: ['Kano office'] };
   const { onCustomerCard } = src('services/shopPlaces');
-  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL, ABDUL)), [1, true]);
-  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL, '-100500')), [1, false], 'the map opens in the own chat only');
+  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL)), [1, true]);
+  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL, { chatId: '-100500' })), [1, false], 'the map opens in the own chat only');
   fake._store.set('Users', clone(SEED.Users).map((r) => (r[0] === ABDUL ? r.map((v, i) => (i === 5 ? 'inactive' : v)) : r)));
   src('repositories/usersRepository').invalidateCache();
-  assert.deepEqual(await onCustomerCard(c, ABDUL, ABDUL), { lines: [], total: 0, map: false });
+  assert.deepEqual(await onCustomerCard(c, ABDUL), { lines: [], total: 0, map: false });
+});
+
+test('a tagger with no row on the Users sheet is named on the customer\'s card as on the map', async () => {
+  fake._store.set('Users', clone(SEED.Users).filter((r) => r[0] !== MUSA));
+  src('repositories/usersRepository').invalidateCache();
+  bot.getChat = async () => ({ first_name: 'Musa', last_name: 'K' });
+  await place(MUSA, BELLO);
+  await open(ABDUL, 'cd:c:Bello Fabrics');
+  assert.ok(last(ABDUL).split('\n').includes('📍 T-0001 · Cashmere · tagged 31-Dec-2026 by Musa K'), last(ABDUL));
+  await tap(ABDUL, '🗺 Places on map');
+  assert.match(last(ABDUL), / by Musa K\n/);
+});
+
+test('a customer whose id was typed by hand and is very long: every screen opens, also for the other customers on it', async () => {
+  const LONG = `hand-typed-${'x'.repeat(60)}`;
+  fake._store.set('Customers', [...clone(SEED.Customers), customer(LONG, 'Hand Typed')]);
+  src('repositories/customersRepository').invalidateCache();
+  await place(ABDUL, BELLO);
+  const t = await place(ABDUL, DANJUMA);
+  await repo.reassignCustomer('c2', LONG, 'Hand Typed'); // as a merge does
+  await open(KRISHNA, 'tgs:pg:c:0');
+  await tap(KRISHNA, 'Hand Typed · 1');
+  assert.match(last(KRISHNA), /^👤 Hand Typed · 1 place\n/);
+  await tap(KRISHNA, 'T-0002 · 31-Dec-2026 · Cashmere');
+  await tap(KRISHNA, '🗑 Remove this place');
+  await tap(KRISHNA, '⬅ Keep it');
+  await tap(KRISHNA, '⬅ Back');
+  assert.match(last(KRISHNA), /^👤 Hand Typed · 1 place\n/, 'and back to the same list');
+  await open(KRISHNA, 'cd:c:Hand Typed');
+  assert.ok(last(KRISHNA).includes('📍 T-0002') && !last(KRISHNA).includes('Places on map'), 'the card opens; its map is under 🗂 Tagged shops');
+  assert.equal((await repo.get(t.id)).status, 'approved');
+  await repo.remove(t.id, MUSA, 'Shop closed');
+  await tap(KRISHNA, 'T-0002 · 31-Dec-2026 · Cashmere'); // an older list
+  await tap(KRISHNA, '⬅ Back');
+  assert.ok(sees(KRISHNA).some((m) => m.startsWith('🗂 Tagged shops · by customer\n') && m.includes('[Bello Fabrics · 1]')), 'nothing is left under that key: the list of customers');
 });
 
 test('long notes and five long places are more than one message holds: the notes open, without the places', async () => {

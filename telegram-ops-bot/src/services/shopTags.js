@@ -290,9 +290,10 @@ async function namesFor(ids, bot, { approver = false } = {}) {
 /** The names a tag's cards need: its tagger, its decider (approver form), the taggers near it. */
 async function namesOfTag(tag, near, bot) {
   const plain = await namesFor([tag.by, ...(near || []).map((n) => n.by)], bot);
-  const deciders = tag.decidedBy ? await namesFor([tag.decidedBy], bot, { approver: true }) : {};
+  const deciders = await namesFor([tag.decidedBy, tag.removedBy], bot, { approver: true });
   // a tagger who is also the decider keeps the plain name under their id
-  return { ...deciders, ...plain, ...(tag.decidedBy && tag.decidedBy !== tag.by ? deciders : {}) };
+  const own = { [tag.by]: plain[tag.by] };
+  return { ...plain, ...deciders, ...own };
 }
 
 /** The tags near this one (same customer), or [] when that cannot be worked out: a flag, never a refusal. */
@@ -354,7 +355,7 @@ async function retryMissed(bot) {
       if (!waiting.length) continue; // decided meanwhile, or no admin any more
       if (m.card) {
         const sent = await bot.sendMessage(m.a, m.card.text, { reply_markup: m.card.keyboard });
-        for (const t of waiting) await remember(t.id, m.a, sent, 'b');
+        for (const t of waiting) await remember(t.id, m.a, sent, m.kind || 'b');
       } else if (!(waiting[0].adminCards || []).some((c) => String(c.a) === m.a && c.k === 'n')) {
         await sendNotice(bot, waiting[0], [m.a]);
       }
@@ -475,6 +476,8 @@ async function tellAdminsWaiting(bot, tags) {
  * @returns {Promise<number>} the admins reached
  */
 async function remindAdmins(bot, tag) {
+  const admins = adminsExcept([tag.by]);
+  const failed = [];
   let reached = 0;
   try {
     const s = await settings();
@@ -482,17 +485,18 @@ async function remindAdmins(bot, tag) {
     const names = await namesOfTag(tag, near, bot);
     const card = cards.adminNotice(tag, { names, near, again: true, now: Date.now() });
     const gone = [];
-    for (const a of adminsExcept([tag.by])) {
+    for (const a of admins) {
       try {
         const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
         reached += 1;
         if (sent && sent.message_id) gone.push({ a, m: sent.message_id });
         await remember(tag.id, a, sent, 'n');
-      } catch (e) { logger.warn(`shopTags: reminder to an admin failed: ${reasonOf(e)}`); }
+      } catch (e) { failed.push(a); logger.warn(`shopTags: reminder to an admin failed: ${reasonOf(e)}`); }
     }
+    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], card, kind: 'n', tries: 0 }); // the tick tries them again
     await closeIfDecided(bot, tag.id, gone); // an admin decided while the reminders went out
   } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
-  return reached;
+  return { reached, of: admins.length };
 }
 
 /** May this person still be written to about a tag? null = the Users sheet cannot be read just now. */

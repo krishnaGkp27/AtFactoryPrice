@@ -32,6 +32,7 @@ const MENU = '🏠 Menu <act:__back__>';
 test('one line a place on the customer\'s card: by its name, or by its number', () => {
   assert.equal(cards.placeLine(place(), NAMES), 'Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by Abdul');
   assert.equal(cards.placeLine(place(unnamed), {}), 'T-0042 · Cashmere, TR · tagged 31-Dec-2026 by an employee');
+  assert.equal(cards.placeLine(place({ categories: ['Cashmere', 'Chinos', 'Gaberdine', 'Senator', 'TR'] }), NAMES), 'Kwari shop · Cashmere, Chinos, Gaberdine +2 more · tagged 31-Dec-2026 by Abdul', 'one short line');
   assert.deepEqual([cards.placeName(place()), cards.placeName(place(unnamed))], ['Kwari shop', 'T-0042 · 31-Dec-2026']);
 });
 
@@ -54,16 +55,16 @@ test('by customer, by category, by person: the words, the counts, the pages', ()
 
 test('the places of a customer name the place; of a category or a person the customer first', () => {
   is(cards.places('c', 'c1', 'Bello Fabrics', pageOf([place()])), ['👤 Bello Fabrics · 1 place', 'Tap one to open it.',
-    'Kwari shop · Cashmere, TR <tgs:pi:42:c:c1:0>', `⬅ By customer <tgs:pg:c:0> | ${MENU}`]);
+    'Kwari shop · Cashmere, TR <tgs:pi:42:c:c1:0>', `⬅ By customer <tgs:pg:c:@c1> | ${MENU}`]);
   const byWho = cards.places('p', '4242', 'Abdul', pageOf([place(unnamed)], { page: 1, pages: 2, total: 9 }));
   is(byWho, ['🧑 Abdul · 9 places', 'Tap one to open it.', 'page 2 of 2', 'Bello Fabrics · T-0042 · 31-Dec-2026 <tgs:pi:42:p:4242:1>',
-    '◀ Back <tgs:pf:p:4242:0>', `⬅ By person <tgs:pg:p:0> | ${MENU}`]);
+    '◀ Back <tgs:pf:p:4242:0>', `⬅ By person <tgs:pg:p:@4242> | ${MENU}`]);
   assert.equal(cards.places('k', 'abcd1234', 'TR', pageOf([])).text, '🏷 TR · 0 places\nNo place is left here.');
 });
 
 test('one place: who tagged it, who approved or saved it, the map, Remove, and back to its list', () => {
   is(cards.place(place(), NAMES, 'c:c1:2'), ['📍 Bello Fabrics · Kwari shop', 'T-0042', '🏷 Cashmere, TR', 'Tagged by Abdul · 31-Dec-2026 10:41', '✅ Approved by Musa · 31-Dec-2026 11:05',
-    '🗺 Show on map <tgs:pm:42> | 🗑 Remove this place <tgs:pr:42:c:c1:2>', `⬅ Back <tgs:pf:c:c1:2> | ${MENU}`]);
+    '🗺 Show on map <tgs:pm:42>', `⬅ Back <tgs:pf:c:c1:2> | ${MENU}`, '🗑 Remove this place <tgs:pr:42:c:c1:2>']);
   const own = cards.place(place({ ...unnamed, by: '888', ownAdmin: true }), NAMES, '');
   assert.equal(own.text, '📍 Bello Fabrics · T-0042 · 31-Dec-2026\n🏷 Cashmere, TR\nTagged by Musa · 31-Dec-2026 10:41\n✅ Saved by Musa · 31-Dec-2026 11:05');
   assert.equal(rowsOf(own)[1], `⬅ Back <tgs:pl> | ${MENU}`);
@@ -76,7 +77,7 @@ test('Remove asks the reason once; then the card and the other admins read who r
   assert.deepEqual(rowsOf(ask), ['Shop closed <tgs:pd:42:0:c:c1:0> | Wrong position <tgs:pd:42:1:c:c1:0>', 'Wrong customer <tgs:pd:42:2:c:c1:0> | Tagged twice <tgs:pd:42:3:c:c1:0>', '⬅ Keep it <tgs:pi:42:c:c1:0>']);
   is(cards.removed(place(gone), NAMES, 'c:c1:0'), ['📍 Bello Fabrics · Kwari shop', '🗑 Removed by Krishna · Shop closed · 02-Jan-2027 09:00', `⬅ Back <tgs:pf:c:c1:0> | ${MENU}`]);
   assert.equal(cards.removedNotice(place(gone), NAMES), '🗑 Krishna removed a shop of Bello Fabrics · Kwari shop · T-0042 · Shop closed');
-  assert.equal(cards.removedNotice(place({ ...gone, ...unnamed }), {}), '🗑 An admin removed a shop of Bello Fabrics · T-0042 · 31-Dec-2026 · Shop closed', 'its number once');
+  assert.equal(cards.removedNotice(place({ ...gone, ...unnamed }), {}), '🗑 An admin removed a shop of Bello Fabrics · T-0042 · Shop closed', 'its number once, and no day beside the reason');
 });
 
 test('from the customer\'s card: a row a place, and the map with two lines under it', () => {
@@ -90,6 +91,13 @@ test('a category is named on a button by a short key of the name as it is stored
   assert.equal(cards.categoryKey('Cashmere'), cards.categoryKey('Cashmere'));
   for (const other of ['cashmere', 'CASHMERE', 'Cashmere ', 'Chinos']) assert.notEqual(cards.categoryKey('Cashmere'), cards.categoryKey(other), other);
   assert.match(cards.categoryKey('Gaberdine: 2 × 3'), /^[0-9a-f]{8}$/);
+});
+
+test('a customer is named on a button by the id, or by a short key when the id is too long for one', () => {
+  assert.deepEqual([cards.customerKey('CUS-20261231-AB12CD34'), cards.customerKey('x'.repeat(40))], ['CUS-20261231-AB12CD34', 'x'.repeat(40)]);
+  for (const id of ['x'.repeat(41), 'ü'.repeat(21), '#12345678']) assert.match(cards.customerKey(id), /^#[0-9a-f]{8}$/, id);
+  assert.notEqual(cards.customerKey('x'.repeat(41)), cards.customerKey('x'.repeat(42)));
+  assert.deepEqual([cards.fitsButton('x'.repeat(40)), cards.fitsButton('ü'.repeat(21))], [true, false]);
 });
 
 /* ── the largest forms ── */

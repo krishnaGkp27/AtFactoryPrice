@@ -938,19 +938,20 @@ it('owed: a card or a notice nobody was sent, after the grace, until it is claim
   const aged = [[sent, 'sent_at'], ...[own, no, gone, ownGone].map((id) => [id, 'decided_at'])];
   for (const [id, field] of aged) await h.age(id, field, 120 * SECOND - INSIDE);
   assert.deepEqual(await owed(), { waiting: [], own: [], decided: [] }, 'within the grace of two minutes');
-  assert.deepEqual(await owed({ graceSec: 60 }), { waiting: [sent], own: [own], decided: [no] }, 'a shorter grace');
+  assert.deepEqual(await owed({ graceSec: 60 }), { waiting: [sent], own: [own], decided: [no, gone] }, 'a shorter grace');
   for (const [id, field] of aged) await h.age(id, field, INSIDE);
-  assert.deepEqual(await owed(), { waiting: [sent], own: [own], decided: [no] }, 'after it');
+  assert.deepEqual(await owed(), { waiting: [sent], own: [own], decided: [no, gone] }, 'after it');
   for (const [id, field] of [[sentOld, 'sent_at'], [ownOld, 'decided_at'], [yes, 'decided_at']]) await h.age(id, field, HOUR);
-  assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [ownOld, own], decided: [yes, no] }, 'the oldest first; of a removed place only the removal is told');
+  assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [ownOld, own], decided: [yes, no, gone] },
+    'the oldest first; the decision on a tag is still owed to its tagger when the place was removed since');
   assert.deepEqual((await repo.owed()).waiting[1], await repo.get(sent), 'tag views');
 
   await repo.claimAdminsTold([sent, ownOld, no]);
   await repo.claimTaggerTold(yes);
-  assert.deepEqual(await owed(), { waiting: [sentOld], own: [own], decided: [no] }, 'a claimed one is owed no longer; a decision is the tagger\'s');
+  assert.deepEqual(await owed(), { waiting: [sentOld], own: [own], decided: [no, gone] }, 'a claimed one is owed no longer; a decision is the tagger\'s');
   await repo.releaseAdminsTold([sent]);
   await repo.releaseTaggerTold(yes);
-  assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [own], decided: [yes, no] }, 'given back, it is owed again');
+  assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [own], decided: [yes, no, gone] }, 'given back, it is owed again');
 });
 
 it('owed · waiting: marked as told and no message of it on record after ten minutes: it is owed again', async (repo, h, k) => {
@@ -1064,12 +1065,12 @@ it('snapshotRows: every waiting and approved tag; a rejected or removed one for 
   await h.age(noNow, 'decided_at', 30 * DAY - INSIDE); await h.age(noOld, 'decided_at', 30 * DAY);
   await h.age(goneNow, 'removed_at', 30 * DAY - INSIDE); await h.age(goneOld, 'removed_at', 30 * DAY);
 
-  const goneTag = await repo.get(goneNow);
   const row = async (id, more) => {
     const t = await repo.get(id);
     return {
       id, status: t.status, customerId: t.customerId, customerName: t.customerName, shopName: t.shopName, placeName: t.placeName,
       categories: t.categories, hint: t.hint, by: t.by, at: t.at, sentAt: t.sentAt, decidedBy: t.decidedBy, decidedAt: t.decidedAt,
+      removedBy: t.removedBy, removedAt: t.removedAt,
       reason: null, nearM: null, nearId: null, ...more,
     };
   };
@@ -1078,9 +1079,10 @@ it('snapshotRows: every waiting and approved tag; a rejected or removed one for 
     await row(place, { nearM: 12, nearId: waiting }),
     await row(alone, {}),
     await row(noNow, { reason: 'Blurred' }),
-    await row(goneNow, { reason: 'Moved', nearM: 8, nearId: place, decidedBy: goneTag.removedBy, decidedAt: goneTag.removedAt }),
-  ], 'a removed place names who removed it, and when: that is whose reason it is');
-  assert.deepEqual([goneTag.removedBy, goneTag.decidedBy], [MUSA, KRISHNA], 'another admin than the one who approved it');
+    await row(goneNow, { reason: 'Moved', nearM: 8, nearId: place }),
+  ]);
+  const gone = (await repo.snapshotRows()).at(-1);
+  assert.deepEqual([gone.decidedBy, gone.removedBy, gone.removedAt !== null], [KRISHNA, MUSA, true], 'who approved it, and who removed it');
   const ids = async (o) => (await repo.snapshotRows(o)).map((r) => r.id);
   assert.deepEqual(await ids({ decidedDays: 31 }), [waiting, place, alone, noNow, noOld, goneNow, goneOld], 'a longer window');
   assert.deepEqual(await ids({ decidedDays: 29 }), [waiting, place, alone], 'a shorter one');
@@ -1876,7 +1878,7 @@ it('no list, no view, no count, no outcome and no trail row carries a coordinate
     owed: [answers.owed.waiting.length, answers.owed.own.length, answers.owed.decided.length], rows: answers.snapshotRows.length,
     sent: answers.sendAll.length, swept: answers.sweep.deleted.map((t) => t.id),
   };
-  assert.deepEqual(filled, { near: 12, mine: 5, waiting: 1, places: 2, owed: [1, 1, 2], rows: 5, sent: 1, swept: [draft] }, 'there was something to carry it');
+  assert.deepEqual(filled, { near: 12, mine: 5, waiting: 1, places: 2, owed: [1, 1, 3], rows: 5, sent: 1, swept: [draft] }, 'there was something to carry it');
   noPosition(assert, 'an answer', answers);
   noPosition(assert, 'the trail', await h.events());
   // The position itself is there: it is the lists that do not say it.
