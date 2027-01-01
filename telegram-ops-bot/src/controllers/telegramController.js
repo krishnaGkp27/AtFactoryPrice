@@ -2984,9 +2984,10 @@ async function renderCustomerCard(bot, chatId, messageId, customerName, tab = 'h
       const map = await region.regionMap();
       const scope = await region.viewerRegions(viewer, map.placeRegion);
       changeStore = !region.hasBought(c) && region.mayTouch(scope, c, map.placeRegion);
-      // TAG-1 — one line for each approved place, and the map button.
-      const shops = await require('../services/shopPlaces').onCustomerCard(c.customer_id);
-      if (shops.lines.length) { topLine += `\n${shops.lines.join('\n')}`; placesOf = c.customer_id; }
+      // TAG-1 — one line for each approved place, and the map button for who may open it.
+      const shops = await require('../services/shopPlaces').onCustomerCard(c, viewer);
+      if (shops.lines.length) topLine += `\n${shops.lines.join('\n')}`;
+      if (shops.map) placesOf = c.customer_id;
     }
   } catch (_) { topLine = ''; }
   const footer = _cdTabFooter(customerName, { changeStore, businessCard, placesOf });

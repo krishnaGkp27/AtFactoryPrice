@@ -4,9 +4,11 @@
  * TAG-1 step 2 — the approved places of a customer, for 👤 Customer Details.
  *
  * Who may open a place on the map (BUSINESS_RULES 30): an admin, and the
- * staff of the customer's region (rule 19) — the same test the card's
- * business card uses. Never a marketer or salesman, never a linked customer
- * or linked marketer. No position passes through this file.
+ * staff of the customer's region — the very customers the tag flow offers
+ * that person (shopTags.customerList: the person's own stores and the other
+ * stores of their city; a person with no store on the Users row has none).
+ * Never a marketer or salesman, never a linked customer or linked marketer.
+ * No position passes through this file.
  */
 
 const logger = require('../utils/logger');
@@ -29,36 +31,43 @@ function within(promise, ms, fallback) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/** May this person see where this customer's shops are? Throws when the Users sheet cannot be read. */
+async function maySee(p, customer) {
+  if (!p || p.fieldRole || !customer) return false;
+  if (p.isAdmin) return true;
+  const area = await require('./transferAudience').areaOf(p.id);
+  if (area === null) return true;
+  const customerScope = require('./customerScope');
+  return [...area.values()].some((store) => customerScope.inStore(customer, store));
+}
+
 /**
- * One line for each approved place of a customer, for the customer's card. Never throws and never
- * holds the card longer than two seconds: with no answer the card is drawn without the lines.
- * @returns {Promise<{lines: string[], total: number}>}
+ * For the customer's card: one line for each approved place, and whether the person who reads it
+ * may open the map. Never throws and never holds the card longer than two seconds: with no answer
+ * the card is drawn without the lines.
+ * @returns {Promise<{lines: string[], total: number, map: boolean}>}
  */
-async function onCustomerCard(customerId) {
-  const none = { lines: [], total: 0 };
-  if (!customerId || !repo.available()) return none;
+async function onCustomerCard(customer, viewerId) {
+  const none = { lines: [], total: 0, map: false };
+  if (!customer || !customer.customer_id || !repo.available()) return none;
   return within((async () => {
     if (!(await shopTags.enabled())) return none;
-    const list = await repo.placesOf(customerId);
+    const list = await repo.placesOf(customer.customer_id);
     if (!list.length) return none;
     const shown = list.slice(0, MAX_LINES);
     const names = await shopTags.namesFor(shown.map((t) => t.by));
     const lines = shown.map((t) => `📍 ${plainSafe(placeCards.placeLine(t, names))}`);
     if (list.length > shown.length) lines.push(`📍 …and ${list.length - shown.length} more`);
-    return { lines, total: list.length };
+    return { lines, total: list.length, map: await maySee(await shopTags.person(viewerId), customer) };
   })(), WAIT_MS, none);
 }
 
-/** The customer's row, when this person may see it (rule 19); null otherwise. Throws on a failed read. */
+/** The customer's row, when this person may see where the shops are; null otherwise. Throws on a failed read. */
 async function customerFor(p, customerId) {
   const customersRepository = require('../repositories/customersRepository');
   const want = String(customerId || '').trim();
   const c = (await customersRepository.getAll()).find((x) => String(x.customer_id).trim() === want);
-  if (!c || !p || p.fieldRole) return null;
-  const region = require('./customerRegion');
-  const map = await region.regionMap();
-  const scope = p.isAdmin ? null : await region.viewerRegions(p.id, map.placeRegion);
-  return region.mayTouch(scope, c, map.placeRegion) ? c : null;
+  return c && await maySee(p, c) ? c : null;
 }
 
-module.exports = { onCustomerCard, customerFor, _internals: { plainSafe, MAX_LINES, WAIT_MS } };
+module.exports = { onCustomerCard, customerFor, maySee, _internals: { plainSafe, MAX_LINES, WAIT_MS } };
