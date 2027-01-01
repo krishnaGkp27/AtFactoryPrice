@@ -56,11 +56,13 @@ async function person(userId) {
     if (!isAdmin) throw e; // an admin needs no Users row
   }
   const active = !!user && auth.isActiveRow(user);
+  // staff without a row of their own (Railway EMPLOYEE_IDS) may tag too; a row that says inactive wins
+  const byEnv = !user && ((config.access && config.access.employeeIds) || []).map(String).includes(id);
   return {
     id,
     isAdmin,
     user,
-    allowed: isAdmin || active,
+    allowed: isAdmin || active || byEnv,
     fieldRole: !isAdmin && active && fieldRoles.isFieldRole(user.role),
   };
 }
@@ -213,6 +215,35 @@ async function liveCustomer(customerId) {
   }
   const c = all.find((x) => String(x.customer_id).trim() === want);
   return isActiveCustomer(c) ? { ok: true, customer: c } : { ok: false, why: 'gone' };
+}
+
+/**
+ * Tags sent as NEW customers, by whether that name is on the customer list after all (the name or
+ * an alias, as the ➕ Add Contact door checks it): `listed` = [{ tag, customer }], `unlisted` =
+ * [tag]. A list that cannot be read answers neither: nothing is then said about them. Never throws.
+ */
+async function splitListed(tags) {
+  const customersRepository = require('../repositories/customersRepository');
+  const out = { listed: [], unlisted: [] };
+  try {
+    for (const t of tags || []) {
+      const c = await customersRepository.findByName(t.shopName);
+      if (isActiveCustomer(c)) out.listed.push({ tag: t, customer: c });
+      else out.unlisted.push(t);
+    }
+  } catch (e) {
+    logger.warn(`shopTags: a new customer's name could not be looked up: ${reasonOf(e)}`);
+    return { listed: [], unlisted: [] };
+  }
+  return out;
+}
+
+/** Is adding customers open (Settings CUSTOMER_CREATION_ENABLED)? An offer that could only be refused is not made. */
+async function mayAddCustomers() {
+  try {
+    const all = await require('../repositories/settingsRepository').getAll();
+    return Number(all.CUSTOMER_CREATION_ENABLED ?? 1) === 1;
+  } catch (_) { return true; }
 }
 
 /* ─────────────────────────────── categories ─────────────────────────────── */
@@ -380,12 +411,19 @@ async function tellAdminsWaiting(bot, tags) {
   return out;
 }
 
-/** Tell the person who tagged what was decided, once. Never throws. */
+/** May this person still be written to about a tag? null = the Users sheet cannot be read just now. */
+async function stillStaff(userId) {
+  try { return (await person(userId)).allowed; } catch (_) { return null; }
+}
+
+/** Tell the person who tagged what was decided, once. A person who left is told nothing. Never throws. */
 async function tellTagger(bot, tag) {
   if (!bot || !tag || tag.ownAdmin) return false;
+  const staff = await stillStaff(tag.by);
+  if (staff === null) return false; // the tick asks again
   let mine = false;
   try { mine = await repo.claimTaggerTold(tag.id); } catch (e) { claimLost('tagger', [tag.id], e); return false; }
-  if (!mine) return false;
+  if (!mine || !staff) return false;
   try {
     const names = await namesOfTag(tag, [], bot);
     await bot.sendMessage(tag.by, cards.taggerNotice(tag, names), { reply_markup: { inline_keyboard: [] } });
@@ -476,8 +514,8 @@ async function onCustomersMerged(fromId, toId, toName) {
 
 module.exports = {
   BUNDLE_FROM,
-  isRailwayAdmin, adminsExcept, person, enabled, settings,
-  reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, categories,
+  isRailwayAdmin, adminsExcept, person, stillStaff, enabled, settings,
+  reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
   tellAdminsWaiting, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged,

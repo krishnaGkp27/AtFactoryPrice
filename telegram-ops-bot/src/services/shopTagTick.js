@@ -127,8 +127,11 @@ const TELL_TRIES = 12; // an hour of ticks; a person who blocked the bot is then
 async function tellDeleted(bot, draftDays) {
   const again = [];
   for (const u of _untold) {
+    const staff = await shopTags.stillStaff(u.tag.by);
+    if (staff === false) continue; // the person left
     try {
-      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays), { reply_markup: { inline_keyboard: [] } });
+      if (staff === null) throw new Error('the staff list cannot be read');
+      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays, { isAdmin: shopTags.isRailwayAdmin(u.tag.by) }), { reply_markup: { inline_keyboard: [] } });
     } catch (e) {
       logOnce(`a deleted tag's tagger was not told: ${shopTags.reasonOf(e)}`);
       if (u.tries + 1 < TELL_TRIES) again.push({ tag: u.tag, tries: u.tries + 1 });
@@ -195,10 +198,19 @@ async function morningOnce(bot, p, s, now, out) {
   const unsent = await repo.unsentByPerson();
   const waiting = await repo.waitingCount();
   const oldest = waiting ? ((await repo.waiting({ limit: 1, offset: 0 })).rows || [])[0] : null;
+  const staff = new Map();
+  for (const u of unsent) {
+    const ok = await shopTags.stillStaff(u.by);
+    if (ok === null) throw new Error('the staff list cannot be read'); // the next tick
+    staff.set(String(u.by), ok);
+  }
   await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting });
   for (const u of unsent) {
+    if (!staff.get(String(u.by))) continue; // the person left
     const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
-    const card = cards.unsentReminder({ n: u.n, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
+    // ✅ Send all is offered only when it can send something
+    const can = await repo.counts(u.by).catch(() => ({ sendable: u.n }));
+    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
     try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
     catch (e) { logOnce(`a morning line was not delivered: ${shopTags.reasonOf(e)}`); }
   }
