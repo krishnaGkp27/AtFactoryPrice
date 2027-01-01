@@ -48,6 +48,11 @@ const MAX_NEAR_M = 1e9;
 
 /** What every admin is told, once a Lagos day, when the guard keeps the tab as it is. */
 const GUARD_NOTICE = '🏪 The ShopTags tab was NOT rewritten: the database answers with no shop tags at all, and the tab still holds rows. Check the database before anything else.';
+/** What every admin is told, once a Lagos day, when Google has refused the tab for about an hour. */
+const STUCK_NOTICE = '🏪 The ShopTags tab could not be updated for an hour, so it may show an old picture. The shop tags themselves are safe. If the tab is protected, allow the bot\'s account to edit it.';
+const FAILS_TO_TELL = 12;              // refusals in a row, one every five minutes
+const LOG_AGAIN_MS = 60 * 60 * 1000;   // the same refusal is logged once an hour, not at every look
+const STUCK_MS = 10 * 60 * 1000;       // a rewrite Google never answers does not stop the next ones for ever
 const GUARD_LOG = 'shopTagSheet: the ShopTags tab was NOT rewritten: the database answers with no shop tags at all, and the tab still holds rows';
 
 let _dirty = false;       // the tab is out of date
@@ -56,9 +61,14 @@ let _timer = null;        // the ONE armed timer
 let _timers = 0;          // timers armed since reset() (read by tests)
 let _delayMs = DELAY_MS;
 let _running = false;     // one flush at a time
+let _runningSince = 0;
+const _givenUp = new Set(); // flushes a later one took over from
+let _fails = 0;           // refusals of the tab in a row
+let _failLine = '';
+let _failLoggedAt = 0;
 let _epoch = 0;           // reset() moves it: a flush that began before a reset changes nothing after it
 let _last = null;         // { at, rows } of the last write (memory only)
-let _toldDay = '';        // the Lagos day the admins were last told that the guard held
+const _toldDay = new Map(); // a notice → the Lagos day the admins were last sent it
 
 /* ───────────────────────────── the cells (pure) ───────────────────────────── */
 
@@ -238,18 +248,18 @@ async function namesOf(rows) {
 }
 
 /**
- * Tell every admin that the guard held, once a Lagos day. The flush does not
- * wait for Telegram. When the notice reached nobody (no bot bound yet, or
- * every send failed) the day is given back, so the next time the guard holds
- * the admins are told after all.
+ * Tell every admin that the guard held, or that Google keeps refusing the tab,
+ * each once a Lagos day. The flush does not wait for Telegram. When the notice
+ * reached nobody (no bot bound yet, or every send failed) the day is given
+ * back, so the next time the admins are told after all.
  */
-function tellAdminsOnce(at) {
+function tellAdminsOnce(at, notice) {
   const day = require('../utils/formatDate').lagosDay(at);
-  if (_toldDay === day) return;
-  _toldDay = day;
-  const giveBack = () => { if (_toldDay === day) _toldDay = ''; };
+  if (_toldDay.get(notice) === day) return;
+  _toldDay.set(notice, day);
+  const giveBack = () => { if (_toldDay.get(notice) === day) _toldDay.delete(notice); };
   try {
-    const sending = require('./adminNotice').tell(GUARD_NOTICE);
+    const sending = require('./adminNotice').tell(notice);
     Promise.resolve(sending).then((res) => {
       if (res && (res.bound === false || res.sent === 0)) giveBack();
     }, giveBack);
@@ -262,7 +272,8 @@ function tellAdminsOnce(at) {
  * Rewrite the tab from the database. Never throws.
  *
  * In this order:
- *   1. one flush at a time: a call while one runs is skipped (`running`) and the tab stays marked;
+ *   1. one flush at a time: a call while one runs is skipped (`running`) and the tab stays marked; one
+ *      that was never answered is given up after ten minutes;
  *   2. not marked and not `force` → skipped (`clean`);
  *   3. no store → skipped (`no store`);
  *   4. the snapshot rows are read (Settings SHOP_TAG_DECIDED_DAYS, SHOP_TAG_NEAR_M);
@@ -271,22 +282,31 @@ function tellAdminsOnce(at) {
  *      told once a Lagos day (`empty database`). The one cell A2 is the only
  *      thing this file ever reads from the tab;
  *   6. the people are named, the tab is built and written as ONE request;
- *   7. anything that throws → one WARN line, the mark is kept (`failed`): a
- *      whole rewrite is idempotent, the next flush repairs the tab.
+ *   7. anything that throws → one WARN line (the same one once an hour), the mark is kept
+ *      (`failed`): a whole rewrite is idempotent, the next flush repairs the tab. After an
+ *      hour of refusals by the sheet the admins are told, once a Lagos day.
  *
  * @param {{force?: boolean, now?: Date}} [opts] `force`: write even when nothing was marked
  * @returns {Promise<{wrote: number}|{skipped: 'running'|'clean'|'no store'|'empty database'|'failed'}>}
  */
 async function flush(opts) {
-  if (_running) return { skipped: 'running' };
+  if (_running) {
+    if (Date.now() - _runningSince < STUCK_MS) return { skipped: 'running' };
+    logger.warn('shopTagSheet: an earlier rewrite of the tab was never answered; it is given up');
+    _givenUp.add(_epoch);
+    _epoch += 1; // what it still does changes nothing here
+    _running = false;
+  }
   const force = !!(opts && opts.force);
   if (!_dirty && !force) return { skipped: 'clean' };
   _running = true;
+  _runningSince = Date.now();
   const epoch = _epoch;
   const marks = _marks;
   let fromStore = true;
+  let at = null;
   try {
-    const at = instantOf(opts && opts.now);
+    at = instantOf(opts && opts.now);
     const repo = require('../repositories/shopTagsRepository');
     if (!repo.available()) return { skipped: 'no store' };
     fromStore = false;
@@ -309,7 +329,7 @@ async function flush(opts) {
         if (epoch === _epoch) {
           if (_marks === marks) _dirty = false;
           logger.warn(GUARD_LOG);
-          tellAdminsOnce(at);
+          tellAdminsOnce(at, GUARD_NOTICE);
         }
         return { skipped: 'empty database' };
       }
@@ -328,13 +348,25 @@ async function flush(opts) {
     if (epoch === _epoch) {
       if (_marks === marks) _dirty = false;
       _last = { at: at.toISOString(), rows: rows.length };
+      _fails = 0;
+      _failLine = '';
     }
     return { wrote: rows.length };
   } catch (e) {
-    logger.warn(`shopTagSheet: ${failureText(e, fromStore)}`);
+    const line = failureText(e, fromStore);
+    if (line !== _failLine || Date.now() - _failLoggedAt >= LOG_AGAIN_MS) {
+      logger.warn(`shopTagSheet: ${line}`);
+      _failLine = line;
+      _failLoggedAt = Date.now();
+    }
+    if (!fromStore && epoch === _epoch) {
+      _fails += 1;
+      if (_fails >= FAILS_TO_TELL) tellAdminsOnce(at, STUCK_NOTICE);
+    }
     return { skipped: 'failed' };
   } finally {
     if (epoch === _epoch) _running = false;
+    else if (_givenUp.delete(epoch)) markDirty(); // it ended after all: its old picture may stand over the newer one
   }
 }
 
@@ -356,8 +388,13 @@ function reset() {
   _dirty = false;
   _marks = 0;
   _running = false;
+  _runningSince = 0;
+  _givenUp.clear();
+  _fails = 0;
+  _failLine = '';
+  _failLoggedAt = 0;
   _last = null;
-  _toldDay = '';
+  _toldDay.clear();
   _delayMs = DELAY_MS;
   _epoch += 1;
 }
@@ -371,7 +408,7 @@ function setDelay(ms) {
 
 /** Where the module stands. */
 function state() {
-  return { dirty: _dirty, armed: !!_timer, running: _running, marks: _marks, timers: _timers, delayMs: _delayMs, toldDay: _toldDay };
+  return { dirty: _dirty, armed: !!_timer, running: _running, marks: _marks, timers: _timers, delayMs: _delayMs, toldDay: _toldDay.get(GUARD_NOTICE) || '' };
 }
 
 module.exports = {
@@ -382,5 +419,5 @@ module.exports = {
   markDirty,
   flush,
   lastWrite,
-  _internals: { build, reset, setDelay, state },
+  _internals: { build, reset, setDelay, age: (ms) => { _runningSince -= ms; _failLoggedAt -= ms; }, state },
 };

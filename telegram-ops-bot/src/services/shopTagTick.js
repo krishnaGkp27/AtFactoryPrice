@@ -33,7 +33,7 @@ const GRACE_SEC = 120;
 const GIVE_UP_MS = 3 * 24 * 3600 * 1000; // a notice nobody could be sent for this long is not tried for ever
 const OPEN_HOURS = 24;
 const LAST_HOUR = 18; // no deletion and no morning line from 18:00 Lagos (what is owed goes out at any hour)
-const WAIT_MS = 8000;
+let _waitMs = 8000;
 const NEVER_DAYS = 100000; // for the store, when a saved tag is never deleted (Settings SHOP_TAG_DRAFT_DAYS = 0)
 const JOB_SWEEP = 'shop_tag_sweep';
 const JOB_MORNING = 'shop_tag_morning';
@@ -66,7 +66,7 @@ function logOnce(line) {
  */
 async function bringTables() {
   try {
-    const res = await require('../db/migrations').migrate();
+    const res = await answered(require('../db/migrations').migrate(), 60 * 1000, 'the database');
     if (res && res.applied.length) logger.info(`shopTagTick: migrations applied late: ${res.applied.join(', ')}`);
   } catch (e) { logOnce(`the migrations could not be run: ${shopTags.reasonOf(e)}`); }
 }
@@ -80,20 +80,22 @@ function within(promise, ms, fallback) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/** The same where there is nothing to fall back on: no answer is an error, and the caller does nothing. */
+function answered(promise, ms, who) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${who} did not answer`)), ms); if (timer.unref) timer.unref(); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 let _callMs = 30 * 1000;
 /** The bot, each call of it limited: one that never answers must not keep the people behind it from their line. */
 function limited(bot) {
   return new Proxy(bot, {
     get(target, name) {
       const f = target[name];
-      if (typeof f !== 'function') return f;
-      return (...a) => {
-        let timer;
-        return Promise.race([
-          f.apply(target, a),
-          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Telegram did not answer')), _callMs); if (timer.unref) timer.unref(); }),
-        ]).finally(() => clearTimeout(timer));
-      };
+      return typeof f === 'function' ? (...a) => answered(f.apply(target, a), _callMs, 'Telegram') : f;
     },
   });
 }
@@ -101,14 +103,14 @@ function limited(bot) {
 async function doneOn(job, day) {
   if (_doneDay[job] === day) return true;
   const jobRuns = require('../repositories/jobRunsRepository');
-  if (await within(jobRuns.hasOk(job, day), WAIT_MS, false)) { _doneDay[job] = day; return true; }
+  if (await within(jobRuns.hasOk(job, day), _waitMs, false)) { _doneDay[job] = day; return true; }
   return false;
 }
 
 async function markDone(job, day, detail) {
   _doneDay[job] = day;
   const jobRuns = require('../repositories/jobRunsRepository');
-  await within(jobRuns.record(job, day, 'ok', detail || {}), WAIT_MS, null);
+  await within(jobRuns.record(job, day, 'ok', detail || {}), _waitMs, null);
 }
 
 function lagosParts(now) {
@@ -229,7 +231,7 @@ let _heldDay = '';
  * a number made smaller must not delete what was promised ten more days. Throws when it cannot be asked.
  */
 async function warned(tags, draftDays, day, now) {
-  const runs = await require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000));
+  const runs = await answered(require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000)), _waitMs, 'job_runs');
   if (!runs) return true; // no record of jobs at all (no database): nothing to go by
   // the driver hands a DATE over as that day's midnight on the machine's own clock
   const two = (n) => String(n).padStart(2, '0');
@@ -389,7 +391,8 @@ function _reset() {
   _maybeDays = 0;
   _heldDay = '';
   _callMs = 30 * 1000;
+  _waitMs = 8000;
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 
-module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC, setCallMs: (ms) => { _callMs = ms; } } };
+module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC, setCallMs: (ms) => { _callMs = ms; }, setWaitMs: (ms) => { _waitMs = ms; } } };

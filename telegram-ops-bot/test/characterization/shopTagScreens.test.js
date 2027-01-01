@@ -447,14 +447,16 @@ test('in a search "Stock 9006" goes to its own door too, but a customer on the l
   await say(ABDUL, 'order point'); assert.equal(last(ABDUL), who('🔎 "order point": 1 found. Tap the customer, or type again.', '[Order Point]', '[✖ Clear search]'));
 });
 
-test('a name over 80 characters is refused in words and the step waits; 80 is taken', async () => {
-  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '🆕 New customer');
-  await say(ABDUL, 'B'.repeat(81));
-  assert.deepEqual(sees(ABDUL), [ACK, NEW, 'That is too long: 80 characters at most. Type it again.']);
-  assert.equal(row(1).shop, null);
-  await say(ABDUL, 'B'.repeat(80));
-  assert.equal(last(ABDUL), check({ is: `👤 New customer: "${'B'.repeat(80)}"` }));
-});
+for (const [what, longest] of [['80 is taken', 'B'.repeat(80)], ['a sign counts as one character', `${'B'.repeat(79)}🧵`]]) {
+  test(`a name over 80 characters is refused in words and the step waits; ${what}`, async () => {
+    await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '🆕 New customer');
+    await say(ABDUL, `${longest}B`);
+    assert.deepEqual(sees(ABDUL), [ACK, NEW, 'That is too long: 80 characters at most. Type it again.']);
+    assert.equal(row(1).shop, null);
+    await say(ABDUL, longest);
+    assert.equal(last(ABDUL), check({ is: `👤 New customer: "${longest}"` }));
+  });
+}
 
 /* ── on the check card ─────────────────────────────────────────────── */
 
@@ -464,7 +466,8 @@ walk('✏️ Name this place: typed, over 60 characters, changed, cancel, ⬅ Ba
   await tagged(ABDUL);
   await tap(ABDUL, '✏️ Name this place'); assert.deepEqual(sees(ABDUL), [ACK, ask()]);
   await say(ABDUL, 'K'.repeat(61)); assert.deepEqual(sees(ABDUL), [ACK, ask(), 'That is too long: 60 characters at most. Type it again.']);
-  await say(ABDUL, 'Kwari shop'); assert.equal(last(ABDUL), named);
+  await say(ABDUL, `${'K'.repeat(59)}🧵`); assert.equal(last(ABDUL), check({ place: `${'K'.repeat(59)}🧵` }), 'a sign counts as one character');
+  await tap(ABDUL, '✏️ Name this place'); await say(ABDUL, 'Kwari shop'); assert.equal(last(ABDUL), named);
   await tap(ABDUL, '✏️ Name this place'); assert.equal(last(ABDUL), ask('Now: Kwari shop', '[🧹 No name]'));
   await say(ABDUL, 'cancel'); assert.equal(last(ABDUL), named, 'a typed cancel changes nothing');
   await tap(ABDUL, '✏️ Name this place'); await tap(ABDUL, '⬅ Back'); assert.equal(last(ABDUL), named, '⬅ Back changes nothing');

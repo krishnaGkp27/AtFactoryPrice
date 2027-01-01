@@ -117,11 +117,13 @@ const fake = createFakeSheets({ Settings: [SETTINGS_HEADER], Users: USERS });
 const writes = [];       // every replaceTab call
 const reads = [];        // every readRange call, as `Tab!range`
 let failWrite = null;    // the next replaceTab throws this
+let holdWrite = null;    // the next replaceTab is answered only when this is
 let failReadOf = null;   // a tab whose next read throws
 const realReplace = fake.replaceTab.bind(fake);
 fake.replaceTab = async (sheet, rows) => {
   writes.push({ sheet, rows: rows.map((r) => [...r]) });
   if (failWrite) { const e = failWrite; failWrite = null; throw e; }
+  if (holdWrite) { const held = holdWrite; holdWrite = null; await held; }
   return realReplace(sheet, rows);
 };
 const realRead = fake.readRange.bind(fake);
@@ -197,6 +199,7 @@ test.beforeEach(() => {
   reads.length = 0;
   logged.length = 0;
   failWrite = null;
+  holdWrite = null;
   failReadOf = null;
   settingsRepository.invalidateCache();
   usersRepository.invalidateCache();
@@ -581,7 +584,59 @@ test('a failing count of sent tags, and a store that answers with no list, fail 
   assert.equal(writes.length, 0);
   assert.deepEqual(tabNow(), OLD_TAB());
   assert.equal(state().dirty, true);
-  assert.deepEqual(warns(), ['shopTagSheet: shop tags: read_failed', 'shopTagSheet: the store answered with no list of rows', 'shopTagSheet: the store answered with no list of rows']);
+  assert.deepEqual(warns(), ['shopTagSheet: shop tags: read_failed', 'shopTagSheet: the store answered with no list of rows'], 'the same cause is logged once an hour');
+});
+
+const REFUSED = 'You are trying to edit a protected cell or object.';
+const STUCK = '🏪 The ShopTags tab could not be updated for an hour, so it may show an old picture. The shop tags themselves are safe. If the tab is protected, allow the bot\'s account to edit it.';
+
+test('Google refuses the tab for good: one line an hour in the log, and after twelve refusals the admins are told once a day', async () => {
+  store.rows = ROWS();
+  sheet.markDirty();
+  const refused = async (now = NOW) => { failWrite = new Error(REFUSED); assert.deepEqual(await sheet.flush({ now }), { skipped: 'failed' }); await settle(); };
+  for (let i = 0; i < 11; i += 1) await refused();
+  assert.deepEqual(warns(), [`shopTagSheet: ${REFUSED}`]);
+  assert.deepEqual(toldTo(bot), []);
+  await refused(); await refused();
+  assert.deepEqual(toldTo(bot), [`777|${STUCK}`, `888|${STUCK}`]);
+  sheet._internals.age(61 * 60 * 1000);
+  await refused(new Date(NOW.getTime() + 24 * 3600 * 1000));
+  assert.equal(warns().length, 2, 'an hour later the line is written again');
+  assert.equal(toldTo(bot).length, 4, 'and on the next day the admins are told again');
+  assert.deepEqual(await sheet.flush({ now: NOW }), { wrote: 3 });
+  sheet.markDirty();
+  await refused();
+  assert.equal(toldTo(bot).length, 4, 'a write that went through starts the count again');
+  assert.equal(warns().length, 3);
+});
+
+test('a database that cannot be read is not a refusal of the tab: the admins are not told to look at the tab', async () => {
+  sheet.markDirty();
+  for (let i = 0; i < 15; i += 1) {
+    store.failSnapshot = Object.assign(new Error('shop tags: unavailable'), { name: 'ShopTagError' });
+    assert.deepEqual(await sheet.flush({ now: NOW }), { skipped: 'failed' });
+  }
+  await settle();
+  assert.deepEqual(toldTo(bot), []);
+});
+
+test('a rewrite Google never answers is given up after ten minutes: the next one writes; if the old one ends after all, the tab is written once more', async () => {
+  store.rows = ROWS();
+  sheet.markDirty();
+  let answer;
+  holdWrite = new Promise((resolve) => { answer = resolve; });
+  const old = sheet.flush({ now: NOW });
+  await waitFor(() => writes.length === 1, 'the write to be under way');
+  sheet._internals.age(9 * 60 * 1000);
+  assert.deepEqual(await sheet.flush({ now: NOW }), { skipped: 'running' });
+  sheet._internals.age(2 * 60 * 1000);
+  assert.deepEqual(await sheet.flush({ now: NOW }), { wrote: 3 });
+  assert.deepEqual(tabNow(), TABLE());
+  assert.deepEqual([state().dirty, state().running], [false, false]);
+  assert.deepEqual(warns(), ['shopTagSheet: an earlier rewrite of the tab was never answered; it is given up']);
+  answer();
+  await old;
+  assert.deepEqual([state().dirty, state().running], [true, false], 'its older picture may stand there now');
 });
 
 test('a failing write: the tab keeps what it held, the mark is kept, and the next flush writes', async () => {
