@@ -120,18 +120,56 @@ async function sendOwed(bot, out, now) {
 
 /* ─────────────────────────────── 2. the sweep ─────────────────────────────── */
 
-async function sweepOnce(bot, p, s, out) {
-  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
-  if (await doneOn(JOB_SWEEP, p.day)) return;
-  const res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
-  await markDone(JOB_SWEEP, p.day, { deleted: (res.deleted || []).length, opened: res.opened || 0 });
-  for (const t of res.deleted || []) {
-    out.swept += 1;
+/** Deleted tags whose person was not told yet: nothing is deleted in silence, so the next ticks try again. */
+let _untold = [];
+const TELL_TRIES = 12; // an hour of ticks; a person who blocked the bot is then left alone
+
+async function tellDeleted(bot, draftDays) {
+  const again = [];
+  for (const u of _untold) {
     try {
-      await bot.sendMessage(t.by, cards.sweptNotice(t, s.draftDays), { reply_markup: { inline_keyboard: [] } });
-    } catch (e) { logOnce(`a deleted tag's tagger was not told: ${e && e.message}`); }
+      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays), { reply_markup: { inline_keyboard: [] } });
+    } catch (e) {
+      logOnce(`a deleted tag's tagger was not told: ${e && e.message}`);
+      if (u.tries + 1 < TELL_TRIES) again.push({ tag: u.tag, tries: u.tries + 1 });
+    }
   }
-  if ((res.deleted || []).length) shopTags.markSheetDirty();
+  _untold = again;
+}
+
+/** The saved tags the sweep is about to delete, read before it: its answer can be lost. */
+async function expiring(draftDays, now) {
+  const before = now - draftDays * 86400000 + 3600000;
+  const old = (at) => new Date(at).getTime() <= before;
+  const out = [];
+  for (const u of (await repo.unsentByPerson()).filter((x) => old(x.oldestAt))) {
+    const rows = (await repo.mine(u.by, { statuses: ['saved'], limit: 200 })).rows;
+    out.push(...rows.filter((t) => old(t.at)));
+  }
+  return out;
+}
+
+async function sweepOnce(bot, p, s, now, out) {
+  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
+  if (_untold.length) await tellDeleted(bot, s.draftDays);
+  if (await doneOn(JOB_SWEEP, p.day)) return;
+  const about = await expiring(s.draftDays, now);
+  let deleted = [];
+  let opened = 0;
+  try {
+    const res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
+    deleted = res.deleted || [];
+    opened = res.opened || 0;
+  } catch (e) {
+    if (!e || e.kind !== 'unknown') throw e;
+    for (const t of about) if (!(await repo.get(t.id))) deleted.push(t);
+    if (!deleted.length) throw e; // it did not land: the next tick does it
+  }
+  await markDone(JOB_SWEEP, p.day, { deleted: deleted.length, opened });
+  out.swept += deleted.length;
+  _untold.push(...deleted.map((tag) => ({ tag, tries: 0 })));
+  await tellDeleted(bot, s.draftDays);
+  if (deleted.length) shopTags.markSheetDirty();
 }
 
 /* ─────────────────────────────── 3. the morning lines ─────────────────────────────── */
@@ -190,7 +228,7 @@ async function tick(bot, { now = new Date() } = {}) {
     const s = await shopTags.settings();
     const steps = [
       ['owed', () => sendOwed(bot, out, at.getTime())],
-      ['sweep', () => sweepOnce(bot, p, s, out)],
+      ['sweep', () => sweepOnce(bot, p, s, at.getTime(), out)],
       ['morning', () => morningOnce(bot, p, s, at, out)],
       ['snapshot', () => snapshot(p, at, out)],
     ];
@@ -227,6 +265,7 @@ function _reset() {
   _running = false;
   _lastLog = '';
   _bootSnapshot = false;
+  _untold = [];
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 

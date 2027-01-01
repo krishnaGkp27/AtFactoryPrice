@@ -299,6 +299,16 @@ function claimLost(kind, ids, e) {
   logger.warn(`shopTags: a claim failed: ${e && e.message}`);
 }
 
+/** Cards that went out while an admin was deciding the same tag were not on record then: they are closed here. */
+async function closeIfDecided(bot, id, sent) {
+  const now = await repo.get(id).catch(() => null);
+  if (!now || now.status === 'waiting' || !sent.length) return;
+  const text = cards.decidedText(now, await namesOfTag(now, [], bot));
+  for (const c of sent) {
+    try { await bot.editMessageText(text, { chat_id: c.a, message_id: c.m, reply_markup: { inline_keyboard: [] } }); } catch (_) { /* gone */ }
+  }
+}
+
 /**
  * Tell every other admin that tags wait. Claimed first (so the tick and a live Send never both
  * send), recorded per card, and given back for each tag NOBODY could be told of, so the tick tries
@@ -332,18 +342,26 @@ async function tellAdminsWaiting(bot, tags) {
         catch (e) { logger.warn(`shopTags: bundle to admin failed: ${e && e.message}`); }
       }
     } else {
-      for (const tag of mine) {
+      for (const read of mine) {
+        // as it stands NOW: an admin may have found it in the waiting list and decided already
+        const tag = await repo.get(read.id);
+        if (!tag || tag.status !== 'waiting') { untold.delete(read.id); continue; }
         const near = await nearOf(tag, s.nearM);
         const names = await namesOfTag(tag, near, bot);
         const card = cards.adminNotice(tag, { names, near });
+        const gone = [];
         for (const a of admins) {
           try {
             const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
             out.reached += 1;
             untold.delete(tag.id);
-            if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
+            if (sent && sent.message_id) {
+              gone.push({ a, m: sent.message_id });
+              await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
+            }
           } catch (e) { logger.warn(`shopTags: card to admin failed: ${e && e.message}`); }
         }
+        await closeIfDecided(bot, tag.id, gone);
       }
     }
   } catch (e) {

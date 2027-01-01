@@ -544,7 +544,8 @@ async function doSendAll(bot, chatId, p, messageId, toast) {
     for (const t of before) { const now = await repo.get(t.id); if (now && now.status !== 'saved') landed.push({ id: now.id }); }
     return landed.sort((a, b) => a.id - b.id);
   });
-  const c = await repo.counts(p.id);
+  let c = { saved: 0, sendable: 0 };
+  try { c = await repo.counts(p.id); } catch (e) { if (!sent.length) throw e; } // what was sent is said all the same
   if (!sent.length && c.sendable) {
     // the answer was lost and they read as they did: the card that sends them stays
     await toast('They are not sent yet. Tap ✅ Send all again.', true);
@@ -689,8 +690,9 @@ async function refreshAdminNotices(bot, tag) {
 
 async function showWaitingList(bot, chatId, p, page, messageId) {
   const s = sessionStore.get(p.id);
-  // Take the Approvals session over: its janitor would later delete this message as its own card.
-  if (s && s.type !== SESSION_TYPE) sessionStore.clear(p.id, 'cancelled');
+  // Opened from 🛂 Approvals' own card: that session ends, or its janitor would later delete this
+  // message as its own. Another flow the admin has open elsewhere is left alone.
+  if (s && s.type !== SESSION_TYPE && messageId && s.flowMessageId === messageId) sessionStore.clear(p.id, 'cancelled');
   const pg = await repoPage((offset) => repo.waiting({ limit: PER, offset }), page);
   const names = await shopTags.namesFor(pg.items.map((t) => t.by), bot);
   await put(bot, chatId, cards.waitingList(pg, names, Date.now()), { messageId });
