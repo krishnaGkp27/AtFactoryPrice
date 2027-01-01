@@ -606,6 +606,25 @@ const PG = {
     return true;
   },
 
+  async positionWait(q, by, messageId, openSec, windowSec) {
+    const r = await q(`
+      SELECT EXISTS (SELECT 1 FROM shop_tags
+                      WHERE tagged_by = $1::bigint AND status = 'open'
+                        AND tagged_at > now() - ($3::double precision * interval '1 second')) AS open,
+             (SELECT s.id FROM shop_tags s
+               WHERE s.tagged_by = $1::bigint AND s.status = 'saved'
+                 AND s.await_position_at > now() - ($4::double precision * interval '1 second')
+               ORDER BY s.await_position_at DESC, s.id DESC LIMIT 1) AS armed_id,
+             (SELECT t.id FROM shop_tags t
+               WHERE t.tagged_by = $1::bigint AND t.tg_message_id = $2::bigint) AS taken_id,
+             EXISTS (SELECT 1 FROM shop_tags
+                      WHERE tagged_by = $1::bigint AND tagged_at > now() - interval '12 hours') AS opened_today`,
+    [by, messageId, openSec, windowSec]);
+    const x = rowsOf(r)[0] || {};
+    const idOr = (v) => (v === null || v === undefined ? null : Number(v));
+    return { open: x.open === true, armedId: idOr(x.armed_id), takenId: idOr(x.taken_id), openedToday: x.opened_today === true };
+  },
+
   async takePosition(q, a) {
     const seen = async () => {
       const r = await q('SELECT id, status FROM shop_tags WHERE tagged_by = $1::bigint AND tg_message_id = $2::bigint',
@@ -1296,6 +1315,21 @@ const MEM = {
     return true;
   },
 
+  positionWait(by, messageId, openSec, windowSec) {
+    const at = nowMs();
+    const own = _rows.filter((r) => r.tagged_by === by);
+    const armed = own
+      .filter((r) => r.status === 'saved' && given(r.await_position_at) && ms(r.await_position_at) > at - (windowSec * 1000))
+      .sort((x, y) => (ms(y.await_position_at) - ms(x.await_position_at)) || (y.id - x.id))[0];
+    const taken = messageId === null ? null : own.find((r) => r.tg_message_id === messageId);
+    return {
+      open: own.some((r) => r.status === 'open' && ms(r.tagged_at) > at - (openSec * 1000)),
+      armedId: armed ? armed.id : null,
+      takenId: taken ? taken.id : null,
+      openedToday: own.some((r) => ms(r.tagged_at) > at - (12 * 3600 * 1000)),
+    };
+  },
+
   takePosition(a) {
     const at = nowMs();
     const dup = _rows.find((r) => r.tagged_by === a.by && r.tg_message_id === a.messageId);
@@ -1683,6 +1717,29 @@ async function openWait(by) {
  */
 async function armPosition(id, by) {
   return call('write', 'armPosition', () => [tagId(id), asId(by, 'by')]);
+}
+
+/**
+ * What a position message of this person would meet, WITHOUT taking it (so a
+ * message nobody asked for is answered, or left alone, before its position is
+ * read): `open` = the tile waits for one; `armedId` = the saved tag that waits
+ * for a new one; `takenId` = the tag this very message made already;
+ * `openedToday` = the person used the tile in the last 12 hours. The windows
+ * are `takePosition`'s: give both the same numbers.
+ * @param {string|number} by
+ * @param {{messageId?: number, replaceWindowMin?: number, openMaxHours?: number}} [o]
+ * @returns {Promise<{open: boolean, armedId: number|null, takenId: number|null, openedToday: boolean}>}
+ */
+async function positionWait(by, o) {
+  return call('read', 'positionWait', () => {
+    const a = o || {};
+    return [
+      asId(by, 'by'),
+      a.messageId === undefined || a.messageId === null ? null : wholeIn(a.messageId, 1, Number.MAX_SAFE_INTEGER, 'messageId'),
+      numberIn(a.openMaxHours === undefined ? 24 : a.openMaxHours, 0, 1e6, 'openMaxHours') * 3600,
+      numberIn(a.replaceWindowMin === undefined ? 30 : a.replaceWindowMin, 0, 1e6, 'replaceWindowMin') * 60,
+    ];
+  });
 }
 
 /**
@@ -2171,7 +2228,7 @@ function limits(patch) {
 
 module.exports = {
   available,
-  openWait, armPosition, takePosition,
+  openWait, armPosition, positionWait, takePosition,
   get, positionOf, near, mine, counts, waiting, waitingCount, savedCounts,
   placeCounts, placesOf, placesList, placeSummary, owed, unsentByPerson, snapshotRows, everSent,
   setCustomer, setShop, setPlaceName, setOptions, toggleHint, del, setUi,

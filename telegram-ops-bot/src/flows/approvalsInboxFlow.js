@@ -316,7 +316,6 @@ async function recentDecided() {
   }
 }
 
-/** DEC-1 — the category chip, shared by the normal and empty-queue screens. */
 /**
  * TAG-1 — the row for waiting shop tags, or null when none waits (hidden at
  * zero, like every group) or the feature is off. The count never holds the
@@ -334,6 +333,7 @@ async function shopTagRow() {
   }
 }
 
+/** DEC-1 — the category chip, shared by the normal and empty-queue screens. */
 function decidedChipRow(decided) {
   const ok = decided.filter((r) => String(r.status).toLowerCase() === 'approved').length;
   return {

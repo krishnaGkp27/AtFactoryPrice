@@ -27,6 +27,7 @@ const cards = require('./shopTagCards');
 const TICK_MS = 5 * 60 * 1000;
 const FIRST_TICK_MS = 45 * 1000;
 const GRACE_SEC = 120;
+const GIVE_UP_MS = 3 * 24 * 3600 * 1000; // a notice nobody could be sent for this long is not tried for ever
 const OPEN_HOURS = 24;
 const LAST_HOUR = 18; // nothing is sent by the tick from 18:00 Lagos
 const WAIT_MS = 8000;
@@ -86,7 +87,10 @@ async function isWorkingDay(weekday) {
 
 /* ─────────────────────────────── 1. what is owed ─────────────────────────────── */
 
-async function sendOwed(bot, out) {
+/** Was this decided so long ago that the notice is given up (the person left, or blocked the bot)? */
+const tooOld = (at, now) => { const t = new Date(at || 0).getTime(); return Number.isFinite(t) && now - t > GIVE_UP_MS; };
+
+async function sendOwed(bot, out, now) {
   const owed = await repo.owed({ graceSec: GRACE_SEC });
   const byTagger = new Map();
   for (const t of owed.waiting || []) {
@@ -98,8 +102,17 @@ async function sendOwed(bot, out) {
     const r = await shopTags.tellAdminsWaiting(bot, tags);
     if (r.reached) out.owed += tags.length;
   }
-  for (const t of owed.own || []) if (await shopTags.tellAdminsOwnSave(bot, t)) out.owed += 1;
-  for (const t of owed.decided || []) if (await shopTags.tellTagger(bot, t)) out.owed += 1;
+  // What cannot be delivered for three days is marked as told: a person who blocked the bot would
+  // otherwise be tried every five minutes for ever and crowd out the ones behind them. The decision
+  // stays on their 📨 My sent tags.
+  for (const t of owed.own || []) {
+    if (tooOld(t.decidedAt, now)) { await repo.claimAdminsTold([t.id]); logOnce('an own-save notice was given up after three days'); continue; }
+    if (await shopTags.tellAdminsOwnSave(bot, t)) out.owed += 1;
+  }
+  for (const t of owed.decided || []) {
+    if (tooOld(t.decidedAt, now)) { await repo.claimTaggerTold(t.id); logOnce('a decision notice was given up after three days'); continue; }
+    if (await shopTags.tellTagger(bot, t)) out.owed += 1;
+  }
 }
 
 /* ─────────────────────────────── 2. the sweep ─────────────────────────────── */
@@ -171,7 +184,7 @@ async function tick(bot, { now = new Date() } = {}) {
     const p = lagosParts(at);
     const s = await shopTags.settings();
     const steps = [
-      ['owed', () => sendOwed(bot, out)],
+      ['owed', () => sendOwed(bot, out, at.getTime())],
       ['sweep', () => sweepOnce(bot, p, s, out)],
       ['morning', () => morningOnce(bot, p, s, at, out)],
       ['snapshot', () => snapshot(p, at, out)],
