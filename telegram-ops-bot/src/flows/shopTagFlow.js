@@ -938,9 +938,10 @@ async function showNamePicker(bot, chatId, p, tag, mode, { messageId = null, fre
     list = { failed: true };
   }
   const typed = mayType(p.id);
-  const cardId = await put(bot, chatId, cards.namePicker(tag, list, verbs, { typed }), { messageId, fresh, oldId });
-  if (mode === 'an' && cardId !== messageId) await recordCard(tag.id, p.id, cardId, 'o');
-  if (typed) armStep(p.id, chatId, mode, { tagId: tag.id, cardId, q: list.pg ? q : '', page: list.pg ? list.pg.page : 0 });
+  const card = cards.namePicker(tag, list, verbs, { typed });
+  const at = { messageId, fresh, oldId };
+  const cardId = mode === 'an' ? await putAdmin(bot, chatId, p, tag.id, card, at) : await put(bot, chatId, card, at);
+  if (typed && cardId) armStep(p.id, chatId, mode, { tagId: tag.id, cardId, q: list.pg ? q : '', page: list.pg ? list.pg.page : 0 });
   return !list.failed;
 }
 
@@ -1049,14 +1050,15 @@ const sawMap = (tag, adminId) => ((tag && tag.adminCards) || []).some((c) => c &
 /**
  * Redraw an admin's card of a tag. Telegram may answer an edit with a NEW message: that one goes on
  * record too. Another admin may have decided in the same second and closed this card before it was
- * drawn: it is read again, and says so.
+ * drawn: it is read again, and says so. → the message it stands on, or null when it was decided.
  */
 async function putAdmin(bot, chatId, p, tagId, card, at) {
   const id = await put(bot, chatId, card, at);
   if (id !== at.messageId) await recordCard(tagId, p.id, id, 'o');
   const now = await repo.get(tagId).catch(() => null);
-  if (now && now.status !== 'waiting') await adminTag(bot, chatId, p, tagId, id, async () => {});
-  return id;
+  if (!now || now.status === 'waiting') return id;
+  await adminTag(bot, chatId, p, tagId, id, async () => {});
+  return null;
 }
 
 /** A map that says nothing (its card did not come, or it is on no record) is taken back. Telegram did so: the record that this admin saw it goes too, or ⬅ Back would offer an approval without a map. */
@@ -1497,7 +1499,7 @@ async function handleText(bot, msg) {
       }
       if (cancel) {
         endStep(uid);
-        if (s.step === 'an') await recordCard(id, uid, await put(bot, chatId, await openCardOf(tag, bot, 0, uid), at), 'o');
+        if (s.step === 'an') await putAdmin(bot, chatId, p, id, await openCardOf(tag, bot, 0, uid), at);
         else await put(bot, chatId, cards.waitingMine(tag, waitingFacts(p, tag)), at);
         return;
       }
