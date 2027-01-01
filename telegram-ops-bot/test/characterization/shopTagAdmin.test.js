@@ -287,6 +287,17 @@ test('opening the same tag again, a double tap too, leaves one map and one card'
   assert.ok(map.id > before[2] && draw(opened).endsWith(UNTICKED), 'the map and the card are new ones, and nothing is ticked');
 });
 
+test('a map that was taken down is off the record: with no map the next time no category is offered, not by ❌ Reject and ⬅ Back either', async () => {
+  await sendTag();
+  for (let i = 0; i < 4; i += 1) { await open(KRISHNA); await press(KRISHNA, '⬅ Waiting tags', /^T-0001|^Open T-0001/); }
+  assert.equal(row().admin_cards.filter((c) => c.a === KRISHNA && c.k === 'm').length, 1, 'one map on the phone, one on record');
+  await press(KRISHNA, '⬅ Waiting tags');
+  bot.mapsFail = true;
+  await press(KRISHNA, /^T-0001|^Open T-0001/);
+  await press(KRISHNA, '❌ Reject', '⬅ Back');
+  assert.ok(!last(KRISHNA).includes('☐ ') && last(KRISHNA).includes('The map could not be sent'), last(KRISHNA));
+});
+
 /* ── approving ─────────────────────────────────────────────────────── */
 
 const byMusa = card('🏪 T-0001 · Bello Fabrics', '✅ Approved by Musa · Chinos · 31-Dec-2026 10:41');
@@ -472,6 +483,58 @@ for (const typed of ['bell', 'cancel']) {
     assert.deepEqual(see(KRISHNA), [byMusa, byMusa]);
   });
 }
+
+/** 🛂 Approvals is open on that person's phone: what they type is not a customer's name. */
+const inbox = async (uid) => {
+  await bot.sendMessage(uid, 'The menu', { reply_markup: { inline_keyboard: [[{ text: '🛂 Approvals', callback_data: 'act:approvals_inbox' }]] } });
+  await press(uid, '🛂 Approvals');
+  assert.equal(sessionStore.get(uid).type, 'approvals_inbox_flow');
+};
+const SEARCH = '[🔎 Search by name]';
+
+test('with 🛂 Approvals open the customer list is for tapping; 🔎 Search by name closes that screen, and the typed name finds the customer', async () => {
+  await sendTag({ shop: 'Blue gate' });
+  await inbox(KRISHNA);
+  const inboxCard = bot.screen(KRISHNA).at(-1).id;
+  await open(KRISHNA);
+  await press(KRISHNA, '👤 Name the customer');
+  assert.ok(last(KRISHNA).includes('\nTap the customer.\n') && last(KRISHNA).includes(`\n${SEARCH}\n`), last(KRISHNA));
+  await say(KRISHNA, 'zebra');
+  assert.ok(!see(KRISHNA).some((m) => m.includes('"zebra"')), 'typed for something else');
+  assert.equal(await press(KRISHNA, '🔎 Search by name'), 'Type part of the name.');
+  const list = bot.screen(KRISHNA).find((m) => m.text.startsWith('👤 Name the customer'));
+  assert.ok(draw(list).includes('\nTap the customer, or type part of the name.\n') && !draw(list).includes(SEARCH), draw(list));
+  assert.ok(!bot.screen(KRISHNA).some((m) => m.id === inboxCard), 'the other screen is closed, not left with dead buttons');
+  await say(KRISHNA, 'zebra');
+  assert.ok(last(KRISHNA).includes('\n🔎 "zebra": 1 found.\n[Zebra Traders]\n'), last(KRISHNA));
+  await press(KRISHNA, 'Zebra Traders');
+  assert.deepEqual([row().customer_id, String(row().named_by)], ['c9', KRISHNA]);
+});
+
+test('🔎 Search by name for the person who tags: on "Whose shop is this?", and on an own waiting tag', async () => {
+  fake._store.get('Customers').push(customer('c10', 'Yusuf Textiles', 'Kano office'));
+  src('repositories/customersRepository').invalidateCache();
+  const busy = () => sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'design' });
+  const searched = async (pick) => {
+    assert.equal(await press(ABDUL, '🔎 Search by name'), 'Type part of the name.');
+    assert.ok(!see(ABDUL).some((m) => m.includes(SEARCH)));
+    await say(ABDUL, 'yus');
+    await press(ABDUL, pick);
+  };
+  await tile(ABDUL);
+  busy();
+  await controller.handleLocationMessage(bot, { ...from(ABDUL), location: { latitude: HERE.lat, longitude: HERE.lng, horizontal_accuracy: 18 } });
+  assert.equal(sessionStore.get(ABDUL).type, 'supply_req_flow', 'the other screen stands until the button is tapped');
+  await searched('Yusuf Textiles');
+  assert.equal(row().customer_id, 'c10');
+
+  const id = await sendTag({ shop: 'Blue gate' });
+  await tile(ABDUL, '📨 My sent tags');
+  busy();
+  await press(ABDUL, `👤 Name ${T(id)}`, '👤 Name the customer');
+  await searched('Yusuf Textiles');
+  assert.deepEqual([row(id).status, row(id).customer_id], ['waiting', 'c10']);
+});
 
 test('once the customer list is left, by ⬅ Back, by a pick or by opening the tag again, a typed line is no search of it', async () => {
   await sendTag();

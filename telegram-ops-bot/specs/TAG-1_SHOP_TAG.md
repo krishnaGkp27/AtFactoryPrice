@@ -630,9 +630,15 @@ S57.3).
     customer.
 19. **One card of a saved tag stands at a time.** Opened again from 🗂 My saved tags, its earlier card
     is taken down (or says `T-0042 is open on a newer card.` with no button, when it is too old to be
-    deleted): an older card would send the tag under the customer it still names.
+    deleted): an older card would send the tag under the customer it still names. A message is taken
+    down by its number only while it still is that card: it can have become a receipt, or the menu
+    (`_drawn` in `shopTagFlow`, memory).
 20. **A card that arrives late** (the customer list of a cold start takes seconds) never takes the
-    place of a screen the person opened meanwhile: it is then for tapping only.
+    place of a screen the person opened meanwhile: it is then for tapping only. Of two quick taps the
+    later one wins: 📍 Mark Attendance tapped while the tile (or 📡 Share again) is on its way leaves
+    attendance alone on the screen. A customer list of more than one page that is for tapping only
+    offers `🔎 Search by name`, for the tagger and for an admin alike: it closes the other open
+    screen (🛂 Approvals, a supply request), and a typed part of the name then finds the customer.
 21. **When the tab cannot be written** the same cause is logged once an hour, and after about an hour
     of refusals by Google (a protected tab) the admins are told once a day. A request Google never
     answers is given up after ten minutes.
@@ -668,7 +674,9 @@ them):
 - Tag numbers can skip: a number is taken when a person opens the tile, and a saved tag that is
   deleted takes its number with it.
 - Two copies of the bot running in the same second (a deploy at 09:00) could send a morning line
-  twice. Nothing else can be sent or decided twice.
+  twice. A message of the five-minute job that Telegram answers only after half a minute counts as
+  not sent: it can come twice, and the first of two cards of a waiting tag then keeps its button (a
+  tap on it says who decided). Nothing can be decided twice.
 - A restore of the offsite backup brings the positions back with the two tables; switch
   `SHOP_TAG_ENABLED` to 0 for the time of a restore. After it the number of a deleted newest tag can
   be given out a second time (the trail then shows both).
@@ -679,6 +687,8 @@ them):
 - A notice for an admin who could not be reached, and the notice of a deleted tag, are tried again
   from memory: a restart in between loses them (the morning line still says that tags wait, and a
   deletion was announced the mornings before).
+- The line `📍 Position saved · 10:41. Not sent yet.` stays above a tag that is sent more than two
+  days after its position was shared: Telegram neither deletes nor edits it then.
 - To take the feature away: `SHOP_TAG_ENABLED = 0`, not a rollback. The tables, the tab and the
   Settings rows do no harm to older code.
 

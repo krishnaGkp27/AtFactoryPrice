@@ -286,6 +286,137 @@ test('the end of a wait that is slow never falls on the wait opened after it: th
   assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.status, r.lat]), [[1, 'saved', 12.345678]], 'the tag has its new position');
 });
 
+/** That call stays on its way until the returned function is called. `only` = the calls that are held. */
+function held(where, name, only = () => true) {
+  const real = where[name];
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  where[name] = async (...a) => { if (only(...a)) await gate; return real.apply(where, a); };
+  return () => { where[name] = real; go(); };
+}
+
+for (const [what, hold] of [
+  ['while the tag is being read', () => held(repo, 'get')],
+  ['while its wait is being written', () => held(repo, 'armPosition')],
+  ['while its line is on the way', () => held(bot, 'sendMessage', (chat, text) => text === SHARE_AGAIN)],
+]) {
+  test(`📍 Mark Attendance is tapped after 📡 Share again, ${what}: the later tap wins, and the tag keeps its position`, async () => {
+    await shareAgain(); await tap(ABDUL, '✏️ Name this place'); await tap(ABDUL, '⬅ Back'); // the check card, no wait
+    const go = hold();
+    const again = tap(ABDUL, '📡 Share again');
+    await moment();
+    await press(ABDUL, 'act:mark_attendance', 501);
+    go(); await again;
+    assert.ok(!reads(ABDUL).includes(SHARE_AGAIN), reads(ABDUL).join(' | '));
+    assert.equal(sessionStore.get(ABDUL).type, 'attendance_flow');
+    await share(ABDUL);
+    const row = repo._internals.rows()[0];
+    assert.deepEqual([row.lat, row.lng, row.await_position_at], [12.3, 8.7, null]);
+  });
+}
+
+for (const [where, op, open] of [
+  ['"Whose shop is this?"', 'get', async () => { await tile(ABDUL); await share(ABDUL); }],
+  ['the tile', 'endWait', () => tile(ABDUL)],
+  ['the tile, after a restart', 'endWait', async () => { await tile(ABDUL); flow._internals.screen1.clear(); }],
+]) {
+  test(`🏠 Menu on ${where} does not wait for a database that does not answer`, async (t) => {
+    flow._internals.setMenuMs(30);
+    await open();
+    const go = held(repo, op);
+    t.after(() => { go(); flow._internals.setMenuMs(1500); });
+    const menu = await Promise.race([tap(ABDUL, '🏠 Menu').then(() => 'the menu'), new Promise((r) => { setTimeout(r, 2000, 'nothing'); })]);
+    assert.equal(menu, 'the menu');
+    assert.ok(reads(ABDUL).some((x) => x.startsWith('👋 Hi ')), reads(ABDUL).join(' | '));
+  });
+}
+
+for (const [when, hold] of [['before its card came', () => held(repo, 'get')], ['while its card was on the way', () => held(bot, 'editMessageText', (text) => text.startsWith('🏪 Check'))], ['right after its card', () => () => {}]]) {
+  test(`a saved tag is tapped in the list and then the list's 🏠 Menu, ${when}: that message is the menu's, and the tag opened later takes nothing down`, async () => {
+    await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '➕ Save this, tag another');
+    await tap(ABDUL, '🗂 My saved tags (1)');
+    const list = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🗂 My saved tags · 1'));
+    const go = hold();
+    const row = press(ABDUL, 'tgs:o:1', list.id);
+    await moment();
+    await press(ABDUL, 'act:__back__', list.id);
+    go(); await row;
+    if (when !== 'right after its card') assert.equal(repo._internals.rows()[0].ui.card || null, null, 'nor does the record say that the tag stands there');
+    await bot.editMessageText('👋 the menu', { chat_id: ABDUL, message_id: list.id }); // its edit lands last
+    await tile(ABDUL); await tap(ABDUL, '🗂 My saved tags (1)');
+    const again = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🗂 My saved tags · 1'));
+    await press(ABDUL, 'tgs:o:1', again.id);
+    assert.equal(reads(ABDUL).filter((x) => x.startsWith('🏪 Check and send')).length, 1);
+    assert.ok(phones.get(ABDUL).has(list.id), 'the menu stands');
+  });
+}
+
+test('a saved tag with no customer yet is tapped in the list and then the list\'s 🏠 Menu: what is typed is no search, and the record knows no card there', async () => {
+  await tile(ABDUL); await share(ABDUL); await tile(ABDUL); await tap(ABDUL, '🗂 My saved tags (1)');
+  const list = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🗂 My saved tags · 1'));
+  const go = held(repo, 'placeCounts');
+  const row = press(ABDUL, 'tgs:o:1', list.id);
+  await moment();
+  await press(ABDUL, 'act:__back__', list.id);
+  go(); await row;
+  assert.deepEqual([sessionStore.get(ABDUL), repo._internals.rows()[0].ui.card || null], [null, null]);
+  await say(ABDUL, 'bello');
+  assert.ok(!reads(ABDUL).some((x) => x.includes('🔎 "bello"')), reads(ABDUL).join(' | '));
+});
+
+test('🆕 New customer is tapped and then 📍 Mark Attendance: attendance stays open', async () => {
+  await tile(ABDUL); await share(ABDUL);
+  const go = held(repo, 'get');
+  const asked = tap(ABDUL, '🆕 New customer');
+  await moment();
+  await press(ABDUL, 'act:mark_attendance', 501);
+  go(); await asked;
+  assert.equal((sessionStore.get(ABDUL) || {}).type, 'attendance_flow');
+});
+
+for (const [what, op, before, after] of [
+  ['a tick', 'toggleHint', async () => {}, '☐ Chinos'],
+  ['🧹 No name', 'setPlaceName', async () => { await tap(ABDUL, '✏️ Name this place'); await say(ABDUL, 'Kwari shop'); await tap(ABDUL, '✏️ Name this place'); }, '🧹 No name'],
+]) {
+  test(`${what} whose answer was lost and that never arrived is never called done`, async (t) => {
+    await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics');
+    await before();
+    const real = { [op]: repo[op], get: repo.get };
+    t.after(() => Object.assign(repo, real));
+    const kept = async () => { const tag = await real.get.call(repo, 1); return [tag.hint, tag.placeName, tag.rev]; };
+    const was = await kept();
+    const fails = (kind) => async () => { throw new repo.ShopTagError(kind); };
+    repo[op] = async () => { repo.get = fails('read_failed'); throw new repo.ShopTagError('unknown'); }; // it never arrived, and then nothing can be asked
+    await tap(ABDUL, after);
+    assert.deepEqual(await kept(), was);
+    const said = reads(ABDUL).join(' | ');
+    assert.ok(!/That is done/.test(said) && /It could not be checked just now whether that was saved/.test(said), said);
+    Object.assign(repo, real);
+    // and with an answer: the card shows what is stored, no more
+    repo._internals.failNext('unknown', { op, landed: false });
+    await tap(ABDUL, after);
+    const card = [...phones.get(ABDUL).values()].reverse().find((m) => m.text.startsWith('🏪 Check and send') || m.text.startsWith('✏️ Name this place'));
+    assert.deepEqual([await kept(), card.text.includes('📍 Kwari shop') || card.rows.flat().some((b) => b.text === after)], [was, true], card.text);
+  });
+}
+
+test('🏠 Menu under an older card of a tag does not make the tag forget its newer one', async () => {
+  await tile(ABDUL); await share(ABDUL);
+  const older = [...phones.get(ABDUL).values()].at(-1);
+  await repo.setUi(1, { card: 9999 }); // the newer card
+  await press(ABDUL, chipOf(older, '🏠 Menu'), older.id);
+  assert.equal(repo._internals.rows()[0].ui.card, 9999);
+});
+
+test('the tile opened in the evening, a restart, and the share next morning: the person is told that it was not used', async () => {
+  await tile(ABDUL);
+  flow._internals.screen1.clear(); flow._internals.drawn.clear();
+  repo._internals.age(1, 'tagged_at', 13 * 3600 * 1000);
+  await share(ABDUL);
+  assert.ok(reads(ABDUL).at(-1).startsWith('📍 That position was not used.'), reads(ABDUL).join(' | '));
+  assert.deepEqual(repo._internals.rows().map((r) => [r.status, r.lat]), [['open', null]]);
+});
+
 test('the end of a wait that did not get through is done before the next position is looked at', async () => {
   await tile(ABDUL);
   repo._internals.failNext('not_saved', { op: 'endWait' });

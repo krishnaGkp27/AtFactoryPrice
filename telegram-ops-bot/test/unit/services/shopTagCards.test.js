@@ -176,6 +176,15 @@ test('screen 2 on a middle page, on the last page, and with one page only', () =
   is(whoOf(REGISTER.slice(0, 3)), [...ASK, 'Bello Fabrics <tgs:c:42:c1> | Danjuma Stores <tgs:c:42:c2>', 'Garba & Sons <tgs:c:42:c3>', NEW_OR_LATER, DROP_OR_MENU]);
 });
 
+test('a customer list of more than one page that is for tapping only offers 🔎 Search by name; a short one, or one that takes a typed name, does not', () => {
+  const search = (card) => rowsOf(card).filter((r) => r.includes('🔎'));
+  const whom = (n, typed) => cards.who(tag(), { pg: paginate(REGISTER.slice(0, n), 0, cards.PER_PAGE), counts: {} }, { typed });
+  const named = (n, typed, verbs) => cards.namePicker(tag(), { pg: paginate(REGISTER.slice(0, n), 0, cards.PER_PAGE), q: '' }, verbs, { typed });
+  assert.deepEqual(search(whom(9, false)), ['🔎 Search by name <tgs:cs:42>']);
+  assert.deepEqual([search(named(9, false, BY_ADMIN)), search(named(9, false, BY_TAGGER))], [['🔎 Search by name <tgs:an:42:0:s>'], ['🔎 Search by name <tgs:tn:42:0:s>']]);
+  assert.deepEqual([whom(8, false), whom(9, true), named(8, false, BY_ADMIN), named(9, true, BY_ADMIN)].map(search), [[], [], [], []]);
+});
+
 test('screen 2 while another screen of the bot is open: for tapping only, and it does not ask to type', () => {
   const list = { pg: pageOf(REGISTER.slice(0, 1)), counts: {} };
   assert.deepEqual(linesOf(cards.who(tag(), list, { typed: false })), [ASK[0], 'Tap the customer.']);

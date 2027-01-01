@@ -654,7 +654,8 @@ const PG = {
              EXISTS (SELECT 1 FROM shop_tags
                       WHERE tagged_by = $1::bigint
                         AND (tagged_at > now() - interval '12 hours'
-                             OR (status = 'saved' AND await_position_at IS NOT NULL))) AS opened_today`,
+                             OR (status = 'saved' AND await_position_at IS NOT NULL)
+                             OR (status = 'open' AND NOT (ui ? 'left')))) AS opened_today`,
     [by, messageId, openSec, windowSec]);
     const x = rowsOf(r)[0] || {};
     const idOr = (v) => (v === null || v === undefined ? null : Number(v));
@@ -1416,7 +1417,8 @@ const MEM = {
       armedId: armed ? armed.id : null,
       takenId: taken ? taken.id : null,
       openedToday: own.some((r) => ms(r.tagged_at) > at - (12 * 3600 * 1000)
-        || (r.status === 'saved' && given(r.await_position_at))),
+        || (r.status === 'saved' && given(r.await_position_at))
+        || (r.status === 'open' && !('left' in obj(r.ui)))),
     };
   },
 
@@ -1863,7 +1865,8 @@ async function armPosition(id, by) {
  * read): `open` = the tile waits for one; `armedId` = the saved tag that waits
  * for a new one; `takenId` = the tag this very message made already;
  * `openedToday` = the person used the tile in the last 12 hours, or a saved tag
- * of theirs still waits for a new position (its half hour may be over). The
+ * of theirs still waits for a new position (its half hour may be over), or the
+ * tile still stands as they opened it (until the sweep takes its row). The
  * windows are `takePosition`'s: give both the same numbers.
  * @param {string|number} by
  * @param {{messageId?: number, replaceWindowMin?: number, openMaxHours?: number}} [o]
