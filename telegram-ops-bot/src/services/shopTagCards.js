@@ -116,6 +116,15 @@ function whoAndPlace(tag) {
 }
 
 /**
+ * The name on the signboard, as the person at the shop typed it, when the customer was named
+ * AFTERWARDS: whoever approves sees both, and notices a wrong match.
+ */
+const typedLine = (tag) => (tag.customerId && tag.shopName ? [`Typed at the shop: "${tag.shopName}"`] : []);
+
+/** How a tag that is not finished is called: an employee sends a tag, an admin of Railway ADMIN_IDS saves it. */
+const notDone = (isAdmin) => (isAdmin ? 'not finished' : 'saved, not sent');
+
+/**
  * A place with no name reads by its number and day: no place number is ever
  * counted (a merge or a removal would renumber).
  */
@@ -153,7 +162,7 @@ function isRough(tag, roughM) {
  */
 function home(c = {}) {
   const lines = ['🏪 Tag a shop', `Stand at the shop, then tap ${SHARE_LABEL}.`];
-  if (c.saved > 0) lines.push(`🗂 ${c.saved} saved, not sent`);
+  if (c.saved > 0) lines.push(`🗂 ${c.saved} ${notDone(c.isAdmin)}`);
   if (c.isAdmin && c.waitingAll > 0) lines.push(`⏳ ${c.waitingAll} ${plural(c.waitingAll, 'tag waits', 'tags wait')} for an admin`);
   if (c.isAdmin && c.savedByOthers) lines.push(`🗂 Saved by others, not sent: ${c.savedByOthers}`);
   const rows = [];
@@ -187,16 +196,17 @@ function notice(text) {
 /* ─────────────────────────────── screen 2 ─────────────────────────────── */
 
 /** The line that answers a shared position (it also takes the Share button down). */
-function ackLine(at, { replaced = false } = {}) {
-  return replaced ? `📍 New position saved · ${clock(at)}.` : `📍 Position saved · ${clock(at)}. Not sent yet.`;
+function ackLine(at, { replaced = false, isAdmin = false } = {}) {
+  return replaced ? `📍 New position saved · ${clock(at)}.` : `📍 Position saved · ${clock(at)}. Not ${isAdmin ? 'finished' : 'sent'} yet.`;
 }
 
 /**
  * "Whose shop is this?" `list` = { pg (listPager page of customers), counts: { customerId: n }, q }.
  * A chip carries the customer's ID: a list that changed since the card was drawn cannot make a
- * tap pick another customer.
+ * tap pick another customer. `typed` false = the person has another screen of the bot open, so a
+ * typed line is not this card's.
  */
-function who(tag, list) {
+function who(tag, list, { typed = true } = {}) {
   const id = tag.id;
   const lines = ['👤 Whose shop is this?'];
   const rows = [];
@@ -206,8 +216,10 @@ function who(tag, list) {
       lines.push(pg.total
         ? `🔎 "${cut(q, 30)}": ${pg.total} found. Tap the customer, or type again.`
         : `🔎 "${cut(q, 30)}": nobody found. Type again, or add the customer later.`);
+    } else if (!pg.total) {
+      lines.push('No customer is listed for your store yet.');
     } else {
-      lines.push(pg.total ? 'Tap the customer, or type part of the name.' : 'No customer is listed for your store yet.');
+      lines.push(typed ? 'Tap the customer, or type part of the name.' : 'Tap the customer.');
     }
     if (pg.pages > 1) lines.push(`page ${pg.page + 1} of ${pg.pages}`);
     rows.push(...chunk(pg.items.map((c) => {
@@ -224,10 +236,13 @@ function who(tag, list) {
     lines.push('The customer list could not be read just now.');
     rows.push([btn('🔄 Try again', `${NS}:cr:${id}`), btn('⏳ Add customer later', `${NS}:lt:${id}`)]);
   } else {
-    // No list for this person (a marketer, a salesman, or no store on their row).
+    // No list for this person (a marketer, a salesman, or no store on their row). The button asks
+    // for the typed name again after a restart, or half an hour later: a typed line alone is not
+    // this card's then.
     lines.push("Type the name on the shop's signboard.");
+    rows.push([btn('✏️ Type the name', `${NS}:lt:${id}`)]);
   }
-  rows.push([btn('🏠 Menu', 'act:__back__')]);
+  rows.push([btn('🗑 Delete', `${NS}:d:${id}`), btn('🏠 Menu', `${NS}:menu:${id}`)]);
   return { text: lines.join('\n'), keyboard: kb(rows) };
 }
 
@@ -312,15 +327,15 @@ function receipt(tag) {
   return { text: lines.join('\n'), keyboard: kb([]) };
 }
 
-/** An admin's own tag, saved at once. */
-function ownReceipt(tag) {
+/** An admin's own tag, saved at once. `others` = how many other admins there are to tell. */
+function ownReceipt(tag, { others = 1 } = {}) {
   return {
     text: [
       `✅ Saved · ${label(tag.id)}`,
       `${whoLine(tag)}${tag.placeName ? ` · ${tag.placeName}` : ''}`,
       `🏷 ${(tag.categories || []).join(', ')} · 🕙 ${when(tag.at)}`,
-      'The other admins are told.',
-    ].join('\n'),
+      others > 0 ? 'The other admins are told.' : '',
+    ].filter(Boolean).join('\n'),
     keyboard: kb([]),
   };
 }
@@ -333,19 +348,50 @@ function nextLine({ saved = 0, sendable = 0, isAdmin = false } = {}) {
     if (!isAdmin && sendable > 0) row.push(btn(`✅ Send all (${sendable})`, `${NS}:sa`));
     rows.unshift(row);
   }
-  return { text: saved > 0 ? `🗂 ${saved} saved, not sent.` : 'Another shop?', keyboard: kb(rows) };
+  return { text: saved > 0 ? `🗂 ${saved} ${notDone(isAdmin)}.` : 'Another shop?', keyboard: kb(rows) };
 }
 
-/** Offered under the receipt of a tag sent as a NEW customer, on a message of its own (rule 12b). */
-function prospectOffer(tag) {
+/** One line for a tag on the person's own screen: kept for later, or sent. */
+function keptLine(tag, { isAdmin = false, sent = false } = {}) {
+  const how = sent ? '📨 Sent' : (isAdmin ? '🗂 Not finished' : '🗂 Saved, not sent');
+  return `${how} · ${label(tag.id)} · ${whoAndPlace(tag)}`;
+}
+
+/**
+ * Offered under the receipt of tags sent as NEW customers, on a message of its own (rule 12b).
+ * `tags` = those whose name is not on the customer list; `canName` = this person has a customer
+ * list and can name the customer of a waiting tag.
+ */
+function prospectOffer(tags, { canName = true } = {}) {
+  const list = (Array.isArray(tags) ? tags : [tags]).filter(Boolean);
+  const one = list.length === 1;
+  const shown = list.slice(0, 6).map((t) => `"${t.shopName}"`).join(', ');
   return {
-    text: [`🆕 "${tag.shopName}" is not on the customer list yet.`, 'Add it as a prospect: the tag can be approved once the customer is there.'].join('\n'),
+    text: [
+      `🆕 ${shown}${list.length > 6 ? ` and ${list.length - 6} more` : ''} ${one ? 'is' : 'are'} not on the customer list yet.`,
+      `Add ${one ? 'it as a prospect' : 'each as a prospect'}. Once an admin has approved that, ${canName
+        ? `name the customer on ${one ? label(list[0].id) : 'its tag'} under 📨 My sent tags.`
+        : `an admin names the customer on ${one ? label(list[0].id) : 'its tag'}.`}`,
+    ].join('\n'),
     keyboard: kb([[btn('🆕 Add Prospect', 'act:add_prospect')]]),
   };
 }
 
-/** What ✅ Send all did. `sent` = [{ id }], `left` = how many stay saved. */
-function sentAll(sent, left) {
+/** A tag sent as a new customer whose name IS on the customer list: nobody has to be added. */
+function alreadyListed(tag, { canName = true } = {}) {
+  return {
+    text: `👤 "${tag.shopName}" is on the customer list already. ${canName
+      ? `Name it on ${label(tag.id)} under 📨 My sent tags, or an admin does.`
+      : `An admin names it on ${label(tag.id)}.`}`,
+    keyboard: kb(canName ? [[btn(`👤 Name ${label(tag.id)}`, `${NS}:tw:${tag.id}`)]] : []),
+  };
+}
+
+/**
+ * What ✅ Send all did. `sent` = [{ id, customerId }], `left` = how many stay saved, `canName` = this
+ * person can name the customer of a waiting tag.
+ */
+function sentAll(sent, left, { canName = true } = {}) {
   if (!sent.length) {
     return { text: left
       ? `Nothing was sent: ${left} saved ${plural(left, 'tag has', 'tags have')} no customer yet. Open ${plural(left, 'it', 'each')} and say whose shop it is.`
@@ -353,6 +399,11 @@ function sentAll(sent, left) {
   }
   const shown = sent.slice(0, 12).map((t) => label(t.id)).join(', ');
   const lines = [`📨 Sent ${sent.length} for approval: ${shown}${sent.length > 12 ? ` and ${sent.length - 12} more` : ''}.`, 'One admin approves each. You will be told.'];
+  const unnamed = sent.filter((t) => t.customerId === null);
+  if (unnamed.length) {
+    const few = unnamed.slice(0, 6).map((t) => label(t.id)).join(', ');
+    lines.push(`${few}${unnamed.length > 6 ? ` and ${unnamed.length - 6} more` : ''} ${plural(unnamed.length, 'needs its', 'need their')} customer named first: ${canName ? '📨 My sent tags' : 'an admin does that'}.`);
+  }
   if (left) lines.push(`${left} ${plural(left, 'stays', 'stay')} saved: ${plural(left, 'it has', 'they have')} no customer yet.`);
   return { text: lines.join('\n'), keyboard: kb([]) };
 }
@@ -361,9 +412,9 @@ function sentAll(sent, left) {
 
 /** 🗂 My saved tags. `pg` = a listPager page of tag views. */
 function savedList(pg, { sendable = 0, isAdmin = false } = {}) {
-  const lines = [`🗂 My saved tags · ${pg.total}`, pg.total ? 'Not sent yet. Tap one to open it.' : 'Nothing is saved.'];
+  const lines = [`🗂 My saved tags · ${pg.total}`, pg.total ? `Not ${isAdmin ? 'finished' : 'sent'} yet. Tap one to open it.` : 'Nothing is saved.'];
   if (pg.pages > 1) lines.push(`page ${pg.page + 1} of ${pg.pages}`);
-  const rows = pg.items.map((t) => [btn(rowText(`${label(t.id)} · `, whoShort(t), ` · ${fmtDate.short(t.at)} ${clock(t.at)}`), `${NS}:o:${t.id}`)]);
+  const rows = pg.items.map((t) => [btn(rowText(`${label(t.id)} · `, whoAndPlace(t), ` · ${fmtDate.short(t.at)} ${clock(t.at)}`), `${NS}:o:${t.id}`)]);
   const nav = [];
   if (pg.page > 0) nav.push(btn('◀ Back', `${NS}:ms:${pg.page - 1}`));
   if (pg.page < pg.pages - 1) nav.push(btn('Next ▶', `${NS}:ms:${pg.page + 1}`));
@@ -406,6 +457,7 @@ function waitingMine(tag, c = {}) {
   const lines = [
     `⏳ Waiting for an admin · ${label(tag.id)}`,
     `${whoLine(tag)}${tag.placeName ? ` · ${tag.placeName}` : ''}`,
+    ...typedLine(tag),
     `🕙 ${when(tag.at)} · sent ${ago(tag.sentAt, c.now)} ago`,
   ];
   if (!tag.customerId) lines.push(canName ? 'It can be approved once its customer is named.' : 'An admin names its customer, then it can be approved.');
@@ -425,6 +477,7 @@ function adminNotice(tag, c = {}) {
     `🏪 Shop tag to approve · ${label(tag.id)}`,
     `From: ${from} · ${when(tag.at)}`,
     tag.customerId ? `👤 ${whoAndPlace(tag)}` : `${whoLine(tag)}${tag.placeName ? ` · ${tag.placeName}` : ''}`,
+    ...typedLine(tag),
   ];
   if ((tag.hint || []).length) lines.push(`🏷 ${from} ticked: ${tag.hint.join(', ')}`);
   lines.push(...nearLines(tag, c.near, c.names, { admin: true }));
@@ -460,6 +513,7 @@ function adminOpen(tag, c = {}) {
     `${from} · ${when(tag.at)}${Number.isFinite(tag.accuracy) ? ` · within ${Math.round(tag.accuracy)} m` : ''}`,
   ];
   if (!tag.customerId && tag.placeName) lines.push(`📍 ${tag.placeName}`);
+  lines.push(...typedLine(tag));
   if ((tag.hint || []).length) lines.push(`🏷 ${from} ticked: ${tag.hint.join(', ')}`);
   lines.push(...nearLines(tag, c.near, c.names, { admin: true }));
   const rows = [];
@@ -524,7 +578,7 @@ function ownSavedNotice(tag, names) {
 function waitingList(pg, names, now = Date.now()) {
   const lines = [`⏳ Shop tags waiting · ${pg.total}`, pg.total ? 'Oldest first. Tap one to open it.' : 'Nothing waits.'];
   if (pg.pages > 1) lines.push(`page ${pg.page + 1} of ${pg.pages}`);
-  const rows = pg.items.map((t) => [btn(rowText(`${label(t.id)} · ${cut((names && names[t.by]) || 'employee', 20)} · `, whoShort(t), ` · ${ago(t.sentAt, now)}`), `${NS}:ao:${t.id}`)]);
+  const rows = pg.items.map((t) => [btn(rowText(`${label(t.id)} · ${cut((names && names[t.by]) || 'employee', 20)} · `, whoAndPlace(t), ` · ${ago(t.sentAt, now)}`), `${NS}:ao:${t.id}`)]);
   const nav = [];
   if (pg.page > 0) nav.push(btn('◀ Back', `${NS}:wl:${pg.page - 1}`));
   if (pg.page < pg.pages - 1) nav.push(btn('Next ▶', `${NS}:wl:${pg.page + 1}`));
@@ -536,12 +590,14 @@ function waitingList(pg, names, now = Date.now()) {
 /**
  * A customer picker on a WAITING tag: the admin's (`an`, every customer) or the tagger's own
  * (`tn`, their area). A chip carries the tag's rev and the customer's id.
- * `list` = { pg, q, failed }, `verbs` = { page, pick, clear, back }.
+ * `list` = { pg, q, failed }, `verbs` = { page, pick, clear, back }. `typed` false = another screen
+ * of the bot is open, so a typed line is not this card's.
  */
-function namePicker(tag, list, verbs) {
+function namePicker(tag, list, verbs, { typed = true } = {}) {
   const id = tag.id;
   const lines = [`👤 ${tag.customerId ? 'Change the customer' : 'Name the customer'} · ${label(id)}`];
-  lines.push(tag.customerId ? `Now: ${tag.customerName || ''}` : `Typed at the shop: "${tag.shopName || ''}"`);
+  if (tag.customerId) lines.push(`Now: ${tag.customerName || ''}`);
+  if (!tag.customerId || tag.shopName) lines.push(`Typed at the shop: "${tag.shopName || ''}"`);
   const rows = [];
   if (list.failed) {
     lines.push('The customer list could not be read just now.');
@@ -550,7 +606,7 @@ function namePicker(tag, list, verbs) {
     const { pg, q } = list;
     lines.push(q
       ? (pg.total ? `🔎 "${cut(q, 30)}": ${pg.total} found.` : `🔎 "${cut(q, 30)}": nobody found. Type again.`)
-      : 'Tap the customer, or type part of the name.');
+      : (typed ? 'Tap the customer, or type part of the name.' : 'Tap the customer.'));
     if (pg.pages > 1) lines.push(`page ${pg.page + 1} of ${pg.pages}`);
     rows.push(...chunk(pg.items.map((c) => btn(cut(c.name, 28), `${NS}:${verbs.pick}:${id}:${tag.rev}:${c.customer_id}`)), 2));
     const nav = [];
@@ -566,12 +622,12 @@ function namePicker(tag, list, verbs) {
 /* ─────────────────────────────── lines the bot sends by itself ─────────────────────────────── */
 
 /** Each working morning, to a person whose tags are saved and not sent. */
-function unsentReminder({ n, oldestId, daysLeft, isAdmin = false }) {
+function unsentReminder({ n, sendable = n, oldestId, daysLeft, isAdmin = false }) {
   const inDays = daysLeft <= 0 ? 'today' : (daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`);
   const row = [btn('🗂 My saved tags', `${NS}:ms`)];
-  if (!isAdmin) row.push(btn('✅ Send all', `${NS}:sa`));
+  if (!isAdmin && sendable > 0) row.push(btn('✅ Send all', `${NS}:sa`));
   return {
-    text: `🗂 ${n} shop ${plural(n, 'tag is', 'tags are')} saved and not sent. ${label(oldestId)} is deleted ${inDays}.`,
+    text: `🗂 ${n} shop ${plural(n, 'tag is', 'tags are')} ${isAdmin ? 'not finished' : 'saved and not sent'}. ${label(oldestId)} is deleted ${inDays}.`,
     keyboard: kb([row]),
   };
 }
@@ -585,9 +641,9 @@ function waitingReminder(n, oldestSentAt, now = Date.now()) {
 }
 
 /** A saved tag that was never sent is deleted after the limit: the person is told. */
-function sweptNotice(t, draftDays) {
+function sweptNotice(t, draftDays, { isAdmin = false } = {}) {
   const whose = t.customerName || (t.shopName ? `"${t.shopName}"` : 'no customer yet');
-  return `🗂 Your saved shop tag ${label(t.id)} (${whose}, ${day(t.at)}) was not sent in ${draftDays} ${plural(draftDays, 'day')} and was deleted.`;
+  return `🗂 Your saved shop tag ${label(t.id)} (${whose}, ${day(t.at)}) was not ${isAdmin ? 'finished' : 'sent'} in ${draftDays} ${plural(draftDays, 'day')} and was deleted.`;
 }
 
 module.exports = {
@@ -595,7 +651,7 @@ module.exports = {
   NS, PER_PAGE, REJECT_REASONS, REMOVE_REASONS, SHARE_LABEL, NOT_AVAILABLE,
   label, when, day, clock, ago, cut, whoLine, whoShort, whoAndPlace, placeLabel, nearLines, isRough,
   home, keyboardLine, notice, ackLine, who, shopPrompt, placePrompt,
-  check, deleteAsk, receipt, ownReceipt, nextLine, prospectOffer, sentAll,
+  check, deleteAsk, receipt, ownReceipt, nextLine, keptLine, prospectOffer, alreadyListed, sentAll,
   savedList, sentLine, sentList, waitingMine,
   adminNotice, adminBundle, adminOpen, adminOld, adminRejectAsk, decidedText, taggerNotice, ownSavedNotice,
   waitingList, namePicker, maskToText, textToMask, ticksOf,

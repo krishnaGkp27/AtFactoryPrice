@@ -3656,7 +3656,7 @@ async function handleLocationMessage(bot, msg) {
     return;
   }
   // Mark Attendance is open at another of its steps (its places, its photo): nobody's, as before.
-  if (session && session.type === 'attendance_flow') return;
+  if (session && (session.type === 'attendance_flow' || session.type === 'attendance_admin_flow')) return;
   // TAG-1 — no attendance step waits: the position is 🏪 Tag a Shop's, when that person opened
   // the tile (the flow keeps that in the database, so it is asked with no session too).
   await require('../flows/shopTagFlow').handleLocation(bot, msg);
@@ -10490,6 +10490,8 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     // TRF-9b — any menu navigation sweeps this user's fetched doc views
     // (a delivered dispatch/receipt file must not linger once they move on).
     try { await require('../services/ephemeralDocs').sweep(bot, uid); } catch (_) { /* viewer state only */ }
+    // TAG-1 — the Share button of 🏪 Tag a Shop goes as soon as anything else is opened.
+    if (actCode !== 'tag_shop') await require('../flows/shopTagFlow').leaveTile(bot, chatId, uid, messageId);
 
     // NAV-1 — menu navigation ENDS a live flow (its other messages come down;
     // this one becomes the menu, which the janitor would otherwise tombstone),

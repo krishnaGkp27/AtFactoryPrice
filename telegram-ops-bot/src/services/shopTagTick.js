@@ -120,18 +120,73 @@ async function sendOwed(bot, out, now) {
 
 /* ─────────────────────────────── 2. the sweep ─────────────────────────────── */
 
-async function sweepOnce(bot, p, s, out) {
-  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
-  if (await doneOn(JOB_SWEEP, p.day)) return;
-  const res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
-  await markDone(JOB_SWEEP, p.day, { deleted: (res.deleted || []).length, opened: res.opened || 0 });
-  for (const t of res.deleted || []) {
-    out.swept += 1;
+/** Deleted tags whose person was not told yet: nothing is deleted in silence, so the next ticks try again. */
+let _untold = [];
+const TELL_TRIES = 12; // an hour of ticks; a person who blocked the bot is then left alone
+
+async function tellDeleted(bot, draftDays) {
+  const again = [];
+  for (const u of _untold) {
+    const staff = await shopTags.stillStaff(u.tag.by);
+    if (staff === false) continue; // the person left
     try {
-      await bot.sendMessage(t.by, cards.sweptNotice(t, s.draftDays), { reply_markup: { inline_keyboard: [] } });
-    } catch (e) { logOnce(`a deleted tag's tagger was not told: ${e && e.message}`); }
+      if (staff === null) throw new Error('the staff list cannot be read');
+      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays, { isAdmin: shopTags.isRailwayAdmin(u.tag.by) }), { reply_markup: { inline_keyboard: [] } });
+    } catch (e) {
+      logOnce(`a deleted tag's tagger was not told: ${shopTags.reasonOf(e)}`);
+      if (u.tries + 1 < TELL_TRIES) again.push({ tag: u.tag, tries: u.tries + 1 });
+    }
   }
-  if ((res.deleted || []).length) shopTags.markSheetDirty();
+  _untold = again;
+}
+
+/** The saved tags the sweep is about to delete, read before it: its answer can be lost. */
+async function expiring(draftDays, now) {
+  const before = now - draftDays * 86400000 + 3600000;
+  const old = (at) => new Date(at).getTime() <= before;
+  const out = [];
+  for (const u of (await repo.unsentByPerson()).filter((x) => old(x.oldestAt))) {
+    const rows = (await repo.mine(u.by, { statuses: ['saved'], limit: 200 })).rows;
+    out.push(...rows.filter((t) => old(t.at)));
+  }
+  return out;
+}
+
+/** What the last sweep was about to delete, kept until it is KNOWN whether it did (its answer can be lost). */
+let _maybeGone = [];
+
+/** Which of them are gone? Their people are then told. Throws when the store cannot be read: a later tick settles it. */
+async function settleMaybeGone() {
+  const gone = [];
+  for (const t of _maybeGone) if (!(await repo.get(t.id))) gone.push(t);
+  _maybeGone = [];
+  _untold.push(...gone.map((tag) => ({ tag, tries: 0 })));
+  if (gone.length) shopTags.markSheetDirty();
+  return gone.length;
+}
+
+async function sweepOnce(bot, p, s, now, out) {
+  if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
+  if (_maybeGone.length) out.swept += await settleMaybeGone();
+  if (_untold.length) await tellDeleted(bot, s.draftDays);
+  if (await doneOn(JOB_SWEEP, p.day)) return;
+  _maybeGone = await expiring(s.draftDays, now);
+  let res;
+  try {
+    res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
+  } catch (e) {
+    if (!e || e.kind !== 'unknown') { _maybeGone = []; throw e; } // certainly not deleted
+    out.swept += await settleMaybeGone();
+    await tellDeleted(bot, s.draftDays);
+    return; // the day is not marked: the next tick sweeps again, and finds nothing more or does it then
+  }
+  _maybeGone = [];
+  const deleted = res.deleted || [];
+  await markDone(JOB_SWEEP, p.day, { deleted: deleted.length, opened: res.opened || 0 });
+  out.swept += deleted.length;
+  _untold.push(...deleted.map((tag) => ({ tag, tries: 0 })));
+  await tellDeleted(bot, s.draftDays);
+  if (deleted.length) shopTags.markSheetDirty();
 }
 
 /* ─────────────────────────────── 3. the morning lines ─────────────────────────────── */
@@ -143,18 +198,27 @@ async function morningOnce(bot, p, s, now, out) {
   const unsent = await repo.unsentByPerson();
   const waiting = await repo.waitingCount();
   const oldest = waiting ? ((await repo.waiting({ limit: 1, offset: 0 })).rows || [])[0] : null;
+  const staff = new Map();
+  for (const u of unsent) {
+    const ok = await shopTags.stillStaff(u.by);
+    if (ok === null) throw new Error('the staff list cannot be read'); // the next tick
+    staff.set(String(u.by), ok);
+  }
   await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting });
   for (const u of unsent) {
+    if (!staff.get(String(u.by))) continue; // the person left
     const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
-    const card = cards.unsentReminder({ n: u.n, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
+    // ✅ Send all is offered only when it can send something
+    const can = await repo.counts(u.by).catch(() => ({ sendable: u.n }));
+    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
     try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
-    catch (e) { logOnce(`a morning line was not delivered: ${e && e.message}`); }
+    catch (e) { logOnce(`a morning line was not delivered: ${shopTags.reasonOf(e)}`); }
   }
   if (waiting && oldest) {
     const card = cards.waitingReminder(waiting, oldest.sentAt, now.getTime());
     for (const a of shopTags.adminsExcept([])) {
       try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
-      catch (e) { logOnce(`the admins' morning line was not delivered: ${e && e.message}`); }
+      catch (e) { logOnce(`the admins' morning line was not delivered: ${shopTags.reasonOf(e)}`); }
     }
   }
 }
@@ -190,15 +254,15 @@ async function tick(bot, { now = new Date() } = {}) {
     const s = await shopTags.settings();
     const steps = [
       ['owed', () => sendOwed(bot, out, at.getTime())],
-      ['sweep', () => sweepOnce(bot, p, s, out)],
+      ['sweep', () => sweepOnce(bot, p, s, at.getTime(), out)],
       ['morning', () => morningOnce(bot, p, s, at, out)],
       ['snapshot', () => snapshot(p, at, out)],
     ];
     for (const [name, run] of steps) {
-      try { await run(); } catch (e) { logOnce(`${name} failed: ${e && e.message}`); }
+      try { await run(); } catch (e) { logOnce(`${name} failed: ${shopTags.reasonOf(e)}`); }
     }
   } catch (e) {
-    logOnce(`tick failed: ${e && e.message}`);
+    logOnce(`tick failed: ${shopTags.reasonOf(e)}`);
   } finally {
     if (_runningSince === began) _running = false; // not when a later tick took over from this one
   }
@@ -208,7 +272,7 @@ async function tick(bot, { now = new Date() } = {}) {
 /** Start the tick (once). */
 function start(bot) {
   if (_timer) return;
-  const run = () => tick(bot).catch((e) => logOnce(`tick failed: ${e && e.message}`));
+  const run = () => tick(bot).catch((e) => logOnce(`tick failed: ${shopTags.reasonOf(e)}`));
   _first = setTimeout(run, FIRST_TICK_MS);
   if (_first.unref) _first.unref();
   _timer = setInterval(run, TICK_MS);
@@ -227,6 +291,8 @@ function _reset() {
   _running = false;
   _lastLog = '';
   _bootSnapshot = false;
+  _untold = [];
+  _maybeGone = [];
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 

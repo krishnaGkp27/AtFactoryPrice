@@ -325,6 +325,7 @@ async function recentDecided() {
 async function shopTagRow() {
   try {
     const shopTags = require('../services/shopTags');
+    if ((await shopTags.enabled()) === false) return null; // switched off: its button could only refuse
     const n = await shopTags.waitingCountWithin(2000);
     if (n === 0) return null;
     return { text: n === null ? '🏪 Shop tags' : `🏪 Shop tags (${n})`, callback_data: 'tgs:wl' };

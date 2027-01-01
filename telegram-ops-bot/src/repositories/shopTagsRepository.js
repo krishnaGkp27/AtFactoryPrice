@@ -597,11 +597,26 @@ const PG = {
     await lockUnsent(q, by);
     await q(`UPDATE shop_tags SET await_position_at = NULL
               WHERE tagged_by = $1::bigint AND status = 'saved' AND await_position_at IS NOT NULL`, [by]);
-    const r = await q(`INSERT INTO shop_tags (status, tagged_by) VALUES ('open', $1::bigint)
-                       ON CONFLICT (tagged_by) WHERE status = 'open'
-                       DO UPDATE SET tagged_at = now(), ui = '{}'::jsonb
-                       RETURNING id`, [by]);
+    // The row that is there is used again, and only then is one made: an INSERT takes a number also
+    // when it meets a row, and every look at the tile would leave a gap in the tags' numbers.
+    let r = await q(`UPDATE shop_tags SET tagged_at = now(), ui = '{}'::jsonb
+                      WHERE tagged_by = $1::bigint AND status = 'open' RETURNING id`, [by]);
+    if (!rowsOf(r).length) {
+      r = await q(`INSERT INTO shop_tags (status, tagged_by) VALUES ('open', $1::bigint)
+                   ON CONFLICT (tagged_by) WHERE status = 'open'
+                   DO UPDATE SET tagged_at = now(), ui = '{}'::jsonb
+                   RETURNING id`, [by]);
+    }
     return { id: Number(rowsOf(r)[0].id) };
+  },
+
+  async endWait(q, by) {
+    await lockUnsent(q, by);
+    await q(`UPDATE shop_tags SET await_position_at = NULL
+              WHERE tagged_by = $1::bigint AND status = 'saved' AND await_position_at IS NOT NULL`, [by]);
+    await q(`UPDATE shop_tags SET ui = '{"left": true}'::jsonb
+              WHERE tagged_by = $1::bigint AND status = 'open'`, [by]);
+    return true;
   },
 
   async armPosition(q, id, by) {
@@ -621,7 +636,7 @@ const PG = {
   async positionWait(q, by, messageId, openSec, windowSec) {
     const r = await q(`
       SELECT EXISTS (SELECT 1 FROM shop_tags
-                      WHERE tagged_by = $1::bigint AND status = 'open'
+                      WHERE tagged_by = $1::bigint AND status = 'open' AND NOT (ui ? 'left')
                         AND tagged_at > now() - ($3::double precision * interval '1 second')) AS open,
              (SELECT s.id FROM shop_tags s
                WHERE s.tagged_by = $1::bigint AND s.status = 'saved'
@@ -672,7 +687,7 @@ const PG = {
           UPDATE shop_tags
              SET status = 'saved', lat = $3::double precision, lng = $4::double precision, accuracy_m = $5::real,
                  tg_message_id = $2::bigint, tagged_at = $6::timestamptz
-           WHERE tagged_by = $1::bigint AND status = 'open'
+           WHERE tagged_by = $1::bigint AND status = 'open' AND NOT (ui ? 'left')
              AND tagged_at > now() - ($7::double precision * interval '1 second')
           RETURNING id, tagged_by, ui),
         ev AS (
@@ -1305,13 +1320,26 @@ const MEM = {
     const changes = _rows
       .filter((r) => r.tagged_by === by && r.status === 'saved' && given(r.await_position_at))
       .map((old) => ({ old, next: { ...old, await_position_at: null } }));
-    const id = _nextId;
-    _nextId += 1; // the sequence moves also when the open row is reused, as in Postgres
     const open = _rows.find((r) => r.tagged_by === by && r.status === 'open');
-    if (open) changes.push({ old: open, next: { ...open, tagged_at: stamp(at), ui: {} } });
-    else changes.push({ old: null, next: blank({ id, tagged_by: by, tagged_at: stamp(at) }) });
+    const id = open ? open.id : _nextId;
+    if (open) {
+      changes.push({ old: open, next: { ...open, tagged_at: stamp(at), ui: {} } });
+    } else {
+      _nextId += 1; // a number is taken only when a row is made
+      changes.push({ old: null, next: blank({ id, tagged_by: by, tagged_at: stamp(at) }) });
+    }
     write(changes, [], at);
-    return { id: open ? open.id : id };
+    return { id };
+  },
+
+  endWait(by) {
+    const own = _rows.filter((r) => r.tagged_by === by);
+    const changes = own
+      .filter((r) => r.status === 'saved' && given(r.await_position_at))
+      .map((old) => ({ old, next: { ...old, await_position_at: null } }));
+    for (const old of own.filter((r) => r.status === 'open')) changes.push({ old, next: { ...old, ui: { left: true } } });
+    write(changes, [], nowMs());
+    return true;
   },
 
   armPosition(id, by) {
@@ -1335,7 +1363,7 @@ const MEM = {
       .sort((x, y) => (ms(y.await_position_at) - ms(x.await_position_at)) || (y.id - x.id))[0];
     const taken = messageId === null ? null : own.find((r) => r.tg_message_id === messageId);
     return {
-      open: own.some((r) => r.status === 'open' && ms(r.tagged_at) > at - (openSec * 1000)),
+      open: own.some((r) => r.status === 'open' && !('left' in obj(r.ui)) && ms(r.tagged_at) > at - (openSec * 1000)),
       armedId: armed ? armed.id : null,
       takenId: taken ? taken.id : null,
       openedToday: own.some((r) => ms(r.tagged_at) > at - (12 * 3600 * 1000)),
@@ -1356,7 +1384,8 @@ const MEM = {
         [{ tag: armed.id, event: 'position', actor: armed.tagged_by }], at);
       return { outcome: 'replaced', id: armed.id };
     }
-    const open = _rows.find((r) => r.tagged_by === a.by && r.status === 'open' && ms(r.tagged_at) > at - (a.openSec * 1000));
+    const open = _rows.find((r) => r.tagged_by === a.by && r.status === 'open' && !('left' in obj(r.ui))
+      && ms(r.tagged_at) > at - (a.openSec * 1000));
     if (open) {
       write([{ old: open, next: { ...open, ...position, status: 'saved' } }],
         [{ tag: open.id, event: 'saved', actor: open.tagged_by }], at);
@@ -1720,6 +1749,17 @@ async function call(kind, op, argsOf) {
  */
 async function openWait(by) {
   return call('write', 'openWait', () => [asId(by, 'by')]);
+}
+
+/**
+ * The person went on to something else (Mark Attendance asks for a position too): nothing of
+ * theirs waits for one any more. The `open` row stays, marked as left, and is used again when
+ * the tile is opened next.
+ * @param {string|number} by
+ * @returns {Promise<true>}
+ */
+async function endWait(by) {
+  return call('write', 'endWait', () => [asId(by, 'by')]);
 }
 
 /**
@@ -2240,7 +2280,7 @@ function limits(patch) {
 
 module.exports = {
   available,
-  openWait, armPosition, positionWait, takePosition,
+  openWait, endWait, armPosition, positionWait, takePosition,
   get, positionOf, near, mine, counts, waiting, waitingCount, savedCounts,
   placeCounts, placesOf, placesList, placeSummary, owed, unsentByPerson, snapshotRows, everSent,
   setCustomer, setShop, setPlaceName, setOptions, toggleHint, del, setUi,

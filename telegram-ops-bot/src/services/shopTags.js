@@ -56,13 +56,24 @@ async function person(userId) {
     if (!isAdmin) throw e; // an admin needs no Users row
   }
   const active = !!user && auth.isActiveRow(user);
+  // staff without a row of their own (Railway EMPLOYEE_IDS) may tag too; a row that says inactive wins
+  const byEnv = !user && ((config.access && config.access.employeeIds) || []).map(String).includes(id);
   return {
     id,
     isAdmin,
     user,
-    allowed: isAdmin || active,
+    allowed: isAdmin || active || byEnv,
     fieldRole: !isAdmin && active && fieldRoles.isFieldRole(user.role),
   };
+}
+
+/**
+ * An error in a few words, for the log. Never an answer of Telegram that could not be read: its
+ * message repeats the whole answer, and the card of an opened tag is a reply to its map.
+ */
+function reasonOf(e) {
+  const m = String((e && e.message) || 'failed').split(/[{[\n]/)[0].trim();
+  return m.slice(0, 160) || 'failed';
 }
 
 /* ─────────────────────────────── settings ─────────────────────────────── */
@@ -206,6 +217,35 @@ async function liveCustomer(customerId) {
   return isActiveCustomer(c) ? { ok: true, customer: c } : { ok: false, why: 'gone' };
 }
 
+/**
+ * Tags sent as NEW customers, by whether that name is on the customer list after all (the name or
+ * an alias, as the ➕ Add Contact door checks it): `listed` = [{ tag, customer }], `unlisted` =
+ * [tag]. A list that cannot be read answers neither: nothing is then said about them. Never throws.
+ */
+async function splitListed(tags) {
+  const customersRepository = require('../repositories/customersRepository');
+  const out = { listed: [], unlisted: [] };
+  try {
+    for (const t of tags || []) {
+      const c = await customersRepository.findByName(t.shopName);
+      if (isActiveCustomer(c)) out.listed.push({ tag: t, customer: c });
+      else out.unlisted.push(t);
+    }
+  } catch (e) {
+    logger.warn(`shopTags: a new customer's name could not be looked up: ${reasonOf(e)}`);
+    return { listed: [], unlisted: [] };
+  }
+  return out;
+}
+
+/** Is adding customers open (Settings CUSTOMER_CREATION_ENABLED)? An offer that could only be refused is not made. */
+async function mayAddCustomers() {
+  try {
+    const all = await require('../repositories/settingsRepository').getAll();
+    return Number(all.CUSTOMER_CREATION_ENABLED ?? 1) === 1;
+  } catch (_) { return true; }
+}
+
 /* ─────────────────────────────── categories ─────────────────────────────── */
 
 const MAX_OPTIONS = 24;
@@ -261,7 +301,7 @@ async function nearOf(tag, nearM) {
   try {
     return await repo.near(tag.id, nearM);
   } catch (e) {
-    logger.warn(`shopTags: near ${cards.label(tag.id)}: ${e && e.message}`);
+    logger.warn(`shopTags: near ${cards.label(tag.id)}: ${reasonOf(e)}`);
     return [];
   }
 }
@@ -296,7 +336,17 @@ async function settleClaims() {
 /** A claim threw: when its outcome is not known it is settled by the next tick, not now (it may still land). */
 function claimLost(kind, ids, e) {
   if (e && e.kind === 'unknown') for (const id of ids) _unsure[kind].add(id);
-  logger.warn(`shopTags: a claim failed: ${e && e.message}`);
+  logger.warn(`shopTags: a claim failed: ${reasonOf(e)}`);
+}
+
+/** Cards that went out while an admin was deciding the same tag were not on record then: they are closed here. */
+async function closeIfDecided(bot, id, sent) {
+  const now = await repo.get(id).catch(() => null);
+  if (!now || now.status === 'waiting' || !sent.length) return;
+  const text = cards.decidedText(now, await namesOfTag(now, [], bot));
+  for (const c of sent) {
+    try { await bot.editMessageText(text, { chat_id: c.a, message_id: c.m, reply_markup: { inline_keyboard: [] } }); } catch (_) { /* gone */ }
+  }
 }
 
 /**
@@ -329,25 +379,33 @@ async function tellAdminsWaiting(bot, tags) {
       const card = cards.adminBundle(mine.length, names[mine[0].by]);
       for (const a of admins) {
         try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.reached += 1; untold.clear(); }
-        catch (e) { logger.warn(`shopTags: bundle to admin failed: ${e && e.message}`); }
+        catch (e) { logger.warn(`shopTags: bundle to admin failed: ${reasonOf(e)}`); }
       }
     } else {
-      for (const tag of mine) {
+      for (const read of mine) {
+        // as it stands NOW: an admin may have found it in the waiting list and decided already
+        const tag = await repo.get(read.id);
+        if (!tag || tag.status !== 'waiting') { untold.delete(read.id); continue; }
         const near = await nearOf(tag, s.nearM);
         const names = await namesOfTag(tag, near, bot);
         const card = cards.adminNotice(tag, { names, near });
+        const gone = [];
         for (const a of admins) {
           try {
             const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
             out.reached += 1;
             untold.delete(tag.id);
-            if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
-          } catch (e) { logger.warn(`shopTags: card to admin failed: ${e && e.message}`); }
+            if (sent && sent.message_id) {
+              gone.push({ a, m: sent.message_id });
+              await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
+            }
+          } catch (e) { logger.warn(`shopTags: card to admin failed: ${reasonOf(e)}`); }
         }
+        await closeIfDecided(bot, tag.id, gone);
       }
     }
   } catch (e) {
-    logger.warn(`shopTags: admins' cards: ${e && e.message}`);
+    logger.warn(`shopTags: admins' cards: ${reasonOf(e)}`);
   }
   if (untold.size && admins.length) await giveBack('admins', [...untold]);
   return out;
@@ -370,24 +428,31 @@ async function remindAdmins(bot, tag) {
         const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
         reached += 1;
         if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
-      } catch (e) { logger.warn(`shopTags: reminder to an admin failed: ${e && e.message}`); }
+      } catch (e) { logger.warn(`shopTags: reminder to an admin failed: ${reasonOf(e)}`); }
     }
-  } catch (e) { logger.warn(`shopTags: reminder: ${e && e.message}`); }
+  } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
   return reached;
 }
 
-/** Tell the person who tagged what was decided, once. Never throws. */
+/** May this person still be written to about a tag? null = the Users sheet cannot be read just now. */
+async function stillStaff(userId) {
+  try { return (await person(userId)).allowed; } catch (_) { return null; }
+}
+
+/** Tell the person who tagged what was decided, once. A person who left is told nothing. Never throws. */
 async function tellTagger(bot, tag) {
   if (!bot || !tag || tag.ownAdmin) return false;
+  const staff = await stillStaff(tag.by);
+  if (staff === null) return false; // the tick asks again
   let mine = false;
   try { mine = await repo.claimTaggerTold(tag.id); } catch (e) { claimLost('tagger', [tag.id], e); return false; }
-  if (!mine) return false;
+  if (!mine || !staff) return false;
   try {
     const names = await namesOfTag(tag, [], bot);
     await bot.sendMessage(tag.by, cards.taggerNotice(tag, names), { reply_markup: { inline_keyboard: [] } });
     return true;
   } catch (e) {
-    logger.warn(`shopTags: notice to the tagger failed: ${e && e.message}`);
+    logger.warn(`shopTags: notice to the tagger failed: ${reasonOf(e)}`);
     await giveBack('tagger', [tag.id]);
     return false;
   }
@@ -407,9 +472,9 @@ async function tellAdminsOwnSave(bot, tag) {
     const text = cards.ownSavedNotice(tag, names);
     for (const a of admins) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
-      catch (e) { logger.warn(`shopTags: own-save notice failed: ${e && e.message}`); }
+      catch (e) { logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
     }
-  } catch (e) { logger.warn(`shopTags: own-save notice: ${e && e.message}`); }
+  } catch (e) { logger.warn(`shopTags: own-save notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
 }
@@ -433,7 +498,7 @@ async function afterDecision(bot, tag, skip = {}) {
         else await bot.editMessageText(text, { chat_id: c.a, message_id: c.m, reply_markup: { inline_keyboard: [] } });
       } catch (_) { /* gone, or too old to edit */ }
     }
-  } catch (e) { logger.warn(`shopTags: after a decision: ${e && e.message}`); }
+  } catch (e) { logger.warn(`shopTags: after a decision: ${reasonOf(e)}`); }
   await tellTagger(bot, tag);
   markSheetDirty();
 }
@@ -465,15 +530,15 @@ async function onCustomersMerged(fromId, toId, toName) {
     if (n) markSheetDirty();
     return n;
   } catch (e) {
-    logger.warn(`shopTags: a merged customer's tags were not moved: ${e && e.message}`);
+    logger.warn(`shopTags: a merged customer's tags were not moved: ${reasonOf(e)}`);
     return 0;
   }
 }
 
 module.exports = {
   BUNDLE_FROM,
-  isRailwayAdmin, adminsExcept, person, enabled, settings,
-  hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, categories,
+  isRailwayAdmin, adminsExcept, person, stillStaff, enabled, settings,
+  reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
   tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged,
