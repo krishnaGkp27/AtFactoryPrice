@@ -290,6 +290,27 @@ test('the end of a wait that did not get through is done before the next positio
   assert.deepEqual(wait(), [['open', true]], 'the wait is ended, and no tag was made of it');
 });
 
+test('another screen opened while the customer list is still being read: its work stays, and the card is for tapping', async (t) => {
+  const real = shopTags.customerList;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  t.mock.method(shopTags, 'customerList', async (...a) => { await gate; return real(...a); });
+  await tile(ABDUL);
+  const sharing = share(ABDUL);
+  await moment();
+  sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'warehouse', cart: ['801'] }); // 🛒 was tapped meanwhile
+  release(); await sharing;
+  assert.equal(reads(ABDUL).at(-1), '👤 Whose shop is this?\nTap the customer.');
+  assert.deepEqual([sessionStore.get(ABDUL).type, sessionStore.get(ABDUL).cart], ['supply_req_flow', ['801']]);
+  // …and when it opens in the very moment the card is being sent
+  await tap(ABDUL, 'Bello Fabrics'); sessionStore.clear(ABDUL);
+  const edit = bot.editMessageText;
+  bot.editMessageText = async (text, o) => { if (/^👤 Whose shop/.test(text)) sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'warehouse', cart: ['802'] }); return edit(text, o); };
+  await tap(ABDUL, '⬅ Change customer');
+  bot.editMessageText = edit;
+  assert.deepEqual(sessionStore.get(ABDUL).cart, ['802']);
+});
+
 test('a restart, and the database does not answer for the tile\'s messages: its list opens all the same', async () => {
   await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '➕ Save this, tag another');
   flow._internals.screen1.clear();

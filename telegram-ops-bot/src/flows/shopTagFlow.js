@@ -236,7 +236,12 @@ async function guarded(bot, chatId, what, fn, { typed = false } = {}) {
   }
 }
 
+/**
+ * From here a typed line is this step's. Not when another screen of the bot was opened while the
+ * card was on its way (the customer list of a cold start takes seconds): that work stays as it is.
+ */
 function armStep(userId, chatId, step, extra = {}) {
+  if (!mayType(userId)) return;
   sessionStore.set(userId, { type: SESSION_TYPE, ttlMs: SESSION_TTL_MS, chatId, step, armedAt: Date.now(), ...extra });
 }
 
@@ -631,7 +636,6 @@ function refusalOf(msg) {
  * list could not be read.
  */
 async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, oldId = null, page = 0, q = '' } = {}) {
-  const typed = mayType(p.id);
   let list = null;
   try {
     const l = await shopTags.customerList(p);
@@ -645,6 +649,7 @@ async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, o
     logger.warn(`shopTagFlow: the customer list could not be read: ${shopTags.reasonOf(e)}`);
     list = { failed: true };
   }
+  const typed = mayType(p.id); // asked after the reads: another screen may have been opened meanwhile
   const cardId = await put(bot, chatId, cards.who(tag, list, { typed }), { messageId, fresh, oldId });
   await repo.setUi(tag.id, { card: cardId }).catch(() => {});
   if (typed) {
