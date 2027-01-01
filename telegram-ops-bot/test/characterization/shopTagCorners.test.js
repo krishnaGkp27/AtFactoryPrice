@@ -81,7 +81,7 @@ test.beforeEach(() => {
   for (const [name, rows] of Object.entries(seed())) fake._store.set(name, rows);
   for (const r of ['users', 'customers', 'settings', 'departments']) src(`repositories/${r}Repository`).invalidateCache();
   repo._internals.useMemory(true); repo._internals.reset(); repo._internals.setNow(null);
-  shopTags._internals.resetEnabled(); ticker._reset();
+  shopTags._internals.resetEnabled(); shopTags._internals.resetMissed(); ticker._reset();
   for (const id of PEOPLE) sessionStore.clear(id);
   flow._internals.screen1.clear(); flow._internals.ended.clear(); flow._internals.setTurnMs(90000);
   newPhones();
@@ -468,6 +468,7 @@ test('a tag is approved while the notices are redrawn after its customer was nam
 for (const [what, first] of [
   ['its card was refused the first time', () => { const { sendMessage } = bot; bot.sendMessage = async (c, text, o) => { if (String(text).includes('Which category?')) { bot.sendMessage = sendMessage; throw new Error('EFATAL: socket hang up'); } return sendMessage(c, text, o); }; }],
   ['the answer of its record was lost', () => repo._internals.failNext('unknown', { op: 'addAdminCard', landed: true })],
+  ['its record was refused', () => repo._internals.failNext('not_saved', { op: 'addAdminCard' })],
 ]) {
   test(`a map went out and was taken back, because ${what}: with no map on the phone ❌ Reject and ⬅ Back offer no category either`, async () => {
     await sentTags('Bello Fabrics');
@@ -479,6 +480,7 @@ for (const [what, first] of [
       bot.sendLocation = async () => { bot.sendLocation = sendLocation; throw new Error('EFATAL: socket hang up'); };
       await tap(KRISHNA, '📍 Open to approve');
     }
+    await ticker.tick(bot); // what could not be put on record is now: never a map that is gone
     await tap(KRISHNA, '❌ Reject'); await tap(KRISHNA, '⬅ Back');
     assert.deepEqual(chips(openedCard(KRISHNA, 'T-0001')), ['❌ Reject', '⬅ Waiting tags']);
   });
@@ -511,6 +513,29 @@ test('a notice that could not be closed is tapped, and Telegram answers with a n
   await ticker.tick(bot);
   assert.match(phones.get(MUSA).get(notice).text, /\n✅ Approved by Krishna · TR · /);
 });
+
+for (const [what, when] of [['the card of a new tag', 'notice'], ['an opened card', 'opened']]) {
+  test(`${what} could not be put on record when it was sent: another admin's decision closes it all the same, at the next look`, async () => {
+    if (when === 'notice') repo._internals.failNext('not_saved', { op: 'addAdminCard' });
+    await sentTags('Bello Fabrics'); // the first card goes to Krishna
+    if (when === 'opened') {
+      const { addAdminCard } = repo;
+      repo.addAdminCard = async (id, c) => { if (c.k === 'o') { repo.addAdminCard = addAdminCard; throw new repo.ShopTagError('not_saved', { down: true }); } return addAdminCard(id, c); };
+      await tap(KRISHNA, '📍 Open to approve');
+      assert.equal(repo.addAdminCard, addAdminCard, 'the record was refused once');
+    }
+    await tap(MUSA, '📍 Open to approve'); await tap(MUSA, '☐ TR'); await tap(MUSA, '✅ Approve under TR');
+    const live = () => [...phones.get(KRISHNA).values()].filter((m) => chips(m).some((x) => x === '📍 Open to approve' || x.startsWith('☐'))).length;
+    assert.equal(live(), 1, 'nobody knew of it');
+    repo._internals.failNext('not_saved', { op: 'addAdminCard' }); // and it is refused once more
+    await ticker.tick(bot);
+    assert.equal(live(), 1);
+    await ticker.tick(bot);
+    assert.equal(live(), 0);
+    assert.ok(reads(KRISHNA).some((x) => x.includes('✅ Approved by Musa · TR')));
+    assert.deepEqual(repo._internals.rows()[0].admin_cards, []);
+  });
+}
 
 test('⬅ Waiting tags on an opened card too old to be deleted: the card keeps its words and has no button left', async () => {
   await sentTags('Bello Fabrics');

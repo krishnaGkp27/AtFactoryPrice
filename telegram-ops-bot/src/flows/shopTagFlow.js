@@ -944,10 +944,14 @@ async function showNamePicker(bot, chatId, p, tag, mode, { messageId = null, fre
   return !list.failed;
 }
 
-/** Keep an admin's message of a tag on record, so that a decision closes it wherever it stands. → false = it is not on record. */
+/** Keep an admin's message of a tag on record, so that a decision closes it wherever it stands. → false = it is not on record (the next look of the five-minute job puts a card there; a map is taken back by the caller). */
 async function recordCard(tagId, adminId, messageId, kind) {
   if (!messageId) return false;
-  try { await repo.addAdminCard(tagId, { a: adminId, m: messageId, k: kind }); return true; } catch (_) { return false; }
+  const card = { a: adminId, m: messageId, k: kind };
+  try { await repo.addAdminCard(tagId, card); return true; } catch (_) {
+    if (kind !== 'm') shopTags.recordLater(tagId, card);
+    return false;
+  }
 }
 
 /** Name the customer on a waiting tag (by id, by a person's tap: never by name). → the tag after, or null. */
@@ -1517,7 +1521,7 @@ async function handleText(bot, msg) {
     if (s.step === 'who') { await showWho(bot, chatId, p, tag, { ...at, q: [...text].slice(0, 40).join('') }); return; }
     const name = text.replace(/\s+/g, ' '); // two lines of a signboard are one name
     if (s.step === 'place') {
-      if (name.length > 60) { await say(bot, chatId, 'That is too long: 60 characters at most. Type it again.'); return; }
+      if ([...name].length > 60) { await say(bot, chatId, 'That is too long: 60 characters at most. Type it again.'); return; }
       const named = await write(() => repo.setPlaceName(id, uid, name), async () => ((await repo.get(id)) || {}).placeName === name);
       const now = await repo.get(id);
       if (!named && now && now.status === 'saved') { await say(bot, chatId, TYPE_AGAIN); return; } // the step stays open
@@ -1525,7 +1529,7 @@ async function handleText(bot, msg) {
       return;
     }
     // shop_new · shop_later
-    if (name.length > 80) { await say(bot, chatId, 'That is too long: 80 characters at most. Type it again.'); return; }
+    if ([...name].length > 80) { await say(bot, chatId, 'That is too long: 80 characters at most. Type it again.'); return; }
     const kind = s.step === 'shop_new' ? 'new' : 'later';
     const kept = await write(() => repo.setShop(id, uid, { shopName: name, shopKind: kind }), async () => ((await repo.get(id)) || {}).shopName === name);
     const now = await repo.get(id);

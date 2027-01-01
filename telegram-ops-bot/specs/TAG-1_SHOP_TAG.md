@@ -1,8 +1,11 @@
 # TAG-1 · Tag a customer's shop on the map
 
-**Status: PROPOSAL ONLY. Nothing is built. Version 5 (31-Dec-2026): the final layout the owner
-asked for after his third message, corrected after one independent review (section 15). It waits
-for his sign-off, and for ONE choice of his (section 8).**
+**Status: SIGNED OFF by the owner on 01-Jan-2027 ("Go with your recommendation, build and deploy":
+the layout of sections 3 to 6, and choice A of section 8). Step 1 is built: section 16, with the
+owner's live check in section 17.** Sections 1 to 15 are the proposal as he read it; what was decided
+while building, and the words that differ from the drawings, are in section 16. Step 2 (the places on
+👤 Customer Details and their map, 🗂 Tagged shops, 🗑 Remove a place, 🔔 Remind admins) is built:
+section 18.
 
 The names in the examples are made up.
 
@@ -194,9 +197,10 @@ place picked from the map search, a position that is not fresh, a position sent 
   customer yet.`).
 - A second tap on Send, or a Send whose answer was lost on a poor network, sends nothing twice.
 - While a person has unsent tags they get one line each working morning (`🗂 2 shop tags are saved
-  and not sent. T-0042 is deleted in 3 days.` with `🗂 My saved tags` and `✅ Send all`). A saved tag
-  that is still not sent after Settings `SHOP_TAG_DRAFT_DAYS` (14) is deleted, and the person is
-  told. Nothing is deleted in silence.
+  and not sent. T-0042 is deleted in 3 days.` with `🗂 My saved tags` and `✅ Send all`; when several go
+  on the same morning `T-0042 and 4 more are deleted tomorrow.`). A saved tag that is still not sent
+  after Settings `SHOP_TAG_DRAFT_DAYS` (14; 0 = never) is deleted, and the person is told. Nothing is
+  deleted in silence.
 - A saved tag is nobody's shop and no admin sees it (the admins' tile shows only how many each
   person has saved). Only an approved tag is a place.
 - When tagging is not possible the tile says `🏪 Tagging is not available right now. Try again in a
@@ -535,3 +539,218 @@ Remove a place, the morning lines, `🔔 Remind admins`.
   The database reader wrote the tables and the ten statements and ran them, the races between two
   sessions, the time limits, the migration and the real dump and restore on a local PostgreSQL 16.
   This text is corrected for all 30. The corrections were not read by another reviewer.
+
+## 16. The build, step 1 (01-Jan-2027)
+
+**Sign-off.** The owner, on version 5 and its question: "Go with your recommendation, build and
+deploy". Read as: choice A of section 8 (a sent tag waits in the database), the five points of
+section 9, step 1 and then step 2. He switches on Railway's daily database backup himself.
+
+### 16.1 Where things are
+
+| File | What |
+|---|---|
+| `src/db/migrations.js` (`009_shop_tags`) | the two tables, the view, the guards |
+| `src/repositories/shopTagsRepository.js` | the only file that names them; its in-memory twin for tests |
+| `src/services/shopTags.js` | who is an admin, which customers a person is shown, is a customer live, the switch, who is told what, once |
+| `src/services/shopTagCards.js` | every word and every button |
+| `src/services/shopTagSheet.js` | the `ShopTags` tab, written whole (`sheetsClient.replaceTab`: one request) |
+| `src/services/shopTagTick.js` | every five minutes: what is owed, the 14-day sweep, the morning lines, the tab |
+| `src/flows/shopTagFlow.js` | the screens, the taps, the typed steps, the position |
+| The controller | the tile in both menu builders, `case 'tag_shop'`, the route `tgs:`, two typed hand-offs, the position entry, and the lines that take the Share button down when another tile is tapped or the menu is typed (41 lines added and 4 changed, in ten places) |
+| `attendanceFlow.js`, `attendanceAdminFlow.js` | marking attendance (and setting its GPS site) ends a wait for a shop's position; a place tapped on an older attendance card marks also while another screen is open |
+
+Callbacks, Settings keys and the tables are listed in CLAUDE.md. `approvalEvents.js`,
+`risk/evaluate.js` and `inventoryService.js` are untouched and there is no new action code (smoke
+S57.3).
+
+### 16.2 What was decided while building (each follows from the layout; say if different)
+
+1. **Where the tile sits.** 👥 CRM → 🏪 Tag a Shop for everybody of the office. A person who had no
+   CRM tile has it on the main menu; for a person whose ONE CRM tile stood on the main menu, that
+   tile is now inside 👥 CRM together with this one. A marketer or salesman has it as a tile of its
+   own beside 🧵 My Collection and 🆕 Add Prospect.
+2. **The wait for a position** is one row in the database: it lasts 12 hours after the tile was
+   opened, and 30 minutes after 📡 Share again on a saved tag. Going on to another tile, 🏠 Menu or
+   📍 Mark Attendance ends it. **Mark Attendance and this tile never take each other's position**:
+   both have a button with the same words, and only the door the person opened last takes what is
+   shared. A line typed for the menu (`hi`, `menu`, `/menu`, `/start`) counts as going on, and a
+   second share right after attendance is left unanswered, as it always was.
+3. **A position nobody waited for** is answered only for a person who used the tile in the last
+   twelve hours, with both doors named: `That position was not used. Open 🏪 Tag a Shop or 📍 Mark
+   Attendance first, then share.` Everybody else's stays unanswered, as today, and so does one
+   shared in a group.
+4. **Another screen of the bot is never thrown away by a list.** With a supply cart or a transfer
+   open, the tag's lists work by tapping and do not ask to type; only a step that can only be typed
+   (a name) and opening the tile end the other screen, as a tap on any section does.
+5. **A name step takes a signboard that starts with a word of the bot's script** (`Stock & Sons`);
+   the same line with a digit in it (`Stock 9006`), an AUDIT message and a line with no letter in it
+   (a bale number, a rate) go to their own door, and so does a rate an admin types for a sale
+   approval touched after the tag's card (this refines build point 10 of section 11). A marketer's
+   or salesman's line is always the answer, because those roles have no typed script. A typed
+   `cancel` goes one step back, and on `Whose shop is this?` it leaves the tag saved.
+6. **`⬅ Waiting tags` on an opened tag** takes the map and the card down and sends the list as a new
+   message, so a map never stays above a list.
+7. **No map, no approval.** When Telegram does not show the map to that admin the card offers no
+   category: a place is never approved unseen. A tick, an approval and a rejection are each checked
+   against the card they were read on; on an outdated card nothing is done and the card is redrawn.
+8. **The name typed at the shop stays on every card** (`Typed at the shop: "Blue gate"`) once a
+   customer was picked, so that a wrong pick is seen. Once an admin has named the customer the
+   tagger does not change it.
+9. **A name sent as new that is on the customer list** is said so, with a button to name it; 🆕 Add
+   Prospect is offered only for the others, and not while Settings `CUSTOMER_CREATION_ENABLED` is 0.
+10. **`➕ Save this, tag another` of an admin whose tag is finished** saves the place, as `✅ Save`
+    does; an admin's unfinished tags are called "not finished", never "not sent".
+11. **The morning lines are in step 1** (section 14 had them in step 2): the 14-day deletion needs its
+    warning from the first day. Nothing is deleted unwarned: when the last morning line (of the five
+    days before) went out before the tag was saved, or promised more days than Settings says now, or
+    when none went out (the feature was switched off, the bot was down), the morning only warns (`…
+    is deleted tomorrow`) and the tag goes the day after. Settings `SHOP_TAG_DRAFT_DAYS`: 0 = never
+    deleted, otherwise three days at least. The line says how many tags go on the same morning.
+12. **A message that cannot be delivered** is tried again by the five-minute job: an admin who was
+    not reached while another was, for an hour (the card of a waiting tag, and the one line about an
+    own saved tag); a decision's notice, for three days; a deleted tag's notice, for an hour. Each
+    call of that job to Telegram is given up after half a minute, so that one phone that never
+    answers keeps nobody else from their line.
+13. **An admin's list of customers** has every live customer; an employee's the customers of the own
+    stores and of the other stores of their city (rule 19); one with no store on the Users row, and a
+    marketer or salesman, type the shop's name instead.
+14. **Who may tag**: every active Users row, an id of Railway `EMPLOYEE_IDS` that has no row, and the
+    admins. A row that says inactive is refused.
+15. **Categories longer than 24 characters are not offered**, and at most 24 of them (a button row
+    must stay readable and within Telegram's limits).
+16. **The switch is strict**: until the Settings sheet was read once after a start, tagging is "not
+    available right now", never "on" by guess.
+17. **The `ShopTags` tab is made again** when it is not in the workbook (it could not be made at a
+    start, or somebody deleted it): it is a copy, and the next write brings it back whole.
+18. **A merge of two customers** moves their tags and places to the surviving customer; it waits two
+    seconds at most for that, and the five-minute job repeats a move that did not land. An
+    admin's open card of such a tag stays valid: an approval saves the place under the surviving
+    customer.
+19. **One card of a saved tag stands at a time.** Opened again from 🗂 My saved tags, its earlier card
+    is taken down (or says `T-0042 is open on a newer card.` with no button, when it is too old to be
+    deleted): an older card would send the tag under the customer it still names.
+20. **A card that arrives late** (the customer list of a cold start takes seconds) never takes the
+    place of a screen the person opened meanwhile: it is then for tapping only.
+21. **When the tab cannot be written** the same cause is logged once an hour, and after about an hour
+    of refusals by Google (a protected tab) the admins are told once a day. A request Google never
+    answers is given up after ten minutes.
+
+Limits that stay: a customer's name on a tag is the name at the time it was picked (a merge is
+followed, a name corrected by hand on the Customers tab is not; the customer's number is right); a
+bot that is killed in the very moment between a decision and its message to the tagger does not send
+that message again (the decision stands under 📨 My sent tags).
+
+**Words that differ from the drawings of sections 3 to 5** (the drawings stay as the owner signed
+them):
+
+- Screen 2 ends `[🗑 Delete] [🏠 Menu]`. A person with no customer list has `[✏️ Type the name]` above
+  it; an employee whose store has no customer yet reads `No customer is listed for your store yet.`
+- The receipt also carries the place's name. The line under it reads `Another shop?`, or `🗂 2 saved,
+  not sent.`, and the older messages of a tag become one line (`📨 Sent · T-0042 · Bello Fabrics`).
+- `✅ Send all` answers `📨 Sent 2 for approval: T-0041, T-0042.` / `One admin approves each. You will
+  be told.`, then what still needs its customer named and what stays saved.
+- A typed name that is on the customer list: `👤 "bello fabrics" is on the customer list already.`
+  with the way to name it. A person with no customer list is offered 🆕 Add Prospect for any name
+  that is not.
+- An admin's own unfinished tags read `not finished`, never `not sent`.
+- Three tags or more in one Send: `🏪 Abdul sent 5 shop tags for approval.` with `[⏳ Open the waiting
+  tags]`. The tagger's `✅ Approved by …` line also carries the place's name.
+
+### 16.3 Limits, as built
+
+- An admin's opened map that is more than 48 hours old cannot be taken down by the bot (Telegram's
+  own limit): it stays in that admin's private chat, and cannot be forwarded.
+- The bot knows what the phone sent, not where the person stood (section 12).
+- Tag numbers can skip: a number is taken when a person opens the tile, and a saved tag that is
+  deleted takes its number with it.
+- Two copies of the bot running in the same second (a deploy at 09:00) could send a morning line
+  twice. Nothing else can be sent or decided twice.
+- A restore of the offsite backup brings the positions back with the two tables; switch
+  `SHOP_TAG_ENABLED` to 0 for the time of a restore. After it the number of a deleted newest tag can
+  be given out a second time (the trail then shows both).
+- PostgreSQL writes a row it refuses, position included, into its own server log (not the bot's log).
+  The flow checks a position before the database sees it, so this needs a fault to happen at all.
+- A photo sent when the shop's name is asked is answered by the older text about receipts; the step
+  goes on waiting for the typed name.
+- A notice for an admin who could not be reached, and the notice of a deleted tag, are tried again
+  from memory: a restart in between loses them (the morning line still says that tags wait, and a
+  deletion was announced the mornings before).
+- To take the feature away: `SHOP_TAG_ENABLED = 0`, not a rollback. The tables, the tab and the
+  Settings rows do no harm to older code.
+
+## 17. The owner's live check (step 1)
+
+1. **An employee's phone.** 👥 CRM → 🏪 Tag a Shop → `📡 Share my position` → a customer → `✅ Send
+   for approval`. The chat keeps `📨 Sent for approval · T-0001`.
+2. **Your phone.** `🏪 Shop tag to approve · T-0001` → `📍 Open to approve`: the map, then the card.
+   Tick a category → `✅ Approve under …`. The employee reads `✅ Approved by …`, and the other
+   admin's card says who decided.
+3. **Saving first.** The employee tags two shops with `➕ Save this, tag another`, then opens the
+   tile: `🗂 2 saved, not sent` → `✅ Send all (2)`.
+4. **A new shop.** `🆕 New customer` → type what the signboard says → send. `🆕 Add Prospect` is
+   offered; on your phone the tag reads `👤 New customer: "…"` and asks for its customer first.
+5. **Your own tag.** The same tile on your phone: tick a category → `✅ Save`. No approval; the
+   other admins get one line.
+6. **Attendance after a tag.** Right after using the tile an employee marks attendance as always: it
+   must be recorded, and no tag may appear from it.
+7. **The sheet.** A new tab `ShopTags` with one row for each sent tag, and no position on it.
+8. **Railway.** Switch on the daily backups of the Postgres database (your step).
+
+## 18. The build, step 2 (01-Jan-2027)
+
+What the layout's section 6 promised, on top of step 1: no new table, no new sheet, no new
+Settings key. The controller gained the lines on 👤 Customer Details (one line a place, the button,
+and the card drawn without the places when long notes and places together pass one message).
+
+| Part | File |
+|---|---|
+| The taps of an approved place and 🔔 Remind admins (`pl` · `pg` · `pf` · `pi` · `pm` · `pr` · `pd` · `pc` · `rn`) | `src/flows/shopPlacesFlow.js`, handed its taps by `shopTagFlow` (which owns the person's turn, the switch and the error handling) |
+| Their words and buttons (pure) | `src/services/shopPlaceCards.js` |
+| Who may see where a shop is; the lines on 👤 Customer Details; the customer's present name | `src/services/shopPlaces.js` |
+| Tests | `test/characterization/shopPlaces.test.js`, `test/unit/services/shopPlaceCards.test.js`, and the new cases of `test/contracts/shopTagsContract.js` |
+
+### 18.1 What it does
+
+1. **👤 Customer Details**, for an admin and for the staff of the customer's region: one line a
+   place (`📍 Kwari shop · Cashmere, TR · tagged 31-Dec-2026 by Abdul`, five at most, then
+   `📍 …and 2 more`) and `🗺 Places on map`. One place opens its map at once; with several a list
+   opens first, each row its map. The map cannot be forwarded and closes with ✖ Close.
+2. **🗂 Tagged shops (n)** on the tile, admins only: the figures, then by customer, by category
+   or by person (most places first, eight a page), the places of one, and one place: its
+   categories, who tagged it, who approved it, `🗺 Show on map`, `🗑 Remove this place`.
+3. **🗑 Remove this place** asks one reason (`Shop closed` · `Wrong position` · `Wrong customer` ·
+   `Tagged twice`). The row stays in the database with its tagger and its approver; it is no
+   place any more; every other admin is told who removed what and why; the `ShopTags` tab shows
+   it as removed for 30 days, and names who removed it and when in its two last columns
+   (`removed_by`, `removed_at`). There is no way back from it but tagging the shop again on the spot.
+   🗑 stands in the last row of the place's card, where the next card has `⬅ Keep it`: a second tap
+   of the same finger removes nothing.
+4. **🔔 Remind admins** on the tagger's own waiting tag: not in the first hour after Send, then once
+   in 20 hours. The admins get the tag's card again with `🔔 Abdul asks again · waiting 2h`. The day is
+   used up only when an admin was reached; an admin who was missed is tried again by the next checks.
+
+### 18.2 What a later change must respect
+
+(a) who may see where a shop is, is `shopPlaces.maySee` and nothing else (the lines, the list and
+the map all ask it, at every tap); a customer with no store on record is in nobody's region, so
+admins only; (b) a removal is told from the ROW: removing clears `admins_told_at`, the notice is
+claimed before it goes out (`shopTags.tellAdminsRemoved`) and given back when nobody was reached,
+and the tick sends what is still owed (`owed().removed`) for three days; (c) a reminder uses the
+day up only when an admin was reached (`releaseRemind`); (d) a customer is named as the Customers
+sheet names it now (`shopPlaces.named`), the name stored on the tag stands when the row is gone;
+(e) a category on a button is the hash of its name exactly as stored, a customer is the id, or a
+hash when the id (typed by hand on the sheet) is too long for a button; (f) 🗑 Remove this place and
+⬅ Keep it stand in the same spot, and no reason stands there; (g) an outcome that is not known is
+never called "did not go through": the removal may still arrive, and the tick then tells the others.
+
+### 18.3 The owner's live check (step 2)
+
+1. 👥 CRM → 👤 Customer Details → a customer whose shop you approved: the `📍` line is there;
+   `🗺 Places on map` opens the map; ✖ Close takes it down.
+2. 👥 CRM → 🏪 Tag a Shop → `🗂 Tagged shops (n)` → 👤 By customer → a shop → `🗺 Show on map`.
+3. On a test tag: `🗑 Remove this place` → a reason. The other admin reads who removed it and why;
+   the shop is gone from Customer Details; its row in the `ShopTags` tab reads `removed`.
+4. An employee with a tag that has waited over an hour: `📨 My sent tags` → the tag →
+   `🔔 Remind admins`: every admin gets the card again; the button is gone until the next day.
+5. An employee of another city opens that customer by an old button: no `📍` line and no map.
