@@ -27,7 +27,8 @@
  *     saved": the tag is read again first.
  *   - "Admin" is an id of Railway ADMIN_IDS (shopTags.isRailwayAdmin).
  *   - No error object is ever logged or rethrown from here: only its message
- *     (a database error's detail prints the refused row).
+ *     (a database error's detail prints the refused row), and of that only the
+ *     words before any data (shopTags.reasonOf).
  *
  * Callbacks (`tgs:`), all re-checked at the tap:
  *   the person who tags — home · menu · ms[:p] · mt[:p] · sa · o:<id> · v:<id> ·
@@ -128,7 +129,7 @@ async function putAfter(bot, chatId, card, at) {
   try {
     return await put(bot, chatId, card, at);
   } catch (e) {
-    logger.warn(`shopTagFlow: a card could not be drawn: ${e && e.message}`);
+    logger.warn(`shopTagFlow: a card could not be drawn: ${shopTags.reasonOf(e)}`);
     try { await say(bot, chatId, SAVED_NOT_SHOWN); } catch (_) { /* nothing more to do */ }
     return null;
   }
@@ -136,7 +137,7 @@ async function putAfter(bot, chatId, card, at) {
 
 /** Send a line that matters less than what follows it. */
 async function sayQuietly(bot, chatId, text, markup) {
-  try { await say(bot, chatId, text, markup); } catch (e) { logger.warn(`shopTagFlow: a line could not be sent: ${e && e.message}`); }
+  try { await say(bot, chatId, text, markup); } catch (e) { logger.warn(`shopTagFlow: a line could not be sent: ${shopTags.reasonOf(e)}`); }
 }
 
 const noteWrite = () => { const t = _turn.getStore(); if (t) t.wrote = true; };
@@ -178,7 +179,7 @@ async function guarded(bot, chatId, what, fn, { menu = false } = {}) {
   try {
     return await _turn.run(turn, fn);
   } catch (e) {
-    logger.warn(`shopTagFlow ${what}: ${e && e.message ? e.message : 'failed'}`);
+    logger.warn(`shopTagFlow ${what}: ${shopTags.reasonOf(e)}`);
     await sayQuietly(bot, chatId, failureLine(e, turn.wrote), menu ? cards.notice('').keyboard : undefined);
     return true;
   }
@@ -431,7 +432,7 @@ async function showWho(bot, chatId, p, tag, { messageId = null, fresh = false, o
     }
   } catch (e) {
     if (isTagError(e)) throw e;
-    logger.warn(`shopTagFlow: the customer list could not be read: ${e && e.message}`);
+    logger.warn(`shopTagFlow: the customer list could not be read: ${shopTags.reasonOf(e)}`);
     list = { failed: true };
   }
   const cardId = await put(bot, chatId, cards.who(tag, list), { messageId, fresh, oldId });
@@ -636,7 +637,7 @@ async function showNamePicker(bot, chatId, p, tag, mode, { messageId = null, fre
     list = { pg: listPager.paginate(ordered, page, PER), q };
   } catch (e) {
     if (isTagError(e)) throw e;
-    logger.warn(`shopTagFlow: the customer list could not be read: ${e && e.message}`);
+    logger.warn(`shopTagFlow: the customer list could not be read: ${shopTags.reasonOf(e)}`);
     list = { failed: true };
   }
   const cardId = await put(bot, chatId, cards.namePicker(tag, list, verbs), { messageId, fresh, oldId });
@@ -683,7 +684,7 @@ async function refreshAdminNotices(bot, tag) {
     for (const c of notices) {
       try { await plain.editMessageText(card.text, { chat_id: c.a, message_id: c.m, reply_markup: card.keyboard }); } catch (_) { /* gone */ }
     }
-  } catch (e) { logger.warn(`shopTagFlow: the admins' cards were not refreshed: ${e && e.message}`); }
+  } catch (e) { logger.warn(`shopTagFlow: the admins' cards were not refreshed: ${shopTags.reasonOf(e)}`); }
 }
 
 /* ─────────────────────────────── the admin ─────────────────────────────── */

@@ -130,7 +130,7 @@ async function tellDeleted(bot, draftDays) {
     try {
       await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays), { reply_markup: { inline_keyboard: [] } });
     } catch (e) {
-      logOnce(`a deleted tag's tagger was not told: ${e && e.message}`);
+      logOnce(`a deleted tag's tagger was not told: ${shopTags.reasonOf(e)}`);
       if (u.tries + 1 < TELL_TRIES) again.push({ tag: u.tag, tries: u.tries + 1 });
     }
   }
@@ -200,13 +200,13 @@ async function morningOnce(bot, p, s, now, out) {
     const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
     const card = cards.unsentReminder({ n: u.n, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
     try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
-    catch (e) { logOnce(`a morning line was not delivered: ${e && e.message}`); }
+    catch (e) { logOnce(`a morning line was not delivered: ${shopTags.reasonOf(e)}`); }
   }
   if (waiting && oldest) {
     const card = cards.waitingReminder(waiting, oldest.sentAt, now.getTime());
     for (const a of shopTags.adminsExcept([])) {
       try { await bot.sendMessage(a, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
-      catch (e) { logOnce(`the admins' morning line was not delivered: ${e && e.message}`); }
+      catch (e) { logOnce(`the admins' morning line was not delivered: ${shopTags.reasonOf(e)}`); }
     }
   }
 }
@@ -247,10 +247,10 @@ async function tick(bot, { now = new Date() } = {}) {
       ['snapshot', () => snapshot(p, at, out)],
     ];
     for (const [name, run] of steps) {
-      try { await run(); } catch (e) { logOnce(`${name} failed: ${e && e.message}`); }
+      try { await run(); } catch (e) { logOnce(`${name} failed: ${shopTags.reasonOf(e)}`); }
     }
   } catch (e) {
-    logOnce(`tick failed: ${e && e.message}`);
+    logOnce(`tick failed: ${shopTags.reasonOf(e)}`);
   } finally {
     if (_runningSince === began) _running = false; // not when a later tick took over from this one
   }
@@ -260,7 +260,7 @@ async function tick(bot, { now = new Date() } = {}) {
 /** Start the tick (once). */
 function start(bot) {
   if (_timer) return;
-  const run = () => tick(bot).catch((e) => logOnce(`tick failed: ${e && e.message}`));
+  const run = () => tick(bot).catch((e) => logOnce(`tick failed: ${shopTags.reasonOf(e)}`));
   _first = setTimeout(run, FIRST_TICK_MS);
   if (_first.unref) _first.unref();
   _timer = setInterval(run, TICK_MS);
