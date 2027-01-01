@@ -45,18 +45,23 @@ const flow = src('flows/shopTagFlow');
 const sessionStore = src('utils/sessionStore');
 
 let bot; let phones; let n = 0;
+/** Messages that were deleted: Telegram edits none of them. */
+const dead = new Set();
 /** What is on each phone: the message, its text, its buttons. */
 function newPhones() {
-  bot = createFakeBot(); phones = new Map(PEOPLE.map((u) => [u, new Map()]));
+  bot = createFakeBot(); phones = new Map(PEOPLE.map((u) => [u, new Map()])); dead.clear();
+  const edit = bot.editMessageText.bind(bot);
+  bot.editMessageText = async (text, o) => { if (dead.has(`${o.chat_id}:${o.message_id}`)) throw new Error('ETELEGRAM: 400 Bad Request: message to edit not found'); return edit(text, o); };
   const of = (chat) => phones.get(String(chat)) || new Map();
   const rows = (o) => (o && o.reply_markup && o.reply_markup.inline_keyboard) || [];
   const wrap = (m, then) => { const real = bot[m].bind(bot); bot[m] = async (...a) => { const out = await real(...a); then(out, ...a); return out; }; };
   wrap('sendMessage', (m, chat, text, o) => of(chat).set(m.message_id, { id: m.message_id, text, rows: rows(o) }));
   wrap('sendLocation', (m, chat) => of(chat).set(m.message_id, { id: m.message_id, text: '<map>', rows: [] }));
   wrap('editMessageText', (_, text, o) => of(o.chat_id).set(o.message_id, { id: o.message_id, text, rows: rows(o) }));
-  wrap('deleteMessage', (_, chat, id) => of(chat).delete(id));
+  wrap('deleteMessage', (_, chat, id) => { of(chat).delete(id); dead.add(`${chat}:${id}`); });
 }
 const reads = (uid) => [...phones.get(uid).values()].map((m) => m.text);
+const chipOf = (m, label) => m.rows.flat().find((b) => b.text === label).callback_data;
 const labels = (uid) => [...phones.get(uid).values()].at(-1).rows.flat().map((b) => b.text);
 const press = (uid, data, id) => controller.handleCallbackQuery(bot, { id: `q${n += 1}`, data, from: { id: Number(uid) }, message: { chat: { id: Number(uid) }, message_id: id } });
 function tap(uid, label) {
@@ -64,7 +69,7 @@ function tap(uid, label) {
   assert.ok(on, `no button ${label}:\n${reads(uid).join('\n--\n')}`);
   return press(uid, on.rows.flat().find((b) => b.text === label).callback_data, on.id);
 }
-const tile = (uid) => press(uid, 'act:tag_shop', 500);
+const tile = (uid) => { dead.delete(`${uid}:500`); return press(uid, 'act:tag_shop', 500); }; // from a menu that is on the phone
 const share = (uid) => controller.handleLocationMessage(bot, {
   message_id: 7000 + (n += 1), date: Math.floor(Date.now() / 1000), from: { id: Number(uid) }, chat: { id: Number(uid), type: 'private' },
   location: { latitude: 12.345678, longitude: 8.765432, horizontal_accuracy: 18 },
@@ -327,7 +332,8 @@ test('a tile tapped on the card of a screen that ran out a moment ago: what is d
   sessionJanitor.start(bot);
   try {
     for (const [uid, data, head] of [[ABDUL, 'act:my_requests', '📨'], [KRISHNA, 'act:approvals_inbox', '🛂'], [ABDUL, 'act:tag_shop', '🏪 Tag a shop'], [KRISHNA, 'tgs:wl', '⏳ Shop tags waiting']]) {
-      bot.calls.length = 0;
+      bot.calls.length = 0; dead.clear();
+      for (const u of PEOPLE) sessionStore.clear(u);
       await ranOut(uid, { flowMessageId: 500, previewMessageId: 499 });
       await press(uid, data, 500);
       const at = Date.now();
@@ -391,6 +397,151 @@ test('screen 1 drawn on a message too old to be deleted: once the position is sh
   bot.deleteMessage = async (c, id) => { if (id === 500) throw new Error("ETELEGRAM: 400 Bad Request: message can't be deleted for everyone"); return deleteMessage(c, id); };
   await tile(ABDUL); await share(ABDUL);
   assert.deepEqual([phones.get(ABDUL).get(500).text, phones.get(ABDUL).get(500).rows], ['🏪 This card is closed.', []]);
+});
+
+/* ── two admins in the same seconds ── */
+
+/** Tags sent and waiting, each with its customer (or its typed name). */
+async function sentTags(...names) {
+  for (const name of names) {
+    await tile(ABDUL); await share(ABDUL);
+    if (name === 'Blue gate') { await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, name); } else await tap(ABDUL, name);
+    await tap(ABDUL, '✅ Send for approval');
+  }
+}
+/** Telegram is slow with the edits `which` names, until `go()`. */
+function slowEdits(which) {
+  const { editMessageText } = bot;
+  let go; const gate = new Promise((r) => { go = r; });
+  bot.editMessageText = async (text, o) => { if (which(text, o)) await gate; return editMessageText(text, o); };
+  return () => { go(); bot.editMessageText = editMessageText; };
+}
+const openedCard = (uid, tag) => [...phones.get(uid).values()].reverse().find((m) => m.text.startsWith(`🏪 ${tag} · `)); // the newest: the notice stands above it
+const chips = (m) => m.rows.flat().map((b) => b.text);
+
+test('an admin went on from a decided card to ⏳ Waiting tags while its clean-up was still on its way: the list stays a list', async () => {
+  await sentTags('Bello Fabrics', 'Blue gate');
+  const notice = [...phones.get(MUSA).values()].find((m) => m.text.includes('T-0001')).id;
+  for (const a of [KRISHNA, MUSA]) await tap(a, '📍 Open to approve'); // the newest notice: T-0002
+  for (const a of [KRISHNA, MUSA]) await press(a, 'tgs:ao:1', [...phones.get(a).values()].find((m) => m.text.startsWith('🏪 Shop tag to approve · T-0001')).id);
+  await tap(KRISHNA, '☐ TR');
+  const go = slowEdits((text, o) => String(o.chat_id) === MUSA && o.message_id === notice && text.includes('Approved by Krishna'));
+  const approving = tap(KRISHNA, '✅ Approve under TR');
+  await moment();
+  await press(MUSA, `tgs:av:1:1:${repo._internals.rows()[0].rev}`, openedCard(MUSA, 'T-0001').id);
+  assert.match(openedCard(MUSA, 'T-0001').text, /\n✅ Approved by Krishna · TR · /);
+  await press(MUSA, chipOf(openedCard(MUSA, 'T-0001'), '⬅ Waiting tags'), openedCard(MUSA, 'T-0001').id);
+  go(); await approving;
+  const list = [...phones.get(MUSA).values()].at(-1);
+  assert.match(list.text, /^⏳ Shop tags waiting · 1\n/);
+  assert.ok(chips(list).some((x) => x.startsWith('T-0002 · ')), chips(list).join(' | '));
+});
+
+test('an admin\'s tap is drawn after another admin decided and closed his card: the card says who decided, with no category left', async () => {
+  await sentTags('Bello Fabrics');
+  for (const a of [KRISHNA, MUSA]) await tap(a, '📍 Open to approve');
+  const go = slowEdits((text, o) => String(o.chat_id) === MUSA && JSON.stringify(o.reply_markup).includes('✅ Approve under'));
+  const ticking = tap(MUSA, '☐ TR');
+  await moment();
+  await tap(KRISHNA, '☐ TR'); await tap(KRISHNA, '✅ Approve under TR');
+  go(); await ticking;
+  const card = openedCard(MUSA, 'T-0001');
+  assert.match(card.text, /\n✅ Approved by Krishna · TR · /);
+  assert.deepEqual(chips(card), ['⬅ Waiting tags']);
+});
+
+test('a tag is approved while the notices are redrawn after its customer was named: no notice asks for approval again', async () => {
+  await sentTags('Blue gate');
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '👤 Name the customer');
+  const go = slowEdits((text, o) => String(o.chat_id) === KRISHNA && text.startsWith('🏪 Shop tag to approve'));
+  const naming = tap(KRISHNA, 'Bello Fabrics');
+  await moment();
+  await tap(MUSA, '📍 Open to approve'); await tap(MUSA, '☐ TR'); await tap(MUSA, '✅ Approve under TR');
+  go(); await naming;
+  for (const a of [KRISHNA, MUSA]) {
+    assert.deepEqual(reads(a).filter((x) => x.startsWith('🏪 Shop tag to approve')), [], a);
+    assert.ok(![...phones.get(a).values()].some((m) => chips(m).some((x) => x.includes('Open to approve') || x.startsWith('☐'))), a);
+  }
+  assert.deepEqual(repo._internals.rows()[0].admin_cards, []);
+});
+
+for (const [what, first] of [
+  ['its card was refused the first time', () => { const { sendMessage } = bot; bot.sendMessage = async (c, text, o) => { if (String(text).includes('Which category?')) { bot.sendMessage = sendMessage; throw new Error('EFATAL: socket hang up'); } return sendMessage(c, text, o); }; }],
+  ['the answer of its record was lost', () => repo._internals.failNext('unknown', { op: 'addAdminCard', landed: true })],
+]) {
+  test(`a map went out and was taken back, because ${what}: with no map on the phone ❌ Reject and ⬅ Back offer no category either`, async () => {
+    await sentTags('Bello Fabrics');
+    first();
+    await tap(KRISHNA, '📍 Open to approve');
+    assert.ok(!reads(KRISHNA).includes('<map>'));
+    if (!openedCard(KRISHNA, 'T-0001')) { // opened again, and the map is refused
+      const { sendLocation } = bot;
+      bot.sendLocation = async () => { bot.sendLocation = sendLocation; throw new Error('EFATAL: socket hang up'); };
+      await tap(KRISHNA, '📍 Open to approve');
+    }
+    await tap(KRISHNA, '❌ Reject'); await tap(KRISHNA, '⬅ Back');
+    assert.deepEqual(chips(openedCard(KRISHNA, 'T-0001')), ['❌ Reject', '⬅ Waiting tags']);
+  });
+}
+
+test('an old tag\'s question, and another admin changes its customer: ⬅ Back shows the new customer with nothing ticked, and says so', async (t) => {
+  await sentTags('Bello Fabrics');
+  repo._internals.age(1, 'sent_at', 20 * 24 * 3600 * 1000);
+  t.mock.method(src('services/oldRequestGate'), 'limitDays', async () => 14);
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ TR'); await tap(KRISHNA, '✅ Approve under TR');
+  assert.match(reads(KRISHNA).at(-1), /^⚠️ This tag has waited \d+ days\n/);
+  await tap(MUSA, '📍 Open to approve'); await tap(MUSA, '👤 Change customer');
+  await tap(MUSA, [...phones.get(MUSA).values()].flatMap(chips).find((x) => x.startsWith('Alhaji')));
+  await tap(KRISHNA, '⬅ Back');
+  assert.ok(chips(openedCard(KRISHNA, 'T-0001')).includes('☐ TR'));
+  assert.ok(bot.calls.some((c) => c.method === 'answerCallbackQuery' && (c.args.opts || {}).text === 'This tag changed since the card was drawn. Check it again.'));
+});
+
+test('a notice that could not be closed is tapped, and Telegram answers with a new message: the notice stays on record, and the next look closes it', async () => {
+  await sentTags('Bello Fabrics');
+  const notice = [...phones.get(MUSA).keys()][0];
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ TR');
+  const { editMessageText } = bot;
+  bot.editMessageText = async (text, o) => { if (o.message_id === notice && String(o.chat_id) === MUSA) throw new Error('EFATAL: socket hang up'); return editMessageText(text, o); };
+  await tap(KRISHNA, '✅ Approve under TR');
+  await tap(MUSA, '📍 Open to approve');
+  bot.editMessageText = editMessageText;
+  assert.ok(chips(phones.get(MUSA).get(notice)).includes('📍 Open to approve'));
+  repo._internals.age(1, 'decided_at', 5 * 60 * 1000);
+  await ticker.tick(bot);
+  assert.match(phones.get(MUSA).get(notice).text, /\n✅ Approved by Krishna · TR · /);
+});
+
+test('⬅ Waiting tags on an opened card too old to be deleted: the card keeps its words and has no button left', async () => {
+  await sentTags('Bello Fabrics');
+  await tap(KRISHNA, '📍 Open to approve');
+  const card = openedCard(KRISHNA, 'T-0001').id;
+  const { deleteMessage } = bot; const edited = [];
+  bot.deleteMessage = async (c, id) => { if (id === card) throw new Error("ETELEGRAM: 400 Bad Request: message can't be deleted for everyone"); return deleteMessage(c, id); };
+  const { editMessageReplyMarkup } = bot;
+  bot.editMessageReplyMarkup = async (rm, o) => { edited.push([o.message_id, rm.inline_keyboard.length]); return editMessageReplyMarkup(rm, o); };
+  await tap(KRISHNA, '⬅ Waiting tags');
+  assert.deepEqual(edited, [[card, 0]]);
+  assert.match(reads(KRISHNA).at(-1), /^⏳ Shop tags waiting · 1/);
+  // Telegram does neither just then: the card's buttons still work at the next tap
+  await press(KRISHNA, 'tgs:ao:1', [...phones.get(KRISHNA).keys()].at(-1));
+  const again = openedCard(KRISHNA, 'T-0001');
+  for (const call of ['deleteMessage', 'editMessageReplyMarkup']) bot[call] = async () => { throw new Error('EFATAL: socket hang up'); };
+  const lists = () => reads(KRISHNA).filter((x) => x.startsWith('⏳ Shop tags waiting')).length;
+  const before = lists();
+  for (const k of [1, 2]) { await press(KRISHNA, chipOf(again, '⬅ Waiting tags'), again.id); assert.equal(lists(), before + k); }
+});
+
+test('a map that could not be taken back stays on record: the decision takes it down', async () => {
+  await sentTags('Bello Fabrics');
+  const { deleteMessage } = bot; const { sendMessage } = bot;
+  bot.sendMessage = async (c, text, o) => { if (String(c) === KRISHNA && String(text).includes('Which category?')) throw new Error('EFATAL: socket hang up'); return sendMessage(c, text, o); };
+  bot.deleteMessage = async () => { throw new Error('EFATAL: socket hang up'); };
+  await tap(KRISHNA, '📍 Open to approve');
+  bot.sendMessage = sendMessage; bot.deleteMessage = deleteMessage;
+  assert.ok(reads(KRISHNA).includes('<map>'));
+  await tap(MUSA, '📍 Open to approve'); await tap(MUSA, '☐ TR'); await tap(MUSA, '✅ Approve under TR');
+  assert.ok(!reads(KRISHNA).includes('<map>'));
 });
 
 test('two lines typed one right after the other at a name step: the first is the name, the second gets the bot\'s usual answer', async () => {

@@ -282,14 +282,16 @@ test('settings: the defaults stand for empty cells, cells that are no number, an
 for (const [what, typed, want] of [
   ['changed cells are taken', { NEAR_M: '80', ROUGH_M: '250', DRAFT_DAYS: '60', DECIDED_DAYS: '7', REMINDER_HOUR: '11' }, { nearM: 80, roughM: 250, draftDays: 60, decidedDays: 7, reminderHour: 11 }],
   ['a typed 0 is a 0 where that means something', { NEAR_M: '0', ROUGH_M: '0', DECIDED_DAYS: '0' }, { nearM: 0, roughM: 0, decidedDays: 0 }],
-  ['numbers too small are held at their limits: a 0 never deletes a saved tag at once', { NEAR_M: '-5', ROUGH_M: '-1', DRAFT_DAYS: '0', DECIDED_DAYS: '-30', REMINDER_HOUR: '0' }, { nearM: 0, roughM: 0, draftDays: 1, decidedDays: 0, reminderHour: 6 }],
+  ['numbers too small are held at their limits, and 0 days means a saved tag is never deleted', { NEAR_M: '-5', ROUGH_M: '-1', DRAFT_DAYS: '0', DECIDED_DAYS: '-30', REMINDER_HOUR: '0' }, { nearM: 0, roughM: 0, draftDays: 0, decidedDays: 0, reminderHour: 6 }],
+  ['a saved tag is kept three days at least, so that a morning line comes first', { DRAFT_DAYS: '1' }, { draftDays: 3 }],
+  ['a part of a day counts as a day', { DRAFT_DAYS: '20.2' }, { draftDays: 21 }],
   ['numbers too large are held at ones the store takes', { NEAR_M: '9999999', DRAFT_DAYS: '200000', DECIDED_DAYS: '200000', REMINDER_HOUR: '23' }, { nearM: 100000, draftDays: 3650, decidedDays: 3650, reminderHour: 17 }],
 ]) {
   test(`settings: ${what}`, async () => {
     cells(typed);
     const s = await shopTags.settings();
     assert.deepEqual(s, { ...DEFAULTS, ...want });
-    await repo.sweep({ draftDays: s.draftDays, openHours: 24 }); // the store refuses a number outside its own limits
+    await repo.sweep({ draftDays: s.draftDays || 100000, openHours: 24 }); // the store refuses a number outside its own limits
     await repo.snapshotRows(s);
     await repo.near(1, s.nearM);
   });
