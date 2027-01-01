@@ -450,6 +450,34 @@ test('an admin\'s tap is drawn after another admin decided and closed his card: 
   assert.deepEqual(chips(card), ['⬅ Waiting tags']);
 });
 
+for (const [what, act, sent] of [
+  ['tapped', () => tap(MUSA, '👤 Change customer'), 'editMessageText'],
+  ['searched in', async () => { await tap(MUSA, '👤 Change customer'); return () => say(MUSA, 'danjuma'); }, 'sendMessage'],
+  ['left with a typed cancel', async () => { await tap(MUSA, '👤 Change customer'); return () => say(MUSA, 'cancel'); }, 'sendMessage'],
+]) {
+  test(`👤 Change customer is ${what} in the second another admin approves: the card says who decided, and nothing typed is taken for it`, async () => {
+    await sentTags('Bello Fabrics');
+    for (const a of [KRISHNA, MUSA]) await tap(a, '📍 Open to approve');
+    await tap(KRISHNA, '☐ TR');
+    const then = sent === 'sendMessage' ? await act() : act;
+    const real = bot[sent];
+    let go;
+    const slow = new Promise((r) => { go = r; });
+    bot[sent] = async (...a) => {
+      const chat = sent === 'sendMessage' ? String(a[0]) : String((a[1] || {}).chat_id);
+      if (chat === MUSA && /Bello Fabrics/.test(a[sent === 'sendMessage' ? 1 : 0])) { bot[sent] = real; await slow; }
+      return real(...a);
+    };
+    const drawing = then();
+    await moment();
+    await tap(KRISHNA, '✅ Approve under TR');
+    go(); await drawing;
+    const live = [...phones.get(MUSA).values()].filter((m) => m.rows.flat().length);
+    assert.deepEqual(live.map((m) => [m.text.split('\n')[1].replace(/ · \d.*$/, ''), chips(m)]), [['✅ Approved by Krishna · TR', ['⬅ Waiting tags']]]);
+    assert.equal(sessionStore.peek(MUSA), null, 'no typed step is left');
+  });
+}
+
 test('a tag is approved while the notices are redrawn after its customer was named: no notice asks for approval again', async () => {
   await sentTags('Blue gate');
   await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '👤 Name the customer');
