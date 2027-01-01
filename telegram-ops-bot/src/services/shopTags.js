@@ -116,13 +116,20 @@ async function enabled() {
   return !(OFF_WORDS.includes(String(v === undefined || v === null ? '' : v).trim().toLowerCase()) || num(v, 1) === 0);
 }
 
+/**
+ * How many days a saved tag is kept. 0 or less = it is never deleted. Three at least: a line that
+ * says the day goes out on working mornings only, and always before the last one. A part of a day
+ * counts as a day.
+ */
+const keptDays = (n) => (n > 0 ? within(Math.ceil(n), 3, DAYS_MAX) : 0);
+
 /** The feature's numbers, each held to what the store takes. Never throws. */
 async function settings() {
   const s = (await readMap()) || {};
   return {
     nearM: within(num(s.SHOP_TAG_NEAR_M, 50), 0, 100000),
     roughM: Math.max(0, num(s.SHOP_TAG_ROUGH_M, 100)),
-    draftDays: within(num(s.SHOP_TAG_DRAFT_DAYS, 14), 1, DAYS_MAX),
+    draftDays: keptDays(num(s.SHOP_TAG_DRAFT_DAYS, 14)),
     decidedDays: within(num(s.SHOP_TAG_DECIDED_DAYS, 30), 0, DAYS_MAX),
     reminderHour: within(num(s.SHOP_TAG_REMINDER_HOUR, 9), 6, 17),
   };
@@ -338,7 +345,7 @@ async function settleClaims(ids = []) {
   for (const kind of Object.keys(_unsure)) if (_unsure[kind].size) await giveBack(kind, [..._unsure[kind]]);
 }
 
-/** One admin a message could not be sent to while another got it: [{ a, ids, card, tries }] (memory). */
+/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, tries }] (memory). `text` = a line about what is done: owed whatever becomes of the tag. */
 let _missed = [];
 const MISSED_TRIES = 12; // an hour of ticks; an admin who blocked the bot is then left alone
 
@@ -349,6 +356,12 @@ async function retryMissed(bot) {
   let reached = 0;
   for (const m of list) {
     try {
+      if (m.text) {
+        if (!isRailwayAdmin(m.a)) continue;
+        await bot.sendMessage(m.a, m.text, { reply_markup: { inline_keyboard: [] } });
+        reached += 1;
+        continue;
+      }
       const waiting = [];
       for (const id of m.ids) { const t = await repo.get(id); if (t && t.status === 'waiting' && isRailwayAdmin(m.a)) waiting.push(t); }
       if (!waiting.length) continue; // decided meanwhile, or no admin any more
@@ -507,10 +520,12 @@ async function tellAdminsOwnSave(bot, tag) {
     // who saved it is who approved it: rule 27's form of the name
     const names = await namesFor([tag.by], bot, { approver: true });
     const text = cards.ownSavedNotice(tag, names);
+    const failed = [];
     for (const a of admins) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
-      catch (e) { logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
+      catch (e) { failed.push(a); logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
     }
+    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, tries: 0 }); // the tick tries them again
   } catch (e) { logger.warn(`shopTags: own-save notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;

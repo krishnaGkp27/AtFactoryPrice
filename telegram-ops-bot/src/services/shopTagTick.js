@@ -34,6 +34,7 @@ const GIVE_UP_MS = 3 * 24 * 3600 * 1000; // a notice nobody could be sent for th
 const OPEN_HOURS = 24;
 const LAST_HOUR = 18; // no deletion and no morning line from 18:00 Lagos (what is owed goes out at any hour)
 const WAIT_MS = 8000;
+const NEVER_DAYS = 100000; // for the store, when a saved tag is never deleted (Settings SHOP_TAG_DRAFT_DAYS = 0)
 const JOB_SWEEP = 'shop_tag_sweep';
 const JOB_MORNING = 'shop_tag_morning';
 const JOB_SNAPSHOT = 'shop_tag_snapshot';
@@ -77,6 +78,24 @@ function within(promise, ms, fallback) {
     Promise.resolve(promise).catch(() => fallback),
     new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); if (timer.unref) timer.unref(); }),
   ]).finally(() => clearTimeout(timer));
+}
+
+let _callMs = 30 * 1000;
+/** The bot, each call of it limited: one that never answers must not keep the people behind it from their line. */
+function limited(bot) {
+  return new Proxy(bot, {
+    get(target, name) {
+      const f = target[name];
+      if (typeof f !== 'function') return f;
+      return (...a) => {
+        let timer;
+        return Promise.race([
+          f.apply(target, a),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Telegram did not answer')), _callMs); if (timer.unref) timer.unref(); }),
+        ]).finally(() => clearTimeout(timer));
+      };
+    },
+  });
 }
 
 async function doneOn(job, day) {
@@ -150,24 +169,26 @@ async function sendOwed(bot, out, now) {
 
 /* ─────────────────────────────── 2. the sweep ─────────────────────────────── */
 
-/** Deleted tags whose person was not told yet: nothing is deleted in silence, so the next ticks try again. */
+/** Deleted tags whose person was not told yet, [{ tag, days, tries }]: nothing is deleted in silence, so the next ticks try again. */
 let _untold = [];
 const TELL_TRIES = 12; // an hour of ticks; a person who blocked the bot is then left alone
 
-async function tellDeleted(bot, draftDays) {
+async function tellDeleted(bot) {
   const again = [];
-  for (const u of _untold) {
+  const list = _untold;
+  _untold = []; // whoever is told is off the list at once: a tick that takes over tells nobody twice
+  for (const u of list) {
     const staff = await shopTags.stillStaff(u.tag.by);
     if (staff === false) continue; // the person left
     if (staff === null) { again.push(u); continue; } // cannot be asked just now: no try is used up
     try {
-      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays, { isAdmin: shopTags.isRailwayAdmin(u.tag.by) }), { reply_markup: { inline_keyboard: [] } });
+      await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, u.days, { isAdmin: shopTags.isRailwayAdmin(u.tag.by) }), { reply_markup: { inline_keyboard: [] } });
     } catch (e) {
       logOnce(`a deleted tag's tagger was not told: ${shopTags.reasonOf(e)}`);
-      if (u.tries + 1 < TELL_TRIES) again.push({ tag: u.tag, tries: u.tries + 1 });
+      if (u.tries + 1 < TELL_TRIES) again.push({ ...u, tries: u.tries + 1 });
     }
   }
-  _untold = again;
+  _untold.push(...again);
 }
 
 /** The saved tags the sweep is about to delete, read before it: its answer can be lost. */
@@ -182,15 +203,16 @@ async function expiring(draftDays, now) {
   return out;
 }
 
-/** What the last sweep was about to delete, kept until it is KNOWN whether it did (its answer can be lost). */
+/** What the last sweep was about to delete, and after how many days, kept until it is KNOWN whether it did (its answer can be lost). */
 let _maybeGone = [];
+let _maybeDays = 0;
 
 /** Which of them are gone? Their people are then told. Throws when the store cannot be read: a later tick settles it. */
 async function settleMaybeGone() {
   const gone = [];
   for (const t of _maybeGone) if (!(await repo.get(t.id))) gone.push(t);
   _maybeGone = [];
-  _untold.push(...gone.map((tag) => ({ tag, tries: 0 })));
+  _untold.push(...gone.map((tag) => ({ tag, days: _maybeDays, tries: 0 })));
   if (gone.length) shopTags.markSheetDirty();
   return gone.length;
 }
@@ -199,46 +221,51 @@ async function settleMaybeGone() {
 let _heldDay = '';
 
 /**
- * Did a morning line go out on one of the days before this one? While the feature is switched off
- * (or the bot is down) nobody can open or send a saved tag and no line goes out: the first morning
- * after that only warns, and the sweep comes the day after. Throws when it cannot be asked.
+ * Were the people of these tags warned? The last morning line before today must have gone out on a
+ * day after each tag was saved, and it must not have promised more days than Settings says now.
+ * Otherwise this morning's line says "tomorrow" and the sweep comes the day after: while the
+ * feature is switched off or the bot is down no line goes out and nobody can send a saved tag, and
+ * a number made smaller must not delete what was promised ten more days. Throws when it cannot be asked.
  */
-async function warnedLately(day, now) {
+async function warned(tags, draftDays, day, now) {
   const runs = await require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000));
   if (!runs) return true; // no record of jobs at all (no database): nothing to go by
   // the driver hands a DATE over as that day's midnight on the machine's own clock
   const two = (n) => String(n).padStart(2, '0');
   const dayOf = ({ day: d }) => (d instanceof Date ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` : String(d).slice(0, 10));
-  return runs.some((r) => r.status === 'ok' && dayOf(r) < day);
+  const last = runs.filter((r) => r.status === 'ok' && dayOf(r) < day).sort((a, b) => (dayOf(a) < dayOf(b) ? -1 : 1)).pop();
+  const promised = last ? Number((last.detail || {}).draftDays) : 0;
+  return promised > 0 && promised <= draftDays && tags.every((t) => lagosParts(new Date(t.at)).day < dayOf(last));
 }
 
 async function sweepOnce(bot, p, s, now, out) {
   if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
   if (_maybeGone.length) out.swept += await settleMaybeGone();
-  if (_untold.length) await tellDeleted(bot, s.draftDays);
+  if (_untold.length) await tellDeleted(bot);
   if (await doneOn(JOB_SWEEP, p.day)) return;
   try { await shopTags.repairMerged(); } catch (e) { logOnce(`merged customers were not looked up: ${shopTags.reasonOf(e)}`); }
-  _maybeGone = await expiring(s.draftDays, now);
-  if (_maybeGone.length && !(await warnedLately(p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
+  _maybeGone = s.draftDays ? await expiring(s.draftDays, now) : [];
+  _maybeDays = s.draftDays;
+  if (_maybeGone.length && !(await warned(_maybeGone, s.draftDays, p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
     _maybeGone = [];
     _heldDay = p.day;
     return; // the day is not marked: it is asked again, and answered by tomorrow's record
   }
   let res;
   try {
-    res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
+    res = await repo.sweep({ draftDays: s.draftDays || NEVER_DAYS, openHours: OPEN_HOURS });
   } catch (e) {
     if (!e || e.kind !== 'unknown') { _maybeGone = []; throw e; } // certainly not deleted
     out.swept += await settleMaybeGone();
-    await tellDeleted(bot, s.draftDays);
+    await tellDeleted(bot);
     return; // the day is not marked: the next tick sweeps again, and finds nothing more or does it then
   }
   _maybeGone = [];
   const deleted = res.deleted || [];
   await markDone(JOB_SWEEP, p.day, { deleted: deleted.length, opened: res.opened || 0 });
   out.swept += deleted.length;
-  _untold.push(...deleted.map((tag) => ({ tag, tries: 0 })));
-  await tellDeleted(bot, s.draftDays);
+  _untold.push(...deleted.map((tag) => ({ tag, days: s.draftDays, tries: 0 })));
+  await tellDeleted(bot);
   if (deleted.length) shopTags.markSheetDirty();
 }
 
@@ -257,13 +284,19 @@ async function morningOnce(bot, p, s, now, out) {
     if (ok === null) throw new Error('the staff list cannot be read'); // the next tick
     staff.set(String(u.by), ok);
   }
-  await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting });
+  await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting, draftDays: s.draftDays });
+  const daysLeft = (at) => Math.max(_heldDay === p.day ? 1 : 0, s.draftDays - Math.floor((now.getTime() - new Date(at).getTime()) / 86400000));
   for (const u of unsent) {
     if (!staff.get(String(u.by))) continue; // the person left
-    const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
     // ✅ Send all is offered only when it can send something
     const can = await repo.counts(u.by).catch(() => ({ sendable: u.n }));
-    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: Math.max(_heldDay === p.day ? 1 : 0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
+    const left = s.draftDays ? daysLeft(u.oldestAt) : null;
+    let due = 1;
+    if (left !== null && u.n > 1) {
+      const { rows } = await repo.mine(u.by, { statuses: ['saved'], limit: 200 }).catch(() => ({ rows: [] }));
+      due = Math.max(1, rows.filter((t) => daysLeft(t.at) <= left).length);
+    }
+    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: left, due, isAdmin: shopTags.isRailwayAdmin(u.by) });
     try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
     catch (e) { logOnce(`a morning line was not delivered: ${shopTags.reasonOf(e)}`); }
   }
@@ -293,7 +326,8 @@ async function snapshot(p, now, out) {
  * One tick. Never throws. `now` can be given by a test.
  * @returns {Promise<{owed:number, swept:number, morning:number, snapshot:object|null, skipped?:string}>}
  */
-async function tick(bot, { now = new Date() } = {}) {
+async function tick(rawBot, { now = new Date() } = {}) {
+  const bot = rawBot ? limited(rawBot) : rawBot;
   const out = { owed: 0, swept: 0, morning: 0, snapshot: null };
   const began = Date.now();
   if (_running && began - _runningSince < STUCK_MS) { out.skipped = 'running'; return out; }
@@ -351,8 +385,10 @@ function _reset() {
   _bootSnapshot = false;
   _untold = [];
   _maybeGone = [];
+  _maybeDays = 0;
   _heldDay = '';
+  _callMs = 30 * 1000;
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 
-module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC } };
+module.exports = { start, stop, tick, _reset, _internals: { within, isWorkingDay, JOB_SWEEP, JOB_MORNING, JOB_SNAPSHOT, GRACE_SEC, setCallMs: (ms) => { _callMs = ms; } } };

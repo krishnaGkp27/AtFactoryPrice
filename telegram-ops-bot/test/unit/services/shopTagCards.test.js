@@ -497,7 +497,7 @@ test('an opened tag near other places of the customer says so, two at most', () 
 
 test('a tag that waited too long says its age, and keeps the ticks on both buttons', () => {
   is(cards.adminOld(tag({ ...spoken, sentAt: '2026-12-11T23:30:00.000Z' }), { names: NAMES, ageDays: 20, mask: 0b10001 }), ['⚠️ This tag has waited 20 days', 'T-0042 · Bello Fabrics · Kwari shop', 'From Abdul · sent 12-Dec-2026',
-    '✅ Approve anyway <tgs:oy:42:3:h> | ⬅ Back <tgs:av:42:h>']);
+    '✅ Approve anyway <tgs:oy:42:3:h> | ⬅ Back <tgs:av:42:h:3>']);
   assert.deepEqual(linesOf(cards.adminOld(tag(spoken), { ageDays: 1 })), ['⚠️ This tag has waited 1 day', 'T-0042 · Bello Fabrics · Kwari shop', 'From An employee · sent 31-Dec-2026']);
 });
 
@@ -559,6 +559,8 @@ test('the morning line of a person with unsent tags: how many, and when the olde
   is(cards.unsentReminder({ n: 2, oldestId: 42, daysLeft: 3 }), ['🗂 2 shop tags are saved and not sent. T-0042 is deleted in 3 days.', both]);
   is(cards.unsentReminder({ n: 1, oldestId: 42, daysLeft: 1 }), ['🗂 1 shop tag is saved and not sent. T-0042 is deleted tomorrow.', both]);
   for (const daysLeft of [0, -2]) assert.equal(cards.unsentReminder({ n: 1, oldestId: 42, daysLeft }).text, '🗂 1 shop tag is saved and not sent. T-0042 is deleted today.');
+  is(cards.unsentReminder({ n: 5, oldestId: 42, daysLeft: 1, due: 5 }), ['🗂 5 shop tags are saved and not sent. T-0042 and 4 more are deleted tomorrow.', both]);
+  is(cards.unsentReminder({ n: 2, oldestId: 42, daysLeft: null }), ['🗂 2 shop tags are saved and not sent.', both]); // a saved tag is never deleted
   assert.deepEqual(rowsOf(cards.unsentReminder({ n: 2, oldestId: 42, daysLeft: 3, isAdmin: true })), ['🗂 My saved tags <tgs:ms>'], 'an admin has no Send all');
 });
 

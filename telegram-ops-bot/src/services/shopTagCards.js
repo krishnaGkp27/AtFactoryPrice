@@ -544,7 +544,7 @@ function adminOld(tag, c = {}) {
   const from = (c.names && c.names[tag.by]) || 'An employee';
   return {
     text: [`⚠️ This tag has waited ${c.ageDays} ${plural(c.ageDays, 'day')}`, `${label(tag.id)} · ${whoAndPlace(tag)}`, `From ${from} · sent ${day(tag.sentAt)}`].join('\n'),
-    keyboard: kb([[btn('✅ Approve anyway', `${NS}:oy:${tag.id}:${tag.rev}:${maskToText(c.mask)}`), btn('⬅ Back', `${NS}:av:${tag.id}:${maskToText(c.mask)}`)]]),
+    keyboard: kb([[btn('✅ Approve anyway', `${NS}:oy:${tag.id}:${tag.rev}:${maskToText(c.mask)}`), btn('⬅ Back', `${NS}:av:${tag.id}:${maskToText(c.mask)}:${tag.rev}`)]]),
   };
 }
 
@@ -625,13 +625,17 @@ function namePicker(tag, list, verbs, { typed = true } = {}) {
 
 /* ─────────────────────────────── lines the bot sends by itself ─────────────────────────────── */
 
-/** Each working morning, to a person whose tags are saved and not sent. */
-function unsentReminder({ n, sendable = n, oldestId, daysLeft, isAdmin = false }) {
+/**
+ * Each working morning, to a person whose tags are saved and not sent. `daysLeft` null = a saved
+ * tag is never deleted; `due` = how many of them go on that same morning, the oldest with them.
+ */
+function unsentReminder({ n, sendable = n, oldestId, daysLeft, due = 1, isAdmin = false }) {
   const inDays = daysLeft <= 0 ? 'today' : (daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`);
   const row = [btn('🗂 My saved tags', `${NS}:ms`)];
   if (!isAdmin && sendable > 0) row.push(btn('✅ Send all', `${NS}:sa`));
+  const end = daysLeft === null ? '' : ` ${label(oldestId)} ${due > 1 ? `and ${due - 1} more are` : 'is'} deleted ${inDays}.`;
   return {
-    text: `🗂 ${n} shop ${plural(n, 'tag is', 'tags are')} ${isAdmin ? 'not finished' : 'saved and not sent'}. ${label(oldestId)} is deleted ${inDays}.`,
+    text: `🗂 ${n} shop ${plural(n, 'tag is', 'tags are')} ${isAdmin ? 'not finished' : 'saved and not sent'}.${end}`,
     keyboard: kb([row]),
   };
 }
