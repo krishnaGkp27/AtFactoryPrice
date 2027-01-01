@@ -202,6 +202,7 @@ async function applyPick(bot, chatId, userId, location) {
   const session = live && live.type === 'attendance_flow' ? live : { type: 'attendance_flow' };
   session.location = location;
   session.verification = {};
+  sessionStore.set(userId, session); // with no verification the mark is written at once, from what the store holds
 
   // ATT-C4 — verification pipeline before the row is written.
   if (cfg.verifyMode === 'location' || cfg.verifyMode === 'location+photo') {
