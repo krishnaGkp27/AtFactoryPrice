@@ -195,6 +195,23 @@ async function settleMaybeGone() {
   return gone.length;
 }
 
+/** The day the sweep was held back, because nobody had been warned (see below). */
+let _heldDay = '';
+
+/**
+ * Did a morning line go out on one of the days before this one? While the feature is switched off
+ * (or the bot is down) nobody can open or send a saved tag and no line goes out: the first morning
+ * after that only warns, and the sweep comes the day after. Throws when it cannot be asked.
+ */
+async function warnedLately(day, now) {
+  const runs = await require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000));
+  if (!runs) return true; // no record of jobs at all (no database): nothing to go by
+  // the driver hands a DATE over as that day's midnight on the machine's own clock
+  const two = (n) => String(n).padStart(2, '0');
+  const dayOf = ({ day: d }) => (d instanceof Date ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` : String(d).slice(0, 10));
+  return runs.some((r) => r.status === 'ok' && dayOf(r) < day);
+}
+
 async function sweepOnce(bot, p, s, now, out) {
   if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
   if (_maybeGone.length) out.swept += await settleMaybeGone();
@@ -202,6 +219,11 @@ async function sweepOnce(bot, p, s, now, out) {
   if (await doneOn(JOB_SWEEP, p.day)) return;
   try { await shopTags.repairMerged(); } catch (e) { logOnce(`merged customers were not looked up: ${shopTags.reasonOf(e)}`); }
   _maybeGone = await expiring(s.draftDays, now);
+  if (_maybeGone.length && !(await warnedLately(p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
+    _maybeGone = [];
+    _heldDay = p.day;
+    return; // the day is not marked: it is asked again, and answered by tomorrow's record
+  }
   let res;
   try {
     res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
@@ -241,7 +263,7 @@ async function morningOnce(bot, p, s, now, out) {
     const age = Math.floor((now.getTime() - new Date(u.oldestAt).getTime()) / 86400000);
     // ✅ Send all is offered only when it can send something
     const can = await repo.counts(u.by).catch(() => ({ sendable: u.n }));
-    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: Math.max(0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
+    const card = cards.unsentReminder({ n: u.n, sendable: can.sendable, oldestId: u.oldestId, daysLeft: Math.max(_heldDay === p.day ? 1 : 0, s.draftDays - age), isAdmin: shopTags.isRailwayAdmin(u.by) });
     try { await bot.sendMessage(u.by, card.text, { reply_markup: card.keyboard }); out.morning += 1; }
     catch (e) { logOnce(`a morning line was not delivered: ${shopTags.reasonOf(e)}`); }
   }
@@ -329,6 +351,7 @@ function _reset() {
   _bootSnapshot = false;
   _untold = [];
   _maybeGone = [];
+  _heldDay = '';
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 

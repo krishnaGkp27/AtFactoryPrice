@@ -1031,17 +1031,18 @@ const PG = {
       RETURNING tag_id`, [id, admin, rev, JSON.stringify(categories)]));
   },
 
-  async reject(q, id, admin, reason) {
+  async reject(q, id, admin, reason, rev) {
     return moved(await q(`
       WITH mv AS (
         UPDATE shop_tags
            SET status = 'rejected', decided_by = $2::bigint, decided_at = now(), reject_reason = $3::text,
                lat = NULL, lng = NULL, accuracy_m = NULL
          WHERE id = $1::bigint AND status = 'waiting' AND tagged_by <> $2::bigint
+           AND rev = COALESCE($4::int, rev)
         RETURNING id)
       INSERT INTO shop_tag_events (tag_id, event, actor, detail)
       SELECT id, 'rejected', ($2::bigint)::text, jsonb_build_object('reason', $3::text) FROM mv
-      RETURNING tag_id`, [id, admin, reason]));
+      RETURNING tag_id`, [id, admin, reason, rev]));
   },
 
   async remove(q, id, admin, reason) {
@@ -1667,10 +1668,11 @@ const MEM = {
     return true;
   },
 
-  reject(id, admin, reason) {
+  reject(id, admin, reason, rev) {
     const at = nowMs();
     const old = rowOf(id);
     if (!old || old.status !== 'waiting' || old.tagged_by === admin) return false;
+    if (rev !== null && Number(old.rev) !== rev) return false;
     write([{ old, next: { ...old, status: 'rejected', decided_by: admin, decided_at: stamp(at), reject_reason: reason, lat: null, lng: null, accuracy_m: null } }],
       [{ tag: old.id, event: 'rejected', actor: admin, detail: { reason } }], at);
     return true;
@@ -2150,10 +2152,12 @@ async function approve(id, admin, d) {
  * An admin rejects a WAITING tag (never its own tagger). The position is
  * cleared in the same statement.
  * @param {string} reason 1..120 characters
+ * @param {{rev?: number}} [o] `rev` = the tag as the admin read it: a tag that changed since is left alone
  * @returns {Promise<boolean>}
  */
-async function reject(id, admin, reason) {
-  return call('write', 'reject', () => [tagId(id), asId(admin, 'admin'), textIn(reason, REASON_MAX, 'reason')]);
+async function reject(id, admin, reason, { rev = null } = {}) {
+  return call('write', 'reject', () => [tagId(id), asId(admin, 'admin'), textIn(reason, REASON_MAX, 'reason'),
+    rev === null ? null : wholeIn(rev, 0, 2147483647, 'rev')]);
 }
 
 /**

@@ -194,7 +194,12 @@ async function start(bot, chatId, userId, messageId = null) {
 
 async function applyPick(bot, chatId, userId, location) {
   const cfg = await attendanceService.getConfig();
-  const session = sessionStore.get(userId) || { type: 'attendance_flow' };
+  // TAG-1 — also from an older card of this screen: what is shared from here on is attendance's. And
+  // its step is never written onto another screen's session: the position asked for next would be
+  // nobody's.
+  await require('./shopTagFlow').leaveTile(bot, chatId, userId, null, { sure: true });
+  const live = sessionStore.get(userId);
+  const session = live && live.type === 'attendance_flow' ? live : { type: 'attendance_flow' };
   session.location = location;
   session.verification = {};
 

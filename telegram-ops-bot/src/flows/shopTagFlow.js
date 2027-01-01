@@ -275,9 +275,12 @@ function isScriptLine(step, text) {
 /** …unless a customer on the person's own list is called like that ("Stock House", "Order Point"): then it is the search. */
 async function leftToTheBot(uid, step, text) {
   if (!isScriptLine(step, text)) return false;
-  if (text.startsWith('/') || NAME_STEPS.has(step)) return true;
+  if (text.startsWith('/')) return true;
   try {
-    const l = await shopTags.customerList(await shopTags.person(uid));
+    const p = await shopTags.person(uid);
+    if (p.fieldRole) return false; // a marketer or salesman has no typed script: the line is the answer
+    if (NAME_STEPS.has(step)) return true;
+    const l = await shopTags.customerList(p);
     return !(l.kind === 'list' && shopTags.searchCustomers(l.customers, text).length);
   } catch (_) { return true; }
 }
@@ -358,8 +361,7 @@ async function takeScreen1Down(bot, chatId, uid, ids, except = null) {
 /** Nothing of this person waits for a position any more. Never awaited by others, never throws. */
 async function endWait(uid) {
   _again.delete(uid);
-  if (!repo.available()) return;
-  try { await repo.endWait(uid); } catch (e) { logger.warn(`shopTagFlow: a wait was not ended: ${shopTags.reasonOf(e)}`); }
+  try { if (repo.available()) await repo.endWait(uid); } catch (e) { logger.warn(`shopTagFlow: a wait was not ended: ${shopTags.reasonOf(e)}`); }
 }
 
 /**
@@ -456,7 +458,9 @@ async function handleLocation(bot, msg) {
       // Nothing waits: a late attendance share stays as it is today (nothing is said), unless
       // this person used the tile in the last hours, or its Share button still stands.
       if (!wait.openedToday && !_screen1.has(uid)) return false;
-      await bot.sendMessage(chatId, await notUsedLine(uid), { reply_markup: { remove_keyboard: true } });
+      const line = await notUsedLine(uid);
+      if (!line) return false;
+      await bot.sendMessage(chatId, line, { reply_markup: { remove_keyboard: true } });
       return true;
     }
     const p = await shopTags.person(uid);
@@ -492,7 +496,8 @@ async function handleLocation(bot, msg) {
     _again.delete(uid);
     if (res.outcome !== 'none') noteWrite();
     if (res.outcome === 'none') {
-      await bot.sendMessage(chatId, await notUsedLine(uid), { reply_markup: { remove_keyboard: true } });
+      const line = await notUsedLine(uid);
+      if (line) await bot.sendMessage(chatId, line, { reply_markup: { remove_keyboard: true } });
       return true;
     }
     const tag = await repo.get(res.id);
@@ -514,8 +519,14 @@ async function handleLocation(bot, msg) {
   }));
 }
 
+/** Was Mark Attendance this person's last screen, minutes ago? A second share is then attendance's own: it has said what it had to say. */
+function attendanceWasLast(uid) {
+  const h = sessionStore.getLastSessionHint(uid);
+  return !!h && /^attendance/.test(String(h.type));
+}
+
 /**
- * A position nobody waited for, in one sentence. Shared twice on a slow network: the first one
+ * A position nobody waited for, in one sentence ('' = nothing is said, as it always was). Shared twice on a slow network: the first one
  * counts (a few minutes later it may be the NEXT shop, and the person must hear it was not taken).
  * 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
  */
@@ -528,6 +539,7 @@ async function notUsedLine(uid) {
   }
   const last = own[0];
   if (last && Date.now() - new Date(last.at).getTime() < TWICE_MS) return `📍 Your position is saved already (${cards.label(last.id)}).`;
+  if (attendanceWasLast(uid)) return '';
   return '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.';
 }
 
@@ -1026,7 +1038,7 @@ async function doDecide(bot, chatId, p, id, messageId, toast, { approve, rev, ma
   } else {
     const reason = cards.REJECT_REASONS[reasonIndex];
     if (!reason) { await toast('Pick one of the reasons.', true); return; }
-    done = await write(() => repo.reject(id, p.id, reason),
+    done = await write(() => repo.reject(id, p.id, reason, { rev }),
       async () => { const t = await repo.get(id); return !!t && t.status === 'rejected' && String(t.decidedBy) === p.id; });
   }
   const now = await repo.get(id);
@@ -1350,7 +1362,17 @@ async function handleText(bot, msg) {
     }
     const tag = await repo.get(id);
     if (!tag || String(tag.by) !== uid || tag.status !== 'saved') { endStep(uid); await say(bot, chatId, 'That tag is no longer open. Nothing was changed.'); return; }
-    if (cancel) { await showTag(bot, chatId, p, tag, at); return; }
+    if (cancel) {
+      const named = !!(tag.customerId || tag.shopName);
+      if (named || (NAME_STEPS.has(s.step) && shopTags.hasCustomerList(p))) { await showTag(bot, chatId, p, tag, at); return; }
+      // "Whose shop is this?" was left: the tag stays saved, and what is typed next is not its answer
+      endStep(uid);
+      const lineId = await put(bot, chatId, { text: cards.keptLine(tag, { isAdmin: p.isAdmin }), keyboard: { inline_keyboard: [] } }, at);
+      await dropAck(bot, chatId, tag.ui && tag.ui.ack);
+      await repo.setUi(id, { card: null, ack: null, line: lineId }).catch(() => {});
+      await sayNext(bot, chatId, p);
+      return;
+    }
     if (s.step === 'who') { await showWho(bot, chatId, p, tag, { ...at, q: [...text].slice(0, 40).join('') }); return; }
     const name = text.replace(/\s+/g, ' '); // two lines of a signboard are one name
     if (s.step === 'place') {

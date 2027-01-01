@@ -50,6 +50,9 @@ const READS_REGISTRY = /require\([^)]*warehouseRegistry/;
 
 // TABLE: built from `--print` on the WH-R1 tree; one row per file and token.
 const TABLE = {
+  'services/shopTags.js': {
+    UI: { n: 1, classes: ['OTHER'], why: 'TAG-1: has this employee a store at all (only then a customer list is shown); no store is offered or written' },
+  },
   'controllers/apiController.js': {
     SW: { n: 1, classes: ['SOURCE'], why: 'the allocations page shows the store a linked person is supplied FROM' },
     PW: { n: 1, classes: ['ASSIGN'], why: 'the web pin gives a store to a linked person (strict check, unpin never refused)' },

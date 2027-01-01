@@ -3959,6 +3959,8 @@ async function handleMessage(bot, msg) {
   // group adds `@botname`) are the greeting words with a slash — the menu
   // itself, not a one-button card. `/help` stays the chips card.
   if (GREETINGS.test(text.trim().replace(/^\/(start|menu|home)(?:@\w+)?$/i, '$1'))) {
+    // TAG-1 — a typed menu leaves 🏪 Tag a Shop as a tap on any tile does (its Share button goes).
+    await require('../flows/shopTagFlow').leaveTile(bot, chatId, userId);
     await buildGreetingMenu(bot, chatId, userId);
     return;
   }
