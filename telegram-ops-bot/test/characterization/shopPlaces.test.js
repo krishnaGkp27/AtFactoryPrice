@@ -633,7 +633,7 @@ test('the removal was saved and the look at it failed: the admin reads that it w
   repo.remove = async (...a) => { const out = await remove(...a); repo._internals.failNext('read_failed', { op: 'get' }); return out; };
   await tap(KRISHNA, 'Shop closed');
   repo.remove = remove;
-  assert.equal(last(KRISHNA), '⚠️ That was saved, but the screen could not be drawn. Open 🗂 Tagged shops again.\n[🗂 Tagged shops] [🏠 Menu]');
+  assert.equal(last(KRISHNA), '⚠️ That is done, but the screen could not be drawn. Open 🗂 Tagged shops again.\n[🗂 Tagged shops] [🏠 Menu]');
   assert.equal((await repo.get(t.id)).status, 'removed');
   now += 10 * 60000;
   await tickOf();

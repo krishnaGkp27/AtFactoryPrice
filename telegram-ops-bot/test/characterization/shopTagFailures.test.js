@@ -175,7 +175,7 @@ const NOT_SAVED = '⚠️ That was not saved. Tap again.';
 const TYPE_AGAIN = '⚠️ That was not saved. Type it again.';
 const NOT_AVAILABLE = '🏪 Tagging is not available right now. Try again in a few minutes.';
 const WENT_WRONG = '⚠️ That did not work. Nothing was changed. Try again.';
-const SAVED_NOT_SHOWN = ['🏪 Tag a Shop', '⏳ Waiting tags'].map((where) => `⚠️ That was saved, but the screen could not be drawn. Open ${where} again.`);
+const SAVED_NOT_SHOWN = ['🏪 Tag a Shop', '⏳ Waiting tags'].map((where) => `⚠️ That is done, but the screen could not be drawn. Open ${where} again.`);
 const CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open 🏪 Tag a Shop again in a minute and look under your saved and sent tags.';
 const ADMIN_CHECK_LATER = '⚠️ It could not be checked just now whether that was saved. Open ⏳ Waiting tags in a minute: a tag that is not there any more was decided.';
 const AT = '04-Jan-2027 08:05';

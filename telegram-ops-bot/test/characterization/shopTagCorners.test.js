@@ -311,6 +311,101 @@ test('another screen opened while the customer list is still being read: its wor
   assert.deepEqual(sessionStore.get(ABDUL).cart, ['802']);
 });
 
+const sessionJanitor = src('services/sessionJanitor');
+/** Open a saved tag again the long way: the tile, 🗂 My saved tags, its row. */
+async function reopen(uid, tag) {
+  await press(uid, 'act:tag_shop', 600 + (n += 1)); // from a menu drawn since
+  const find = (part) => [...phones.get(uid).values()].reverse().flatMap((m) => m.rows.flat()).find((b) => b.text.includes(part)).text;
+  await tap(uid, find('🗂 My saved tags'));
+  await tap(uid, find(tag));
+}
+/** Another screen of the bot whose half hour ended seconds ago: the minutely look has not seen it yet. */
+async function ranOut(uid, session) { sessionStore.set(uid, { type: 'supply_req_flow', step: 'design', ...session, ttlMs: 1 }); await new Promise((r) => { setTimeout(r, 5); }); }
+const deleted = (uid) => bot.calls.filter((c) => c.method === 'deleteMessage' && String(c.args.chatId) === uid).map((c) => c.args.messageId);
+
+test('a tile tapped on the card of a screen that ran out a moment ago: what is drawn there stays', async (t) => {
+  sessionJanitor.start(bot);
+  try {
+    for (const [uid, data, head] of [[ABDUL, 'act:my_requests', '📨'], [KRISHNA, 'act:approvals_inbox', '🛂'], [ABDUL, 'act:tag_shop', '🏪 Tag a shop'], [KRISHNA, 'tgs:wl', '⏳ Shop tags waiting']]) {
+      bot.calls.length = 0;
+      await ranOut(uid, { flowMessageId: 500, previewMessageId: 499 });
+      await press(uid, data, 500);
+      const at = Date.now();
+      const later = t.mock.method(Date, 'now', () => at + 61 * 60 * 1000); // its time of grace is over too
+      if (data.startsWith('tgs:') || data === 'act:tag_shop') await sessionJanitor.tick(bot);
+      later.mock.restore();
+      assert.ok(phones.get(uid).get(500).text.includes(head), `${data}: ${phones.get(uid).get(500).text}`);
+      assert.ok(!deleted(uid).includes(500), `${data}: the card is not taken down as the old screen's`);
+      if (data === 'act:tag_shop') assert.ok(deleted(uid).includes(499), 'its picture goes, as when the screen was still open');
+    }
+  } finally { sessionJanitor.stop(); }
+});
+
+test('a saved tag opened again from the list: one card of it stands, so none can send it under an older name', async () => {
+  await tile(ABDUL); await share(ABDUL);
+  const first = [...phones.get(ABDUL).keys()].at(-1);
+  await reopen(ABDUL, 'T-0001');
+  assert.deepEqual([phones.get(ABDUL).has(first), reads(ABDUL).filter((x) => x.startsWith('👤 Whose shop')).length], [false, 1]);
+  await tap(ABDUL, 'Bello Fabrics');
+  const older = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🏪 Check and send')).id;
+  await reopen(ABDUL, 'T-0001');
+  const cardsOf = () => [...phones.get(ABDUL).values()].filter((m) => m.text.startsWith('🏪 Check and send · T-0001'));
+  assert.equal(cardsOf().length, 1);
+  assert.ok(!phones.get(ABDUL).has(older));
+  await tap(ABDUL, '⬅ Change customer'); await tap(ABDUL, [...phones.get(ABDUL).values()].flatMap((m) => m.rows.flat()).find((b) => b.text.startsWith('Alhaji')).text);
+  assert.deepEqual(cardsOf().map((m) => m.text.split('\n')[1]), [`👤 ${LONG}`]);
+  // the customer list is a card of the tag too
+  await tap(ABDUL, '⬅ Change customer');
+  const who = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('👤 Whose shop')).id;
+  await reopen(ABDUL, 'T-0001');
+  assert.ok(!phones.get(ABDUL).has(who));
+  assert.equal(cardsOf().length, 1);
+});
+
+test('the database stops answering right after it saved: the person is told it is done, never that tagging is not available', async (t) => {
+  let gone = false; let after = null; // the call that saves, and after which nothing answers
+  const { get } = repo;
+  t.mock.method(repo, 'get', async (...a) => { if (gone) throw new repo.ShopTagError('read_failed', { down: true }); return get(...a); });
+  for (const op of ['takePosition', 'setCustomer', 'send', 'approve']) {
+    const real = repo[op];
+    t.mock.method(repo, op, async (...a) => { const out = await real(...a); if (op === after) gone = true; return out; });
+  }
+  const DONE = '⚠️ That is done, but the screen could not be drawn. Open 🏪 Tag a Shop again.';
+  const lost = async (uid, op, step, words = DONE) => { after = op; await step(); assert.equal(reads(uid).at(-1), words, op); gone = false; after = null; };
+  await tile(ABDUL);
+  await lost(ABDUL, 'takePosition', () => share(ABDUL));
+  await reopen(ABDUL, 'T-0001');
+  await lost(ABDUL, 'setCustomer', () => tap(ABDUL, 'Bello Fabrics'));
+  await reopen(ABDUL, 'T-0001');
+  await lost(ABDUL, 'send', () => tap(ABDUL, '✅ Send for approval'));
+  assert.equal(repo._internals.rows()[0].status, 'waiting');
+  repo._internals.age(1, 'sent_at', 5 * 60 * 1000);
+  await ticker.tick(bot); // the admins are told by the next look
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ TR');
+  await lost(KRISHNA, 'approve', () => tap(KRISHNA, '✅ Approve under TR'), DONE.replace('🏪 Tag a Shop', '⏳ Waiting tags'));
+  assert.equal(repo._internals.rows()[0].status, 'approved');
+});
+
+test('screen 1 drawn on a message too old to be deleted: once the position is shared it says it is closed, with no button', async () => {
+  const { deleteMessage } = bot;
+  bot.deleteMessage = async (c, id) => { if (id === 500) throw new Error("ETELEGRAM: 400 Bad Request: message can't be deleted for everyone"); return deleteMessage(c, id); };
+  await tile(ABDUL); await share(ABDUL);
+  assert.deepEqual([phones.get(ABDUL).get(500).text, phones.get(ABDUL).get(500).rows], ['🏪 This card is closed.', []]);
+});
+
+test('two lines typed one right after the other at a name step: the first is the name, the second gets the bot\'s usual answer', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later');
+  const before = bot.calls.length;
+  const prompt = [...phones.get(ABDUL).keys()].at(-1);
+  await Promise.all([say(ABDUL, 'Blue gate'), say(ABDUL, 'Kwari market')]);
+  assert.equal(deleted(ABDUL).filter((m) => m === prompt).length, 1, 'the step\'s own card goes once');
+  assert.equal(repo._internals.rows()[0].shop_name, 'Blue gate');
+  const sent = bot.calls.slice(before).filter((c) => c.method === 'sendMessage').map((c) => c.args.text.split('\n')[0]);
+  assert.equal(sent.length, 2, sent.join(' | '));
+  assert.equal(sent[0], '🏪 Check and send · T-0001');
+  assert.ok(!sent[1].startsWith('🏪'), sent[1]);
+});
+
 test('a restart, and the database does not answer for the tile\'s messages: its list opens all the same', async () => {
   await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '➕ Save this, tag another');
   flow._internals.screen1.clear();
@@ -391,7 +486,7 @@ test('an admin\'s decision was saved and its card could not be drawn: the line l
   await tap(KRISHNA, '✅ Approve under TR');
   bot.editMessageText = editMessageText; bot.sendMessage = sendMessage;
   const line = [...phones.get(KRISHNA).values()].at(-1);
-  assert.equal(line.text, '⚠️ That was saved, but the screen could not be drawn. Open ⏳ Waiting tags again.');
+  assert.equal(line.text, '⚠️ That is done, but the screen could not be drawn. Open ⏳ Waiting tags again.');
   assert.deepEqual(line.rows.flat().map((b) => b.text), ['⏳ Waiting tags', '🏠 Menu']);
   assert.equal(repo._internals.rows().filter((r) => r.status === 'approved').length, 1);
   await tap(KRISHNA, '⏳ Waiting tags');
