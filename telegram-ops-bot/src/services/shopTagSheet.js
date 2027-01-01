@@ -212,6 +212,9 @@ function failureText(e, fromStore) {
   return fromStore ? msg.replace(/\d/g, '#') : msg;
 }
 
+/** Is the tab not in the workbook? (sheetsClient's own words, and Google's for a range of a tab that is not there.) */
+const tabIsMissing = (e) => /was not found in the workbook|unable to parse range/i.test(text(e && e.message));
+
 /** Who the people of a snapshot are: `nameOf(id)` → a display name or ''. Never throws: a name is decoration. */
 async function namesOf(rows) {
   const ids = new Set();
@@ -301,7 +304,7 @@ async function flush(opts) {
 
     const sheets = require('../repositories/sheetsClient');
     if (!rows.length && !(everSent > 0)) {
-      const a2 = await sheets.readRange(SHEET, 'A2:A2');
+      const a2 = await sheets.readRange(SHEET, 'A2:A2').catch((e) => { if (tabIsMissing(e)) return []; throw e; });
       if (text(((a2 || [])[0] || [])[0]).trim() !== '') {
         if (epoch === _epoch) {
           if (_marks === marks) _dirty = false;
@@ -313,7 +316,15 @@ async function flush(opts) {
     }
 
     const nameOf = await namesOf(rows);
-    await sheets.replaceTab(SHEET, build(rows, nameOf, at));
+    const tab = build(rows, nameOf, at);
+    try {
+      await sheets.replaceTab(SHEET, tab);
+    } catch (e) {
+      if (!tabIsMissing(e)) throw e;
+      // it could not be made at the start, or somebody deleted it: a copy is simply made again
+      await sheets.addSheet(SHEET);
+      await sheets.replaceTab(SHEET, tab);
+    }
     if (epoch === _epoch) {
       if (_marks === marks) _dirty = false;
       _last = { at: at.toISOString(), rows: rows.length };
