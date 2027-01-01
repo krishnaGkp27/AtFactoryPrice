@@ -58,6 +58,7 @@ installFakeSheets(fake);
 installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
 const controller = loadController();
 const src = (rel) => require(path.join(SRC, rel));
+const places = src('flows/shopPlacesFlow')._internals;
 const repo = src('repositories/shopTagsRepository');
 const sessionStore = src('utils/sessionStore');
 const logs = [];
@@ -133,6 +134,7 @@ test.beforeEach(() => {
   newPhone();
   PEOPLE.forEach((u) => sessionStore.clear(u));
   src('flows/shopTagFlow')._internals.screen1.clear();
+  places.asked.clear(); places.setQuickMs(0); // these taps follow each other at once; one test below is about that
 });
 
 test.afterEach(() => {
@@ -241,12 +243,12 @@ test('the lists have pages: eight a page, the page past the end shows the last o
   assert.match(last(KRISHNA), /\npage 2 of 2\n/);
 });
 
-test('nothing approved yet: the tile has no such button, and an old button says so', async () => {
+test('no shop on the list: the tile has no such button, and an old button says so', async () => {
   await open(KRISHNA, 'act:tag_shop');
   assert.ok(!sees(KRISHNA).join('\n').includes('Tagged shops'));
   await open(KRISHNA, 'tgs:pl');
   assert.equal(last(KRISHNA), `🗂 Tagged shops · 0
-No shop is approved yet.
+No shop is on the list.
 [⬅ Tag a shop] [🏠 Menu]`);
 });
 
@@ -273,7 +275,8 @@ Pick the reason. It is no longer shown as a place; who tagged and approved it st
   const after = await repo.get(t.id);
   assert.deepEqual([after.status, after.removedBy, after.removeReason], ['removed', KRISHNA, 'Shop closed']);
   await tap(KRISHNA, '⬅ Back');
-  assert.match(last(KRISHNA), /^👤 This customer · 0 places\nNo place is left here\.\n/);
+  assert.match(last(KRISHNA), /^👤 Bello Fabrics · 0 places\nNo place is left here\.\n/);
+  assert.equal(after.adminsToldAt !== null, true, 'the notice is on record, so nobody tells them again');
 });
 
 test('two admins remove one place: the first decides, the second is shown who did; nobody is told twice', async () => {
@@ -358,9 +361,11 @@ Tap one to see it on the map.
   await tap(ABDUL, 'Kwari_shop · Cashmere, TR');
   assert.match(last(ABDUL), /^\(map\)\nBello Fabrics · Kwari_shop\n/);
 
-  await open(CHIDI, 'cd:c:Bello Fabrics');
-  assert.ok(last(CHIDI).includes('📍 Kwari shop'), 'the line names no position');
-  assert.ok(!last(CHIDI).includes('Places on map'), 'an employee with no store is not offered the map');
+  for (const who of [CHIDI, LARA]) { // no store on the row · another city
+    await open(who, 'cd:c:Bello Fabrics');
+    assert.match(last(who), /Bello Fabrics/);
+    assert.ok(!last(who).includes('📍') && !last(who).includes('Places on map'), `${who}: nothing of where the shops are`);
+  }
 });
 
 test('one place: the button opens its map at once', async () => {
@@ -419,9 +424,10 @@ From: Abdul · 31-Dec-2026 10:41
 👤 Bello Fabrics
 [📍 Open to approve]`]);
   }
-  assert.equal(await open(ABDUL, `tgs:rn:${t.id}`), 'The admins were reminded of this tag already today.');
+  now += 3 * 3600000;
+  assert.equal(await open(ABDUL, `tgs:rn:${t.id}`), 'The admins were reminded 3h ago. Once a day is enough.');
   assert.equal(sees(KRISHNA).length, 1);
-  now += 21 * 3600000;
+  now += 18 * 3600000;
   await open(ABDUL, `tgs:tw:${t.id}`);
   assert.match(last(ABDUL), /\[🔔 Remind admins\]/, 'the next day it is offered again');
 
@@ -437,5 +443,223 @@ test('nobody reminds of another person\'s tag, or of one that is decided', async
   assert.equal(await open(CHIDI, `tgs:rn:${t.id}`), 'This tag no longer waits for an admin.');
   await repo.reject(t.id, MUSA, 'Not relevant');
   assert.equal(await open(ABDUL, `tgs:rn:${t.id}`), 'This tag no longer waits for an admin.');
+  assert.match(last(ABDUL), /^❌ T-0001 · Bello Fabrics · rejected by Musa: Not relevant\n\[⬅ My sent tags\]$/, 'the card says what the tag is now');
   assert.deepEqual([sees(KRISHNA), sees(MUSA)], [[], []]);
+});
+
+test('no admin could be reached: the day is not used up, and 🔔 stays', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  const send = bot.sendMessage;
+  bot.sendMessage = async (to, ...rest) => { if ([KRISHNA, MUSA].includes(String(to))) throw new Error('ETELEGRAM: 502 Bad Gateway'); return send(to, ...rest); };
+  assert.equal(await tap(ABDUL, '🔔 Remind admins'), 'No admin could be reached just now. Try again in a few minutes.');
+  assert.equal((await repo.get(t.id)).remindedAt, null);
+  assert.match(last(ABDUL), /\[🔔 Remind admins\]/);
+  bot.sendMessage = send;
+  assert.equal(await tap(ABDUL, '🔔 Remind admins'), 'The admins are reminded.');
+  assert.deepEqual([sees(KRISHNA).length, sees(MUSA).length], [1, 1]);
+});
+
+test('an admin decides while the reminders go out: no live card is left, and the tagger reads the decision', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  const send = bot.sendMessage;
+  bot.sendMessage = async (to, ...rest) => {
+    const m = await send(to, ...rest);
+    if (String(to) === KRISHNA) await repo.approve(t.id, MUSA, { rev: (await repo.get(t.id)).rev, categories: ['Cashmere'] });
+    return m;
+  };
+  await tap(ABDUL, '🔔 Remind admins');
+  bot.sendMessage = send;
+  for (const a of [KRISHNA, MUSA]) assert.match(last(a), /^🏪 T-0001 · Bello Fabrics\n✅ Approved by Musa · Cashmere · [^[]*$/, 'no button');
+  assert.match(last(ABDUL), /^✅ T-0001 · Bello Fabrics · Cashmere · approved by Musa/);
+});
+
+test('the answer of a reminder\'s write is lost: it is looked up, and the admins are reminded once', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  repo._internals.failNext('unknown', { op: 'remind', landed: true });
+  assert.equal(await tap(ABDUL, '🔔 Remind admins'), 'The admins are reminded.');
+  assert.deepEqual([sees(KRISHNA).length, sees(MUSA).length], [1, 1]);
+  const u = await place(ABDUL, DANJUMA, { admin: null });
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${u.id}`);
+  repo._internals.failNext('unknown', { op: 'remind' }); // it never arrived
+  assert.match(await tap(ABDUL, '🔔 Remind admins'), /./);
+  assert.deepEqual([(await repo.get(u.id)).remindedAt, sees(KRISHNA).length], [null, 1]);
+});
+
+/* ── what the review of step 2 asked for ───────────────────────────── */
+
+/** An admin stands at the card that asks for the reason. */
+async function asked(who, t) {
+  await open(who, `tgs:pi:${t.id}:c:${t.customerId}:0`);
+  await tap(who, '🗑 Remove this place');
+}
+const DAY = 24 * 3600000;
+const tickOf = () => src('services/shopTagTick').tick(bot, new Date());
+
+test('a second tap in the same spot is not a choice: a reason counts only after a moment', async () => {
+  places.setQuickMs(1500);
+  const t = await place(ABDUL, BELLO);
+  await asked(KRISHNA, t);
+  now += 400;
+  assert.equal(await tap(KRISHNA, 'Wrong position'), 'Tap the reason once more.');
+  assert.equal((await repo.get(t.id)).status, 'approved');
+  now += 1500;
+  await tap(KRISHNA, 'Wrong position');
+  assert.equal((await repo.get(t.id)).status, 'removed');
+});
+
+test('a removal nobody was told of is told later, once: the process stopped, or Telegram refused', async () => {
+  const send = bot.sendMessage;
+  for (const how of ['the admin could not be reached', 'the process stopped after the write']) {
+    const t = await place(ABDUL, BELLO, { placeName: 'Kwari shop' });
+    if (how.startsWith('the process')) await repo.remove(t.id, KRISHNA, 'Shop closed');
+    else {
+      await asked(KRISHNA, t);
+      bot.sendMessage = async (to, ...rest) => { if (String(to) === MUSA) throw new Error('ETELEGRAM: 502 Bad Gateway'); return send(to, ...rest); };
+      await tap(KRISHNA, 'Shop closed');
+      bot.sendMessage = send;
+    }
+    const notices = () => sees(MUSA).filter((m) => m === `🗑 Krishna removed a shop of Bello Fabrics · Kwari shop · T-000${t.id} · Shop closed`).length;
+    assert.deepEqual([notices(), (await repo.get(t.id)).adminsToldAt], [0, null], how);
+    now += 10 * 60000;
+    await tickOf();
+    assert.equal(notices(), 1, how);
+    now += DAY;
+    await tickOf();
+    assert.equal(notices(), 1, 'and never again');
+  }
+});
+
+test('the removal was saved and the look at it failed: the admin reads that it was saved, and the others are told by the next check', async () => {
+  const t = await place(ABDUL, BELLO);
+  await asked(KRISHNA, t);
+  const remove = repo.remove;
+  repo.remove = async (...a) => { const out = await remove(...a); repo._internals.failNext('read_failed', { op: 'get' }); return out; };
+  await tap(KRISHNA, 'Shop closed');
+  repo.remove = remove;
+  assert.equal(last(KRISHNA), '⚠️ That was saved, but the screen could not be drawn. Open 🗂 Tagged shops again.\n[🗂 Tagged shops] [🏠 Menu]');
+  assert.equal((await repo.get(t.id)).status, 'removed');
+  now += 10 * 60000;
+  await tickOf();
+  assert.ok(sees(MUSA).some((m) => m.startsWith('🗑 Krishna removed a shop of Bello Fabrics')));
+});
+
+test('a removal that did not go through, and one whose outcome is not known: the words say which, and lead to the right list', async () => {
+  const t = await place(ABDUL, BELLO);
+  await asked(KRISHNA, t);
+  repo._internals.failNext('unknown', { op: 'remove' });
+  assert.equal(await tap(KRISHNA, 'Shop closed'), 'That did not go through. Tap the reason again.');
+  assert.match(last(KRISHNA), /^🗑 Remove Bello Fabrics/, 'the reasons stay');
+  const remove = repo.remove;
+  repo.remove = async () => { repo._internals.failNext('read_failed', { op: 'get' }); throw Object.assign(new repo.ShopTagError('unknown', {}), {}); };
+  await tap(KRISHNA, 'Shop closed');
+  repo.remove = remove;
+  assert.equal(last(KRISHNA), '⚠️ It could not be checked just now whether that was saved. Open 🗂 Tagged shops in a minute: a place that is not there any more was removed.\n[🗂 Tagged shops] [🏠 Menu]');
+  assert.deepEqual([(await repo.get(t.id)).status, sees(MUSA)], ['approved', []]);
+});
+
+test('✖ Close on a map older than two days: its button goes and the person is told; one that is gone already is no error', async () => {
+  const t = await place(ABDUL, BELLO);
+  await open(KRISHNA, `tgs:pm:${t.id}`);
+  const del = bot.deleteMessage;
+  bot.deleteMessage = async () => { throw new Error("ETELEGRAM: 400 Bad Request: message can't be deleted"); };
+  assert.equal(await tap(KRISHNA, '✖ Close'), 'This message is too old for the bot to delete. Hold it and delete it yourself.');
+  assert.match(last(KRISHNA), /^\(map\)\n[^[]*$/, 'no button is left on it');
+  bot.deleteMessage = async () => { throw new Error('ETELEGRAM: 502 Bad Gateway'); };
+  await open(KRISHNA, `tgs:pm:${t.id}`);
+  assert.equal(await tap(KRISHNA, '✖ Close'), 'That did not work. Try again.');
+  assert.match(last(KRISHNA), /\[✖ Close\]/);
+  bot.deleteMessage = del;
+  assert.equal(await press(KRISHNA, 'tgs:pz', 99999), '', 'a second tap on a message that went');
+});
+
+test('a customer renamed on the sheet is called by the new name on every card, chip, map and notice', async () => {
+  const t = await place(ABDUL, BELLO, { placeName: 'Kwari shop' });
+  fake._store.set('Customers', clone(SEED.Customers).map((r) => (r[0] === 'c1' ? r.map((v, i) => (i === 1 ? 'Zenith Textiles' : v)) : r)));
+  src('repositories/customersRepository').invalidateCache();
+  await open(KRISHNA, 'tgs:pg:c:0');
+  await tap(KRISHNA, 'Zenith Textiles · 1');
+  assert.match(last(KRISHNA), /^👤 Zenith Textiles · 1 place\n/);
+  await tap(KRISHNA, 'Kwari shop · Cashmere');
+  assert.match(last(KRISHNA), /^📍 Zenith Textiles · Kwari shop\n/);
+  await tap(KRISHNA, '🗺 Show on map');
+  assert.match(last(KRISHNA), /^\(map\)\nZenith Textiles · Kwari shop\n/);
+  await asked(KRISHNA, t);
+  assert.match(last(KRISHNA), /^🗑 Remove Zenith Textiles · Kwari shop\?/);
+  await tap(KRISHNA, 'Shop closed');
+  assert.deepEqual(sees(MUSA), ['🗑 Krishna removed a shop of Zenith Textiles · Kwari shop · T-0001 · Shop closed']);
+  // the row is gone from the sheet: the name of the day it was tagged stands
+  await place(ABDUL, DANJUMA);
+  fake._store.set('Customers', clone(SEED.Customers).filter((r) => r[0] !== 'c2'));
+  src('repositories/customersRepository').invalidateCache();
+  await open(KRISHNA, 'tgs:pg:c:0');
+  assert.match(last(KRISHNA), /\[Danjuma Stores · 1\]/);
+  assert.equal(await open(KRISHNA, 'tgs:pc:c2:x'), 'This customer is not on the customer list any more.');
+});
+
+test('two spellings of one category are two lists, and each opens its own', async () => {
+  await place(ABDUL, BELLO, { categories: ['Lace'] });
+  await place(ABDUL, DANJUMA, { categories: ['LACE'] });
+  for (const [chip, who] of [['Lace · 1', 'Bello Fabrics'], ['LACE · 1', 'Danjuma Stores']]) {
+    await open(KRISHNA, 'tgs:pg:k:0');
+    await tap(KRISHNA, chip);
+    assert.ok(last(KRISHNA).startsWith(`🏷 ${chip} place\n`) && last(KRISHNA).includes(who), last(KRISHNA));
+  }
+});
+
+test('a tagger whose only tag was removed still finds it among the sent ones', async () => {
+  const t = await place(ABDUL, BELLO);
+  await repo.remove(t.id, MUSA, 'Wrong position');
+  await open(ABDUL, 'act:tag_shop');
+  await tap(ABDUL, '📨 My sent tags');
+  assert.match(last(ABDUL), /🗑 T-0001 · Bello Fabrics · removed 31-Dec-2026/);
+});
+
+test('a customer with no store on record is in nobody\'s region: admins only', async () => {
+  fake._store.set('Customers', [...clone(SEED.Customers), customer('c9', 'Nowhere Yet', '')]);
+  src('repositories/customersRepository').invalidateCache();
+  const t = await place(ABDUL, ['c9', 'Nowhere Yet']);
+  for (const who of [ABDUL, LARA]) {
+    assert.equal(await open(who, `tgs:pm:${t.id}`), 'That customer is not in your region.');
+    assert.equal(await open(who, 'tgs:pc:c9:x'), 'That customer is not in your region.');
+  }
+  assert.ok(!bot.calls.some((c) => c.method === 'sendVenue'));
+  await open(KRISHNA, 'tgs:pc:c9:x');
+  assert.match(last(KRISHNA), /^\(map\)\nNowhere Yet · T-0001/);
+});
+
+test('🗺 Places on map after the last place was removed: it says so, and not that none was ever approved', async () => {
+  const t = await place(ABDUL, BELLO);
+  await open(ABDUL, 'cd:c:Bello Fabrics');
+  await repo.remove(t.id, MUSA, 'Shop closed');
+  assert.equal(await tap(ABDUL, '🗺 Places on map'), 'This customer has no place on the map now. Open the customer again.');
+});
+
+test('a person whose row is switched off, and a card in a group: no map button', async () => {
+  await place(ABDUL, BELLO);
+  const c = { customer_id: 'c1', name: 'Bello Fabrics', stores: ['Kano office'] };
+  const { onCustomerCard } = src('services/shopPlaces');
+  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL, ABDUL)), [1, true]);
+  assert.deepEqual((({ lines, map }) => [lines.length, map])(await onCustomerCard(c, ABDUL, '-100500')), [1, false], 'the map opens in the own chat only');
+  fake._store.set('Users', clone(SEED.Users).map((r) => (r[0] === ABDUL ? r.map((v, i) => (i === 5 ? 'inactive' : v)) : r)));
+  src('repositories/usersRepository').invalidateCache();
+  assert.deepEqual(await onCustomerCard(c, ABDUL, ABDUL), { lines: [], total: 0, map: false });
+});
+
+test('long notes and five long places are more than one message holds: the notes open, without the places', async () => {
+  for (let i = 0; i < 5; i += 1) await place(ABDUL, BELLO, { lat: 12 + i / 1000, placeName: `Kantin Kwari market, gate ${i + 1}, line 4`, categories: ['Cashmere', 'TR'] });
+  fake._store.set('CustomerNotes', [['note_id', 'customer', 'note', 'created_by', 'created_at'],
+    ...Array.from({ length: 5 }, (_, i) => [`N${i}`, 'Bello Fabrics', 'n'.repeat(760), 'Abdul', '2026-12-30'])]);
+  const notes = src('repositories/customerNotesRepository');
+  if (notes.invalidateCache) notes.invalidateCache();
+  await open(KRISHNA, 'cd:t:n:Bello Fabrics');
+  assert.match(last(KRISHNA), /^📝 \*?Notes for Bello Fabrics/);
+  assert.ok(!last(KRISHNA).includes('📍'));
+  assert.ok(last(KRISHNA).includes('[🗺 Places on map]'), 'the button still leads to them');
 });

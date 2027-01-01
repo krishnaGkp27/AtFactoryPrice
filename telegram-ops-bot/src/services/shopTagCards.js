@@ -195,7 +195,8 @@ function notice(text) {
 
 /** One line that says something did not work, with the way on: the tile, or an admin's waiting tags. */
 function failed(text, { admin = false } = {}) {
-  return { text, keyboard: kb([[admin ? btn('⏳ Waiting tags', `${NS}:wl`) : btn('🏪 Tag a shop', `${NS}:home`), btn('🏠 Menu', 'act:__back__')]]) };
+  const on = admin === 'places' ? btn('🗂 Tagged shops', `${NS}:pl`) : (admin ? btn('⏳ Waiting tags', `${NS}:wl`) : btn('🏪 Tag a shop', `${NS}:home`));
+  return { text, keyboard: kb([[on, btn('🏠 Menu', 'act:__back__')]]) };
 }
 
 /* ─────────────────────────────── screen 2 ─────────────────────────────── */

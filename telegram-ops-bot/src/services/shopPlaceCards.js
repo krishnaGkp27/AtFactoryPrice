@@ -17,9 +17,9 @@ const { kb, btn, chunk, plural } = cards._internals;
 /** The three ways the list is cut, as the buttons name them. */
 const KINDS = { c: 'customer', k: 'category', p: 'person' };
 
-/** A short key that names a category on a button (a name can be longer than a button carries). */
+/** A short key that names a category on a button (a name can be longer than a button carries). Of the name exactly as it is stored: two spellings are two lists. */
 function categoryKey(name) {
-  return crypto.createHash('sha1').update(String(name || '').trim().toLowerCase()).digest('hex').slice(0, 8);
+  return crypto.createHash('sha1').update(String(name || '')).digest('hex').slice(0, 8);
 }
 
 /** A place by its own name, or by its number and day (no place number is ever counted). */
@@ -48,7 +48,7 @@ function summary(s) {
   const n = s.total;
   const lines = [`🗂 Tagged shops · ${n}`];
   if (!n) {
-    lines.push('No shop is approved yet.');
+    lines.push('No shop is on the list.');
     return { text: lines.join('\n'), keyboard: kb([[btn('⬅ Tag a shop', `${NS}:home`), btn('🏠 Menu', 'act:__back__')]]) };
   }
   lines.push(`${s.byCustomer.length} ${plural(s.byCustomer.length, 'customer')} · ${s.byCategory.length} ${plural(s.byCategory.length, 'category', 'categories')} · tagged by ${s.byPerson.length} ${plural(s.byPerson.length, 'person', 'people')}`);
@@ -113,10 +113,10 @@ function place(t, names, back) {
   };
 }
 
-/** 🗑 Remove this place asks the reason. */
-function removeAsk(t, back) {
+/** 🗑 Remove this place asks the reason. `others` = are there other admins to tell. */
+function removeAsk(t, back, { others = true } = {}) {
   return {
-    text: [`🗑 Remove ${whoShort(t)} · ${placeName(t)}?`, 'Pick the reason. It is no longer shown as a place; who tagged and approved it stays on record. The other admins are told.'].join('\n'),
+    text: [`🗑 Remove ${whoShort(t)} · ${placeName(t)}?`, `Pick the reason. It is no longer shown as a place; who tagged and approved it stays on record.${others ? ' The other admins are told.' : ''}`].join('\n'),
     keyboard: kb([
       ...chunk(REMOVE_REASONS.map((r, k) => btn(r, `${NS}:pd:${t.id}:${k}:${back}`)), 2),
       [btn('⬅ Keep it', `${NS}:pi:${t.id}:${back}`)],
@@ -162,6 +162,6 @@ function mapCaption(t, names) {
 }
 
 module.exports = {
-  KINDS, categoryKey, placeName, placeLine,
+  KINDS, cut, categoryKey, placeName, placeLine,
   summary, groups, places, place, removeAsk, removed, removedNotice, customerPlaces, mapCaption,
 };

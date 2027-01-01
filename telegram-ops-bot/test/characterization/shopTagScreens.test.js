@@ -733,10 +733,10 @@ walk('an admin\'s own tag: no ✅ Save before a tick, saved at once, the other a
 
 walk('an admin\'s ➕ Save this, tag another saves the place when it is ticked, and keeps the tag when it is not', async () => {
   await tagged(KRISHNA); await tap(KRISHNA, '☐ TR'); await tap(KRISHNA, '➕ Save this, tag another');
-  assert.deepEqual(sees(KRISHNA), [OWN_RECEIPT('TR'), homeWith('[📨 My sent tags]'), SHARE]);
+  assert.deepEqual(sees(KRISHNA), [OWN_RECEIPT('TR'), homeWith('[📨 My sent tags]', '[🗂 Tagged shops (1)]'), SHARE]);
   assert.deepEqual([row(1).status, ...sees(MUSA)], ['approved', '🏪 Krishna tagged a shop of Bello Fabrics and saved it · T-0001 · TR']);
   await share(KRISHNA); await tap(KRISHNA, 'Danjuma Stores'); await tap(KRISHNA, '➕ Save this, tag another');
-  assert.deepEqual(sees(KRISHNA).slice(1), ['🗂 Not finished · T-0002 · Danjuma Stores', homeWith('🗂 1 not finished', '[🗂 My saved tags (1)]', '[📨 My sent tags]'), SHARE]);
+  assert.deepEqual(sees(KRISHNA).slice(1), ['🗂 Not finished · T-0002 · Danjuma Stores', homeWith('🗂 1 not finished', '[🗂 My saved tags (1)]', '[📨 My sent tags]', '[🗂 Tagged shops (1)]'), SHARE]);
   assert.deepEqual([row(2).status, sees(MUSA).length], ['saved', 1]);
 });
 
@@ -773,7 +773,7 @@ for (const [uid, label, before, left, told, toast] of [
   [ABDUL, '🗑 Yes, delete', async () => { await tagged(ABDUL); await tap(ABDUL, '🗑 Delete'); }, [DELETED], 0, DONE],
   [KRISHNA, '✅ Save', async () => { await tagged(KRISHNA); await tap(KRISHNA, '☐ TR'); }, [OWN_RECEIPT('TR'), NEXT], 1, DONE],
   [ABDUL, '➕ Save this, tag another', () => tagged(ABDUL), [savedLine('T-0001', 'Bello Fabrics'), homeWith('🗂 1 saved, not sent', '[🗂 My saved tags (1)] [✅ Send all (1)]'), SHARE], 0, DONE],
-  [KRISHNA, '➕ Save this, tag another', async () => { await tagged(KRISHNA); await tap(KRISHNA, '☐ TR'); }, [OWN_RECEIPT('TR'), homeWith('[📨 My sent tags]'), SHARE], 1, DONE],
+  [KRISHNA, '➕ Save this, tag another', async () => { await tagged(KRISHNA); await tap(KRISHNA, '☐ TR'); }, [OWN_RECEIPT('TR'), homeWith('[📨 My sent tags]', '[🗂 Tagged shops (1)]'), SHARE], 1, DONE],
   [ABDUL, '🏪 Tag another shop', async () => { await tagged(ABDUL); await send(); }, [RECEIPT, homeWith('[📨 My sent tags]'), SHARE], 1, []],
 ]) {
   for (const [how, twice] of [['one after the other', async (b) => { await press(b); await press(b); }], ['at the same moment', (b) => Promise.all([press(b), press(b)])]]) {

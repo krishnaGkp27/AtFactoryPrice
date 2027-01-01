@@ -481,13 +481,16 @@ async function remindAdmins(bot, tag) {
     const near = await nearOf(tag, s.nearM);
     const names = await namesOfTag(tag, near, bot);
     const card = cards.adminNotice(tag, { names, near, again: true, now: Date.now() });
+    const gone = [];
     for (const a of adminsExcept([tag.by])) {
       try {
         const sent = await bot.sendMessage(a, card.text, { reply_markup: card.keyboard });
         reached += 1;
-        if (sent && sent.message_id) await repo.addAdminCard(tag.id, { a, m: sent.message_id, k: 'n' }).catch(() => {});
+        if (sent && sent.message_id) gone.push({ a, m: sent.message_id });
+        await remember(tag.id, a, sent, 'n');
       } catch (e) { logger.warn(`shopTags: reminder to an admin failed: ${reasonOf(e)}`); }
     }
+    await closeIfDecided(bot, tag.id, gone); // an admin decided while the reminders went out
   } catch (e) { logger.warn(`shopTags: reminder: ${reasonOf(e)}`); }
   return reached;
 }
@@ -517,27 +520,32 @@ async function tellTagger(bot, tag) {
   }
 }
 
-/** Tell the other admins that an admin saved an own tag, once. Never throws. */
-async function tellAdminsOwnSave(bot, tag) {
+/** One line to every admin but `by` about a tag, once (the claim on the row), given back when nobody was reached. Never throws. */
+async function tellOtherAdmins(bot, tag, by, what, textOf) {
   if (!bot || !tag) return 0;
   let claimed = [];
   try { claimed = await repo.claimAdminsTold([tag.id]); } catch (e) { claimLost('admins', [tag.id], e); return 0; }
   if (!claimed.length) return 0;
   _unsure.admins.delete(tag.id);
-  const admins = adminsExcept([tag.by]);
+  const admins = adminsExcept([by]);
   let reached = 0;
   try {
-    // who saved it is who approved it: rule 27's form of the name
-    const names = await namesFor([tag.by], bot, { approver: true });
-    const text = cards.ownSavedNotice(tag, names);
+    // who saved or removed it is who decided: rule 27's form of the name
+    const text = textOf(await namesFor([by], bot, { approver: true }));
     for (const a of admins) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
-      catch (e) { logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
+      catch (e) { logger.warn(`shopTags: ${what} notice failed: ${reasonOf(e)}`); }
     }
-  } catch (e) { logger.warn(`shopTags: own-save notice: ${reasonOf(e)}`); }
+  } catch (e) { logger.warn(`shopTags: ${what} notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
 }
+
+/** Tell the other admins that an admin saved an own tag, once. Never throws. */
+const tellAdminsOwnSave = (bot, tag) => tellOtherAdmins(bot, tag, tag && tag.by, 'own-save', (names) => cards.ownSavedNotice(tag, names));
+
+/** Tell the other admins that a place was removed, once (the removal itself clears the mark). Never throws. */
+const tellAdminsRemoved = (bot, tag) => tellOtherAdmins(bot, tag, tag && tag.removedBy, 'removal', (names) => require('./shopPlaceCards').removedNotice(tag, names));
 
 /** Did Telegram refuse for good (the message is gone, or too old)? Everything else is tried again. */
 function refusedForGood(e) {
@@ -652,7 +660,7 @@ module.exports = {
   isRailwayAdmin, adminsExcept, person, stillStaff, enabled, settings,
   reasonOf, hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, splitListed, mayAddCustomers, categories,
   namesFor, namesOfTag, nearOf,
-  tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, afterDecision, closeCards, retryMissed, markSheetDirty, settleClaims,
+  tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, tellAdminsRemoved, afterDecision, closeCards, retryMissed, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged, settleMerges, repairMerged,
   _internals: { isActiveCustomer, resetEnabled: () => { _lastMap = null; }, unsure: _unsure, missed: () => _missed, resetMissed: () => { _missed = []; _merges.clear(); } },
 };

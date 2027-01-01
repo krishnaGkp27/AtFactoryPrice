@@ -17,6 +17,7 @@ const shopTags = require('./shopTags');
 const placeCards = require('./shopPlaceCards');
 
 const MAX_LINES = 5;
+const MAX_LINE = 110; // characters: the card these lines stand on holds a history or notes too
 const WAIT_MS = 2000;
 
 /** The lines of a card that is drawn as Markdown by one path and as plain text by another. */
@@ -33,8 +34,10 @@ function within(promise, ms, fallback) {
 
 /** May this person see where this customer's shops are? Throws when the Users sheet cannot be read. */
 async function maySee(p, customer) {
-  if (!p || p.fieldRole || !customer) return false;
+  if (!p || !p.allowed || p.fieldRole || !customer) return false;
   if (p.isAdmin) return true;
+  // a customer with no store on record is in nobody's region: 👤 Customer Details shows it to admins only
+  if (!(Array.isArray(customer.stores) ? customer.stores : []).length) return false;
   // by the Users row alone: an admin of the Users sheet only is an employee here, as in the tag flow
   const area = await require('./transferAudience').areaOfRow(p.user);
   const customerScope = require('./customerScope');
@@ -42,32 +45,48 @@ async function maySee(p, customer) {
 }
 
 /**
- * For the customer's card: one line for each approved place, and whether the person who reads it
- * may open the map. Never throws and never holds the card longer than two seconds: with no answer
- * the card is drawn without the lines.
+ * For the customer's card: one line for each approved place, for admins and the staff of the
+ * customer's region (nothing for anybody else), and whether the map button is drawn. Never throws
+ * and never holds the card longer than two seconds: with no answer the card is drawn without.
  * @returns {Promise<{lines: string[], total: number, map: boolean}>}
  */
-async function onCustomerCard(customer, viewerId) {
+async function onCustomerCard(customer, viewerId, chatId = viewerId) {
   const none = { lines: [], total: 0, map: false };
   if (!customer || !customer.customer_id || !repo.available()) return none;
   return within((async () => {
     if (!(await shopTags.enabled())) return none;
     const list = await repo.placesOf(customer.customer_id);
-    if (!list.length) return none;
+    if (!list.length || !(await maySee(await shopTags.person(viewerId), customer))) return none;
     const shown = list.slice(0, MAX_LINES);
     const names = await shopTags.namesFor(shown.map((t) => t.by));
-    const lines = shown.map((t) => `📍 ${plainSafe(placeCards.placeLine(t, names))}`);
+    const lines = shown.map((t) => `📍 ${placeCards.cut(plainSafe(placeCards.placeLine(t, names)), MAX_LINE)}`);
     if (list.length > shown.length) lines.push(`📍 …and ${list.length - shown.length} more`);
-    return { lines, total: list.length, map: await maySee(await shopTags.person(viewerId), customer) };
+    // the map opens in the person's own chat only, so its button is drawn there only
+    return { lines, total: list.length, map: String(chatId) === String(viewerId) };
   })(), WAIT_MS, none);
 }
 
-/** The customer's row, when this person may see where the shops are; null otherwise. Throws on a failed read. */
-async function customerFor(p, customerId) {
-  const customersRepository = require('../repositories/customersRepository');
+/** The customer's row on the Customers sheet, or null. Throws on a failed read. */
+async function rowOf(customerId) {
   const want = String(customerId || '').trim();
-  const c = (await customersRepository.getAll()).find((x) => String(x.customer_id).trim() === want);
-  return c && await maySee(p, c) ? c : null;
+  return (await require('../repositories/customersRepository').getAll()).find((x) => String(x.customer_id).trim() === want) || null;
 }
 
-module.exports = { onCustomerCard, customerFor, maySee, _internals: { plainSafe, MAX_LINES, WAIT_MS } };
+/** That row, and whether this person may see where the shops are. Throws on a failed read. */
+async function customerFor(p, customerId) {
+  const row = await rowOf(customerId);
+  return { row, may: !!row && await maySee(p, row) };
+}
+
+/**
+ * The places with their customer named as the Customers sheet names it NOW (a tag keeps the name of
+ * the day it was made). The stored name stands when the row is gone or the sheet cannot be read.
+ */
+async function named(tags) {
+  let all = [];
+  try { all = await require('../repositories/customersRepository').getAll(); } catch (e) { logger.warn(`shopPlaces: customer names: ${shopTags.reasonOf(e)}`); }
+  const byId = new Map(all.map((c) => [String(c.customer_id).trim(), c.name]));
+  return tags.map((t) => (t && t.customerId && byId.get(String(t.customerId).trim()) ? { ...t, customerName: byId.get(String(t.customerId).trim()) } : t));
+}
+
+module.exports = { onCustomerCard, customerFor, maySee, named, _internals: { plainSafe, MAX_LINES, MAX_LINE, WAIT_MS } };
