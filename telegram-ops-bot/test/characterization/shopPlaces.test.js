@@ -131,6 +131,8 @@ test.beforeEach(() => {
   for (const [name, rows] of Object.entries(SEED)) fake._store.set(name, clone(rows));
   ['customers', 'users', 'settings', 'departments'].forEach((n) => src(`repositories/${n}Repository`).invalidateCache());
   src('services/shopTags')._internals.resetEnabled();
+  src('services/approvalCards')._resetNameCacheForTests();
+  src('services/shopTagTick')._reset();
   newPhone();
   PEOPLE.forEach((u) => sessionStore.clear(u));
   src('flows/shopTagFlow')._internals.screen1.clear();
@@ -194,8 +196,11 @@ Cashmere, TR · tagged 31-Dec-2026 by Abdul
   const venue = bot.calls.filter((c) => c.method === 'sendVenue').at(-1).args;
   assert.deepEqual([venue.latitude, venue.longitude], [HERE.lat, HERE.lng]);
   assert.equal(venue.opts.protect_content, true, 'a map cannot be forwarded or saved');
+  const answers = () => bot.calls.filter((c) => c.method === 'answerCallbackQuery').length;
+  const was = answers();
   await tap(KRISHNA, '✖ Close');
   assert.ok(!last(KRISHNA).startsWith('(map)'), 'the map is gone');
+  assert.equal(answers() - was, 1, 'and the tap is answered');
 
   await tap(KRISHNA, '⬅ Back');
   assert.match(last(KRISHNA), /^👤 Bello Fabrics · 2 places\n/);
@@ -293,6 +298,47 @@ test('two admins remove one place: the first decides, the second is shown who di
   assert.ok(!sees(KRISHNA).some((m) => m.startsWith('🗑 Musa')), 'no second notice');
 });
 
+test('a button of a place that does not exist, or that is not approved, draws nothing', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  for (const id of [t.id, 99]) {
+    for (const data of [`tgs:pi:${id}:c:c1:0`, `tgs:pr:${id}:c:c1:0`, `tgs:pd:${id}:0:c:c1:0`, `tgs:pm:${id}`]) assert.equal(await open(KRISHNA, data), 'This place is no longer there.', data);
+  }
+  assert.deepEqual([...new Set(sees(KRISHNA))], ['menu']);
+  assert.equal((await repo.get(t.id)).status, 'waiting');
+});
+
+test('an admin with no name on the Users sheet is named with the number beside the name, on the card and in the notice', async () => {
+  fake._store.set('Users', clone(SEED.Users).filter((r) => r[0] !== MUSA));
+  src('repositories/usersRepository').invalidateCache();
+  bot.getChat = async () => ({ first_name: 'Musa', last_name: 'K' });
+  const t = await place(ABDUL, BELLO, { placeName: 'Kwari shop', admin: MUSA });
+  await open(KRISHNA, `tgs:pi:${t.id}:c:c1:0`);
+  assert.match(last(KRISHNA), /\n✅ Approved by Musa K \(888\) · /);
+  await asked(MUSA, t);
+  await tap(MUSA, 'Shop closed');
+  assert.match(last(MUSA), /\n🗑 Removed by Musa K \(888\) · Shop closed · /);
+  assert.ok(sees(KRISHNA).some((m) => m.startsWith('🗑 Musa K (888) removed a shop of Bello Fabrics')));
+});
+
+test('the answer of a removal is lost: it is looked up, told once, and the tab names who removed it', async () => {
+  const t = await place(ABDUL, BELLO, { placeName: 'Kwari shop' }); // approved by Krishna
+  const onTab = () => {
+    const [head, ...rows] = fake._store.get('ShopTags');
+    const row = Object.fromEntries(head.map((h, i) => [h, rows[0][i]]));
+    return [rows.length, row.status, row.decided_by, row.reason];
+  };
+  await tickOf(); // the tab is written at every start; from here on only when something changed
+  assert.deepEqual(onTab(), [1, 'approved', 'Krishna (777)', '']);
+  await asked(MUSA, t);
+  repo._internals.failNext('unknown', { op: 'remove', landed: true });
+  await tap(MUSA, 'Wrong position');
+  assert.match(last(MUSA), /\n🗑 Removed by Musa · Wrong position · /);
+  assert.deepEqual(sees(KRISHNA), ['🗑 Musa removed a shop of Bello Fabrics · Kwari shop · T-0001 · Wrong position']);
+  await tickOf();
+  assert.deepEqual(onTab(), [1, 'removed', 'Musa (888)', 'Wrong position']);
+  assert.equal(sees(KRISHNA).length, 1);
+});
+
 test('a place removed meanwhile cannot be opened on the map from an old list', async () => {
   const t = await place(ABDUL, BELLO);
   await open(KRISHNA, `tgs:pi:${t.id}:c:c1:0`);
@@ -366,6 +412,20 @@ Tap one to see it on the map.
     assert.match(last(who), /Bello Fabrics/);
     assert.ok(!last(who).includes('📍') && !last(who).includes('Places on map'), `${who}: nothing of where the shops are`);
   }
+});
+
+test('nine places from the customer\'s card: a list with pages, on a message of its own', async () => {
+  for (let i = 0; i < 9; i += 1) await place(ABDUL, BELLO, { lat: 12 + i / 1000 });
+  await open(ABDUL, 'cd:t:p:Bello Fabrics');
+  assert.ok(last(ABDUL).includes('📍 …and 4 more'), 'the places stand on the other tabs too');
+  const details = last(ABDUL);
+  await tap(ABDUL, '🗺 Places on map');
+  assert.match(last(ABDUL), /^📍 Bello Fabrics · 9 places\nTap one to see it on the map\.\npage 1 of 2\n/);
+  await tap(ABDUL, 'Next ▶');
+  assert.match(last(ABDUL), /\npage 2 of 2\n\[T-0009 · 31-Dec-2026 · Cashmere\]\n/);
+  assert.ok(sees(ABDUL).includes(details), 'the customer\'s card stays');
+  await tap(ABDUL, 'T-0009 · 31-Dec-2026 · Cashmere');
+  assert.match(last(ABDUL), /^\(map\)\nBello Fabrics · T-0009/);
 });
 
 test('one place: the button opens its map at once', async () => {
@@ -475,6 +535,17 @@ test('an admin decides while the reminders go out: no live card is left, and the
   bot.sendMessage = send;
   for (const a of [KRISHNA, MUSA]) assert.match(last(a), /^🏪 T-0001 · Bello Fabrics\n✅ Approved by Musa · Cashmere · [^[]*$/, 'no button');
   assert.match(last(ABDUL), /^✅ T-0001 · Bello Fabrics · Cashmere · approved by Musa/);
+});
+
+test('an admin decides in the moment of the tap: nobody is reminded, and the card says what the tag is', async () => {
+  const t = await place(ABDUL, BELLO, { admin: null });
+  now += 2 * 3600000;
+  await open(ABDUL, `tgs:tw:${t.id}`);
+  const remind = repo.remind;
+  repo.remind = async (...a) => { await repo.approve(t.id, MUSA, { rev: (await repo.get(t.id)).rev, categories: ['Cashmere'] }); return remind(...a); };
+  try { assert.equal(await tap(ABDUL, '🔔 Remind admins'), 'This tag no longer waits for an admin.'); } finally { repo.remind = remind; }
+  assert.match(last(ABDUL), /^✅ T-0001 · Bello Fabrics · Cashmere · approved by Musa/);
+  assert.deepEqual([sees(KRISHNA), sees(MUSA)], [[], []]);
 });
 
 test('the answer of a reminder\'s write is lost: it is looked up, and the admins are reminded once', async () => {
@@ -630,6 +701,7 @@ test('a customer with no store on record is in nobody\'s region: admins only', a
     assert.equal(await open(who, 'tgs:pc:c9:x'), 'That customer is not in your region.');
   }
   assert.ok(!bot.calls.some((c) => c.method === 'sendVenue'));
+  assert.equal(await open(ABDUL, 'tgs:pc:nobody:x'), 'That customer is not in your region.', 'whether there is such a customer is not said');
   await open(KRISHNA, 'tgs:pc:c9:x');
   assert.match(last(KRISHNA), /^\(map\)\nNowhere Yet · T-0001/);
 });
