@@ -2552,10 +2552,14 @@ him to cache the data before he finally submits them all"*; on the final layout 
 waiting in the database: *"Go with your recommendation, build and deploy"*.
 
 - **What it is.** A shop tag is a customer's place on the map. Every employee may tag (an active
-  Users row, a marketer or salesman included; an admin too), in their own chat, by sharing their
-  position with the button Mark Attendance uses. One customer may have several places; a tag near
-  another place of the same customer is FLAGGED (Settings `SHOP_TAG_NEAR_M`, 50 m), never refused.
-  A place points to its customer by id (rule 12).
+  Users row, a marketer or salesman included; an id of Railway `EMPLOYEE_IDS` that has no row; an
+  admin too), in their own chat, by sharing their position with the button Mark Attendance uses. One
+  customer may have several places; a tag near another place of the same customer is FLAGGED
+  (Settings `SHOP_TAG_NEAR_M`, 50 m), never refused. A place points to its customer by id (rule 12).
+- **Two doors, one button.** Mark Attendance and this tile both ask for a position with the same
+  words. Only the door the person opened last takes what is shared: opening one ends the other's
+  wait. A position meant for attendance never becomes a shop's, and a shop's never marks anybody
+  present.
 - **Saved as it is given.** The position is saved the moment it arrives, as that person's own
   saved tag, and every answer after it as it is tapped or typed: a pause, a dead phone or a
   restart of the bot loses nothing. Several tags can be saved and sent together. A saved tag that
@@ -2564,14 +2568,16 @@ waiting in the database: *"Go with your recommendation, build and deploy"*.
 - **Whose shop.** The person picks the customer from the customers they may see (rule 19: their
   own area; an admin everyone), or types what is on the shop's signboard (`🆕 New customer`,
   `⏳ Add customer later`): the tag is then sent with no customer and cannot be approved until its
-  tagger or an admin names the customer, by a tap, by id. A marketer or salesman, and an employee
-  with no store on their Users row, is shown no customer list. A new customer is still added
+  tagger or an admin names the customer, by a tap, by id (once an admin has named it the tagger does
+  not change it; the name typed at the shop stays on every card beside it). A marketer or salesman,
+  and an employee with no store on their Users row, is shown no customer list. A new customer is still added
   through the one door (rule 12b) with its own approval. A marketer's or salesman's typed line at
   an open tag step joins the typed words rule 12b lets them send.
 - **One admin, never the tagger.** A sent tag waits for ONE admin of Railway `ADMIN_IDS` (never a
-  Users-sheet role, never its tagger), who opens it, sees the map, and approves it under at least
-  one product category of the admin's OWN choosing (the tagger's ticks are a printed hint and are
-  never applied), or rejects it with one reason. The first decision stands; every other card says
+  Users-sheet role, never its tagger), who opens it, sees the map (no map, no approval), and approves
+  it under at least one product category of the admin's OWN choosing (the tagger's ticks are a
+  printed hint and are never applied), or rejects it with one reason; what was read on the card is
+  what is decided (a card that is out of date decides nothing). The first decision stands; every other card says
   who decided; the tagger is told. An admin's own tag is saved by that admin under a category at
   once and the other admins are told. Nothing is a place before approval. The customer is read
   afresh at approval: a missing, merged, rejected or inactive customer approves nothing. A tag
