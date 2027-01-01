@@ -155,6 +155,16 @@ async function mergeInto(canonicalId, typoId) {
     status: 'Merged',
     notes: `${typo.notes ? `${typo.notes} · ` : ''}Merged into ${canonical.name} (${canonicalId})`,
   });
+  // TAG-1 — the merged customer's shop tags and places take the surviving
+  // customer (they point to a customer by id). Never fails the merge.
+  // Two seconds at most: a database that does not answer never holds the merge (the move goes on,
+  // and the tags' own job repeats one that failed).
+  try {
+    await Promise.race([
+      require('./shopTags').onCustomersMerged(typoId, canonicalId, canonical.name),
+      new Promise((resolve) => { const t = setTimeout(resolve, 2000); if (t.unref) t.unref(); }),
+    ]);
+  } catch (_) { /* the tags keep the old id; an admin can change a waiting tag's customer */ }
   return { ok: true, canonical, typo, aliases: [...aliases] };
 }
 

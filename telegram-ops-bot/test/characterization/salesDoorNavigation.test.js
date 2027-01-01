@@ -170,8 +170,9 @@ test('admin: Inventory, Designs, CRM, Marketers, Tasks & Planning and Orders as 
     '📄 Supply Statement <act:supply_statement> | 📒 Supply Ledger <act:supply_ledger>',
     '📇 Contact Network <act:contact_network> | ✏️ Add Note <act:add_note>',
     '➕ Add Contact <act:add_customer> | 🆕 Add Prospect <act:add_prospect>',
-    '🔀 Merge Customers <act:merge_customers> | ➖ Remove Customer <rmc:start>',
-    '🧪 Give Sample <act:give_sample> | 📊 Sample Status <act:sample_status>',
+    '🏪 Tag a Shop <act:tag_shop> | 🔀 Merge Customers <act:merge_customers>', // TAG-1
+    '➖ Remove Customer <rmc:start> | 🧪 Give Sample <act:give_sample>',
+    '📊 Sample Status <act:sample_status>',
     '⬅ Back <act:__back__>',
   ]);
   assert.deepEqual(await hubRows('777', 'marketers'), [
@@ -246,8 +247,8 @@ test('a SALES employee: the door; one tap reaches the store screen (two stores) 
 
 test('a DISPATCH employee: no 🛒 Sales & Marketing; both tiles under Tasks & Planning › Orders', async () => {
   assert.deepEqual(await menuRows('d1'), [
-    '💳 Payments <act:payments> | 📍 Mark Attendance <act:mark_attendance>',
-    '📋 Tasks & Planning <act:__hub__:planning>',
+    '🏪 Tag a Shop <act:tag_shop> | 💳 Payments <act:payments>', // TAG-1 — the tile for everyone, promoted: it is this person's only CRM tile
+    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
   ]);
   assert.deepEqual(await hubRows('d1', 'planning'), [
     '📝 Orders <act:__hub__:orders> | 📋 My Tasks <act:my_tasks>',
@@ -263,8 +264,8 @@ test('a DISPATCH employee: no 🛒 Sales & Marketing; both tiles under Tasks & P
 test('an OPERATIONS employee: the door, and Sell Bale inside Inventory', async () => {
   assert.deepEqual(await menuRows('o1'), [
     '🛒 Sales & Marketing <act:supply_request> | 📦 Inventory <act:__hub__:inventory>',
-    '💳 Payments <act:payments> | 📍 Mark Attendance <act:mark_attendance>',
-    '📋 Tasks & Planning <act:__hub__:planning>',
+    '🏪 Tag a Shop <act:tag_shop> | 💳 Payments <act:payments>',
+    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
   ]);
   assert.deepEqual(await hubRows('o1', 'inventory'), [
     '🔁 Move Stock <act:__hub__:stock_move> | 💰 Sell Bale <act:sell_bale>',
@@ -275,22 +276,25 @@ test('an OPERATIONS employee: the door, and Sell Bale inside Inventory', async (
 
 test('a seller whose only Inventory tile is Sell Bale: promoted onto the main menu under its own name', async () => {
   assert.deepEqual(await menuRows('sb1'), [
-    '💰 Sell Bale <act:sell_bale> | 💳 Payments <act:payments>',
-    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
+    '💰 Sell Bale <act:sell_bale> | 🏪 Tag a Shop <act:tag_shop>',
+    '💳 Payments <act:payments> | 📍 Mark Attendance <act:mark_attendance>',
+    '📋 Tasks & Planning <act:__hub__:planning>',
   ]);
 });
 
 test('PWK-1: a department whose only Inventory tile is Upload Product Photo keeps it promoted (no Photo Work beside it)', async () => {
   assert.deepEqual(await menuRows('u1'), [
-    '📷 Upload Product Photo <act:upload_design_photo> | 💳 Payments <act:payments>',
-    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
+    '📷 Upload Product Photo <act:upload_design_photo> | 🏪 Tag a Shop <act:tag_shop>',
+    '💳 Payments <act:payments> | 📍 Mark Attendance <act:mark_attendance>',
+    '📋 Tasks & Planning <act:__hub__:planning>',
   ]);
 });
 
 test('a photo person reaches 🎨 Designs under Inventory; a catalogue-book person reaches 🧑‍💼 Marketers under CRM', async () => {
   assert.deepEqual(await menuRows('p1'), [
-    '📦 Inventory <act:__hub__:inventory> | 💳 Payments <act:payments>',
-    '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
+    '📦 Inventory <act:__hub__:inventory> | 🏪 Tag a Shop <act:tag_shop>',
+    '💳 Payments <act:payments> | 📍 Mark Attendance <act:mark_attendance>',
+    '📋 Tasks & Planning <act:__hub__:planning>',
   ]);
   assert.deepEqual(await hubRows('p1', 'inventory'), ['🎨 Designs <act:__hub__:designs>', '⬅ Back <act:__back__>']);
   assert.deepEqual(await hubRows('p1', 'designs'), [
@@ -302,17 +306,18 @@ test('a photo person reaches 🎨 Designs under Inventory; a catalogue-book pers
     '👥 CRM <act:__hub__:crm> | 💳 Payments <act:payments>',
     '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>',
   ]);
-  assert.deepEqual(await hubRows('c1', 'crm'), ['🧑‍💼 Marketers <act:__hub__:marketers>', '⬅ Back <act:__back__>']);
+  assert.deepEqual(await hubRows('c1', 'crm'), ['🧑‍💼 Marketers <act:__hub__:marketers> | 🏪 Tag a Shop <act:tag_shop>', '⬅ Back <act:__back__>']);
   assert.deepEqual(await hubRows('c1', 'marketers'), [
     '📋 Loan to Marketer <act:loan_catalog> | ↩️ Return Catalog <act:return_catalog>',
     '⬅ CRM <act:__hub__:crm> | 🏠 Menu <act:__back__>',
   ]);
 });
 
-test('a marketer and a salesman: the menu is exactly what it was before NAV-3', async () => {
+test('a marketer and a salesman: the menu is what it was before NAV-3, plus 🏪 Tag a Shop as a tile of its own (TAG-1)', async () => {
   const before = [
     '🆕 Add Prospect <act:add_prospect> | 💳 Payments <act:payments>',
     '📨 My Requests <act:my_requests> | 🧵 My Collection <act:my_products>',
+    '🏪 Tag a Shop <act:tag_shop>', // TAG-1 — every employee may tag a shop; a field role gets it as a tile of its own
   ];
   for (const uid of ['m1', 'sm1']) {
     assert.deepEqual(await menuRows(uid), before, uid);

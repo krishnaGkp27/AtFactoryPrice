@@ -34,7 +34,11 @@ const str = (v) => String(v == null ? '' : v).trim();
 async function areaOf(userId) {
   if (auth.isAdmin(userId)) return null;
   const usersRepository = require('../repositories/usersRepository');
-  const u = await usersRepository.findByUserId(String(userId));
+  return areaOfRow(await usersRepository.findByUserId(String(userId)));
+}
+
+/** The area a Users row gives: its own stores, and the other stores of their cities. */
+async function areaOfRow(u) {
   const own = (u && Array.isArray(u.warehouses) ? u.warehouses : []).map(str).filter(Boolean);
   const area = new Map(own.map((s) => [key(s), s]));
   if (!own.length) return area;
@@ -177,6 +181,6 @@ function everyoneOn(row, exceptId) {
 }
 
 module.exports = {
-  areaOf, holds, customersFor, activeCustomer, listedTest, inOwnArea,
+  areaOf, areaOfRow, holds, customersFor, activeCustomer, listedTest, inOwnArea,
   mayName, mayMoveDate, seesName, everyoneOn,
 };

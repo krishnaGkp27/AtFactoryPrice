@@ -138,6 +138,17 @@ function get(userId) {
   return s;
 }
 
+/**
+ * The person's session as it is kept, or null. Unlike get(), looking ends nothing: get() ends a
+ * session that ran out and tells the janitor, which takes that flow's card down at once, also when
+ * another screen has just been drawn on that very message. `ranOut`: also a session whose time ran
+ * out and that no sweep has seen yet (within the minute): its messages are still on the phone.
+ */
+function peek(userId, { ranOut = false } = {}) {
+  const s = sessions.get(String(userId));
+  return s && (ranOut || Date.now() <= s.expiresAt) ? s : null;
+}
+
 // A session REPLACED by another flow's set() (the person opened something
 // else while it was live) dies without clear() and without expiring: no
 // janitor ever sees it. A flow whose screen must not keep looking live
@@ -238,7 +249,7 @@ function drainExpiredForCleanup() {
 }
 
 module.exports = {
-  get, set, clear, touch,
+  get, peek, set, clear, touch,
   getLastSessionHint, clearLastSessionHint,
   sweepExpired, drainExpiredForCleanup, onExpiredByRead,
   onSet, onExpired, onCleared, onReplaced,

@@ -401,6 +401,9 @@ const REQUIRED_SHEETS = {
       'created_at', 'updated_at',
     ],
   },
+  // TAG-1 — a snapshot of the sent shop tags, rewritten whole from the database
+  // (shopTagSheet). The bot never reads it as data, and it holds no position.
+  ShopTags: { headers: require('./shopTagSheet').HEADERS },
 };
 
 const AUDIT_EXTENDED_HEADERS = ['Module', 'ReferenceId'];

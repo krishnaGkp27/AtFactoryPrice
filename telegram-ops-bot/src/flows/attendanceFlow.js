@@ -87,6 +87,9 @@ function homeRow() { return [{ text: '🏠 Back to menu', callback_data: 'act:__
  * @param {number|null} messageId  anchor for editing
  */
 async function start(bot, chatId, userId, messageId = null) {
+  // TAG-1 — from here a shared position is attendance's: a shop tag no longer waits for one, and
+  // its Share button goes. (Nothing here waits for the tags' database.)
+  await require('./shopTagFlow').leaveTile(bot, chatId, userId, messageId, { sure: true });
   // Always set the session so render() can anchor to messageId.
   sessionStore.set(userId, {
     type: 'attendance_flow',
@@ -191,9 +194,16 @@ async function start(bot, chatId, userId, messageId = null) {
 
 async function applyPick(bot, chatId, userId, location) {
   const cfg = await attendanceService.getConfig();
-  const session = sessionStore.get(userId) || { type: 'attendance_flow' };
+  // TAG-1 — also from an older card of this screen: what is shared from here on is attendance's. And
+  // its step is never written onto another screen's session: the position asked for next would be
+  // nobody's.
+  await require('./shopTagFlow').leaveTile(bot, chatId, userId, null, { sure: true });
+  const live = sessionStore.get(userId);
+  const session = live && live.type === 'attendance_flow' ? live : { type: 'attendance_flow' };
+  if (live && live !== session) await require('../services/sessionJanitor').leaveFlow(bot, userId, null); // that screen ends, as a tap on the tile ends it
   session.location = location;
   session.verification = {};
+  sessionStore.set(userId, session); // with no verification the mark is written at once, from what the store holds
 
   // ATT-C4 — verification pipeline before the row is written.
   if (cfg.verifyMode === 'location' || cfg.verifyMode === 'location+photo') {

@@ -3631,18 +3631,28 @@ function showReceiptSummary(bot, chatId, userId, session) {
  */
 async function handleLocationMessage(bot, msg) {
   const userId = String(msg.from?.id || '');
-  if (!auth.isAllowed(userId)) return;
+  if (!auth.isAllowed(userId)) {
+    // Right after a restart the staff list may not be read yet, and a shared position was dropped
+    // without a word (TAG-1): wait for that first read, once. Later this costs nothing.
+    await require('../services/auditFinalPdf').ensureUsersRead().catch(() => {});
+    if (!auth.isAllowed(userId)) return;
+  }
   const session = sessionStore.get(userId);
-  if (!session) return;
-  if (session.type === 'attendance_flow' && session.step === 'await_gps') {
+  if (session && session.type === 'attendance_flow' && session.step === 'await_gps') {
     const attendanceFlow = require('../flows/attendanceFlow');
     await attendanceFlow.handleLocation(bot, msg);
     return;
   }
-  if (session.type === 'attendance_admin_flow' && session.step === 'await_gps_admin') {
+  if (session && session.type === 'attendance_admin_flow' && session.step === 'await_gps_admin') {
     const attendanceAdminFlow = require('../flows/attendanceAdminFlow');
     await attendanceAdminFlow.handleLocation(bot, msg);
+    return;
   }
+  // Mark Attendance is open at another of its steps (its places, its photo): nobody's, as before.
+  if (session && (session.type === 'attendance_flow' || session.type === 'attendance_admin_flow')) return;
+  // TAG-1 — no attendance step waits: the position is 🏪 Tag a Shop's, when that person opened
+  // the tile (the flow keeps that in the database, so it is asked with no session too).
+  await require('../flows/shopTagFlow').handleLocation(bot, msg);
 }
 
 /**
@@ -3949,6 +3959,8 @@ async function handleMessage(bot, msg) {
   // group adds `@botname`) are the greeting words with a slash — the menu
   // itself, not a one-button card. `/help` stays the chips card.
   if (GREETINGS.test(text.trim().replace(/^\/(start|menu|home)(?:@\w+)?$/i, '$1'))) {
+    // TAG-1 — a typed menu leaves 🏪 Tag a Shop as a tap on any tile does (its Share button goes).
+    await require('../flows/shopTagFlow').leaveTile(bot, chatId, userId);
     await buildGreetingMenu(bot, chatId, userId);
     return;
   }
@@ -3975,6 +3987,9 @@ async function handleMessage(bot, msg) {
       // finish a request. A line the flow does not take is still ignored.
       if (liveDoor && liveDoor.type === 'payment_flow'
         && await require('../flows/paymentFlow').handleText(bot, chatId, userId, text)) return;
+      // TAG-1 — the shop's name a marketer or salesman types at an open 🏪 Tag a Shop step.
+      if (liveDoor && liveDoor.type === 'shop_tag_flow'
+        && await require('../flows/shopTagFlow').handleText(bot, msg)) return;
       await bot.sendMessage(chatId, '👋 Tap *🧵 My Collection* to see the designs and quantities available in your warehouse.', { parse_mode: 'Markdown' });
       await buildGreetingMenu(bot, chatId, userId);
       return;
@@ -4057,6 +4072,11 @@ async function handleMessage(bot, msg) {
     // DRV-1 — a typed step of 📥 Photos from Drive (shades, design, folder link).
     if (brSession && brSession.type === 'drive_photos_flow') {
       const handled = await require('../flows/drivePhotosFlow').handleText(bot, msg);
+      if (handled) return;
+    }
+    // TAG-1 — a typed step of 🏪 Tag a Shop (a customer search, a shop's name, a place's name).
+    if (brSession && brSession.type === 'shop_tag_flow') {
+      const handled = await require('../flows/shopTagFlow').handleText(bot, msg);
       if (handled) return;
     }
     // DSP-1 — the snap flow no longer takes typed input: the dispatcher
@@ -5682,6 +5702,11 @@ async function buildGreetingMenuMarkup(userId, showAll = false, chatId = null) {
       if (!allowed.find((x) => x.code === a.code)) allowed.push(a);
     }
   }
+  // TAG-1 — 🏪 Tag a Shop for every employee, with no sheet edit. A marketer or
+  // salesman gets it as a tile of its own: their menu has no section screens.
+  for (const a of activityRegistry.filterByCodes(['tag_shop'])) {
+    if (!allowed.find((x) => x.code === a.code)) allowed.push(fieldRole ? { ...a, hub: null } : a);
+  }
 
   if (!allowed.length) {
     return {
@@ -5947,6 +5972,10 @@ async function renderHubSubmenu(bot, chatId, messageId, userId, hubId, callbackQ
     for (const a of activityRegistry.filterByCodes(['add_prospect'])) {
       if (!allowed.find((x) => x.code === a.code)) allowed.push(a);
     }
+  }
+  // TAG-1 — 🏪 Tag a Shop inside 👥 CRM too (see the greeting menu).
+  for (const a of activityRegistry.filterByCodes(['tag_shop'])) {
+    if (!allowed.find((x) => x.code === a.code)) allowed.push(a);
   }
   // A hub renders its visible child sub-hubs (each holding ≥1 allowed
   // activity) PLUS the activities that sit directly on it. Sub-hub tiles
@@ -7867,6 +7896,8 @@ const FLOW_CALLBACK_ROUTES = [
   { prefixes: ['pwk:'], handle: (bot, cq) => require('../flows/photoWorkFlow').handleCallback(bot, cq) },
   // DRV-1 — 📥 Photos from Drive.
   { prefixes: ['dpi:'], handle: (bot, cq) => require('../flows/drivePhotosFlow').handleCallback(bot, cq) },
+  // TAG-1 — 🏪 Tag a Shop (every button carries its tag; every tap is re-checked).
+  { prefixes: ['tgs:'], handle: (bot, cq) => require('../flows/shopTagFlow').handleCallback(bot, cq) },
   // CAT-E1 — 📥 Catalogue Entry.
   { prefixes: ['cen:'], handle: (bot, cq) => require('../flows/catalogueEntryFlow').handleCallback(bot, cq) },
   { prefixes: ['dav:'], handle: (bot, cq) => handleDesignAssetViewCallback(bot, cq) },
@@ -10454,6 +10485,8 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
     // TRF-9b — any menu navigation sweeps this user's fetched doc views
     // (a delivered dispatch/receipt file must not linger once they move on).
     try { await require('../services/ephemeralDocs').sweep(bot, uid); } catch (_) { /* viewer state only */ }
+    // TAG-1 — the Share button of 🏪 Tag a Shop goes as soon as anything else is opened.
+    if (actCode !== 'tag_shop') await require('../flows/shopTagFlow').leaveTile(bot, chatId, uid, messageId);
 
     // NAV-1 — menu navigation ENDS a live flow (its other messages come down;
     // this one becomes the menu, which the janitor would otherwise tombstone),
@@ -11033,6 +11066,10 @@ async function handleCallbackQueryInner(bot, callbackQuery) {
       case 'drive_photos':
         // DRV-1 — 📥 Photos from Drive (admins; the flow re-checks).
         await require('../flows/drivePhotosFlow').start(bot, chatId, uid, messageId);
+        break;
+      case 'tag_shop':
+        // TAG-1 — 🏪 Tag a Shop: every employee; the flow checks the person itself.
+        await require('../flows/shopTagFlow').start(bot, chatId, uid, messageId);
         break;
       case 'manage_design_photos':
         await startManageDesignPhotos(bot, chatId, uid, messageId);

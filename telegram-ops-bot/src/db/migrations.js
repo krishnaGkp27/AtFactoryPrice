@@ -218,6 +218,178 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS staged_uploads_created_idx ON staged_uploads (created_at);
     `,
   },
+  {
+    // TAG-1 (31-Dec-2026) — 🏪 Tag a Shop: a customer's shop at a position on
+    // the map (`shop_tags`), its trail (`shop_tag_events`, never a position)
+    // and the view of approved places (`shop_places`). A working record with
+    // rules of its own — Postgres, never a sheet (rule 5b); the only file
+    // that names these is src/repositories/shopTagsRepository.js.
+    // Numbered 009: 006 stays reserved for WA-1, 007 is Photo Work, 008 the
+    // staged uploads. The FIRST trigger, function and view of the code base:
+    // the status line and the frozen answers are held by the database itself
+    // (`shop_tags_guard`), the trail is append-only (`shop_tag_events_guard`).
+    // One BIGSERIAL key per table, no foreign key, no INSERT trigger: the
+    // offsite backup and its restore read and write both tables as they are.
+    // The SQL below is kept left-aligned and byte for byte as it was reviewed;
+    // every statement is idempotent. Never edit it once it has run anywhere.
+    id: '009_shop_tags',
+    sql: `-- TAG-1 · migration 009_shop_tags (the FINAL schema the build uses; derived from
+-- specs/TAG-1_SQL_MODEL.sql plus the additions its head lists).
+--
+-- Rules the offsite backup and its restore need (run on a real PostgreSQL 16 in the review):
+-- one BIGSERIAL key per table, no foreign key, no generated column, no INSERT trigger.
+-- Every statement is idempotent (IF NOT EXISTS / OR REPLACE / DROP … IF EXISTS).
+
+CREATE TABLE IF NOT EXISTS shop_tags (
+  id                BIGSERIAL PRIMARY KEY,
+  status            TEXT NOT NULL DEFAULT 'open'
+                    CHECK (status IN ('open','saved','waiting','approved','rejected','removed')),
+  rev               INTEGER NOT NULL DEFAULT 0,
+  lat               DOUBLE PRECISION,
+  lng               DOUBLE PRECISION,
+  accuracy_m        REAL,
+  tg_message_id     BIGINT,
+  tagged_by         BIGINT NOT NULL CHECK (tagged_by > 0),
+  tagged_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  await_position_at TIMESTAMPTZ,
+  customer_id       TEXT,
+  customer_name     TEXT,
+  shop_name         TEXT,
+  shop_kind         TEXT CHECK (shop_kind IS NULL OR shop_kind IN ('new','later')),
+  place_name        TEXT,
+  hint              JSONB NOT NULL DEFAULT '[]'::jsonb,
+  category_options  JSONB NOT NULL DEFAULT '[]'::jsonb,
+  categories        JSONB NOT NULL DEFAULT '[]'::jsonb,
+  sent_at           TIMESTAMPTZ,
+  named_by          BIGINT,
+  named_at          TIMESTAMPTZ,
+  decided_by        BIGINT,
+  decided_at        TIMESTAMPTZ,
+  reject_reason     TEXT,
+  own_admin         BOOLEAN NOT NULL DEFAULT false,
+  ui                JSONB NOT NULL DEFAULT '{}'::jsonb,
+  admin_cards       JSONB NOT NULL DEFAULT '[]'::jsonb,
+  admins_told_at    TIMESTAMPTZ,
+  tagger_told_at    TIMESTAMPTZ,
+  reminded_at       TIMESTAMPTZ,
+  removed_by        BIGINT,
+  removed_at        TIMESTAMPTZ,
+  remove_reason     TEXT,
+  -- an OPEN row is only the wait for a position: it has none
+  CONSTRAINT shop_tags_open_ck CHECK (
+    status <> 'open' OR (lat IS NULL AND lng IS NULL AND accuracy_m IS NULL AND tg_message_id IS NULL)),
+  -- every other tag that is not rejected HAS a position, and it is a place on earth
+  CONSTRAINT shop_tags_position_ck CHECK (
+    status IN ('open','rejected') OR (tg_message_id IS NOT NULL AND lat IS NOT NULL AND lng IS NOT NULL
+      AND lat BETWEEN -90 AND 90 AND lng BETWEEN -180 AND 180)),
+  -- nothing waits without a customer or a typed shop name
+  CONSTRAINT shop_tags_waiting_ck CHECK (
+    status <> 'waiting' OR (customer_id IS NOT NULL AND customer_id <> '') OR COALESCE(shop_name, '') <> ''),
+  -- a sent tag has its sent time; an admin's own save never waited
+  CONSTRAINT shop_tags_sent_ck CHECK (
+    (status IN ('open','saved') AND sent_at IS NULL)
+    OR (status NOT IN ('open','saved') AND (sent_at IS NOT NULL OR own_admin))),
+  -- a place (also a removed one) has a customer, at least one category, an approver and a time
+  CONSTRAINT shop_tags_approved_ck CHECK (
+    status NOT IN ('approved','removed') OR (
+      customer_id IS NOT NULL AND customer_id <> ''
+      AND (CASE WHEN jsonb_typeof(categories) = 'array' THEN jsonb_array_length(categories) >= 1 ELSE false END)
+      AND NOT categories @> '[""]'::jsonb
+      AND decided_by IS NOT NULL AND decided_at IS NOT NULL)),
+  -- four eyes, both ways round: own_admin <=> the approver is the tagger
+  CONSTRAINT shop_tags_four_eyes_ck CHECK (
+    status NOT IN ('approved','removed') OR (own_admin = (decided_by = tagged_by))),
+  CONSTRAINT shop_tags_own_ck CHECK (NOT own_admin OR status IN ('approved','removed')),
+  -- a rejected tag has no position and keeps who, when and why; never rejected by its tagger
+  CONSTRAINT shop_tags_rejected_ck CHECK (
+    status <> 'rejected' OR (
+      lat IS NULL AND lng IS NULL AND accuracy_m IS NULL
+      AND decided_by IS NOT NULL AND decided_at IS NOT NULL
+      AND reject_reason IS NOT NULL AND reject_reason <> ''
+      AND decided_by <> tagged_by)),
+  -- a removed place says who and when
+  CONSTRAINT shop_tags_removed_ck CHECK (
+    (status = 'removed') = (removed_by IS NOT NULL AND removed_at IS NOT NULL))
+);
+-- one position message is one tag; one wait for a position a person
+CREATE UNIQUE INDEX IF NOT EXISTS shop_tags_one_per_message ON shop_tags (tagged_by, tg_message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS shop_tags_one_open ON shop_tags (tagged_by) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS shop_tags_status_idx ON shop_tags (status, tagged_by);
+CREATE INDEX IF NOT EXISTS shop_tags_customer_idx ON shop_tags (customer_id) WHERE status IN ('approved','waiting');
+
+CREATE TABLE IF NOT EXISTS shop_tag_events (
+  id      BIGSERIAL PRIMARY KEY,
+  tag_id  BIGINT NOT NULL,
+  at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  event   TEXT NOT NULL CHECK (event IN
+            ('saved','position','sent','named','approved','rejected','removed','deleted','swept','merged')),
+  actor   TEXT NOT NULL DEFAULT '',
+  detail  JSONB NOT NULL DEFAULT '{}'::jsonb
+          CHECK (NOT (detail ?| ARRAY['lat','lng','latitude','longitude','location','accuracy_m']))
+);
+CREATE INDEX IF NOT EXISTS shop_tag_events_tag_idx ON shop_tag_events (tag_id, at);
+
+-- A status moves only along one line, by a statement that names the status it leaves.
+-- UPDATE and DELETE only: a restore INSERTs rows in their final state and must pass.
+CREATE OR REPLACE FUNCTION shop_tags_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status NOT IN ('open','saved') THEN
+      RAISE EXCEPTION 'shop_tags: only an unsent tag is deleted' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_delete_guard';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
+       (OLD.status = 'open'     AND NEW.status = 'saved')
+    OR (OLD.status = 'saved'    AND NEW.status IN ('waiting','approved'))
+    OR (OLD.status = 'waiting'  AND NEW.status IN ('approved','rejected'))
+    OR (OLD.status = 'approved' AND NEW.status = 'removed')) THEN
+    RAISE EXCEPTION 'shop_tags: a tag cannot make that move' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_transition_guard';
+  END IF;
+  -- who tagged never changes; the message and its time only while the tag is unsent
+  IF NEW.tagged_by IS DISTINCT FROM OLD.tagged_by THEN
+    RAISE EXCEPTION 'shop_tags: the tagger never changes' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_origin_guard';
+  END IF;
+  IF OLD.status NOT IN ('open','saved') THEN
+    IF (NEW.tg_message_id, NEW.tagged_at) IS DISTINCT FROM (OLD.tg_message_id, OLD.tagged_at) THEN
+      RAISE EXCEPTION 'shop_tags: the message of a sent tag never changes' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_origin_guard';
+    END IF;
+    -- the answers are frozen once the tag is sent (the customer is named by its own statement)
+    IF ((NEW.lat, NEW.lng, NEW.accuracy_m) IS DISTINCT FROM (OLD.lat, OLD.lng, OLD.accuracy_m) AND NEW.status <> 'rejected')
+       OR (NEW.hint, NEW.category_options, NEW.shop_name, NEW.shop_kind, NEW.place_name)
+          IS DISTINCT FROM (OLD.hint, OLD.category_options, OLD.shop_name, OLD.shop_kind, OLD.place_name) THEN
+      RAISE EXCEPTION 'shop_tags: the answers of a sent tag are frozen' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_frozen_guard';
+    END IF;
+  END IF;
+  -- a decided tag keeps its categories and its decision (its customer may follow a merge)
+  IF OLD.status IN ('approved','rejected','removed') AND
+     (NEW.categories, NEW.decided_by, NEW.decided_at, NEW.own_admin, NEW.reject_reason)
+       IS DISTINCT FROM (OLD.categories, OLD.decided_by, OLD.decided_at, OLD.own_admin, OLD.reject_reason) THEN
+    RAISE EXCEPTION 'shop_tags: a decision is not rewritten' USING ERRCODE = '23514', CONSTRAINT = 'shop_tags_decided_guard';
+  END IF;
+  RETURN NEW;
+END $fn$;
+DROP TRIGGER IF EXISTS shop_tags_guard_trg ON shop_tags;
+CREATE TRIGGER shop_tags_guard_trg BEFORE UPDATE OR DELETE ON shop_tags
+  FOR EACH ROW EXECUTE FUNCTION shop_tags_guard();
+
+-- the trail is append-only
+CREATE OR REPLACE FUNCTION shop_tag_events_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  RAISE EXCEPTION 'shop_tag_events is append-only' USING ERRCODE = '23514', CONSTRAINT = 'shop_tag_events_append_only';
+END $fn$;
+DROP TRIGGER IF EXISTS shop_tag_events_guard_trg ON shop_tag_events;
+CREATE TRIGGER shop_tag_events_guard_trg BEFORE UPDATE OR DELETE ON shop_tag_events
+  FOR EACH ROW EXECUTE FUNCTION shop_tag_events_guard();
+
+-- "Nothing is a place before approval": the one thing a reader of places reads.
+CREATE OR REPLACE VIEW shop_places AS
+  SELECT id, customer_id, customer_name, place_name, categories, lat, lng, accuracy_m,
+         tagged_by, tagged_at, decided_by, decided_at, own_admin
+    FROM shop_tags
+   WHERE status = 'approved';
+`,
+  },
 ];
 
 /**
