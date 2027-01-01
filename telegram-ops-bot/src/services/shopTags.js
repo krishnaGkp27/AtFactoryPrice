@@ -135,6 +135,12 @@ function pickable(all) {
   });
 }
 
+/** Has this person a customer list at all: an admin, or an office employee with a store on the row. */
+function hasCustomerList(p) {
+  if (!p || p.fieldRole) return false;
+  return p.isAdmin || ((p.user && p.user.warehouses) || []).some((s) => String(s || '').trim());
+}
+
 /**
  * The customers a person is shown on "Whose shop is this?" (rule 19).
  *   - a marketer or salesman: none, also when their Users row carries a store;
@@ -145,7 +151,7 @@ function pickable(all) {
  * @returns {Promise<{kind:'list', customers:object[]}|{kind:'none'}>}
  */
 async function customerList(p) {
-  if (!p || p.fieldRole) return { kind: 'none' };
+  if (!hasCustomerList(p)) return { kind: 'none' };
   const customersRepository = require('../repositories/customersRepository');
   const all = pickable(await customersRepository.getAll());
   if (p.isAdmin) return { kind: 'list', customers: all };
@@ -467,7 +473,7 @@ async function onCustomersMerged(fromId, toId, toName) {
 module.exports = {
   BUNDLE_FROM,
   isRailwayAdmin, adminsExcept, person, enabled, settings,
-  customerList, orderCustomers, searchCustomers, liveCustomer, categories,
+  hasCustomerList, customerList, orderCustomers, searchCustomers, liveCustomer, categories,
   namesFor, namesOfTag, nearOf,
   tellAdminsWaiting, remindAdmins, tellTagger, tellAdminsOwnSave, afterDecision, markSheetDirty, settleClaims,
   waitingCountWithin, onCustomersMerged,

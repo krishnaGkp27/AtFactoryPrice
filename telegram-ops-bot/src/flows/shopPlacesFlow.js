@@ -194,7 +194,7 @@ async function handle(bot, c) {
       if (!(await repo.remind(id, uid, { everyHours: REMIND_HOURS }))) { await toast('The admins were reminded of this tag already today.', true); break; }
       const reached = await shopTags.remindAdmins(bot, t);
       await toast(reached ? 'The admins are reminded.' : 'No admin could be reached just now.', true);
-      await put(bot, chatId, cards.waitingMine(await repo.get(id), { now: Date.now(), canRemind: false }), { messageId });
+      await put(bot, chatId, cards.waitingMine(await repo.get(id), { now: Date.now(), canRemind: false, canName: shopTags.hasCustomerList(p) }), { messageId });
       break;
     }
     default: return false;

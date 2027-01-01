@@ -77,6 +77,23 @@ const ENDING = new Set(['s', 'os', 'sa', 'dy']);
 /** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it. */
 const _turn = new AsyncLocalStorage();
 
+/**
+ * One turn of a person at a time. A call that never answers (Telegram, a sheet) gives the turn up
+ * after a while, so nobody is locked out until the next restart; the database decides what counts
+ * if the lost call comes back later.
+ */
+let _turnMs = 90 * 1000;
+function inTurn(uid, fn) {
+  return runExclusive(`tgs:${uid}`, () => {
+    let timer;
+    const gone = new Promise((resolve) => {
+      timer = setTimeout(() => { logger.warn('shopTagFlow: a turn was given up, a call did not answer'); resolve(true); }, _turnMs);
+      if (timer.unref) timer.unref();
+    });
+    return Promise.race([Promise.resolve().then(fn), gone]).finally(() => clearTimeout(timer));
+  });
+}
+
 const isTagError = (e) => !!e && e.name === 'ShopTagError';
 const blank = { reply_markup: { inline_keyboard: [] } };
 
@@ -248,7 +265,7 @@ async function admit(bot, chatId, userId) {
  */
 async function start(bot, chatId, userId, messageId = null) {
   const uid = String(userId);
-  return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'start', async () => {
+  return inTurn(uid, () => guarded(bot, chatId, 'start', async () => {
     const p = await admit(bot, chatId, uid);
     if (!p) return true;
     // No attendance step and no other flow's typed step may take what comes next: a live flow
@@ -314,7 +331,7 @@ async function handleLocation(bot, msg) {
   const chatId = msg && msg.chat && msg.chat.id;
   if (!uid || String(chatId) !== uid) return false; // a group: never a tag, and nothing is said
   if (!repo.available()) return false;
-  return runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, 'position', async () => {
+  return inTurn(uid, () => guarded(bot, chatId, 'position', async () => {
     const wait = await repo.positionWait(uid, { messageId: Number.isInteger(msg.message_id) ? msg.message_id : undefined, ...WINDOWS });
     if (wait.takenId) {
       // Telegram delivered this message twice. Its tag is there: say nothing more, unless the
@@ -455,6 +472,9 @@ async function stillSaved(bot, chatId, p, tag, messageId, toast, text) {
   return true;
 }
 
+/** What a person may do from their own waiting tag's card. */
+const waitingFacts = (p, tag) => ({ now: Date.now(), canRemind: canRemind(tag), canName: shopTags.hasCustomerList(p) });
+
 /** A tag that is no longer the person's saved tag: say what it is, on the tapped card. */
 async function showWhatItIs(bot, chatId, p, tag, messageId) {
   if (!tag || String(tag.by) !== p.id) {
@@ -462,7 +482,7 @@ async function showWhatItIs(bot, chatId, p, tag, messageId) {
     return;
   }
   if (tag.status === 'waiting') {
-    await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), { messageId });
+    await put(bot, chatId, cards.waitingMine(tag, waitingFacts(p, tag)), { messageId });
     return;
   }
   const names = await shopTags.namesOfTag(tag, []);
@@ -585,7 +605,7 @@ async function showSaved(bot, chatId, p, page, messageId) {
 async function showSent(bot, chatId, p, page, messageId) {
   const pg = await repoPage((offset) => repo.mine(p.id, { statuses: ['waiting', 'approved', 'rejected', 'removed'], limit: PER, offset }), page);
   const names = await shopTags.namesFor(pg.items.map((t) => t.decidedBy), bot, { approver: true });
-  await put(bot, chatId, cards.sentList(pg, names, Date.now()), { messageId });
+  await put(bot, chatId, cards.sentList(pg, names, Date.now(), { canName: shopTags.hasCustomerList(p) }), { messageId });
   endStep(p.id);
 }
 
@@ -729,8 +749,14 @@ async function doOpen(bot, chatId, p, id, messageId, toast) {
   }
   await recordCard(id, p.id, mapId, 'm');
   const card = await openCardOf(tag, bot, 0, p.id, !!mapId);
-  const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard, ...(mapId ? { reply_to_message_id: mapId } : {}) });
-  const cardId = sent && sent.message_id;
+  let cardId;
+  try {
+    const sent = await bot.sendMessage(chatId, card.text, { reply_markup: card.keyboard, ...(mapId ? { reply_to_message_id: mapId } : {}) });
+    cardId = sent && sent.message_id;
+  } catch (e) {
+    await drop(bot, chatId, mapId); // a map alone says nothing and closes with nothing
+    throw e;
+  }
   await recordCard(id, p.id, cardId, 'o');
   // Only now: this admin's earlier map and card of the tag, and the waiting list it was opened from
   // (⬅ Waiting tags draws it again). The notice stays: it becomes the record of the decision.
@@ -739,7 +765,7 @@ async function doOpen(bot, chatId, p, id, messageId, toast) {
   endStep(p.id);
   // Another admin may have decided while the map was on its way: these two messages were not on
   // record then, so they are closed here.
-  const now = await repo.get(id);
+  const now = await repo.get(id).catch(() => null);
   if (now && now.status !== 'waiting') {
     await drop(bot, chatId, mapId);
     await adminTag(bot, chatId, p, id, cardId, toast);
@@ -835,7 +861,7 @@ async function handleCallback(bot, cq) {
 
   if (verb === 'menu') {
     // Screen 1's own way out: the Share button and its line come down, THEN the card becomes the menu.
-    await runExclusive(`tgs:${uid}`, async () => {
+    await inTurn(uid, async () => {
       const ids = (_screen1.get(uid) || []).filter((m) => m !== messageId);
       _screen1.delete(uid);
       for (const m of ids) await drop(bot, chatId, m);
@@ -848,7 +874,7 @@ async function handleCallback(bot, cq) {
   if (verb === 'home') { await toast(); await start(bot, chatId, uid, messageId); return true; }
   if (verb === 'pz') { await toast(); await drop(bot, chatId, messageId); return true; } // ✖ Close on a map or a list of places
 
-  await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, verb, async () => {
+  await inTurn(uid, () => guarded(bot, chatId, verb, async () => {
     if (String(chatId) !== uid) { await toast(ONLY_PRIVATE, true); return; }
     const p = await shopTags.person(uid);
     const closed = await closedLine(p);
@@ -972,7 +998,7 @@ async function handleCallback(bot, cq) {
       /* the tagger's own waiting tag */
       case 'tw': {
         const tag = await myWaiting(bot, chatId, p, id, messageId);
-        if (tag) { await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), { messageId }); endStep(uid); }
+        if (tag) { await put(bot, chatId, cards.waitingMine(tag, waitingFacts(p, tag)), { messageId }); endStep(uid); }
         break;
       }
       case 'tn': {
@@ -987,7 +1013,7 @@ async function handleCallback(bot, cq) {
         const tag = await myWaiting(bot, chatId, p, id, messageId);
         if (!tag) break;
         const now = await doName(bot, chatId, p, tag, parseInt(parts[3], 10), parts.slice(4).join(':'), toast);
-        if (now) { await put(bot, chatId, cards.waitingMine(now, { now: Date.now(), canRemind: canRemind(now) }), { messageId }); endStep(uid); }
+        if (now) { await put(bot, chatId, cards.waitingMine(now, waitingFacts(p, now)), { messageId }); endStep(uid); }
         break;
       }
       /* the admin */
@@ -1071,7 +1097,7 @@ async function handleText(bot, msg) {
   if (!text) return false;
   const cancel = CANCEL_RE.test(text);
   if (!cancel && isScriptLine(live.step, text)) return false;
-  await runExclusive(`tgs:${uid}`, () => guarded(bot, chatId, `typed ${live.step}`, async () => {
+  await inTurn(uid, () => guarded(bot, chatId, `typed ${live.step}`, async () => {
     const s = sessionStore.get(uid);
     if (!s || s.type !== SESSION_TYPE || !TYPED_STEPS.has(s.step)) return;
     const p = await shopTags.person(uid);
@@ -1086,7 +1112,7 @@ async function handleText(bot, msg) {
       if (cancel) {
         endStep(uid);
         if (s.step === 'an') await recordCard(id, uid, await put(bot, chatId, await openCardOf(tag, bot, 0, uid), at), 'o');
-        else await put(bot, chatId, cards.waitingMine(tag, { now: Date.now(), canRemind: canRemind(tag) }), at);
+        else await put(bot, chatId, cards.waitingMine(tag, waitingFacts(p, tag)), at);
         return;
       }
       await showNamePicker(bot, chatId, p, tag, s.step, { ...at, q: [...text].slice(0, 40).join('') });
@@ -1114,8 +1140,8 @@ async function handleText(bot, msg) {
 }
 
 module.exports = {
-  start, handleCallback, handleText, handleLocation, SESSION_TYPE,
   /** The small helpers shopPlacesFlow shares (the second half of this flow). */
   ui: { say, drop, put, putAfter, write },
-  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, TYPED_STEPS, FRESH_MS, WINDOWS },
+  start, handleCallback, handleText, handleLocation, SESSION_TYPE,
+  _internals: { refusalOf, write, failureLine, isScriptLine, screen1: _screen1, ended: _ended, TYPED_STEPS, FRESH_MS, WINDOWS, setTurnMs: (ms) => { _turnMs = ms; } },
 };
