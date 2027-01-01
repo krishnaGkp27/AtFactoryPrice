@@ -364,7 +364,9 @@ async function endWait(uid) {
  * waits for a position any more. Mark Attendance has a Share button with the same words: a position
  * meant for it must never become a shop tag. Costs nothing when no screen 1 is up; `sure` (Mark
  * Attendance) ends the wait in the database also when this process does not know of one (a
- * restart). Only Telegram is waited for, never the database, and never another turn.
+ * restart). Only Telegram is waited for, never the database, and never another turn. Screen 1 stands
+ * in the person's own chat only, wherever they tapped (a message number of it means another message
+ * in a group).
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
@@ -374,8 +376,8 @@ async function leaveTile(bot, chatId, userId, messageId = null, { sure = false }
   endWait(uid);
   if (!up) return;
   try {
-    await takeScreen1Down(bot, chatId, uid, null, messageId);
-    await hideShareButton(bot, chatId);
+    await takeScreen1Down(bot, uid, uid, null, String(chatId) === uid ? messageId : null);
+    await hideShareButton(bot, uid);
   } catch (e) { logger.warn(`shopTagFlow: screen 1 could not be taken down: ${shopTags.reasonOf(e)}`); }
 }
 

@@ -136,6 +136,21 @@ test('a marketer\'s waiting tag: no button that cannot work, and the card says w
   assert.deepEqual(card.rows.flat().map((b) => b.text), ['⬅ My sent tags']);
 });
 
+test('a tile tapped in a group: screen 1 goes in the person\'s own chat, and no message of the group is touched', async () => {
+  await tile(ABDUL);
+  const up = [...phones.get(ABDUL).keys()];
+  assert.equal(up.length, 2);
+  const before = bot.calls.length;
+  await controller.handleCallbackQuery(bot, { id: 'g1', data: 'act:my_requests', from: { id: Number(ABDUL) }, message: { chat: { id: -1001, type: 'supergroup' }, message_id: up[1] } });
+  const after = bot.calls.slice(before);
+  const gone = after.filter((c) => c.method === 'deleteMessage').map((c) => [String(c.args.chatId), c.args.messageId]);
+  assert.deepEqual(gone.slice(0, 2), up.map((m) => [ABDUL, m]));
+  assert.ok(!gone.some(([chat]) => chat === '-1001'), JSON.stringify(gone));
+  assert.deepEqual(reads(ABDUL), []);
+  await share(ABDUL);
+  assert.equal(repo._internals.rows().filter((r) => r.status === 'saved').length, 0, 'the tile was left');
+});
+
 test('the tagger looks for the customer while an admin names it: the tag is shown, not a list that only refuses', async () => {
   await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, 'Blue gate'); await tap(ABDUL, '✅ Send for approval');
   await tile(ABDUL); await tap(ABDUL, '📨 My sent tags'); await tap(ABDUL, '👤 Name T-0001');
