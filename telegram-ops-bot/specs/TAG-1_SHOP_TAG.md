@@ -602,10 +602,11 @@ S57.3).
 10. **`➕ Save this, tag another` of an admin whose tag is finished** saves the place, as `✅ Save`
     does; an admin's unfinished tags are called "not finished", never "not sent".
 11. **The morning lines are in step 1** (section 14 had them in step 2): the 14-day deletion needs its
-    warning from the first day. Nothing is deleted unwarned: when the last morning line (of the five
-    days before) went out before the tag was saved, or promised more days than Settings says now, or
-    when none went out (the feature was switched off, the bot was down), the morning only warns (`…
-    is deleted tomorrow`) and the tag goes the day after. Settings `SHOP_TAG_DRAFT_DAYS`: 0 = never
+    warning from the first day. Nothing is deleted unwarned: a tag goes only when the last morning line
+    (of the five days before) called it deleted tomorrow. Else the morning only warns (`… is deleted
+    tomorrow`) and the tag goes the day after: after a weekend (no line goes out on Sunday), after
+    days on which the feature was off or the bot was down, and when Settings says fewer days than
+    the last line did. Settings `SHOP_TAG_DRAFT_DAYS`: 0 = never
     deleted, otherwise three days at least. The line says how many tags go on the same morning.
 12. **A message that cannot be delivered** is tried again by the five-minute job: an admin who was
     not reached while another was, for an hour (the card of a waiting tag, and the one line about an

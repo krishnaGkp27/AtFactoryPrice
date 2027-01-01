@@ -228,22 +228,26 @@ async function settleMaybeGone() {
 /** The day the sweep was held back, because nobody had been warned (see below). */
 let _heldDay = '';
 
+/** Whole days a saved tag still has at an instant. */
+const daysLeftAt = (taggedAt, when, draftDays) => draftDays - Math.floor((new Date(when).getTime() - new Date(taggedAt).getTime()) / 86400000);
+
 /**
- * Were the people of these tags warned? The last morning line before today must have gone out on a
- * day after each tag was saved, and it must not have promised more days than Settings says now.
- * Otherwise this morning's line says "tomorrow" and the sweep comes the day after: while the
- * feature is switched off or the bot is down no line goes out and nobody can send a saved tag, and
- * a number made smaller must not delete what was promised ten more days. Throws when it cannot be asked.
+ * Were the people of these tags warned? The last morning line before today must have called each of
+ * them deleted "tomorrow", by its number of days and at its hour. Otherwise this morning's line says
+ * so and the sweep comes the day after: a tag saved a day after the oldest one is not named on
+ * Saturday's line, and no line goes out on Sunday; while the feature is switched off or the bot is
+ * down no line goes out at all; and a number made smaller must not delete what was promised ten more
+ * days. Throws when it cannot be asked.
  */
-async function warned(tags, draftDays, day, now) {
+async function warned(tags, day, now) {
   const runs = await answered(require('../repositories/jobRunsRepository').since(JOB_MORNING, new Date(now - 5 * 86400000)), _waitMs, 'job_runs');
   if (!runs) return true; // no record of jobs at all (no database): nothing to go by
   // the driver hands a DATE over as that day's midnight on the machine's own clock
   const two = (n) => String(n).padStart(2, '0');
   const dayOf = ({ day: d }) => (d instanceof Date ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` : String(d).slice(0, 10));
   const last = runs.filter((r) => r.status === 'ok' && dayOf(r) < day).sort((a, b) => (dayOf(a) < dayOf(b) ? -1 : 1)).pop();
-  const promised = last ? Number((last.detail || {}).draftDays) : 0;
-  return promised > 0 && promised <= draftDays && tags.every((t) => lagosParts(new Date(t.at)).day < dayOf(last));
+  const said = (last && last.detail) || {};
+  return said.draftDays > 0 && tags.every((t) => daysLeftAt(t.at, said.at, said.draftDays) <= 1);
 }
 
 async function sweepOnce(bot, p, s, now, out) {
@@ -254,7 +258,7 @@ async function sweepOnce(bot, p, s, now, out) {
   try { await shopTags.repairMerged(); } catch (e) { logOnce(`merged customers were not looked up: ${shopTags.reasonOf(e)}`); }
   _maybeGone = s.draftDays ? await expiring(s.draftDays, now) : [];
   _maybeDays = s.draftDays;
-  if (_maybeGone.length && !(await warned(_maybeGone, s.draftDays, p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
+  if (_maybeGone.length && !(await warned(_maybeGone, p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
     _maybeGone = [];
     _heldDay = p.day;
     return; // the day is not marked: it is asked again, and answered by tomorrow's record
@@ -292,8 +296,8 @@ async function morningOnce(bot, p, s, now, out) {
     if (ok === null) throw new Error('the staff list cannot be read'); // the next tick
     staff.set(String(u.by), ok);
   }
-  await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting, draftDays: s.draftDays });
-  const daysLeft = (at) => Math.max(_heldDay === p.day ? 1 : 0, s.draftDays - Math.floor((now.getTime() - new Date(at).getTime()) / 86400000));
+  await markDone(JOB_MORNING, p.day, { people: unsent.length, waiting, draftDays: s.draftDays, at: now.toISOString() });
+  const daysLeft = (at) => Math.max(_heldDay === p.day ? 1 : 0, daysLeftAt(at, now, s.draftDays));
   for (const u of unsent) {
     if (!staff.get(String(u.by))) continue; // the person left
     // ✅ Send all is offered only when it can send something
