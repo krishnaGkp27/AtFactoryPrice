@@ -646,7 +646,9 @@ S57.3).
 Limits that stay: a customer's name on a tag is the name at the time it was picked (a merge is
 followed, a name corrected by hand on the Customers tab is not; the customer's number is right); a
 bot that is killed in the very moment between a decision and its message to the tagger does not send
-that message again (the decision stands under 📨 My sent tags); on a morning that only warns, a line
+that message again (the decision stands under 📨 My sent tags), and the same goes for the line that
+tells the other admins of an admin's own saved tag or of a removed place (both stand under 🗂 Tagged
+shops and on the `ShopTags` tab); on a morning that only warns, a line
 that Telegram refuses at that moment is not sent again that day, and its tag goes the day after (its
 person is told of that).
 
@@ -782,8 +784,13 @@ never called "did not go through": the removal may still arrive, and the tick th
 - **The last corrections:** two more readers, a second one each: 9 points, none major.
 - Each point is closed with a test or is a limit in section 16.3. The very last changes (the later of
   two taps wins, `🔎 Search by name`, a Telegram call that never answers during a live Send) were
-  checked by their tests, by faults planted in the code and by the readers' own scripts, not by
-  another reader.
+  checked by their tests, by faults planted in the code and by the readers' own scripts.
+- **The release itself** (`deploy/tag-1`, `dec6b38b`) was tried by the last of the second readers:
+  the suite, the smoke harness and the SQL check again; the first start on a workbook and a database
+  as the live bot leaves them (one new tab, the migration once), also with the old and the new bot
+  side by side; attendance on an older card in every combination; every Telegram call of step 2's
+  screens cut, garbled or refused once (580 runs: no position outside its row and its map); random
+  taps against the live bot; 64 random stories of five people. Nothing open was found there.
 - Every statement and the whole contract ran on a real PostgreSQL 18.7, and so did three simulated
   weeks of the morning job. The server itself was run with a stand-in for Telegram and for Google,
   from the shared position to the approval: the position was in its row and in the map message only.
