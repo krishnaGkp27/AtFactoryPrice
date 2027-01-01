@@ -1,11 +1,11 @@
 # TAG-1 · Tag a customer's shop on the map
 
 **Status: SIGNED OFF by the owner on 01-Jan-2027 ("Go with your recommendation, build and deploy":
-the layout of sections 3 to 6, and choice A of section 8). Step 1 is built: section 16, with the
-owner's live check in section 17.** Sections 1 to 15 are the proposal as he read it; what was decided
+the layout of sections 3 to 6, and choice A of section 8), and DEPLOYED on 02-Jan-2027, both steps
+together. Step 1 is section 16, with the owner's live check in section 17; how both were checked is
+section 18.4.** Sections 1 to 15 are the proposal as he read it; what was decided
 while building, and the words that differ from the drawings, are in section 16. Step 2 (the places on
-👤 Customer Details and their map, 🗂 Tagged shops, 🗑 Remove a place, 🔔 Remind admins) is built:
-section 18.
+👤 Customer Details and their map, 🗂 Tagged shops, 🗑 Remove a place, 🔔 Remind admins) is section 18.
 
 The names in the examples are made up.
 
@@ -767,3 +767,24 @@ never called "did not go through": the removal may still arrive, and the tick th
 4. An employee with a tag that has waited over an hour: `📨 My sent tags` → the tag →
    `🔔 Remind admins`: every admin gets the card again; the button is gone until the next day.
 5. An employee of another city opens that customer by an old button: no `📍` line and no map.
+
+### 18.4 How both steps were checked
+
+- **Step 1:** four readers of different sides (who may do what, the owner's words, the bot's other
+  screens, the flow), each finding attacked by a second reader: 68 points, all confirmed, seven filed
+  as major with three causes: an attendance position could become a shop tag; the admin's waiting list
+  could throw away an open supply cart; an admin's screen could later be written over.
+- **Step 2:** two readers, a second one each: 19 points, none major.
+- **The corrections:** three fresh readers, a second one each: 32 points and what the second readers
+  found besides. The major ones: a customer list that arrived late took the place of an attendance
+  step; a place tapped on an older attendance card was not marked when attendance asks for neither a
+  position nor a photo; a saved tag could be deleted without a line that had said so.
+- **The last corrections:** two more readers, a second one each: 9 points, none major.
+- Each point is closed with a test or is a limit in section 16.3. The very last changes (the later of
+  two taps wins, `🔎 Search by name`, a Telegram call that never answers during a live Send) were
+  checked by their tests, by faults planted in the code and by the readers' own scripts, not by
+  another reader.
+- Every statement and the whole contract ran on a real PostgreSQL 18.7, and so did three simulated
+  weeks of the morning job. The server itself was run with a stand-in for Telegram and for Google,
+  from the shared position to the approval: the position was in its row and in the map message only.
+- **Nothing had run on a phone, on live Telegram, on the live sheet or on the live database.**

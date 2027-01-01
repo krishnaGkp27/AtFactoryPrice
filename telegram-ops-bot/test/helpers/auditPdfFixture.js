@@ -50,9 +50,9 @@ function setup({ stock, names = {} }) {
 
   const { lagosDayPlus } = src('utils/dates');
 
-  /** The instant `days` Lagos days ago at a Lagos hour (Lagos is UTC+1). */
-  const ago = (days, hour = 10, min = 0) => new Date(
-    `${lagosDayPlus(-days)}T${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}:00+01:00`).toISOString();
+  /** The instant `days` Lagos days ago at a Lagos hour (Lagos is UTC+1). Never one that has not come yet: "today at 08:00" in a run at 00:20 is a second ago. */
+  const ago = (days, hour = 10, min = 0) => new Date(Math.min(Date.now() - 1000, Date.parse(
+    `${lagosDayPlus(-days)}T${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}:00+01:00`))).toISOString();
   /** The Lagos day `days` days ago, 'YYYY-MM-DD'. */
   const dayAgo = (days) => lagosDayPlus(-days);
 
