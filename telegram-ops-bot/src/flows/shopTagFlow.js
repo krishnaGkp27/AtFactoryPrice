@@ -56,6 +56,7 @@ const TYPED_STEPS = new Set(['who', 'shop_new', 'shop_later', 'place', 'an', 'tn
 const NAME_STEPS = new Set(['shop_new', 'shop_later', 'place']);
 const PER = cards.PER_PAGE;
 const FRESH_MS = 10 * 60 * 1000; // a position older than this is not "where you stand now"
+const TWICE_MS = 2 * 60 * 1000; // a second position this soon after a saved one is the same shop, shared twice
 /** How long the tile waits for a position, and a saved tag for a new one (both calls get these). */
 const WINDOWS = { openMaxHours: 12, replaceWindowMin: 30 };
 const CANCEL_RE = /^\/?cancel$/i;
@@ -507,7 +508,8 @@ async function handleLocation(bot, msg) {
 
 /**
  * A position nobody waited for, in one sentence. Shared twice on a slow network: the first one
- * counts. 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
+ * counts (a few minutes later it may be the NEXT shop, and the person must hear it was not taken).
+ * 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
  */
 async function notUsedLine(uid) {
   const own = (await repo.mine(uid, { statuses: ['saved'], limit: 200 }).catch(() => ({ rows: [] }))).rows;
@@ -517,7 +519,7 @@ async function notUsedLine(uid) {
     return `📍 That came too late for ${cards.label(late.id)}: it keeps its first position. Open it under 🗂 My saved tags and tap 📡 Share again.`;
   }
   const last = own[0];
-  if (last && Date.now() - new Date(last.at).getTime() < FRESH_MS) return `📍 Your position is saved already (${cards.label(last.id)}).`;
+  if (last && Date.now() - new Date(last.at).getTime() < TWICE_MS) return `📍 Your position is saved already (${cards.label(last.id)}).`;
   return '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.';
 }
 
@@ -659,12 +661,14 @@ async function afterSent(bot, chatId, p, tag, messageId) {
 /**
  * New shops were sent: 🆕 Add Prospect is offered to everyone who tags one (owner, 30-Dec-2026), not
  * only to those who hold the tile; the customer still needs an admin's approval. The names are looked
- * up first: one that is on the customer list is not "new", and nobody has to add it. Never throws.
+ * up first: one that is on the customer list is not "new", and nobody has to add it. A person with
+ * no customer list (a marketer, a salesman) is never asked whether the shop is new, so every name
+ * they type is looked up. Never throws.
  */
 async function offerProspects(bot, chatId, p, tags) {
-  const fresh = tags.filter((t) => !t.customerId && t.shopKind === 'new' && t.shopName);
-  if (!fresh.length) return;
   const canName = shopTags.hasCustomerList(p);
+  const fresh = tags.filter((t) => !t.customerId && t.shopName && (t.shopKind === 'new' || !canName));
+  if (!fresh.length) return;
   const { listed, unlisted } = await shopTags.splitListed(fresh);
   if (listed.length) {
     // a customer of another region is not on this person's list: an admin names it then (rule 19)

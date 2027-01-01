@@ -164,6 +164,27 @@ test('the tagger looks for the customer while an admin names it: the tag is show
   assert.equal([...phones.get(ABDUL).values()].filter((m) => m.text.startsWith('⏳ Waiting for an admin')).length, 1);
 });
 
+test('a marketer types a shop nobody has on the list: 🆕 Add Prospect is offered; a name that is on it: an admin names it', async () => {
+  await tile(BALA); await share(BALA); await say(BALA, 'Blue gate, Kwari'); await tap(BALA, '✅ Send for approval');
+  assert.ok(reads(BALA).includes('🆕 "Blue gate, Kwari" is not on the customer list yet.\nAdd it as a prospect. Once an admin has approved that, an admin names the customer on T-0001.'));
+  const before = phones.get(BALA).size;
+  await tap(BALA, '🏪 Tag another shop'); await share(BALA); await say(BALA, 'bello fabrics'); await tap(BALA, '✅ Send for approval');
+  assert.ok(reads(BALA).includes('👤 "bello fabrics" is on the customer list already. An admin names it on T-0002.'));
+  assert.equal(reads(BALA).filter((x) => x.startsWith('🆕 "')).length, 1);
+  assert.ok(before > 0);
+});
+
+test('a second position: within two minutes it is the same shop, later it was not taken', async (t) => {
+  await tile(ABDUL); await share(ABDUL);
+  await share(ABDUL);
+  assert.ok(reads(ABDUL).includes('📍 Your position is saved already (T-0001).'));
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 3 * 60 * 1000);
+  await share(ABDUL);
+  assert.ok(reads(ABDUL).includes('📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.'));
+  assert.equal(repo._internals.rows().length, 1);
+});
+
 test('an employee whose store has no customer yet is not told to tap one', async () => {
   fake._store.get('Customers').splice(1, 2, customer('c9', 'Okoro Clothing').map((v, i) => (i === 13 ? 'Lagos' : v)));
   src('repositories/customersRepository').invalidateCache();
