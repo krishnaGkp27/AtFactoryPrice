@@ -516,7 +516,8 @@ const FAILURES = [
     ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
   ['the server\'s time limit ends it', { data: refuses('57014') }, 'not_saved 57014', 'read_failed 57014', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
   ['the lock limit ends it', { data: refuses('55P03') }, 'not_saved 55P03', 'read_failed 55P03', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
-  ['a deadlock ends it', { data: refuses('40P01') }, 'not_saved 40P01', 'read_failed 40P01', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
+  ['a deadlock ends it, and the second try too', { data: refuses('40P01') }, 'not_saved 40P01', 'read_failed 40P01',
+    ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned', '2 BEGIN', '2 limits', '2 data', '2 ROLLBACK', '2 returned']],
   ['its disk is full', { data: refuses('53100') }, 'not_saved 53100', 'read_failed 53100', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
   ['a value is no number', { data: refuses('22P02') }, 'not_saved 22P02', 'read_failed 22P02', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
   ['the table is not there yet', { data: refuses('42P01') }, 'not_ready 42P01', 'not_ready 42P01', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
@@ -570,6 +571,15 @@ test('postgres · a connection that went stale in the pool is replaced once, and
     assert.equal(await repo.approve(1, KRISHNA, { rev: 2, categories: ['Chinos'] }), true);
     assert.deepEqual(db.log.slice(-6), ['1 destroyed', '2 BEGIN', '2 limits', '2 data', '2 COMMIT', '2 returned']);
   }
+});
+
+test('postgres · a deadlock undoes the whole call: it is done again, once, and nothing else is', async () => {
+  const db = database({ data: [refuses('40P01'), rows({ tag_id: '1' })] });
+  assert.equal(await repo.approve(1, KRISHNA, { rev: 2, categories: ['Chinos'] }), true);
+  assert.deepEqual(db.log, ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned', '2 BEGIN', '2 limits', '2 data', '2 COMMIT', '2 returned']);
+  const other = database({ data: [refuses('55P03'), rows({ tag_id: '1' })] });
+  assert.equal(await why(() => repo.approve(1, KRISHNA, { rev: 2, categories: ['Chinos'] })), 'not_saved 55P03');
+  assert.equal(other.clients.length, 1, 'another refusal is told, not repeated');
 });
 
 test('postgres · a connection that dies between two statements ends the call, not the bot', async () => {
