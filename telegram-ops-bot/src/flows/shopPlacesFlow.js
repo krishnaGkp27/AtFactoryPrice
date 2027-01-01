@@ -107,9 +107,9 @@ async function tellRemoved(bot, t) {
     const text = placeCards.removedNotice(t, names);
     for (const a of shopTags.adminsExcept([t.removedBy])) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); }
-      catch (e) { logger.warn(`shopPlacesFlow: notice to an admin failed: ${e && e.message}`); }
+      catch (e) { logger.warn(`shopPlacesFlow: notice to an admin failed: ${shopTags.reasonOf(e)}`); }
     }
-  } catch (e) { logger.warn(`shopPlacesFlow: removed notice: ${e && e.message}`); }
+  } catch (e) { logger.warn(`shopPlacesFlow: removed notice: ${shopTags.reasonOf(e)}`); }
 }
 
 /**

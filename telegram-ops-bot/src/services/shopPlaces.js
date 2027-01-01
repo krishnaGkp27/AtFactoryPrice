@@ -26,7 +26,7 @@ const plainSafe = (s) => String(s).replace(/[_*`[\]]/g, ' ').replace(/ {2,}/g, '
 function within(promise, ms, fallback) {
   let timer;
   return Promise.race([
-    Promise.resolve(promise).catch((e) => { logger.warn(`shopPlaces: ${e && e.message}`); return fallback; }),
+    Promise.resolve(promise).catch((e) => { logger.warn(`shopPlaces: ${shopTags.reasonOf(e)}`); return fallback; }),
     new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); if (timer.unref) timer.unref(); }),
   ]).finally(() => clearTimeout(timer));
 }
