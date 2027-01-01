@@ -56,6 +56,7 @@ const FLOW_LABELS = {
   sold_bales_flow: 'Sold Bales Lookup',
   unit_display_flow: 'Display Units',
   wh_audit_flow: 'Warehouse Audit',
+  shop_tag_flow: 'Tag a Shop',
 };
 
 const pending = [];

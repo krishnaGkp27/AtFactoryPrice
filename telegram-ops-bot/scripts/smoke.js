@@ -8580,6 +8580,85 @@ function runS56() {
   } else fail('S56.10', 'tellGoodsBack is not called from inventoryService and from transferService (reject and receipt)');
 }
 
+function runS57() {
+  // ---- S57 TAG-1: 🏪 Tag a Shop (specs/TAG-1_SHOP_TAG.md, BUSINESS_RULES 30) ----
+  const srcDir = path.join(__dirname, '../src');
+  const files = [];
+  (function walk57(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk57(full);
+      else if (e.name.endsWith('.js')) files.push(full);
+    }
+  }(srcDir));
+  const rel = (f) => path.relative(srcDir, f).split(path.sep).join('/');
+  const read57 = (r) => fs.readFileSync(path.join(srcDir, r), 'utf8');
+
+  // A position lives in its own row: ONE file names the two tables and the view.
+  const MAY_NAME = ['repositories/shopTagsRepository.js', 'db/migrations.js'];
+  const namers = files.filter((f) => /\bshop_tags\b|\bshop_tag_events\b|\bshop_places\b/.test(fs.readFileSync(f, 'utf8')))
+    .map(rel).filter((r) => !MAY_NAME.includes(r));
+  if (!namers.length) pass('S57.1 TAG-1: only shopTagsRepository (and the migration) names shop_tags / shop_tag_events / shop_places');
+  else fail('S57.1', `the shop-tag tables are named outside the repository: ${namers.join(', ')}`);
+
+  // ... and only the repository reads a position out of a row.
+  const readers = files.filter((f) => /\.positionOf\(/.test(fs.readFileSync(f, 'utf8'))).map(rel)
+    .filter((r) => !['repositories/shopTagsRepository.js', 'flows/shopTagFlow.js', 'services/shopTags.js'].includes(r));
+  if (!readers.length) pass('S57.2 TAG-1: a tag\'s position is read by the tag flow and its service only');
+  else fail('S57.2', `positionOf is called from: ${readers.join(', ')}`);
+
+  // Rule 30: approved in the database, outside the gate: no action code, no executor branch.
+  const untouched = ['risk/evaluate.js', 'events/approvalEvents.js', 'services/inventoryService.js', 'ai/intentParser.js', 'services/approvalGate.js', 'services/approvalRegistry.js'];
+  const touched = untouched.filter((r) => /tag_shop|shop_tag|shopTag/.test(read57(r)));
+  if (!touched.length) pass('S57.3 TAG-1: no action code, executor branch or gate entry (evaluate, approvalEvents, inventoryService, intentParser, the gate)');
+  else fail('S57.3', `a shop tag is named in: ${touched.join(', ')}`);
+
+  const ctl57 = read57('controllers/telegramController.js');
+  if (/case 'tag_shop':/.test(ctl57) && /prefixes: \['tgs:'\]/.test(ctl57)
+    && /shopTagFlow'\)\.handleLocation\(bot, msg\)/.test(ctl57)
+    && ctl57.split("filterByCodes(['tag_shop'])").length - 1 === 2) {
+    pass('S57.4 controller: the 🏪 Tag a Shop tile (both menu builders), the tgs: route and the position entry');
+  } else fail('S57.4', 'the controller lacks the tag_shop case, the tgs: route, the position hand-off, or one of the two menu injections');
+
+  const reg57 = require('../src/services/activityRegistry');
+  const tile57 = reg57.getAll().find((a) => a.code === 'tag_shop');
+  if (tile57 && tile57.hub === 'crm' && tile57.callback === 'act:tag_shop' && !tile57.adminOnly) pass('S57.5 activityRegistry: Tag a Shop in CRM, for everyone');
+  else fail('S57.5', JSON.stringify(tile57 || null));
+
+  const sheet57 = require('../src/services/shopTagSheet');
+  const schema57 = read57('services/schemaMapper.js');
+  const positionish = (sheet57.HEADERS || []).filter((h) => /lat|lng|lon|position|coord|accuracy|map/i.test(String(h)));
+  if (sheet57.SHEET === 'ShopTags' && /ShopTags/.test(schema57) && (sheet57.HEADERS || []).length && !positionish.length) {
+    pass(`S57.6 the ShopTags tab is registered and carries no position (${sheet57.HEADERS.length} columns)`);
+  } else fail('S57.6', `tab ${sheet57.SHEET}; position-like headers: ${positionish.join(', ') || 'none'}; registered: ${/ShopTags/.test(schema57)}`);
+
+  const D57 = require('../src/repositories/settingsRepository').DEFAULTS;
+  const want57 = { SHOP_TAG_ENABLED: 1, SHOP_TAG_NEAR_M: 50, SHOP_TAG_ROUGH_M: 100, SHOP_TAG_DRAFT_DAYS: 14, SHOP_TAG_DECIDED_DAYS: 30, SHOP_TAG_REMINDER_HOUR: 9 };
+  const off57 = Object.entries(want57).filter(([k, v]) => D57[k] !== v).map(([k]) => k);
+  if (!off57.length) pass('S57.7 settings: the six SHOP_TAG_* defaults');
+  else fail('S57.7', `wrong or missing defaults: ${off57.join(', ')}`);
+
+  const ids57 = require('../src/db/migrations')._internals.MIGRATIONS.map((m) => m.id);
+  if (ids57.includes('009_shop_tags') && !ids57.some((i) => i.startsWith('006')) && ids57.join() === [...ids57].sort().join()) {
+    pass('S57.8 migrations: 009_shop_tags is there, the ids are in order, 006 stays free for WA-1');
+  } else fail('S57.8', ids57.join(', '));
+
+  const backup57 = require('../src/services/offsiteBackup');
+  const excluded57 = Object.keys(backup57.EXCLUDED_TABLES || (backup57._internals && backup57._internals.EXCLUDED_TABLES) || {});
+  if (!excluded57.includes('shop_tags') && !excluded57.includes('shop_tag_events')) pass('S57.9 the two tables are a record: they are not left out of the offsite backup');
+  else fail('S57.9', 'shop_tags / shop_tag_events are in EXCLUDED_TABLES');
+
+  const srv57 = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  if (/shopTagTick'\)\.start\(bot\)/.test(srv57)) pass('S57.10 server.js starts the shop-tag tick');
+  else fail('S57.10', 'server.js does not start services/shopTagTick');
+
+  // No position in a session: the flow's session carries the tag's number and the step only.
+  const flow57 = read57('flows/shopTagFlow.js');
+  const sets57 = flow57.match(/sessionStore\.set\([\s\S]{0,400}?\);/g) || [];
+  if (sets57.length && !sets57.some((x) => /lat|lng|longitude|latitude|location/.test(x))) pass('S57.11 the tag flow keeps no position in a session');
+  else fail('S57.11', sets57.length ? 'a sessionStore.set of the tag flow names a position' : 'no sessionStore.set found in the tag flow');
+}
+
 function runS51() {
   // ---- S51 ST-1 Part A: tappable Sell Bale flow (specs/ST-1_TAPPABLE_SALE.md) ----
   const sbSrc = fs.readFileSync(path.join(__dirname, '../src/flows/sellBaleFlow.js'), 'utf8');
@@ -8676,6 +8755,7 @@ function runS51() {
   try { await runS54(); } catch (e) { fail('S54 unexpected error', e.message); }
   try { runS55(); } catch (e) { fail('S55 unexpected error', e.message); }
   try { runS56(); } catch (e) { fail('S56 unexpected error', e.message); }
+  try { runS57(); } catch (e) { fail('S57 unexpected error', e.message); }
 
   const total  = results.length;
   const warned = results.filter((r) => r.warned).length;

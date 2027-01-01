@@ -202,6 +202,18 @@ const DEFAULTS = {
   // one row of two (the default), 1 = one tile, 0 = no row. An empty cell is
   // the default. The grid itself never changes (BUSINESS_RULES 15).
   MENU_PERSONAL_TILES: 2,
+  // TAG-1 — 🏪 Tag a Shop: 1 = the tile takes tags; 0 = it takes nothing.
+  SHOP_TAG_ENABLED: 1,
+  // TAG-1 — metres within which another tag of the same customer is named as near.
+  SHOP_TAG_NEAR_M: 50,
+  // TAG-1 — a position the phone gives as less exact than this many metres is called rough.
+  SHOP_TAG_ROUGH_M: 100,
+  // TAG-1 — days a saved tag that was never sent is kept before it is deleted.
+  SHOP_TAG_DRAFT_DAYS: 14,
+  // TAG-1 — days a rejected or removed tag stays on the ShopTags snapshot tab.
+  SHOP_TAG_DECIDED_DAYS: 30,
+  // TAG-1 — the Lagos hour of the morning line about saved tags that are not sent.
+  SHOP_TAG_REMINDER_HOUR: 9,
   // PRC-2 (owner, 16-Nov-2026) — hours a request ASKED of one named admin
   // (💵 Payment Received → "Who should approve it?") waits on that admin
   // alone, with no signature, before reminders and 🔔 Remind approvers go

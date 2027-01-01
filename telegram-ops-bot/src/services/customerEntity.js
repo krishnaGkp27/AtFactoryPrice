@@ -155,6 +155,11 @@ async function mergeInto(canonicalId, typoId) {
     status: 'Merged',
     notes: `${typo.notes ? `${typo.notes} · ` : ''}Merged into ${canonical.name} (${canonicalId})`,
   });
+  // TAG-1 — the merged customer's shop tags and places take the surviving
+  // customer (they point to a customer by id). Never fails the merge.
+  try {
+    await require('./shopTags').onCustomersMerged(typoId, canonicalId, canonical.name);
+  } catch (_) { /* the tags keep the old id; an admin can change a waiting tag's customer */ }
   return { ok: true, canonical, typo, aliases: [...aliases] };
 }
 

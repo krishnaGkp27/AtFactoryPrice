@@ -141,6 +141,22 @@ function createFakeSheets(initial = {}) {
       }
     },
 
+    /**
+     * TAG-1 — a whole tab rewritten from A1 as ONE request: the stored tab
+     * becomes exactly `rows` (a shorter write leaves no tail). Checked first,
+     * as the real call checks: a non-empty array of arrays whose row 1 names
+     * a column. Like the other writes here, it makes a tab that is not there.
+     */
+    async replaceTab(sheetName, rows) {
+      const ok = Array.isArray(rows) && rows.length > 0 && Array.from(rows).every((r) => Array.isArray(r));
+      if (!ok) throw new Error('replaceTab: rows must be a non-empty array of arrays (row 1 is the header).');
+      if (!rows[0].some((v) => v !== null && v !== undefined && String(v).trim() !== '')) {
+        throw new Error('replaceTab: row 1 is the header and must name at least one column.');
+      }
+      store.set(sheetName, rows.map((r) => [...r]));
+      return { rows: rows.length, grew: 0 };
+    },
+
     async getSheetNames() {
       return [...store.keys()];
     },

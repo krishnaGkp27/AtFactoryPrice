@@ -2001,6 +2001,9 @@ Spec: `specs/SSA-1_SALES_ACCESS.md`. Code: `src/services/salesAccessService.js`.
 
 **Locked 10-Nov-2026 (owner, APG-1 + PAY-5).**
 
+**One exception, the owner's own (01-Jan-2027, rule 30): a shop tag is approved in the database,
+outside this gate. No other request type may follow it without his word.**
+
 > "There are multiple salary requests being raised by the employee. It
 > should not happen with them asking for the same approval again and again."
 > — "I want to build a strong foundation on which all other approvals also
@@ -2581,6 +2584,69 @@ Spec: `specs/WH-R1_REMOVE_WAREHOUSE.md`.
   approval rule.
 
 Spec: `specs/AUD-P1_AUDIT_FINAL_PDF.md`.
+
+## 30 · A shop tag is a customer's place on the map: saved by its tagger, approved by one admin, kept in the database
+
+TAG-1, owner 30-Dec-2026 to 01-Jan-2027. His words: *"I'm going to tag the customer shop directly
+into the Telegram bot … Similar to the way attendance is being marked by the employees"*; *"there
+must be an approval … waiting in the queue to get approved by any of the admins. All the employees
+in all the departments can tag it … If it is relevant, the admin will accept it under the right
+category of product. Geotagging can be done for one customer having different places also."*;
+*"I would suggest using it on a database which has proper functionality and rules already existing
+… The sheet must only contain the snapshot of the current situation … make a good arrangement for
+him to cache the data before he finally submits them all"*; on the final layout with a sent tag
+waiting in the database: *"Go with your recommendation, build and deploy"*.
+
+- **What it is.** A shop tag is a customer's place on the map. Every employee may tag (an active
+  Users row, a marketer or salesman included; an admin too), in their own chat, by sharing their
+  position with the button Mark Attendance uses. One customer may have several places; a tag near
+  another place of the same customer is FLAGGED (Settings `SHOP_TAG_NEAR_M`, 50 m), never refused.
+  A place points to its customer by id (rule 12).
+- **Saved as it is given.** The position is saved the moment it arrives, as that person's own
+  saved tag, and every answer after it as it is tapped or typed: a pause, a dead phone or a
+  restart of the bot loses nothing. Several tags can be saved and sent together. A saved tag that
+  is not sent in Settings `SHOP_TAG_DRAFT_DAYS` (14) days is deleted and the person is told; no
+  saved tag is deleted in silence. A saved tag is nobody's shop and no admin sees it.
+- **Whose shop.** The person picks the customer from the customers they may see (rule 19: their
+  own area; an admin everyone), or types what is on the shop's signboard (`🆕 New customer`,
+  `⏳ Add customer later`): the tag is then sent with no customer and cannot be approved until its
+  tagger or an admin names the customer, by a tap, by id. A marketer or salesman, and an employee
+  with no store on their Users row, is shown no customer list. A new customer is still added
+  through the one door (rule 12b) with its own approval. A marketer's or salesman's typed line at
+  an open tag step joins the typed words rule 12b lets them send.
+- **One admin, never the tagger.** A sent tag waits for ONE admin of Railway `ADMIN_IDS` (never a
+  Users-sheet role, never its tagger), who opens it, sees the map, and approves it under at least
+  one product category of the admin's OWN choosing (the tagger's ticks are a printed hint and are
+  never applied), or rejects it with one reason. The first decision stands; every other card says
+  who decided; the tagger is told. An admin's own tag is saved by that admin under a category at
+  once and the other admins are told. Nothing is a place before approval. The customer is read
+  afresh at approval: a missing, merged, rejected or inactive customer approves nothing. A tag
+  that has waited as long as rule 27's limit asks first.
+- **Where it lives (an exception to rules 10, 11, 12 and 21).** The queue and the record live in
+  the DATABASE (`shop_tags`, its trail `shop_tag_events`), and the database's own rules guard
+  them: a status moves only along one line (saved, waiting, approved or rejected; approved,
+  removed), by one statement that names the status it leaves, so of two admins who tap at once one
+  decides. A shop tag is approved by an admin but it is NOT a request on the ApprovalQueue tab and
+  is not raised through the approval gate: **no other request type may follow it without the
+  owner's word, and shop tags join the general queue when that queue itself moves to the
+  database.** It therefore has its own row in 🛂 Approvals and is not in 📨 My Requests, the hourly
+  reminder, ✅❌ Decided or the digest counts.
+- **The sheet is a snapshot.** The tab `ShopTags` is a copy of the present state of every SENT tag
+  (waiting and approved always; rejected and removed for Settings `SHOP_TAG_DECIDED_DAYS`, 30),
+  rewritten whole from the database. The bot never uses it as data, and anything typed into it is
+  overwritten. It carries NO position (an exception to rule 10's "nothing derived is kept on a
+  sheet", by his words above).
+- **The position.** Latitude and longitude live in the tag's own database row and in the map
+  message Telegram shows, and nowhere else: not on a sheet, not in a log line, not on a card, not
+  on a customer's paper, not with a linked customer or linked marketer. The map is opened by
+  admins, and (step 2) by the staff of the customer's region. A rejected tag's position is deleted
+  with the decision. A forwarded position, a live position, a place picked from the map search, a
+  position that is not fresh and a position sent in a group are not taken. The bot cannot prove
+  the person stood at the shop; it records who tagged and when.
+- **Switch:** Settings `SHOP_TAG_ENABLED` (1; `0` = nothing can be tagged, sent or decided). A
+  feature switched off stays off while the Settings sheet cannot be read.
+
+Spec: `specs/TAG-1_SHOP_TAG.md`.
 
 ## Direction recorded (15-Dec-2026): each person sees what concerns their work
 
