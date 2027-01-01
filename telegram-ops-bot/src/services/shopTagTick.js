@@ -149,23 +149,37 @@ async function expiring(draftDays, now) {
   return out;
 }
 
+/** What the last sweep was about to delete, kept until it is KNOWN whether it did (its answer can be lost). */
+let _maybeGone = [];
+
+/** Which of them are gone? Their people are then told. Throws when the store cannot be read: a later tick settles it. */
+async function settleMaybeGone() {
+  const gone = [];
+  for (const t of _maybeGone) if (!(await repo.get(t.id))) gone.push(t);
+  _maybeGone = [];
+  _untold.push(...gone.map((tag) => ({ tag, tries: 0 })));
+  if (gone.length) shopTags.markSheetDirty();
+  return gone.length;
+}
+
 async function sweepOnce(bot, p, s, now, out) {
   if (p.hour < s.reminderHour || p.hour >= LAST_HOUR) return;
+  if (_maybeGone.length) out.swept += await settleMaybeGone();
   if (_untold.length) await tellDeleted(bot, s.draftDays);
   if (await doneOn(JOB_SWEEP, p.day)) return;
-  const about = await expiring(s.draftDays, now);
-  let deleted = [];
-  let opened = 0;
+  _maybeGone = await expiring(s.draftDays, now);
+  let res;
   try {
-    const res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
-    deleted = res.deleted || [];
-    opened = res.opened || 0;
+    res = await repo.sweep({ draftDays: s.draftDays, openHours: OPEN_HOURS });
   } catch (e) {
-    if (!e || e.kind !== 'unknown') throw e;
-    for (const t of about) if (!(await repo.get(t.id))) deleted.push(t);
-    if (!deleted.length) throw e; // it did not land: the next tick does it
+    if (!e || e.kind !== 'unknown') { _maybeGone = []; throw e; } // certainly not deleted
+    out.swept += await settleMaybeGone();
+    await tellDeleted(bot, s.draftDays);
+    return; // the day is not marked: the next tick sweeps again, and finds nothing more or does it then
   }
-  await markDone(JOB_SWEEP, p.day, { deleted: deleted.length, opened });
+  _maybeGone = [];
+  const deleted = res.deleted || [];
+  await markDone(JOB_SWEEP, p.day, { deleted: deleted.length, opened: res.opened || 0 });
   out.swept += deleted.length;
   _untold.push(...deleted.map((tag) => ({ tag, tries: 0 })));
   await tellDeleted(bot, s.draftDays);
@@ -266,6 +280,7 @@ function _reset() {
   _lastLog = '';
   _bootSnapshot = false;
   _untold = [];
+  _maybeGone = [];
   for (const k of Object.keys(_doneDay)) delete _doneDay[k];
 }
 
