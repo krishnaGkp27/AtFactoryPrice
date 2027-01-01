@@ -670,7 +670,9 @@ them):
 - Tag numbers can skip: a number is taken when a person opens the tile, and a saved tag that is
   deleted takes its number with it.
 - Two copies of the bot running in the same second (a deploy at 09:00) could send a morning line
-  twice. Nothing else can be sent or decided twice.
+  twice. A message of the five-minute job that Telegram answers only after half a minute counts as
+  not sent: it can come twice, and the first of two cards of a waiting tag then keeps its button (a
+  tap on it says who decided). Nothing can be decided twice.
 - A restore of the offsite backup brings the positions back with the two tables; switch
   `SHOP_TAG_ENABLED` to 0 for the time of a restore. After it the number of a deleted newest tag can
   be given out a second time (the trail then shows both).

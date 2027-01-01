@@ -194,7 +194,7 @@ async function tellDeleted(bot) {
   _untold.push(...again);
 }
 
-/** The saved tags the sweep is about to delete, read before it: its answer can be lost. */
+/** The saved tags the sweep is about to delete, and those an hour short of it, read before it: its answer can be lost, and the store goes by its own clock. */
 async function expiring(draftDays, now) {
   const before = now - draftDays * 86400000 + 3600000;
   const old = (at) => new Date(at).getTime() <= before;
@@ -253,7 +253,8 @@ async function sweepOnce(bot, p, s, now, out) {
   try { await shopTags.repairMerged(); } catch (e) { logOnce(`merged customers were not looked up: ${shopTags.reasonOf(e)}`); }
   _maybeGone = s.draftDays ? await expiring(s.draftDays, now) : [];
   _maybeDays = s.draftDays;
-  if (_maybeGone.length && !(await warned(_maybeGone, p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
+  const due = _maybeGone.filter((t) => daysLeftAt(t.at, now, s.draftDays) <= 0);
+  if (due.length && !(await warned(due, p.day, now).catch((e) => { _maybeGone = []; throw e; }))) {
     _maybeGone = [];
     _heldDay = p.day;
     return; // the day is not marked: it is asked again, and answered by tomorrow's record

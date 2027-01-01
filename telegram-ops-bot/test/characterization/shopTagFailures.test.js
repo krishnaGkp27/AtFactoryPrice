@@ -854,6 +854,16 @@ test('tick: two people\'s tags are due on one morning and the last line named on
   assert.equal((await tick()).swept, 2);
 });
 
+test('tick: a tag that is an hour short of its days holds nobody else\'s deletion back', async (t) => {
+  jobsKept(t);
+  await put(ABDUL, { at: lagos('2026-12-21', '12:00') });
+  await put(BALA, { at: lagos('2026-12-22', '09:30'), shop: 'Blue gate' });
+  assert.deepEqual(await mornings(ABDUL, '04', '05'), [['🗂 1 shop tag is saved and not sent. T-0001 is deleted tomorrow.'], [DELETED.replace('10-Dec-2026', '21-Dec-2026')]]);
+  assert.deepEqual([sent(BALA).at(-1), statuses()], ['🗂 1 shop tag is saved and not sent. T-0002 is deleted tomorrow.', ['2 saved']]);
+  await mornings(BALA, '06');
+  assert.deepEqual(statuses(), []);
+});
+
 test('tick: the record of the morning lines never answers: nothing is deleted, and the day goes on', async (t) => {
   const alive = setInterval(() => {}, 1000);
   t.after(() => clearInterval(alive));
