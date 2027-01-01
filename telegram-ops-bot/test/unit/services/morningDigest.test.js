@@ -100,9 +100,12 @@ test('launch toggles: notes summary counts total + new; drill-down shows ALL not
 });
 
 test('per-customer notes paginate at 3/page with friendly dates, clamp out-of-range', async () => {
+  // The year is printed only when it differs from this year, so the fixture sits in THIS year
+  // (a fixed 2026 date made this test fail on 1-Jan-2027).
+  const thisYear = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos', year: 'numeric' }).format(new Date()));
   const many = Array.from({ length: 12 }, (_, i) => ({
     note_id: 'M' + i, customer: 'OKSON', note: 'note number ' + i,
-    created_by: '777', created_at: new Date(Date.parse('2026-07-16T10:00:00Z') - i * 3600e3).toISOString(),
+    created_by: '777', created_at: new Date(Date.parse(`${thisYear}-07-16T10:00:00Z`) - i * 3600e3).toISOString(),
   }));
   const saved = customerNotesRepository.getAll;
   customerNotesRepository.getAll = async () => many;
@@ -111,6 +114,11 @@ test('per-customer notes paginate at 3/page with friendly dates, clamp out-of-ra
   assert.match(p0.text, /page 1\/4/);
   assert.match(p0.text, /note number 0/);
   assert.match(p0.text, /📌 \*16-Jul\*/, 'friendly date format 16-Jul');
+  // a note of another year carries its year
+  customerNotesRepository.getAll = async () => [{ ...many[0], created_at: `${thisYear - 1}-07-16T10:00:00.000Z` }];
+  const older = await digest.notesForCustomer(baseSettings(), 0, 0);
+  assert.match(older.text, new RegExp(`📌 \\*16-Jul-${String(thisYear - 1).slice(-2)}\\*`), 'another year is printed');
+  customerNotesRepository.getAll = async () => many;
   const pLast = await digest.notesForCustomer(baseSettings(), 0, 99);
   assert.match(pLast.text, /page 4\/4/, 'page clamps to last');
   assert.match(pLast.text, /note number 11/);
