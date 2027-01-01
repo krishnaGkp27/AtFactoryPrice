@@ -57,7 +57,7 @@ const LINE = { open: ['saved'], saved: ['waiting', 'approved'], waiting: ['appro
 /** The time fields `_internals.age` may move (also the check script's whitelist). */
 const TIME_FIELDS = ['tagged_at', 'await_position_at', 'sent_at', 'named_at', 'decided_at',
   'admins_told_at', 'tagger_told_at', 'reminded_at', 'removed_at'];
-const CARD_KINDS = ['n', 'o', 'm'];
+const CARD_KINDS = ['n', 'b', 'o', 'm'];
 const SHOP_KINDS = ['new', 'later'];
 
 const NAME_MAX = 24;
@@ -70,6 +70,8 @@ const CUSTOMER_NAME_MAX = 200;
 const UI_JSON_MAX = 4000;
 const PAGE_MAX = 500;
 const OWED_MAX = 50;
+/** Minutes after "the admins are told" was marked with no message on record: it is owed again. */
+const UNTOLD_MIN = 10;
 const BIGINT_MAX = '9223372036854775807';
 
 /** The server's limits (ms) and the client-side cap on one whole call. */
@@ -295,6 +297,8 @@ const json = (v, fallback) => {
 };
 const list = (v) => { const x = json(v, []); return Array.isArray(x) ? x.map(String) : []; };
 const obj = (v) => { const x = json(v, {}); return isPlain(x) ? x : {}; };
+/** The message ids kept in a row's `ui`, whole numbers only. */
+const messageIds = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 10) : []);
 const cards = (v) => {
   const x = json(v, []);
   return Array.isArray(x) ? x.filter(isPlain).map((c) => ({ a: String(c.a), m: Number(c.m), k: String(c.k) })) : [];
@@ -587,14 +591,15 @@ const countOf = (r) => num(rowsOf(r)[0] && rowsOf(r)[0].n);
  * an `open` row and an armed tag would wait: the position of a new shop would
  * then land on the old tag. So each locks the person's unsent rows first.
  */
-const lockUnsent = (q, by) => q(`SELECT id FROM shop_tags
+const lockUnsent = (q, by) => q(`SELECT id, status, ui FROM shop_tags
                                   WHERE tagged_by = $1::bigint AND status IN ('open', 'saved')
                                   ORDER BY id FOR UPDATE`, [by]);
 
 /** The statements, one function per API call. `q` is the transaction's query. */
 const PG = {
   async openWait(q, by) {
-    await lockUnsent(q, by);
+    const had = rowsOf(await lockUnsent(q, by)).find((x) => x.status === 'open');
+    const s1 = messageIds(obj(had && had.ui).s1);
     await q(`UPDATE shop_tags SET await_position_at = NULL
               WHERE tagged_by = $1::bigint AND status = 'saved' AND await_position_at IS NOT NULL`, [by]);
     // The row that is there is used again, and only then is one made: an INSERT takes a number also
@@ -607,7 +612,7 @@ const PG = {
                    DO UPDATE SET tagged_at = now(), ui = '{}'::jsonb
                    RETURNING id`, [by]);
     }
-    return { id: Number(rowsOf(r)[0].id) };
+    return { id: Number(rowsOf(r)[0].id), s1 };
   },
 
   async endWait(q, by) {
@@ -645,7 +650,9 @@ const PG = {
              (SELECT t.id FROM shop_tags t
                WHERE t.tagged_by = $1::bigint AND t.tg_message_id = $2::bigint) AS taken_id,
              EXISTS (SELECT 1 FROM shop_tags
-                      WHERE tagged_by = $1::bigint AND tagged_at > now() - interval '12 hours') AS opened_today`,
+                      WHERE tagged_by = $1::bigint
+                        AND (tagged_at > now() - interval '12 hours'
+                             OR (status = 'saved' AND await_position_at IS NOT NULL))) AS opened_today`,
     [by, messageId, openSec, windowSec]);
     const x = rowsOf(r)[0] || {};
     const idOr = (v) => (v === null || v === undefined ? null : Number(v));
@@ -823,8 +830,12 @@ const PG = {
 
   async owed(q, graceSec) {
     const ago = "now() - ($1::double precision * interval '1 second')";
+    // told, and yet no message of it on record: the bot stopped between the mark and the sending
     const waiting = await q(`SELECT ${COLS} FROM shop_tags
-                              WHERE status = 'waiting' AND admins_told_at IS NULL AND sent_at < ${ago}
+                              WHERE status = 'waiting' AND sent_at < ${ago}
+                                AND (admins_told_at IS NULL
+                                     OR (admins_told_at < now() - interval '${UNTOLD_MIN} minutes'
+                                         AND NOT (admin_cards @> '[{"k":"n"}]'::jsonb OR admin_cards @> '[{"k":"b"}]'::jsonb)))
                               ORDER BY sent_at, id LIMIT ${OWED_MAX}`, [graceSec]);
     const own = await q(`SELECT ${COLS} FROM shop_tags
                           WHERE status = 'approved' AND own_admin AND admins_told_at IS NULL AND decided_at < ${ago}
@@ -833,7 +844,15 @@ const PG = {
                               WHERE status IN ('approved', 'rejected') AND NOT own_admin
                                 AND tagger_told_at IS NULL AND decided_at < ${ago}
                               ORDER BY decided_at, id LIMIT ${OWED_MAX}`, [graceSec]);
-    return { waiting: rowsOf(waiting).map(viewOf), own: rowsOf(own).map(viewOf), decided: rowsOf(decided).map(viewOf) };
+    // decided, and messages of it still on record with the admins: they were not closed yet
+    const cardsLeft = await q(`SELECT ${COLS} FROM shop_tags
+                                WHERE status IN ('approved', 'rejected', 'removed') AND admin_cards <> '[]'::jsonb
+                                  AND decided_at < ${ago}
+                                ORDER BY decided_at, id LIMIT ${OWED_MAX}`, [graceSec]);
+    return {
+      waiting: rowsOf(waiting).map(viewOf), own: rowsOf(own).map(viewOf),
+      decided: rowsOf(decided).map(viewOf), cardsLeft: rowsOf(cardsLeft).map(viewOf),
+    };
   },
 
   async unsentByPerson(q) {
@@ -1057,6 +1076,15 @@ const PG = {
   async addAdminCard(q, id, card) {
     return moved(await q(`UPDATE shop_tags SET admin_cards = admin_cards || jsonb_build_array($2::jsonb)
                            WHERE id = $1::bigint RETURNING id`, [id, JSON.stringify(card)]));
+  },
+
+  async forgetAdminCards(q, id, gone) {
+    // entry by entry: a message recorded meanwhile by another admin's tap stays on record
+    return moved(await q(`UPDATE shop_tags
+                             SET admin_cards = (SELECT COALESCE(jsonb_agg(c.v ORDER BY c.n), '[]'::jsonb)
+                                                  FROM jsonb_array_elements(admin_cards) WITH ORDINALITY AS c(v, n)
+                                                 WHERE NOT ($2::jsonb @> jsonb_build_array(c.v)))
+                           WHERE id = $1::bigint RETURNING id`, [id, JSON.stringify(gone)]));
   },
 
   async claimAdminsTold(q, ids) {
@@ -1321,6 +1349,7 @@ const MEM = {
       .filter((r) => r.tagged_by === by && r.status === 'saved' && given(r.await_position_at))
       .map((old) => ({ old, next: { ...old, await_position_at: null } }));
     const open = _rows.find((r) => r.tagged_by === by && r.status === 'open');
+    const s1 = messageIds(obj(open && open.ui).s1);
     const id = open ? open.id : _nextId;
     if (open) {
       changes.push({ old: open, next: { ...open, tagged_at: stamp(at), ui: {} } });
@@ -1329,7 +1358,7 @@ const MEM = {
       changes.push({ old: null, next: blank({ id, tagged_by: by, tagged_at: stamp(at) }) });
     }
     write(changes, [], at);
-    return { id };
+    return { id, s1 };
   },
 
   endWait(by) {
@@ -1366,7 +1395,8 @@ const MEM = {
       open: own.some((r) => r.status === 'open' && !('left' in obj(r.ui)) && ms(r.tagged_at) > at - (openSec * 1000)),
       armedId: armed ? armed.id : null,
       takenId: taken ? taken.id : null,
-      openedToday: own.some((r) => ms(r.tagged_at) > at - (12 * 3600 * 1000)),
+      openedToday: own.some((r) => ms(r.tagged_at) > at - (12 * 3600 * 1000)
+        || (r.status === 'saved' && given(r.await_position_at))),
     };
   },
 
@@ -1476,11 +1506,15 @@ const MEM = {
     const before = nowMs() - (graceSec * 1000);
     const oldest = (field) => (a, b) => (ms(a[field]) - ms(b[field])) || (a.id - b.id);
     const take = (rows, field) => rows.sort(oldest(field)).slice(0, OWED_MAX).map(viewOf);
+    const untold = (r) => !given(r.admins_told_at)
+      || (ms(r.admins_told_at) < nowMs() - (UNTOLD_MIN * 60000) && !cards(r.admin_cards).some((c) => c.k === 'n' || c.k === 'b'));
     return {
-      waiting: take(_rows.filter((r) => r.status === 'waiting' && !given(r.admins_told_at) && ms(r.sent_at) < before), 'sent_at'),
+      waiting: take(_rows.filter((r) => r.status === 'waiting' && untold(r) && ms(r.sent_at) < before), 'sent_at'),
       own: take(_rows.filter((r) => r.status === 'approved' && r.own_admin && !given(r.admins_told_at) && ms(r.decided_at) < before), 'decided_at'),
       decided: take(_rows.filter((r) => ['approved', 'rejected'].includes(r.status) && !r.own_admin
         && !given(r.tagger_told_at) && ms(r.decided_at) < before), 'decided_at'),
+      cardsLeft: take(_rows.filter((r) => ['approved', 'rejected', 'removed'].includes(r.status)
+        && cards(r.admin_cards).length && ms(r.decided_at) < before), 'decided_at'),
     };
   },
 
@@ -1670,6 +1704,14 @@ const MEM = {
     return true;
   },
 
+  forgetAdminCards(id, gone) {
+    const old = rowOf(id);
+    if (!old) return false;
+    const same1 = (x, y) => String(x.a) === String(y.a) && Number(x.m) === Number(y.m) && x.k === y.k;
+    write([{ old, next: { ...old, admin_cards: cards(old.admin_cards).filter((c) => !gone.some((g) => same1(c, g))) } }]);
+    return true;
+  },
+
   claimAdminsTold(ids) {
     const at = nowMs();
     const rows = _rows.filter((r) => ids.includes(r.id) && !given(r.admins_told_at));
@@ -1745,7 +1787,7 @@ async function call(kind, op, argsOf) {
  * time and `ui` started again). Every saved tag of theirs stops waiting for a
  * new position: at most one thing waits.
  * @param {string|number} by
- * @returns {Promise<{id: number}>}
+ * @returns {Promise<{id: number, s1: number[]}>} `s1` = the messages of the screen 1 that was open before
  */
 async function openWait(by) {
   return call('write', 'openWait', () => [asId(by, 'by')]);
@@ -1776,8 +1818,9 @@ async function armPosition(id, by) {
  * message nobody asked for is answered, or left alone, before its position is
  * read): `open` = the tile waits for one; `armedId` = the saved tag that waits
  * for a new one; `takenId` = the tag this very message made already;
- * `openedToday` = the person used the tile in the last 12 hours. The windows
- * are `takePosition`'s: give both the same numbers.
+ * `openedToday` = the person used the tile in the last 12 hours, or a saved tag
+ * of theirs still waits for a new position (its half hour may be over). The
+ * windows are `takePosition`'s: give both the same numbers.
  * @param {string|number} by
  * @param {{messageId?: number, replaceWindowMin?: number, openMaxHours?: number}} [o]
  * @returns {Promise<{open: boolean, armedId: number|null, takenId: number|null, openedToday: boolean}>}
@@ -1930,11 +1973,13 @@ async function placeSummary() {
 
 /**
  * What the tick still owes: `waiting` = a waiting tag whose admins were not
- * told; `own` = an admin's own save the other admins were not told of;
- * `decided` = a decision its tagger was not told. Each only after `graceSec`,
- * oldest first, at most 50.
+ * told (or are marked as told for ten minutes with no message on record: the
+ * bot stopped in between); `own` = an admin's own save the other admins were
+ * not told of; `decided` = a decision its tagger was not told; `cardsLeft` = a
+ * decided tag with messages still on record that nobody closed. Each only
+ * after `graceSec`, oldest first, at most 50.
  * @param {{graceSec?: number}} [o]
- * @returns {Promise<{waiting: object[], own: object[], decided: object[]}>}
+ * @returns {Promise<{waiting: object[], own: object[], decided: object[], cardsLeft: object[]}>}
  */
 async function owed(o) {
   return call('read', 'owed', () => [numberIn(o && o.graceSec !== undefined ? o.graceSec : 120, 0, 1e9, 'graceSec')]);
@@ -2139,8 +2184,8 @@ async function reassignCustomer(fromId, toId, toName) {
 
 /**
  * Record one admin's message about a tag, in ONE statement (never read, then write).
- * @param {{a: string|number, m: number, k: 'n'|'o'|'m'}} card admin, message id, kind
- *   (`n` the notice, `o` the opened card, `m` the map message)
+ * @param {{a: string|number, m: number, k: 'n'|'b'|'o'|'m'}} card admin, message id, kind
+ *   (`n` the notice, `b` the one message about several tags, `o` the opened card, `m` the map)
  * @returns {Promise<boolean>}
  */
 async function addAdminCard(id, card) {
@@ -2148,6 +2193,23 @@ async function addAdminCard(id, card) {
     const c = card || {};
     if (!CARD_KINDS.includes(c.k)) throw bad('card_k');
     return [tagId(id), { a: asId(c.a, 'card_a'), m: wholeIn(c.m, 1, Number.MAX_SAFE_INTEGER, 'card_m'), k: c.k }];
+  });
+}
+
+/**
+ * These admin messages of a tag are dealt with (closed, or gone): they leave the record, and only
+ * they (one recorded meanwhile stays).
+ * @param {number} id
+ * @param {Array<{a, m, k}>} gone entries as `adminCards` gives them
+ * @returns {Promise<boolean>}
+ */
+async function forgetAdminCards(id, gone) {
+  return call('write', 'forgetAdminCards', () => {
+    if (!Array.isArray(gone)) throw bad('cards');
+    return [tagId(id), gone.map((c) => {
+      if (!c || !CARD_KINDS.includes(c.k)) throw bad('card_k');
+      return { a: asId(c.a, 'card_a'), m: wholeIn(c.m, 1, Number.MAX_SAFE_INTEGER, 'card_m'), k: c.k };
+    })];
   });
 }
 
@@ -2285,7 +2347,7 @@ module.exports = {
   placeCounts, placesOf, placesList, placeSummary, owed, unsentByPerson, snapshotRows, everSent,
   setCustomer, setShop, setPlaceName, setOptions, toggleHint, del, setUi,
   send, sendAll, ownSave, name: nameCustomer, approve, reject, remove, remind, reassignCustomer,
-  addAdminCard, claimAdminsTold, releaseAdminsTold, claimTaggerTold, releaseTaggerTold,
+  addAdminCard, forgetAdminCards, claimAdminsTold, releaseAdminsTold, claimTaggerTold, releaseTaggerTold,
   sweep,
   ShopTagError,
   _internals: {

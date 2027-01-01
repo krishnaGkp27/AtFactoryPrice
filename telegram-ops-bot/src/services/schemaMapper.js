@@ -456,6 +456,32 @@ async function healHeaderWidth(name, want) {
   }
 }
 
+/**
+ * FIX-BOOTTAB (01-Jan-2027) — one missing tab. server.js starts every scheduler of the bot AFTER
+ * initialize(): a tab that could not be created threw here, and until the next restart no reminder,
+ * no digest and no nightly check ran. Google can also answer an error to a request that landed
+ * (the client sends it again and is told the tab exists): the tab is there then. A tab that is
+ * really not there is logged as an error, the start goes on, and the next start tries again.
+ */
+async function createSheet(name, def) {
+  try {
+    try {
+      await sheets.addSheet(name);
+    } catch (e) {
+      const now = await sheets.getSheetNames();
+      if (!now.includes(name)) throw e;
+      logger.warn(`SchemaMapper: "${name}" was created although the answer was an error — ${e.message}`);
+    }
+    await sheets.updateRange(name, `A1:${colLetter(def.headers.length)}1`, [def.headers]);
+    if (def.seed && def.seed.length) {
+      await sheets.appendRows(name, def.seed);
+      logger.info(`SchemaMapper: seeded ${def.seed.length} default rows into "${name}"`);
+    }
+  } catch (e) {
+    logger.error(`SchemaMapper: sheet "${name}" could not be created, the start goes on without it — ${e.message}`);
+  }
+}
+
 async function initialize() {
   logger.info('SchemaMapper: detecting existing sheets...');
   const existing = await sheets.getSheetNames();
@@ -466,12 +492,7 @@ async function initialize() {
       logger.info(`SchemaMapper: sheet "${name}" exists — reusing`);
     } else {
       logger.info(`SchemaMapper: creating sheet "${name}"`);
-      await sheets.addSheet(name);
-      await sheets.updateRange(name, `A1:${colLetter(def.headers.length)}1`, [def.headers]);
-      if (def.seed && def.seed.length) {
-        await sheets.appendRows(name, def.seed);
-        logger.info(`SchemaMapper: seeded ${def.seed.length} default rows into "${name}"`);
-      }
+      await createSheet(name, def);
     }
   }
 
