@@ -370,7 +370,29 @@ for (const [what, between] of [
     await share(ABDUL);
     assert.deepEqual([marked(), tags().length], [[`${ABDUL} present Kano Office`], before]);
   });
+
+  test(`the same with no verification asked for, ${what}: the tap on the place marks at once`, async () => {
+    settings({ ATTENDANCE_VERIFY_MODE: 'none', ATTENDANCE_LOCATIONS: 'Kano Office,Lagos Office' });
+    await open(ABDUL, '📍 Mark Attendance');
+    const card = last(ABDUL);
+    sessionStore.clear(ABDUL);
+    await between();
+    const place = card.markup.inline_keyboard.flat().find((b) => b.text === '📍 Kano Office');
+    const calls = await during(() => controller.handleCallbackQuery(bot, { id: 'old', data: place.callback_data, from: { id: Number(ABDUL) }, message: { chat: { id: Number(ABDUL), type: 'private' }, message_id: card.id } }));
+    assert.deepEqual(marked(), [`${ABDUL} present Kano Office`]);
+    assert.ok(!calls.some((c) => /NOT saving|Could not mark/.test(String(c.args.text))), 'no false alarm to the admins');
+  });
 }
+
+test('an older card of Mark Attendance with nothing open after it marks too, with no verification asked for', async () => {
+  settings({ ATTENDANCE_VERIFY_MODE: 'none', ATTENDANCE_LOCATIONS: 'Kano Office,Lagos Office' });
+  await open(ABDUL, '📍 Mark Attendance');
+  const card = last(ABDUL);
+  sessionStore.clear(ABDUL); // half an hour later, or after a restart
+  const place = card.markup.inline_keyboard.flat().find((b) => b.text === '📍 Kano Office');
+  await controller.handleCallbackQuery(bot, { id: 'old', data: place.callback_data, from: { id: Number(ABDUL) }, message: { chat: { id: Number(ABDUL), type: 'private' }, message_id: card.id } });
+  assert.deepEqual(marked(), [`${ABDUL} present Kano Office`]);
+});
 
 test('an admin setting an attendance site gets the position there, also with a tile opened before; the next one is nobody\'s', async () => {
   settings(KANO);
