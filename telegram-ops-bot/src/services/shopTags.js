@@ -345,7 +345,7 @@ async function settleClaims(ids = []) {
   for (const kind of Object.keys(_unsure)) if (_unsure[kind].size) await giveBack(kind, [..._unsure[kind]]);
 }
 
-/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, tries }] (memory). `text` = a line about what is done: owed whatever becomes of the tag. */
+/** One admin a message could not be sent to while another got it: [{ a, ids, card, text, status, tries }] (memory). `text` = a line about what is done, owed while the tag still has that `status`. */
 let _missed = [];
 const MISSED_TRIES = 12; // an hour of ticks; an admin who blocked the bot is then left alone
 
@@ -357,7 +357,8 @@ async function retryMissed(bot) {
   for (const m of list) {
     try {
       if (m.text) {
-        if (!isRailwayAdmin(m.a)) continue;
+        const t = await repo.get(m.ids[0]);
+        if (!isRailwayAdmin(m.a) || !t || t.status !== m.status) continue; // what it says is no longer so
         await bot.sendMessage(m.a, m.text, { reply_markup: { inline_keyboard: [] } });
         reached += 1;
         continue;
@@ -547,7 +548,7 @@ async function tellAdminsOwnSave(bot, tag) {
       try { await bot.sendMessage(a, text, { reply_markup: { inline_keyboard: [] } }); reached += 1; }
       catch (e) { failed.push(a); logger.warn(`shopTags: own-save notice failed: ${reasonOf(e)}`); }
     }
-    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, tries: 0 }); // the tick tries them again
+    if (reached) for (const a of failed) _missed.push({ a, ids: [tag.id], text, status: tag.status, tries: 0 }); // the tick tries them again
   } catch (e) { logger.warn(`shopTags: own-save notice: ${reasonOf(e)}`); }
   if (!reached && admins.length) await giveBack('admins', [tag.id]);
   return reached;
