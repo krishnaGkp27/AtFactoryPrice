@@ -35,8 +35,8 @@ function within(promise, ms, fallback) {
 async function maySee(p, customer) {
   if (!p || p.fieldRole || !customer) return false;
   if (p.isAdmin) return true;
-  const area = await require('./transferAudience').areaOf(p.id);
-  if (area === null) return true;
+  // by the Users row alone: an admin of the Users sheet only is an employee here, as in the tag flow
+  const area = await require('./transferAudience').areaOfRow(p.user);
   const customerScope = require('./customerScope');
   return [...area.values()].some((store) => customerScope.inStore(customer, store));
 }

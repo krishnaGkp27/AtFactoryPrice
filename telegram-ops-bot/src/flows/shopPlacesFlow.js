@@ -171,7 +171,7 @@ async function handle(bot, c) {
       const now = await repo.get(id);
       if (!now || now.status !== 'removed') { await toast('This place changed meanwhile. Open it again.', true); break; }
       const names = await shopTags.namesFor([now.removedBy], bot, { approver: true });
-      await put(bot, chatId, placeCards.removed(now, names, back), { messageId });
+      await ui().putAfter(bot, chatId, placeCards.removed(now, names, back), { messageId });
       if (done) { await tellRemoved(bot, now); shopTags.markSheetDirty(); }
       break;
     }

@@ -65,9 +65,20 @@ function ago(at, now = Date.now()) {
   return `${Math.floor(min / 1440)}d`;
 }
 
+/** Cut to `n` characters, never through the middle of one (half an emoji makes Telegram refuse the whole message). */
 function cut(s, n) {
-  const t = String(s == null ? '' : s);
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+  const t = [...String(s == null ? '' : s)];
+  return t.length > n ? `${t.slice(0, n - 1).join('')}…` : t.join('');
+}
+
+/** The categories of a place in a list: whole names while they fit, then how many more. */
+function someCategories(list, room = 120) {
+  const all = list || [];
+  let n = 0;
+  let used = 0;
+  while (n < all.length && used + all[n].length + 2 <= room) { used += all[n].length + 2; n += 1; }
+  n = Math.max(1, n);
+  return all.length > n ? `${all.slice(0, n).join(', ')} +${all.length - n} more` : all.join(', ');
 }
 
 const kb = (rows) => ({ inline_keyboard: rows.filter((r) => Array.isArray(r) && r.length) });
@@ -309,9 +320,13 @@ function ownReceipt(tag) {
 }
 
 /** The line under a receipt. `saved` = how many tags the person still has unsent. */
-function nextLine({ saved = 0 } = {}) {
+function nextLine({ saved = 0, sendable = 0, isAdmin = false } = {}) {
   const rows = [[btn('🏪 Tag another shop', `${NS}:home`), btn('🏠 Menu', 'act:__back__')]];
-  if (saved > 0) rows.unshift([btn(`🗂 My saved tags (${saved})`, `${NS}:ms`)]);
+  if (saved > 0) {
+    const row = [btn(`🗂 My saved tags (${saved})`, `${NS}:ms`)];
+    if (!isAdmin && sendable > 0) row.push(btn(`✅ Send all (${sendable})`, `${NS}:sa`));
+    rows.unshift(row);
+  }
   return { text: saved > 0 ? `🗂 ${saved} saved, not sent.` : 'Another shop?', keyboard: kb(rows) };
 }
 
@@ -357,7 +372,7 @@ function sentLine(t, names, now) {
   const head = `${label(t.id)} · ${whoAndPlace(t)}`;
   const byName = (id) => (names && names[id]) || 'an admin';
   if (t.status === 'waiting') return `⏳ ${head} · waiting ${ago(t.sentAt, now)}${t.customerId ? '' : ' · needs its customer'}`;
-  if (t.status === 'approved') return `✅ ${head} · ${(t.categories || []).join(', ')} · ${t.ownAdmin ? 'saved' : `approved by ${byName(t.decidedBy)}`} ${day(t.decidedAt)}`;
+  if (t.status === 'approved') return `✅ ${head} · ${someCategories(t.categories)} · ${t.ownAdmin ? 'saved' : `approved by ${byName(t.decidedBy)}`} ${day(t.decidedAt)}`;
   if (t.status === 'rejected') return `❌ ${head} · rejected by ${byName(t.decidedBy)}: ${t.rejectReason || ''}`;
   if (t.status === 'removed') return `🗑 ${head} · removed ${day(t.removedAt)}`;
   return head;
@@ -417,8 +432,12 @@ function adminBundle(n, fromName) {
 
 /** The bitmask of ticked categories, as the buttons carry it. */
 const maskToText = (mask) => Number(mask || 0).toString(36);
-const textToMask = (s) => { const n = parseInt(String(s || '0'), 36); return Number.isFinite(n) && n >= 0 ? n : 0; };
-const ticksOf = (options, mask) => (options || []).filter((_, i) => (mask >> i) & 1);
+const textToMask = (s) => (/^[0-9a-z]{1,6}$/.test(String(s)) ? parseInt(String(s), 36) : 0);
+/** The names a mask ticks. A mask that points beyond the list ticks NOTHING: no button of this bot carries one. */
+const ticksOf = (options, mask) => {
+  const list = options || [];
+  return mask > 0 && mask < 2 ** list.length ? list.filter((_, i) => (mask >> i) & 1) : [];
+};
 
 /**
  * The tag an admin opened (the map message sits above it). Every chip opens UNTICKED: the
@@ -428,7 +447,7 @@ const ticksOf = (options, mask) => (options || []).filter((_, i) => (mask >> i) 
 function adminOpen(tag, c = {}) {
   const id = tag.id;
   const from = (c.names && c.names[tag.by]) || 'An employee';
-  const mask = c.mask || 0;
+  const mask = ticksOf(tag.options, c.mask).length ? c.mask : 0;
   const lines = [
     `🏪 ${label(id)} · ${tag.customerId ? whoAndPlace(tag) : (tag.shopKind === 'new' ? `New customer: "${tag.shopName}"` : `Customer to add later: "${tag.shopName}"`)}`,
     `${from} · ${when(tag.at)}${Number.isFinite(tag.accuracy) ? ` · within ${Math.round(tag.accuracy)} m` : ''}`,
