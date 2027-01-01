@@ -1361,6 +1361,20 @@ it('reject: another admin and a reason; the position is gone with it', async (re
   await k.yes('a tag that names no customer yet', repo.reject(shop, KRISHNA, 'Blurred'));
 });
 
+it('reject: the tag as it was read; one whose customer was named meanwhile is not rejected by an older card', async (repo, h, k) => {
+  const { assert } = h;
+  const id = await k.saved();
+  await repo.setShop(id, ABDUL, { shopName: 'Green gate', shopKind: 'later' });
+  await repo.send(id, ABDUL, OPTIONS);
+  const { rev } = await repo.get(id);
+  await k.yes('another admin names the customer', repo.name(id, MUSA, { ...BELLO, was: null }));
+  await k.refused('the older card', id, () => repo.reject(id, KRISHNA, 'Not a shop', { rev }));
+  await k.refused('a number that never was', id, () => repo.reject(id, KRISHNA, 'Not a shop', { rev: rev + 5 }));
+  assert.ok(await repo.positionOf(id), 'its position is still there');
+  await k.yes('the card as it is now', repo.reject(id, KRISHNA, 'Not a shop', { rev: rev + 1 }));
+  assert.equal(await repo.positionOf(id), null);
+});
+
 it('remove: a place is taken down, with a reason; it is kept, but it is no place any more', async (repo, h, k) => {
   const { assert } = h;
   const id = await k.approved();

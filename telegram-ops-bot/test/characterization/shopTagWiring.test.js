@@ -351,6 +351,27 @@ test('a menu tapped in a group takes the tile down in the person\'s own chat, an
   assert.deepEqual([chat(CHIDI), shareButton(CHIDI)], [[], false]);
 });
 
+for (const [what, between] of [
+  ['the tile opened after it', () => open(ABDUL, '👥 CRM', TILE)],
+  ['a shop\'s name asked for after it', async () => { await open(ABDUL, '👥 CRM', TILE); await share(ABDUL); await press(ABDUL, '⏳ Add customer later'); }],
+  ['another screen of the bot open after it', async () => { sessionStore.set(ABDUL, { type: 'supply_req_flow', step: 'design', cart: [] }); }],
+]) {
+  test(`an older card of Mark Attendance, ${what}: its place still takes the position for attendance, and no tag does`, async () => {
+    settings(KANO);
+    await open(ABDUL, '📍 Mark Attendance');
+    const card = last(ABDUL);
+    sessionStore.clear(ABDUL); // a restart: nobody remembers that card
+    await between();
+    const before = tags().length;
+    const place = card.markup.inline_keyboard.flat().find((b) => b.text === '📍 Kano Office');
+    await controller.handleCallbackQuery(bot, { id: 'old', data: place.callback_data, from: { id: Number(ABDUL) }, message: { chat: { id: Number(ABDUL), type: 'private' }, message_id: card.id } });
+    assert.deepEqual([sessionStore.get(ABDUL).type, sessionStore.get(ABDUL).step], ['attendance_flow', 'await_gps']);
+    assert.ok(!reads(ABDUL).some((t) => SCREEN_1.includes(t)));
+    await share(ABDUL);
+    assert.deepEqual([marked(), tags().length], [[`${ABDUL} present Kano Office`], before]);
+  });
+}
+
 test('an admin setting an attendance site gets the position there, also with a tile opened before; the next one is nobody\'s', async () => {
   settings(KANO);
   await repo.openWait(KRISHNA); // opened before a restart
