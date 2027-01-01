@@ -1,0 +1,172 @@
+'use strict';
+
+/**
+ * TAG-1 — 🏪 Tag a Shop: corners closed after the first reading of the build,
+ * through the REAL controller: a call that never answers, a lone map, a tag
+ * of a person with no customer list, long names in the lists.
+ */
+
+process.env.ADMIN_IDS = '777,888';
+process.env.EMPLOYEE_IDS = '4242,4343,4444';
+
+const path = require('path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFakeBot } = require('../helpers/fakeBot');
+const { createFakeSheets } = require('../helpers/fakeSheets');
+const { installFakeSheets, installFakeIntent, loadController, SRC } = require('../helpers/controllerHarness');
+
+const ABDUL = '4242'; // Sales, Kano office
+const BALA = '4343'; // a marketer
+const KRISHNA = '777';
+const MUSA = '888';
+const PEOPLE = [ABDUL, BALA, '4444', KRISHNA, MUSA];
+const user = (id, name, role, dept, store) => [id, name, role, '', 'basic', 'active', '', dept, store, '', ''];
+const customer = (id, name) => [id, name, '', '', 'Retail', 0, 0, 'COD', '', 'Active', '', '', '[]', 'Kano office', ''];
+const LONG = 'Alhaji Bello Fabrics and Textiles Limited, Kano branch';
+const seed = () => ({
+  Users: [['user_id', 'name', 'role', 'branch', 'access_level', 'status', 'created_at', 'department', 'warehouses', 'manages', 'notification_prefs'],
+    user(KRISHNA, 'Krishna', 'admin', 'Admin', ''), user(MUSA, 'Musa', 'admin', 'Admin', ''), user(ABDUL, 'Abdul', 'employee', 'Sales', 'Kano office'),
+    user(BALA, 'Bala', 'marketer', 'Marketing', 'Kano office'), user('4444', 'Chidi', 'employee', 'Sales', 'Empty store')],
+  Departments: [['dept_id', 'dept_name', 'allowed_activities', 'status', 'created_at', 'parent_department', 'warehouses'], ['D1', 'Sales', 'supply_request', 'active', '', '', '']],
+  Customers: [['customer_id', 'name', 'phone', 'address', 'category', 'credit_limit', 'outstanding_balance', 'payment_terms', 'notes', 'status', 'created_at', 'updated_at', 'aliases', 'stores', 'first_sale_at'],
+    customer('c1', 'Bello Fabrics'), customer('c2', LONG)],
+  Settings: [['Key', 'Value', 'UpdatedAt']],
+});
+const fake = createFakeSheets();
+installFakeSheets(fake);
+installFakeIntent(() => ({ action: 'unknown', confidence: 0 }));
+const controller = loadController();
+const src = (rel) => require(path.join(SRC, rel));
+const repo = src('repositories/shopTagsRepository');
+const shopTags = src('services/shopTags');
+const ticker = src('services/shopTagTick');
+const flow = src('flows/shopTagFlow');
+const sessionStore = src('utils/sessionStore');
+
+let bot; let phones; let n = 0;
+/** What is on each phone: the message, its text, its buttons. */
+function newPhones() {
+  bot = createFakeBot(); phones = new Map(PEOPLE.map((u) => [u, new Map()]));
+  const of = (chat) => phones.get(String(chat)) || new Map();
+  const rows = (o) => (o && o.reply_markup && o.reply_markup.inline_keyboard) || [];
+  const wrap = (m, then) => { const real = bot[m].bind(bot); bot[m] = async (...a) => { const out = await real(...a); then(out, ...a); return out; }; };
+  wrap('sendMessage', (m, chat, text, o) => of(chat).set(m.message_id, { id: m.message_id, text, rows: rows(o) }));
+  wrap('sendLocation', (m, chat) => of(chat).set(m.message_id, { id: m.message_id, text: '<map>', rows: [] }));
+  wrap('editMessageText', (_, text, o) => of(o.chat_id).set(o.message_id, { id: o.message_id, text, rows: rows(o) }));
+  wrap('deleteMessage', (_, chat, id) => of(chat).delete(id));
+}
+const reads = (uid) => [...phones.get(uid).values()].map((m) => m.text);
+const labels = (uid) => [...phones.get(uid).values()].at(-1).rows.flat().map((b) => b.text);
+const press = (uid, data, id) => controller.handleCallbackQuery(bot, { id: `q${n += 1}`, data, from: { id: Number(uid) }, message: { chat: { id: Number(uid) }, message_id: id } });
+function tap(uid, label) {
+  const on = [...phones.get(uid).values()].reverse().find((m) => m.rows.flat().some((b) => b.text === label));
+  assert.ok(on, `no button ${label}:\n${reads(uid).join('\n--\n')}`);
+  return press(uid, on.rows.flat().find((b) => b.text === label).callback_data, on.id);
+}
+const tile = (uid) => press(uid, 'act:tag_shop', 500);
+const share = (uid) => controller.handleLocationMessage(bot, {
+  message_id: 7000 + (n += 1), date: Math.floor(Date.now() / 1000), from: { id: Number(uid) }, chat: { id: Number(uid), type: 'private' },
+  location: { latitude: 12.345678, longitude: 8.765432, horizontal_accuracy: 18 },
+});
+const say = (uid, text) => controller.handleMessage(bot, { message_id: 7000 + (n += 1), text, from: { id: Number(uid), first_name: 'X' }, chat: { id: Number(uid), type: 'private' } });
+const never = () => new Promise(() => {});
+
+test.beforeEach(() => {
+  for (const [name, rows] of Object.entries(seed())) fake._store.set(name, rows);
+  for (const r of ['users', 'customers', 'settings', 'departments']) src(`repositories/${r}Repository`).invalidateCache();
+  repo._internals.useMemory(true); repo._internals.reset(); repo._internals.setNow(null);
+  shopTags._internals.resetEnabled(); ticker._reset();
+  for (const id of PEOPLE) sessionStore.clear(id);
+  flow._internals.screen1.clear(); flow._internals.ended.clear(); flow._internals.setTurnMs(90000);
+  newPhones();
+});
+const alive = setInterval(() => {}, 1000); // the flow's own timers do not keep a process alive: a server does
+test.after(() => { clearInterval(alive); flow._internals.setTurnMs(90000); ticker._reset(); });
+
+test('a Telegram call that never answers holds that person for a while, never until the next restart', async () => {
+  flow._internals.setTurnMs(40);
+  await tile(ABDUL);
+  const real = bot.sendMessage;
+  let hung = 0;
+  bot.sendMessage = (chat, text, o) => (String(text).startsWith('👤 Whose shop') && !hung ? ((hung += 1), never()) : real(chat, text, o));
+  await share(ABDUL); // the card never comes back
+  assert.equal(hung, 1);
+  assert.equal(repo._internals.rows()[0].status, 'saved', 'the position was saved before it');
+  await tile(ABDUL);
+  await tap(ABDUL, '🗂 My saved tags (1)');
+  assert.match(reads(ABDUL).join('\n'), /🗂 My saved tags · 1/);
+});
+
+test('the tick: a message that never answers stops it for a quarter of an hour, not for ever', async (t) => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '✅ Send for approval');
+  repo._internals.rows(); // both admins have their cards: nothing is owed
+  const real = shopTags.settleClaims;
+  let hang = true;
+  t.mock.method(shopTags, 'settleClaims', () => (hang ? never() : real()));
+  ticker.tick(bot);
+  await new Promise((r) => { setImmediate(r); });
+  assert.equal((await ticker.tick(bot)).skipped, 'running');
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 16 * 60 * 1000);
+  hang = false;
+  assert.equal((await ticker.tick(bot)).skipped, undefined);
+});
+
+test('the card of an opened tag cannot be sent: its map does not stay alone in the chat', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '✅ Send for approval');
+  const real = bot.sendMessage;
+  bot.sendMessage = async (chat, text, o) => { if (String(text).includes('Which category?')) throw new Error('ETELEGRAM: 400 Bad Request'); return real(chat, text, o); };
+  await tap(KRISHNA, '📍 Open to approve');
+  bot.sendMessage = real;
+  assert.ok(!reads(KRISHNA).includes('<map>'));
+  await tap(KRISHNA, '📍 Open to approve');
+  assert.deepEqual(reads(KRISHNA).filter((t) => t === '<map>').length, 1);
+});
+
+test('a marketer\'s waiting tag: no button that cannot work, and the card says who names the customer', async () => {
+  await tile(BALA); await share(BALA);
+  await say(BALA, 'Blue gate, Kwari');
+  await tap(BALA, '✅ Send for approval');
+  await tile(BALA);
+  await tap(BALA, '📨 My sent tags');
+  await tap(BALA, '⏳ T-0001');
+  assert.match([...phones.get(BALA).values()].find((m) => m.text.startsWith('⏳ Waiting')).text, /\nAn admin names its customer, then it can be approved\.$/);
+  const card = [...phones.get(BALA).values()].find((m) => m.text.startsWith('⏳ Waiting'));
+  assert.deepEqual(card.rows.flat().map((b) => b.text), ['⬅ My sent tags']);
+});
+
+test('an employee whose store has no customer yet is not told to tap one', async () => {
+  fake._store.get('Customers').splice(1, 2, customer('c9', 'Okoro Clothing').map((v, i) => (i === 13 ? 'Lagos' : v)));
+  src('repositories/customersRepository').invalidateCache();
+  await tile('4444'); await share('4444');
+  assert.ok(reads('4444').includes('👤 Whose shop is this?\nNo customer is listed for your store yet.'));
+  assert.deepEqual(labels('4444'), ['🆕 New customer', '⏳ Add customer later', '🏠 Menu']);
+});
+
+test('a long name is shortened in the lists; the number, the day and the age stay', async () => {
+  await tile(ABDUL); await share(ABDUL); await say(ABDUL, 'limited'); await tap(ABDUL, labels(ABDUL)[0]);
+  await tile(ABDUL);
+  await tap(ABDUL, '🗂 My saved tags (1)');
+  const saved = [...phones.get(ABDUL).values()].find((m) => m.text.startsWith('🗂 My saved')).rows[0][0].text;
+  assert.match(saved, /^T-0001 · Alhaji Bello .*… · \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}$/);
+  assert.ok([...saved].length <= 58, saved);
+  await tap(ABDUL, '✅ Send all (1)');
+  await press(KRISHNA, 'tgs:wl', 901);
+  const waits = [...phones.get(KRISHNA).values()].find((m) => m.text.startsWith('⏳ Shop tags waiting')).rows[0][0].text;
+  assert.match(waits, /^T-0001 · Abdul · Alhaji Bello .*… · 0 min$/);
+  assert.ok([...waits].length <= 58, waits);
+});
+
+test('a claim that could not be given back is settled by the next tick, and the admins are told then', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics');
+  const real = bot.sendMessage;
+  bot.sendMessage = async (chat, text, o) => { if (PEOPLE.slice(3).includes(String(chat))) throw new Error('ETELEGRAM: 502 Bad Gateway'); return real(chat, text, o); };
+  repo._internals.failNext('not_saved', { op: 'releaseAdminsTold' });
+  await tap(ABDUL, '✅ Send for approval'); // nobody is reached, and the mark cannot be taken back
+  bot.sendMessage = real;
+  assert.deepEqual([...shopTags._internals.unsure.admins], [1]);
+  repo._internals.age(1, 'sent_at', 5 * 60 * 1000);
+  await ticker.tick(bot);
+  assert.deepEqual([reads(KRISHNA).length, reads(MUSA).length, shopTags._internals.unsure.admins.size], [1, 1, 0]);
+});
