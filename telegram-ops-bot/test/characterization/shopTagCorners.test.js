@@ -246,6 +246,58 @@ for (const [what, data] of [['another tile', 'act:my_requests'], ['📍 Mark Att
   });
 }
 
+/** The end of a wait stays on its way until `release`: a database that answers late. */
+function slowEnd() {
+  const real = repo.endWait;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  repo.endWait = async (...a) => { await gate; return real(...a); };
+  return { release, back: () => { repo.endWait = real; } };
+}
+const moment = () => new Promise((r) => { setTimeout(r, 20); });
+
+test('the end of a wait that is slow never falls on the wait opened after it: the tile, and 📡 Share again', async () => {
+  let slow = slowEnd();
+  try {
+    await tile(ABDUL);
+    await press(ABDUL, 'act:my_requests', 501); // on to another tile: the end is on its way
+    const again = tile(ABDUL); // and back at once
+    await moment(); slow.release(); await again;
+  } finally { slow.back(); }
+  await share(ABDUL);
+  assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.status, r.lat]), [[1, 'saved', 12.345678]], 'the position is taken');
+
+  repo._internals.reset(); flow._internals.screen1.clear(); newPhones();
+  await shareAgain(); await tap(ABDUL, '✏️ Name this place'); await tap(ABDUL, '⬅ Back'); // the check card, no wait
+  slow = slowEnd();
+  try {
+    await press(ABDUL, 'act:mark_attendance', 501);
+    const again = tap(ABDUL, '📡 Share again');
+    await moment(); slow.release(); await again;
+  } finally { slow.back(); }
+  await share(ABDUL);
+  assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.status, r.lat]), [[1, 'saved', 12.345678]], 'the tag has its new position');
+});
+
+test('the end of a wait that did not get through is done before the next position is looked at', async () => {
+  await tile(ABDUL);
+  repo._internals.failNext('not_saved', { op: 'endWait' });
+  await press(ABDUL, 'act:my_requests', 501);
+  await moment();
+  const wait = () => repo._internals.rows().map((r) => [r.status, r.ui.left === true]);
+  assert.deepEqual(wait(), [['open', false]], 'the database still waits');
+  await share(ABDUL); // meant for something else
+  assert.deepEqual(wait(), [['open', true]], 'the wait is ended, and no tag was made of it');
+});
+
+test('a restart, and the database does not answer for the tile\'s messages: its list opens all the same', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics'); await tap(ABDUL, '➕ Save this, tag another');
+  flow._internals.screen1.clear();
+  repo._internals.failNext('not_saved', { op: 'endWait' });
+  await tap(ABDUL, '🗂 My saved tags (1)');
+  assert.ok(reads(ABDUL).some((x) => x.startsWith('🗂 My saved tags · 1\n')), reads(ABDUL).join(' | '));
+});
+
 test('📡 Share again, the tile opened, and the older card sent: the tile\'s own Share button stays', async () => {
   await shareAgain();
   await tile(ABDUL);
