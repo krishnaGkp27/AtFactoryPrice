@@ -219,3 +219,124 @@ test('a claim that could not be given back is settled by the next tick, and the 
   await ticker.tick(bot);
   assert.deepEqual([reads(KRISHNA).length, reads(MUSA).length, shopTags._internals.unsure.admins.size], [1, 1, 0]);
 });
+
+const SHARE_AGAIN = '👇 Tap the button to share the position again.';
+/** A saved tag on its check card, its position too rough, 📡 Share again tapped. */
+async function shareAgain() {
+  await tile(ABDUL);
+  await controller.handleLocationMessage(bot, { message_id: 7000 + (n += 1), date: Math.floor(Date.now() / 1000), from: { id: Number(ABDUL) }, chat: { id: Number(ABDUL), type: 'private' },
+    location: { latitude: 12.3, longitude: 8.7, horizontal_accuracy: 400 } });
+  await tap(ABDUL, 'Bello Fabrics');
+  await tap(ABDUL, '📡 Share again');
+  assert.ok(reads(ABDUL).includes(SHARE_AGAIN));
+}
+const keyboards = (uid) => bot.calls.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === uid && c.args.opts && c.args.opts.reply_markup)
+  .map((c) => c.args.opts.reply_markup).filter((m) => m.keyboard || m.remove_keyboard).map((m) => (m.keyboard ? 'share button' : 'button gone'));
+
+for (const [what, data] of [['another tile', 'act:my_requests'], ['📍 Mark Attendance', 'act:mark_attendance']]) {
+  test(`📡 Share again and then ${what}: the line and its button go, and the next position moves no tag`, async () => {
+    await shareAgain();
+    await press(ABDUL, data, 501);
+    assert.ok(!reads(ABDUL).includes(SHARE_AGAIN));
+    assert.equal(keyboards(ABDUL).at(-1), 'button gone');
+    await share(ABDUL);
+    const row = repo._internals.rows()[0];
+    assert.deepEqual([row.lat, row.lng, row.status, row.await_position_at], [12.3, 8.7, 'saved', null]);
+    assert.ok(!reads(ABDUL).some((x) => x.startsWith('📍 New position saved')));
+  });
+}
+
+test('📡 Share again, the tile opened, and the older card sent: the tile\'s own Share button stays', async () => {
+  await shareAgain();
+  await tile(ABDUL);
+  assert.equal(keyboards(ABDUL).at(-1), 'share button');
+  await tap(ABDUL, '✅ Send for approval');
+  assert.equal(keyboards(ABDUL).at(-1), 'share button');
+  await share(ABDUL);
+  assert.deepEqual(repo._internals.rows().map((r) => [r.id, r.status, r.lat]), [[1, 'waiting', 12.3], [2, 'saved', 12.345678]]);
+});
+
+test('📡 Share again whose answer is lost asks for the same tap once more: nothing was to be saved by it', async () => {
+  await tile(ABDUL);
+  await controller.handleLocationMessage(bot, { message_id: 9001, date: Math.floor(Date.now() / 1000), from: { id: Number(ABDUL) }, chat: { id: Number(ABDUL), type: 'private' },
+    location: { latitude: 12.3, longitude: 8.7, horizontal_accuracy: 400 } });
+  await tap(ABDUL, 'Bello Fabrics');
+  const before = reads(ABDUL);
+  repo._internals.failNext('unknown', { op: 'armPosition' });
+  await tap(ABDUL, '📡 Share again');
+  assert.deepEqual([bot.calls.at(-1).method, bot.calls.at(-1).args.opts.text, reads(ABDUL)], ['answerCallbackQuery', 'That did not go through. Tap 📡 Share again once more.', before]);
+  await tap(ABDUL, '📡 Share again');
+  assert.ok(reads(ABDUL).includes(SHARE_AGAIN));
+});
+
+test('➕ Save this, tag another: the tag is saved and the tile cannot be drawn. The line says so, never "nothing was changed"', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, 'Bello Fabrics');
+  const real = bot.sendMessage;
+  bot.sendMessage = async (chat, text, o) => { if (String(text).startsWith('🏪 Tag a shop\n')) throw new Error('ETELEGRAM: 502 Bad Gateway'); return real(chat, text, o); };
+  await tap(ABDUL, '➕ Save this, tag another');
+  bot.sendMessage = real;
+  assert.deepEqual(reads(ABDUL), ['🗂 Saved, not sent · T-0001 · Bello Fabrics', '⚠️ 🏪 Tag a Shop could not be opened just now. Try again.']);
+  await tap(ABDUL, '🏪 Tag a shop');
+  assert.ok(reads(ABDUL).some((x) => x.startsWith('🏪 Tag a shop\n')));
+});
+
+test('an admin\'s decision was saved and its card could not be drawn: the line leads to the waiting tags', async () => {
+  for (const to of ['one', 'two']) { await tile(ABDUL); await share(ABDUL); await tap(ABDUL, to === 'one' ? 'Bello Fabrics' : labels(ABDUL)[0]); await tap(ABDUL, '✅ Send for approval'); }
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '☐ TR');
+  const { editMessageText } = bot; const { sendMessage } = bot;
+  const refuse = (real) => async (...a) => { if (a.slice(0, 2).some((x) => String(x).includes('✅ Approved by Krishna'))) throw new Error('ETELEGRAM: 502 Bad Gateway'); return real(...a); };
+  bot.editMessageText = refuse(editMessageText); bot.sendMessage = refuse(sendMessage);
+  await tap(KRISHNA, '✅ Approve under TR');
+  bot.editMessageText = editMessageText; bot.sendMessage = sendMessage;
+  const line = [...phones.get(KRISHNA).values()].at(-1);
+  assert.equal(line.text, '⚠️ That was saved, but the screen could not be drawn. Open ⏳ Waiting tags again.');
+  assert.deepEqual(line.rows.flat().map((b) => b.text), ['⏳ Waiting tags', '🏠 Menu']);
+  assert.equal(repo._internals.rows().filter((r) => r.status === 'approved').length, 1);
+  await tap(KRISHNA, '⏳ Waiting tags');
+  assert.match(reads(KRISHNA).at(-1), /^⏳ Shop tags waiting/);
+});
+
+test('an admin names the customer, it is saved and the card is not drawn: the same tap again draws it', async () => {
+  await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, 'Blue gate'); await tap(ABDUL, '✅ Send for approval');
+  await tap(KRISHNA, '📍 Open to approve'); await tap(KRISHNA, '👤 Name the customer');
+  const { editMessageText } = bot; const { sendMessage } = bot;
+  const refuse = (real) => async (...a) => { if (a.slice(0, 2).some((x) => String(x).includes('Which category?'))) throw new Error('ETELEGRAM: 502 Bad Gateway'); return real(...a); };
+  bot.editMessageText = refuse(editMessageText); bot.sendMessage = refuse(sendMessage);
+  await tap(KRISHNA, 'Bello Fabrics');
+  bot.editMessageText = editMessageText; bot.sendMessage = sendMessage;
+  assert.equal(repo._internals.rows()[0].customer_id, 'c1');
+  await tap(KRISHNA, 'Bello Fabrics');
+  const card = [...phones.get(KRISHNA).values()].find((m) => m.text.includes('Which category?'));
+  assert.ok(card && card.text.startsWith('🏪 T-0001 · Bello Fabrics\n'), reads(KRISHNA).join('\n--\n'));
+  assert.ok(reads(MUSA)[0].includes('👤 Bello Fabrics'), 'the other admin\'s notice says it too');
+});
+
+test('a typed cancel on "Whose shop is this?": the tag stays saved, and the next words are not its customer', async () => {
+  await tile(ABDUL); await share(ABDUL);
+  await say(ABDUL, 'cancel');
+  assert.deepEqual(reads(ABDUL).slice(0, 2), ['🗂 Saved, not sent · T-0001 · no customer yet', '🗂 1 saved, not sent.']);
+  assert.equal(sessionStore.get(ABDUL), null);
+  await say(ABDUL, 'bello');
+  assert.ok(!reads(ABDUL).some((x) => x.startsWith('👤 Whose shop')));
+  await tap(ABDUL, '🗂 My saved tags (1)'); // and it goes on from there
+  assert.match(reads(ABDUL).join('\n'), /🗂 My saved tags · 1/);
+});
+
+test('a typed menu leaves the tile as a tap on any tile does', async () => {
+  for (const typed of ['hi', 'menu', '/menu', '/start', '/home']) {
+    await tile(ABDUL);
+    assert.equal(keyboards(ABDUL).at(-1), 'share button');
+    await say(ABDUL, typed);
+    assert.ok(!reads(ABDUL).some((x) => x.startsWith('🏪 Tag a shop\n') || x.startsWith('👇')), `${typed}: ${reads(ABDUL).join(' | ')}`);
+    assert.equal(keyboards(ABDUL).at(-1), 'button gone', typed);
+  }
+  await share(ABDUL);
+  assert.equal(repo._internals.rows().filter((r) => r.status === 'saved').length, 0);
+});
+
+test('a marketer\'s shop is called like a line of the bot\'s script, or "Menu": it is the shop\'s name', async () => {
+  for (const [i, name] of [[1, 'Report House'], [2, 'Stock 9006']]) {
+    await tile(BALA); await share(BALA); await say(BALA, name);
+    assert.equal(repo._internals.rows().find((r) => r.id === i).shop_name, name);
+  }
+});

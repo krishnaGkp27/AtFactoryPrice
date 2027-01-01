@@ -81,18 +81,21 @@ test('twin · a wait ends at its last moment: not a millisecond before, not one 
   const now = still();
   const armed = await k.saved(ABDUL, { at: now.date() });
   await repo.armPosition(armed, ABDUL);
+  await k.saved(KRISHNA, { at: now.date() });
   const { id: open } = await repo.openWait(MUSA);
   const wait = (by) => repo.positionWait(by);
-  for (const [limit, read] of [
-    [30 * MINUTE, async () => (await wait(ABDUL)).armedId === armed],
-    [12 * HOUR, async () => (await wait(ABDUL)).openedToday],
-    [24 * HOUR, async () => (await wait(MUSA)).open],
+  for (const [limit, what, read] of [
+    [30 * MINUTE, 'a saved tag', async () => (await wait(ABDUL)).armedId === armed],
+    [12 * HOUR, 'used today', async () => (await wait(KRISHNA)).openedToday],
+    [12 * HOUR, 'used today, as a position that nothing takes is told', async () => (await k.take(KRISHNA)).openedToday],
+    [24 * HOUR, 'the tile', async () => (await wait(MUSA)).open],
   ]) {
     now.at(limit - 1);
-    assert.equal(await read(), true, `${limit} ms: a millisecond before`);
+    assert.equal(await read(), true, `${what}: a millisecond before`);
     now.at(limit);
-    assert.equal(await read(), false, `${limit} ms: at the end`);
+    assert.equal(await read(), false, `${what}: at the end`);
   }
+  assert.equal((await wait(ABDUL)).openedToday, true, 'a tag that still waits for a new position has no such end');
   // …and a position that comes at that moment is not taken: the same edge in both functions.
   assert.equal((await k.take(MUSA)).outcome, 'none');
   now.at(24 * HOUR - 1);
@@ -101,10 +104,6 @@ test('twin · a wait ends at its last moment: not a millisecond before, not one 
   assert.deepEqual(await k.take(ABDUL), { outcome: 'none', openedToday: true });
   now.at(30 * MINUTE - 1);
   assert.equal((await k.take(ABDUL)).outcome, 'replaced');
-  now.at(12 * HOUR);
-  const idle = await k.saved(KRISHNA, { at: now.date() });
-  now.at(24 * HOUR);
-  assert.deepEqual([idle > 0, await k.take(KRISHNA)], [true, { outcome: 'none', openedToday: false }]);
 });
 
 test('twin · a grace, a reminder, the sweep and the snapshot turn a millisecond after their time', async () => {
@@ -115,13 +114,20 @@ test('twin · a grace, a reminder, the sweep and the snapshot turn a millisecond
   const rejected = await k.rejected(ABDUL, { at });
   const removed = await k.removed(ABDUL, { at });
   const draft = await k.ready(ABDUL, { at });
+  const told = await k.waiting(ABDUL, { at });
+  await repo.claimAdminsTold([told]);
+  await repo.addAdminCard(removed, { a: KRISHNA, m: 21, k: 'm' });
   await repo.openWait(ABDUL);
   await repo.remind(sent, ABDUL);
-  const owed = async () => { const r = await repo.owed(); return [ids(r.waiting), ids(r.own), ids(r.decided)]; };
+  const owed = async () => { const r = await repo.owed(); return [ids(r.waiting), ids(r.own), ids(r.decided), ids(r.cardsLeft)]; };
   now.at(120 * SECOND);
-  assert.deepEqual(await owed(), [[], [], []]);
+  assert.deepEqual(await owed(), [[], [], [], []]);
   now.at(120 * SECOND + 1);
-  assert.deepEqual(await owed(), [[sent], [own], [rejected]]);
+  assert.deepEqual(await owed(), [[sent], [own], [rejected], [removed]]);
+  now.at(10 * MINUTE);
+  assert.deepEqual(ids((await repo.owed()).waiting), [sent]);
+  now.at(10 * MINUTE + 1);
+  assert.deepEqual(ids((await repo.owed()).waiting), [sent, told], 'told, and nothing of it on record');
 
   now.at(20 * HOUR);
   assert.equal(await repo.remind(sent, ABDUL), false);
@@ -138,9 +144,9 @@ test('twin · a grace, a reminder, the sweep and the snapshot turn a millisecond
   assert.deepEqual(ids((await repo.sweep()).deleted), [draft]);
 
   now.at(30 * DAY - 1);
-  assert.deepEqual(ids(await repo.snapshotRows()), [sent, own, rejected, removed]);
+  assert.deepEqual(ids(await repo.snapshotRows()), [sent, own, rejected, removed, told]);
   now.at(30 * DAY);
-  assert.deepEqual(ids(await repo.snapshotRows()), [sent, own]);
+  assert.deepEqual(ids(await repo.snapshotRows()), [sent, own, told]);
 });
 
 test('twin · setNow: every time the store writes is the clock\'s; without it no millisecond is given twice', async () => {
@@ -212,9 +218,9 @@ test('twin · reset: both lists empty, the first id is 1 again, no failure waits
   twin.failNext('not_saved');
   twin.reset();
   assert.deepEqual([twin.rows(), twin.events()], [[], []]);
-  assert.deepEqual(await repo.openWait(ABDUL), { id: 1 });
-  await repo.openWait(ABDUL); // the same row, and the sequence has moved, as in the database
-  assert.deepEqual(await repo.openWait(MUSA), { id: 3 });
+  assert.deepEqual(await repo.openWait(ABDUL), { id: 1, s1: [] });
+  await k.take(ABDUL);
+  assert.deepEqual(ids(twin.events()), [1], 'and so is the first trail row');
 });
 
 /** What a call was refused with, in one line; null when it answered. */
@@ -288,6 +294,8 @@ test('asId: the digits of a whole positive number, however it is given', () => {
 
 test('no store: the bot says it has none, and no position is kept', async () => {
   const id = await k.waiting();
+  twin.useMemory(true);
+  assert.equal((await repo.get(id)).id, id, 'switched on twice, the twin keeps what it has');
   twin.useMemory(false);
   assert.equal(repo.available(), false);
   for (const [name, [, args]] of Object.entries(calls)) {
@@ -356,6 +364,8 @@ const refuses = (code, constraint, severity = 'ERROR') => () => {
 /** A connection that broke: an error of Node's or of the driver, never a server's answer. */
 const breaks = () => { throw Object.assign(new Error(`original: connection lost near ${LAT}`), { code: 'ECONNRESET', errno: -104, syscall: 'read' }); };
 const terminated = () => { throw new Error('original: Connection terminated unexpectedly'); };
+/** Node's own code for a pipe that broke has the form of an SQLSTATE, and is none. */
+const pipe = () => { throw Object.assign(new Error(`original: write EPIPE ${LAT}`), { code: 'EPIPE' }); };
 const rows = (...list) => () => ({ rows: list });
 
 const STEPS = [['BEGIN', /^BEGIN\b/], ['limits', /^SELECT set_config\(/], ['SAVEPOINT', /^SAVEPOINT /], ['ROLLBACK TO', /^ROLLBACK TO /],
@@ -420,6 +430,27 @@ test('postgres · every call is ONE transaction under the server\'s own limits, 
   }
 });
 
+test('postgres · every call has its cap, and the cap\'s clock stops with the call', async () => {
+  const clocks = { set: 0, running: new Set() };
+  const { setTimeout: set, clearTimeout: clear } = global;
+  global.setTimeout = (fn, ms, ...rest) => {
+    const t = set(fn, ms, ...rest);
+    if (ms === twin.DEFAULT_LIMITS.capMs) { clocks.set += 1; clocks.running.add(t); }
+    return t;
+  };
+  global.clearTimeout = (t) => { clocks.running.delete(t); clear(t); };
+  try {
+    for (const [name, [, args]] of Object.entries(calls)) {
+      const { set: before } = clocks;
+      database({ data: rows({ id: '1', tag_id: '1', n: '1', status: 'saved' }) });
+      await repo[name](...args);
+      database({ data: refuses('23514', 'shop_tags_sent_ck') });
+      assert.equal(await why(() => repo[name](...args)), `${calls[name][0] === 'read' ? 'read_failed' : 'not_saved'} 23514 shop_tags_sent_ck`, name);
+      assert.deepEqual([clocks.set - before, clocks.running.size], [2, 0], name);
+    }
+  } finally { Object.assign(global, { setTimeout: set, clearTimeout: clear }); }
+});
+
 test('postgres · a value is bound, never written into the statement', async () => {
   const texts = async (list) => {
     const db = database({ data: (_client, text) => ({ rows: /^SELECT EXISTS/.test(text) ? [{ yes: false }] : [] }) });
@@ -450,7 +481,24 @@ test('postgres · a stored row becomes the tag view: numbers, ISO times, and no 
 
 test('postgres · with a database the twin is never asked, whatever a test left switched on', async () => {
   const db = database({ data: rows({ id: '5' }) });
-  assert.deepEqual([repo.available(), await repo.openWait(ABDUL), twin.rows(), db.log.length], [true, { id: 5 }, [], 7]);
+  assert.deepEqual([repo.available(), await repo.openWait(ABDUL), twin.rows(), db.log.length], [true, { id: 5, s1: [] }, [], 7]);
+});
+
+test('postgres · a look at the tile makes a row only when there is none: every row it makes takes a number', async () => {
+  const there = database({ data: [rows({ id: '5', status: 'open', ui: { s1: [31, 32] } }), rows(), rows({ id: '5' })] });
+  assert.deepEqual(await repo.openWait(ABDUL), { id: 5, s1: [31, 32] });
+  assert.ok(!there.data().some((s) => /\bINSERT\b/.test(s.text)));
+  const none = database({ data: [rows(), rows(), rows(), rows({ id: '6' })] });
+  assert.deepEqual(await repo.openWait(ABDUL), { id: 6, s1: [] });
+  assert.match(none.data()[3].text, /^INSERT INTO shop_tags \(status, tagged_by\)[\s\S]+ON CONFLICT \(tagged_by\) WHERE status = 'open'/, 'and two at one moment make one');
+});
+
+test('postgres · a pool that is not there, or breaks by itself, is an error of the repository too', async () => {
+  pool.isEnabled = () => true;
+  pool.getPool = () => null;
+  assert.deepEqual([await why(() => repo.get(1)), await why(() => repo.send(1, ABDUL, OPTIONS))], ['unavailable', 'unavailable']);
+  pool.getPool = () => { throw new Error(`original: no pool near ${LAT}`); };
+  assert.deepEqual([await why(() => repo.get(1)), await why(() => repo.send(1, ABDUL, OPTIONS))], ['read_failed down', 'unknown down']);
 });
 
 /**
@@ -478,7 +526,12 @@ const FAILURES = [
     ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 destroyed']],
   ['it is shut down during the statement', { data: refuses('57P01', undefined, 'FATAL') }, 'not_saved 57P01 down', 'read_failed 57P01 down',
     ['1 BEGIN', '1 limits', '1 data', '1 destroyed']],
+  ...['57P01', '57P02', '57P03', '57P04', '57P05', '25P03', '08006'].map((code) => [`it ends the session with ${code} and calls that an error`, { data: refuses(code) },
+    `not_saved ${code} down`, `read_failed ${code} down`, ['1 BEGIN', '1 limits', '1 data', '1 destroyed']]),
+  ['it breaks down altogether', { data: refuses('XX000', undefined, 'PANIC') }, 'not_saved XX000 down', 'read_failed XX000 down', ['1 BEGIN', '1 limits', '1 data', '1 destroyed']],
   ['the connection breaks during the statement', { data: breaks, ROLLBACK: breaks }, 'unknown down', 'read_failed down',
+    ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 destroyed']],
+  ['the pipe breaks during the statement', { data: pipe, ROLLBACK: pipe }, 'unknown down', 'read_failed down',
     ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 destroyed']],
   ['the statement never left, and the connection lives', { data: terminated }, 'not_saved', 'read_failed', ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 returned']],
   ['the COMMIT is refused', { COMMIT: refuses('40001') }, 'not_saved 40001', null, ['1 BEGIN', '1 limits', '1 data', '1 COMMIT', '1 ROLLBACK', '1 returned']],
@@ -494,8 +547,13 @@ for (const [what, does, write, read, log] of FAILURES) {
     assert.deepEqual(db.log, log);
 
     const again = database({ data: () => ({ rows: [{ n: '3' }] }), ...does });
-    if (read) assert.equal(await why(() => repo.waitingCount()), read);
-    else assert.equal(await repo.waitingCount(), 3, 'what was read stays read');
+    if (read) {
+      assert.equal(await why(() => repo.waitingCount()), read);
+      assert.deepEqual(again.log, log, 'the same steps');
+    } else {
+      assert.equal(await repo.waitingCount(), 3, 'what was read stays read');
+      assert.deepEqual(again.log, log === GOOD ? GOOD : ['1 BEGIN', '1 limits', '1 data', '1 COMMIT', '1 destroyed'], 'and a connection that failed is not used again');
+    }
     for (const { clients, log: steps } of [db, again]) {
       for (const [i, client] of clients.entries()) {
         const ends = steps.filter((l) => [`${i + 1} returned`, `${i + 1} destroyed`].includes(l));
@@ -528,6 +586,8 @@ test('postgres · the cap: what was not sent is not saved, what was sent is unkn
     ['the limits are not answered', { limits: never }, 'not_saved down', ['1 BEGIN', '1 limits', '1 destroyed']],
     ['the statement is not answered', { data: never }, 'unknown down', ['1 BEGIN', '1 limits', '1 data', '1 destroyed']],
     ['the COMMIT is not answered', { COMMIT: never }, 'unknown down', ['1 BEGIN', '1 limits', '1 data', '1 COMMIT', '1 destroyed']],
+    ['a rule refused the row, and the ROLLBACK is not answered', { data: refuses('23514', 'shop_tags_sent_ck'), ROLLBACK: never }, 'not_saved 23514 shop_tags_sent_ck',
+      ['1 BEGIN', '1 limits', '1 data', '1 ROLLBACK', '1 destroyed']],
   ];
   twin.limits({ capMs: 25 });
   for (const [what, does, error, log] of plans) {
@@ -537,7 +597,7 @@ test('postgres · the cap: what was not sent is not saved, what was sent is unkn
     assert.ok(Date.now() - t0 < 1000, 'within its cap');
     assert.deepEqual(db.log, log, what);
     const again = database(does);
-    assert.equal(await why(() => repo.waitingCount()), 'read_failed down', `${what}: a read`);
+    assert.equal(await why(() => repo.waitingCount()), error.includes('23514') ? error.replace('not_saved', 'read_failed') : 'read_failed down', `${what}: a read`);
     assert.deepEqual(again.log, log, `${what}: a read`);
   }
 });
@@ -545,10 +605,13 @@ test('postgres · the cap: what was not sent is not saved, what was sent is unkn
 test('postgres · what the cap ended is never carried on: no later statement, no COMMIT', async () => {
   twin.limits({ capMs: 25 });
   const late = async () => { await sleep(60); return { rows: [{ id: '1' }] }; };
-  const db = database({ data: late });
-  assert.equal(await why(() => repo.armPosition(1, ABDUL)), 'unknown down');
-  await sleep(80);
-  assert.deepEqual(db.log, ['1 BEGIN', '1 limits', '1 data', '1 destroyed']);
+  // one of several statements, and the last one before the COMMIT
+  for (const call of [() => repo.armPosition(1, ABDUL), () => repo.remind(1, ABDUL)]) {
+    const db = database({ data: late });
+    assert.equal(await why(call), 'unknown down');
+    await sleep(80);
+    assert.deepEqual(db.log, ['1 BEGIN', '1 limits', '1 data', '1 destroyed']);
+  }
 
   // A connection that comes too late was never used: it goes back to the pool as it came.
   const slow = database({ connect: () => sleep(60) });

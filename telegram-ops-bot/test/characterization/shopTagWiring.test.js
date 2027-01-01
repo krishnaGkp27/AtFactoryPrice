@@ -1,18 +1,17 @@
 'use strict';
 
 /**
- * TAG-1 (specs/TAG-1_SHOP_TAG.md, BUSINESS_RULES 30) — how 🏪 Tag a Shop is
- * WIRED into the bot, through the REAL controller. The screens themselves are
- * in shopTagScreens.test.js. Here: who is offered the tile and where, the one
- * entry every shared position comes through (and what attendance keeps), the
- * two typed hand-offs, the row in 🛂 Approvals, the merge hook, the usage name.
+ * TAG-1 (specs/TAG-1_SHOP_TAG.md, BUSINESS_RULES 30) — how 🏪 Tag a Shop is WIRED into the bot,
+ * through the REAL controller: who is offered the tile and where, the one entry every shared
+ * position comes through (what attendance keeps, and what ends the tile's wait), the two typed
+ * hand-offs, the row in 🛂 Approvals, the merge hook, the usage name. The screens: shopTagScreens.
  *
- * Every tap is the callback the DRAWN button carries (`press`). A callback
- * written by hand (`forge`) is a stale or forged tap, on purpose.
+ * Every tap is the callback the DRAWN button carries (`press`). A callback written by hand
+ * (`forge`) is a stale or forged tap, on purpose.
  */
 
 process.env.ADMIN_IDS = '777,888';
-process.env.EMPLOYEE_IDS = '4242,4343,4444,4545,4646,4747,4949';
+process.env.EMPLOYEE_IDS = '4242,4343,4444,4545,4646,4747,4949,5151';
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,7 +29,8 @@ const DELE = '4545'; // an admin on the Users sheet only: an employee for this f
 const SADIQ = '4646'; // a salesman
 const ENE = '4747'; // Accounts: two CRM tiles
 const FARIDA = '4949'; // her department lists the tile itself
-const STAFF = [KRISHNA, MUSA, ABDUL, BALA, CHIDI, DELE, SADIQ, ENE, FARIDA];
+const GODWIN = '5151'; // on EMPLOYEE_IDS only: no row on the Users sheet
+const STAFF = [KRISHNA, MUSA, ABDUL, BALA, CHIDI, DELE, SADIQ, ENE, FARIDA, GODWIN];
 const HAUWA = '9001'; const ILIYA = '9002'; // a linked customer, a linked marketer
 const GROUP = '-100500';
 
@@ -79,6 +79,7 @@ const TILE = '🏪 Tag a Shop';
 const SCREEN_1 = ['🏪 Tag a shop\nStand at the shop, then tap 📡 Share my position.', '👇 This button sends where you are standing.'];
 const NOT_AVAILABLE = '🏪 Tagging is not available right now. Try again in a few minutes.';
 const SWITCHED_OFF = '🏪 Tag a Shop is switched off for now.';
+const NOT_USED = '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.';
 const ONLY_PRIVATE = '🏪 Tag a Shop works in your own chat with the bot.';
 const WHOSE = '👤 Whose shop is this?\nTap the customer, or type part of the name.';
 const SHOP_NAME = "👤 Whose shop is this?\nType the name on the shop's signboard.";
@@ -185,11 +186,12 @@ test('an admin has the tile inside 👥 CRM, once: not on the main menu and not 
 const FIELD_MENU = ['🆕 Add Prospect <act:add_prospect> | 💳 Payments <act:payments>',
   '📨 My Requests <act:my_requests> | 🧵 My Collection <act:my_products>', '🏪 Tag a Shop <act:tag_shop>'];
 const MAIN_MENU = ['🏪 Tag a Shop <act:tag_shop> | 💳 Payments <act:payments>', '📍 Mark Attendance <act:mark_attendance> | 📋 Tasks & Planning <act:__hub__:planning>'];
+const SHORT_MENU = ['🏪 Tag a Shop <act:tag_shop> | 💳 Payments <act:payments>', '📋 Tasks & Planning <act:__hub__:planning>'];
 const MENUS = [
   ['an employee whose department lists no CRM tile has it on the main menu', CHIDI, null, MAIN_MENU],
   ['a department that lists the tile itself shows it once', FARIDA, null, MAIN_MENU],
-  ['an admin of the Users sheet only has it like an employee', DELE, null,
-    ['🏪 Tag a Shop <act:tag_shop> | 💳 Payments <act:payments>', '📋 Tasks & Planning <act:__hub__:planning>']],
+  ['an admin of the Users sheet only has it like an employee', DELE, null, SHORT_MENU],
+  ['an employee with no row on the Users sheet has it', GODWIN, null, SHORT_MENU],
   ['an employee with one other CRM tile and 🆕 Add Prospect has it inside 👥 CRM', ABDUL, '👥 CRM',
     ['👤 Customer Details <act:customer_details> | 🆕 Add Prospect <act:add_prospect>', '🏪 Tag a Shop <act:tag_shop>', '⬅ Back <act:__back__>']],
   ['an employee with two other CRM tiles has it inside 👥 CRM', ENE, '👥 CRM',
@@ -300,6 +302,8 @@ test('switched off while the tile waits: the position is not taken, and the pers
 
 const KANO = { ATTENDANCE_VERIFY_MODE: 'location', ATTENDANCE_LOCATIONS: 'Kano Office' };
 const ATTENDED = ['📡 Position received ✅', '📍 *Attendance Recorded*'];
+/** Does a Share button stand under the person's keyboard? The last message that said anything about it decides. */
+const shareButton = (id) => { const k = bot.calls.filter((c) => c.method === 'sendMessage' && String(c.args.chatId) === id).map((c) => c.args.opts?.reply_markup || {}).filter((r) => r.keyboard || r.remove_keyboard).at(-1); return !!k?.keyboard; };
 /** The first lines Abdul read while the bot did `calls`. */
 const told = (calls) => calls.filter((c) => c.args.text && String(c.args.chatId ?? c.args.opts.chat_id) === ABDUL).map((c) => c.args.text.split('\n')[0]);
 
@@ -310,24 +314,53 @@ test('📍 Mark Attendance waiting for a position gets it, and no shop tag is ma
   assert.deepEqual([marked(), tags()], [[`${ABDUL} present Kano Office`], []]);
 });
 
-test('attendance gets it also when the person had opened 🏪 Tag a Shop before; the tile goes on waiting for the next one', async () => {
-  settings(KANO);
-  await open(ABDUL, '👥 CRM', TILE);
-  await open(ABDUL, '📍 Mark Attendance', '📍 Kano Office');
-  assert.deepEqual(told(await during(() => share(ABDUL))), ATTENDED);
-  assert.deepEqual([marked(), tags()], [[`${ABDUL} present Kano Office`], [`1 open ${ABDUL}`]]);
-  await share(ABDUL);
-  assert.equal(last(ABDUL).text, WHOSE);
-  assert.deepEqual([marked().length, tags()], [1, [`1 saved ${ABDUL}`]]);
+const BEFOREHAND = [
+  ['the person had opened 🏪 Tag a Shop before', () => open(ABDUL, '👥 CRM', TILE)],
+  ['the tile was opened before a restart, so only the database knows', () => repo.openWait(ABDUL)],
+];
+for (const [name, tile] of BEFOREHAND) {
+  test(`attendance gets it also when ${name}; the tile and its Share button go, and nothing of it waits any more`, async () => {
+    settings(KANO);
+    await tile();
+    await open(ABDUL, '📍 Mark Attendance');
+    assert.deepEqual([reads(ABDUL).filter((t) => SCREEN_1.includes(t)), shareButton(ABDUL)], [[], false]);
+    await press(ABDUL, '📍 Kano Office');
+    assert.deepEqual(told(await during(() => share(ABDUL))), ATTENDED);
+    await nothing(() => share(ABDUL), 'the same button once more, on a slow network: attendance has said what it had to say');
+    assert.deepEqual([marked(), tags()], [[`${ABDUL} present Kano Office`], [`1 open ${ABDUL}`]]);
+  });
+}
+
+test('anything else opened from a menu takes the tile and its Share button down and ends the wait; the tile opens again as ever', async () => {
+  await open(CHIDI, TILE);
+  assert.equal(shareButton(CHIDI), true);
+  await open(CHIDI, '📋 Tasks & Planning');
+  assert.deepEqual([reads(CHIDI).filter((t) => SCREEN_1.includes(t)), shareButton(CHIDI)], [[], false]);
+  await share(CHIDI);
+  assert.deepEqual([last(CHIDI).text, tags()], [NOT_USED, [`1 open ${CHIDI}`]]);
+  await open(CHIDI, TILE);
+  await share(CHIDI);
+  assert.deepEqual([last(CHIDI).text, tags()], [SHOP_NAME, [`1 saved ${CHIDI}`]]);
 });
 
-test('an admin setting an attendance site gets the position there, also with 🏪 Tag a Shop opened before', async () => {
+test('a menu tapped in a group takes the tile down in the person\'s own chat, and deletes and sends nothing in the group', async () => {
+  await open(CHIDI, TILE);
+  await type(CHIDI, '/menu', GROUP);
+  const calls = await during(() => press(CHIDI, '📋 Tasks & Planning', GROUP));
+  assert.deepEqual(calls.filter((c) => String(c.args.chatId) === GROUP).map((c) => [c.method, c.args.text ?? c.args.messageId]), [], 'only the tapped menu is redrawn');
+  assert.deepEqual([chat(CHIDI), shareButton(CHIDI)], [[], false]);
+});
+
+test('an admin setting an attendance site gets the position there, also with a tile opened before; the next one is nobody\'s', async () => {
   settings(KANO);
-  await open(KRISHNA, '👥 CRM', TILE);
+  await repo.openWait(KRISHNA); // opened before a restart
   await open(KRISHNA, '🗓 Human Resources', '🗓 Attendance', '🗺 GPS Anchors', '▫️ Kano Office — not set');
   await share(KRISHNA);
   assert.ok(reads(KRISHNA).includes('✅ GPS anchor saved for *Kano Office* (radius 200 m).'));
   assert.equal(fake._store.get('Settings').filter((r) => r[0] === 'ATTENDANCE_LOCATION_COORDS').length, 1);
+  await nothing(() => share(KRISHNA), 'the panel is still open');
+  await open(KRISHNA, '👥 CRM');
+  await nothing(() => share(KRISHNA), 'minutes after it');
   assert.deepEqual(tags(), [`1 open ${KRISHNA}`]);
 });
 
@@ -344,13 +377,26 @@ test('opening 🏪 Tag a Shop while attendance waits for a position ends that st
   assert.deepEqual([marked(), tags()], [[], [`1 saved ${CHIDI}`]]);
 });
 
-test('with the tile opened before, a position makes a tag also while another flow is open', async () => {
+test('a tile that cannot open ends nothing: attendance goes on waiting and gets the position', async () => {
+  settings({ ...KANO, SHOP_TAG_ENABLED: '0' });
+  await open(CHIDI, '📍 Mark Attendance', '📍 Kano Office');
+  await open(CHIDI, TILE);
+  assert.equal(last(CHIDI).text, SWITCHED_OFF);
+  await share(CHIDI);
+  assert.deepEqual([marked(), tags()], [[`${CHIDI} present Kano Office`], []]);
+});
+
+test('a position shared while another screen is open (a typed line opened it) makes a tag and leaves that screen as it was', async () => {
   await open(ABDUL, '👥 CRM', TILE);
-  await open(ABDUL, '👥 CRM', '🆕 Add Prospect');
-  assert.equal(sessionStore.get(ABDUL).type, 'add_customer_flow');
+  await type(ABDUL, 'Nasiru Fabrics, 0800 000 1234, Kano'); // ➕ Add Contact's card, filled in
+  const other = structuredClone(sessionStore.get(ABDUL)); // a copy: the store may hand out its own object
+  assert.equal(other.type, 'add_customer_flow');
   await share(ABDUL);
-  assert.equal(last(ABDUL).text, WHOSE);
-  assert.deepEqual(tags(), [`1 saved ${ABDUL}`]);
+  assert.equal(last(ABDUL).text, '👤 Whose shop is this?\nTap the customer.'); // typed words are the other screen's
+  assert.deepEqual([tags(), sessionStore.get(ABDUL)], [[`1 saved ${ABDUL}`], other]);
+  await press(ABDUL, 'Bello Fabrics');
+  assert.equal(last(ABDUL).text.split('\n')[1], '👤 Bello Fabrics');
+  assert.deepEqual(sessionStore.get(ABDUL), other);
 });
 
 test('with nothing open a position is answered with nothing at all', async () => {
@@ -379,24 +425,17 @@ test('right after a restart the staff list is not read yet: the entry waits for 
   assert.deepEqual(tags(), [`1 saved ${GARBA}`]);
 });
 
-// 📍 Mark Attendance open at another of its steps keeps its session: a position there is nobody's, as before the feature.
-test('a position shared twice leaves attendance\'s photo step alone, also when 🏪 Tag a Shop was opened before', async () => {
+test('📍 Mark Attendance open at its list of places or at its photo: a position there is nobody\'s, and attendance goes on', async () => {
   settings({ ...KANO, ATTENDANCE_VERIFY_MODE: 'location+photo' });
-  await open(ABDUL, '👥 CRM', TILE);
-  await open(ABDUL, '📍 Mark Attendance', '📍 Kano Office');
-  await share(ABDUL);
-  await nothing(() => share(ABDUL), 'the same button, tapped twice on a slow network');
-  assert.deepEqual([tags(), sessionStore.get(ABDUL).type, sessionStore.get(ABDUL).step], [[`1 open ${ABDUL}`], 'attendance_flow', 'await_photo']);
-});
-
-test('the tile\'s old Share button, tapped on attendance\'s list of places, leaves attendance alone', async () => {
-  settings(KANO);
+  const step = () => { const s = sessionStore.get(ABDUL); return `${s.type} ${s.step}`; };
   await open(ABDUL, '👥 CRM', TILE);
   await open(ABDUL, '📍 Mark Attendance');
-  await nothing(() => share(ABDUL));
+  await nothing(() => share(ABDUL), 'a position sent from the paperclip, before a place was tapped');
   await press(ABDUL, '📍 Kano Office');
+  assert.equal(step(), 'attendance_flow await_gps');
   await share(ABDUL);
-  assert.deepEqual([marked(), tags()], [[`${ABDUL} present Kano Office`], [`1 open ${ABDUL}`]]);
+  await nothing(() => share(ABDUL), 'the same button, tapped twice on a slow network');
+  assert.deepEqual([step(), tags()], ['attendance_flow await_photo', [`1 open ${ABDUL}`]]);
 });
 
 /* ───────────────────────── 3. a typed line ───────────────────────── */
@@ -447,11 +486,11 @@ for (const [uid, role, name, team] of [[BALA, 'a marketer', 'Bala', 'Marketing']
     await open(uid, TILE);
     ignored(await during(() => type(uid, 'Nasiru Fabrics'))); // screen 1
     await share(uid);
-    ignored(await during(() => type(uid, 'Stock 9006'))); // a line of the bot's own script, at the name step
+    ignored(await during(() => type(uid, '/help'))); // a command, at the name step
     assert.equal(sessionStore.get(uid).step, 'shop_later', 'the step goes on waiting');
-    await type(uid, 'Nasiru Fabrics');
+    await type(uid, 'Stock House 2'); // reads like a line of the bot's script, which these roles do not have: it is the signboard
     ignored(await during(() => type(uid, 'Okoro Clothing'))); // the check card
-    assert.equal((await repo.get(1)).shopName, 'Nasiru Fabrics');
+    assert.equal((await repo.get(1)).shopName, 'Stock House 2');
     assert.equal(asked, 0);
   });
 }
@@ -501,6 +540,13 @@ test('a saved tag and an approved place are not "waiting": no row', async () => 
   assert.deepEqual(home(), [CLEAR, '🏠 Menu <act:__back__>']);
 });
 
+test('switched off: no row, also when a tag waits (its button could only refuse)', async () => {
+  await makeTag(ABDUL);
+  settings({ SHOP_TAG_ENABLED: '0' });
+  await approvals();
+  assert.deepEqual(home(), [CLEAR, '🏠 Menu <act:__back__>']);
+});
+
 test('no request waits and a tag waits: the screen says so and shows 🏪 Shop tags (1)', async () => {
   await makeTag(ABDUL);
   await approvals();
@@ -521,7 +567,7 @@ test('requests and tags wait: the row is there with its count, before Decided', 
 test('a count that cannot be asked draws the row without a number, with and without requests', async (t) => {
   t.mock.method(repo, 'waitingCount', async () => { throw new Error('the database does not answer'); });
   await approvals();
-  assert.deepEqual(rowsOf(last(KRISHNA)), ['🏪 Shop tags <tgs:wl>', '🏠 Menu <act:__back__>']);
+  assert.deepEqual(home(), ['🛂 *Approvals*\n\n✅ _No request is waiting._\n🏪 _Shop tags could not be counted just now._', '🏪 Shop tags <tgs:wl>', '🏠 Menu <act:__back__>']);
   requests = TWO_REQUESTS();
   await approvals();
   assert.deepEqual(home(), [PENDING_TWO, ...GROUPS, '🏪 Shop tags <tgs:wl>', ...WAYS_OUT]);
@@ -588,7 +634,9 @@ test('a store that refuses the write, or is not there at all, does not fail the 
   repo._internals.failNext('not_saved', { op: 'reassignCustomer' });
   assert.equal((await customerEntity.mergeInto('c1', 'c9')).ok, true);
   assert.equal(mergedRow(), 'Merged');
-  assert.deepEqual(await whose(id), ['waiting', 'c9', 'Belo Fabric'], 'the tag keeps what it had; an admin can change it');
+  assert.deepEqual(await whose(id), ['waiting', 'c9', 'Belo Fabric'], 'the tag keeps what it had');
+  await shopTags.settleMerges(); // the tick repeats it
+  assert.deepEqual(await whose(id), ['waiting', 'c1', 'Bello Fabrics']);
 
   fake._store.set('Customers', SEED.Customers.map((r) => [...r]));
   src('repositories/customersRepository').invalidateCache();

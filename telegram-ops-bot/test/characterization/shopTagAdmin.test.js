@@ -227,7 +227,10 @@ test('two tags in one Send are two cards an admin; three are ONE message, whose 
   for (const admin of [KRISHNA, MUSA]) assert.deepEqual(see(admin).slice(2), ['🏪 Abdul sent 3 shop tags for approval.\n[⏳ Open the waiting tags]']);
   await press(KRISHNA, '⏳ Open the waiting tags');
   const waiting = repo._internals.rows().filter((r) => r.status === 'waiting');
-  assert.deepEqual(see(KRISHNA).slice(2), [card('⏳ Shop tags waiting · 5', 'Oldest first. Tap one to open it.', ...waiting.map((r, i) => `[${T(r.id)} · Abdul · ${KANO[i]} · 0 min]`), '[⬅ Approvals] [🏠 Menu]')]);
+  const list = card('⏳ Shop tags waiting · 5', 'Oldest first. Tap one to open it.', ...waiting.map((r, i) => `[${T(r.id)} · Abdul · ${KANO[i]} · 0 min]`), '[⬅ Approvals] [🏠 Menu]');
+  assert.deepEqual(see(KRISHNA).slice(2), [list]);
+  await press(MUSA, '⏳ Open the waiting tags', /^T-0003/, '☐ TR', '✅ Approve under TR');
+  assert.deepEqual([row(3).status, last(KRISHNA)], ['approved', list], 'no decision is written over the list that his one message became');
 });
 
 /* ── opening a tag ─────────────────────────────────────────────────── */
@@ -379,30 +382,38 @@ test('another admin decides while the customer list is open: the card says so, a
   unchanged(before);
 });
 
-test('the customer was changed after the card was drawn: nothing is approved, and the card is drawn again', async () => {
+test('the customer was changed after the card was drawn: nothing is approved, rejected or ticked, and the card is drawn again', async () => {
   await sendTag();
   await open(KRISHNA, 'TR');
+  const old = ['✅ Approve under TR', '☐ Chinos'].map((label) => button(KRISHNA, label));
+  await press(KRISHNA, '❌ Reject');
+  old.push(button(KRISHNA, 'Wrong customer'));
   await open(MUSA);
   await press(MUSA, '👤 Change customer', 'Danjuma Stores');
   const before = state();
-  assert.equal(await press(KRISHNA, '✅ Approve under TR'), 'This tag changed since the card was drawn. Check it again.');
+  for (const b of old) {
+    assert.equal(await tap(KRISHNA, b.data, b.from), 'This tag changed since the card was drawn. Check it again.');
+    assert.equal(last(KRISHNA), card('🏪 T-0001 · Danjuma Stores', AT, UNTICKED));
+  }
   unchanged(before);
-  assert.equal(last(KRISHNA), card('🏪 T-0001 · Danjuma Stores', AT, UNTICKED));
   await press(KRISHNA, '☐ TR', '✅ Approve under TR');
   assert.deepEqual([row().status, row().customer_id], ['approved', 'c2']);
 });
 
-test('the customer is changed in the very moment of an approval: nothing is approved under the other one', async (t) => {
-  await sendTag();
-  await open(KRISHNA, 'TR');
-  await open(MUSA);
-  await press(MUSA, '👤 Change customer');
-  const { getAll } = src('repositories/customersRepository');
-  const during = [() => press(MUSA, 'Danjuma Stores')]; // once, while Krishna's approval reads the customer list
-  t.mock.method(src('repositories/customersRepository'), 'getAll', async () => { const all = await getAll(); if (during.length) await during.pop()(); return all; });
-  assert.equal(await press(KRISHNA, '✅ Approve under TR'), 'This tag changed meanwhile. Check it again.');
-  assert.deepEqual([row().status, row().customer_id, last(KRISHNA)], ['waiting', 'c2', card('🏪 T-0001 · Danjuma Stores', AT, UNTICKED)]);
-});
+for (const [op, label] of [['approve', '✅ Approve under TR'], ['reject', 'Wrong customer']]) {
+  test(`the customer is changed in the very moment an admin's ${op} is written: nothing is decided, and the card is drawn again`, async (t) => {
+    await sendTag();
+    await open(KRISHNA, 'TR');
+    if (op === 'reject') await press(KRISHNA, '❌ Reject');
+    await open(MUSA);
+    await press(MUSA, '👤 Change customer');
+    const write = repo[op];
+    const during = [() => press(MUSA, 'Danjuma Stores')]; // once, between what Krishna's tap read and what it writes
+    t.mock.method(repo, op, async (...args) => { if (during.length) await during.pop()(); return write(...args); });
+    assert.equal(await press(KRISHNA, label), 'This tag changed meanwhile. Check it again.');
+    assert.deepEqual([row().status, row().customer_id, last(KRISHNA)], ['waiting', 'c2', card('🏪 T-0001 · Danjuma Stores', AT, UNTICKED)]);
+  });
+}
 
 /* ── a tag's customer ──────────────────────────────────────────────── */
 
@@ -418,7 +429,9 @@ test('a tag with no customer has no Approve: 👤 Name the customer, page by pag
   await press(KRISHNA, 'Next ▶');
   assert.equal(last(KRISHNA), picker('page 2 of 2', '[Zebra Traders]', '[◀ Back]')); // of Lagos: an admin is shown everyone
   await press(KRISHNA, 'Zebra Traders');
-  assert.equal(last(KRISHNA), card('🏪 T-0001 · Zebra Traders · Gate 4', AT, 'Typed at the shop: "Blue gate, Kwari"', '🏷 Abdul ticked: TR', UNTICKED), 'both names: a wrong match is noticed');
+  const typed = 'Typed at the shop: "Blue gate, Kwari"'; // stays beside the customer: a wrong match is noticed
+  assert.equal(last(KRISHNA), card('🏪 T-0001 · Zebra Traders · Gate 4', AT, typed, '🏷 Abdul ticked: TR', UNTICKED));
+  assert.equal(last(MUSA), card('🏪 Shop tag to approve · T-0001', FROM, '👤 Zebra Traders · Gate 4', typed, '🏷 Abdul ticked: TR', OPEN));
   await press(KRISHNA, '☐ Gaberdine', '✅ Approve under Gaberdine');
   assert.deepEqual([row().status, row().customer_id, String(row().named_by)], ['approved', 'c9', KRISHNA]);
   assert.deepEqual(told(ABDUL), ['✅ Approved by Krishna · T-0001 · Zebra Traders · Gate 4 · Gaberdine']);
@@ -460,14 +473,50 @@ for (const typed of ['bell', 'cancel']) {
   });
 }
 
-test('once the customer list is left, by ⬅ Back or by a pick, a typed line is no search of it', async () => {
+test('once the customer list is left, by ⬅ Back, by a pick or by opening the tag again, a typed line is no search of it', async () => {
   await sendTag();
   await open(KRISHNA);
-  for (const way of ['⬅ Back to the tag', 'Danjuma Stores']) {
+  for (const way of ['⬅ Back to the tag', 'Danjuma Stores', '📍 Open to approve']) {
     await press(KRISHNA, '👤 Change customer', way);
     await say(KRISHNA, 'garb');
     assert.ok(!heads(KRISHNA).some((h) => h.startsWith('👤')), way);
   }
+});
+
+test('a line that is no name goes to its own door, and the customer list stays as it is', async () => {
+  await sendTag();
+  await open(KRISHNA);
+  await press(KRISHNA, '👤 Change customer');
+  const list = last(KRISHNA);
+  for (const line of ['1112', '12,500', 'Stock 9006', 'AUDIT Kano office\n9006: 3']) {
+    await say(KRISHNA, line);
+    assert.ok(!/^(👤|That tag)/.test(last(KRISHNA)) && see(KRISHNA).includes(list), line);
+  }
+  await say(KRISHNA, 'danj');
+  assert.ok(last(KRISHNA).includes('\n🔎 "danj": 1 found.\n'), 'a name is still the search');
+});
+
+test('what is typed belongs to what the admin touched last: a sale that waits for its payment, or the customer list', async (t) => {
+  const events = src('events/approvalEvents');
+  const { pendingEnrichment, lastTouchedWizard } = events._internals;
+  t.after(() => { pendingEnrichment.clear(); lastTouchedWizard.clear(); });
+  t.mock.method(src('repositories/approvalQueueRepository'), 'updateActionJSON', async () => true);
+  await sendTag();
+  await open(KRISHNA);
+  await press(KRISHNA, '👤 Change customer');
+  const list = last(KRISHNA);
+  clock('2026-12-31T09:41:01Z');
+  const sale = { requestId: 'R-A', user: ABDUL, status: 'pending', actionJSON: { action: 'sell_package', packageNo: '101', design: '9006', warehouse: 'Kano office', yards: 60, customer: 'Bello Fabrics' } };
+  await events.startApprovalEnrichment(bot, KRISHNA, KRISHNA, 'R-A', sale, ABDUL, (await bot.sendMessage(KRISHNA, 'A sale', {})).message_id);
+  await say(KRISHNA, '1500');
+  await say(KRISHNA, 'Cash');
+  const [wizard] = pendingEnrichment.values();
+  assert.deepEqual([wizard.ratePerUnitByDesign, wizard.paymentMode], [{ 9006: 1500 }, 'Cash']);
+  assert.ok(see(KRISHNA).includes(list), 'no search of the customers for "Cash"');
+  clock('2026-12-31T09:41:02Z');
+  await press(KRISHNA, '⬅ Back to the tag', '👤 Change customer');
+  await say(KRISHNA, 'danj');
+  assert.ok(last(KRISHNA).includes('\n🔎 "danj": 1 found.\n'));
 });
 
 test('an old customer list changes nothing, in words: a customer who is gone, one who is not listed, a tag that changed since', async () => {
@@ -507,6 +556,7 @@ test('👤 Change customer on a tag that has one: no tick is carried over, and t
 for (const [what, change] of [
   ['switched off', (rows) => { rows[1][9] = 'inactive'; }],
   ['merged into another', (rows) => { rows[1][9] = 'Merged'; }],
+  ['whose own request was rejected', (rows) => { rows[1][9] = 'Rejected'; }],
   ['no longer on the sheet', (rows) => { rows.splice(1, 1); }],
 ]) {
   test(`a customer ${what}: nothing is approved, in words, until the customer is changed`, async () => {
@@ -534,6 +584,7 @@ test('while the customer list cannot be read nothing is approved, in words; afte
   assert.equal(await press(KRISHNA, '✅ Approve under TR'), 'The customer list could not be read just now. Nothing was approved. Tap again in a moment.');
   await press(KRISHNA, '👤 Change customer');
   assert.equal(last(KRISHNA), card('👤 Change the customer · T-0001', 'Now: Bello Fabrics', 'The customer list could not be read just now.', '[🔄 Try again]', '[⬅ Back to the tag]'));
+  assert.equal(await press(KRISHNA, '🔄 Try again'), 'The customer list could not be read just now. Try again in a minute.');
   unchanged(before);
   unreadable.clear();
   await press(KRISHNA, '🔄 Try again');
@@ -620,7 +671,8 @@ test('❌ Reject asks for one reason and rejects nothing by itself; ⬅ Back goe
   const before = state();
   await press(KRISHNA, '❌ Reject');
   assert.equal(last(KRISHNA), card('❌ Reject T-0001 · Bello Fabrics · Kwari shop?', 'Pick the reason. The person who tagged is told.', '[Not relevant] [Wrong customer]', '[Already tagged] [Wrong position]', '[⬅ Back]'));
-  for (const k of ['4', '-1', 'x', '']) assert.equal(await forge(KRISHNA, `ax:1:${k}`), 'Pick one of the reasons.');
+  const first = button(KRISHNA, 'Not relevant').data;
+  for (const k of ['4', '-1', 'x', '']) assert.equal(await forge(KRISHNA, first.replace('tgs:ax:1:0', `ax:1:${k}`)), 'Pick one of the reasons.', k);
   await press(KRISHNA, '⬅ Back');
   assert.equal(last(KRISHNA), opened);
   unchanged(before);
@@ -644,7 +696,7 @@ for (const [reason, tag, whose] of [['Not relevant', { later: 'Blue gate' }, '"B
   });
 }
 
-test('the bot stops right after a decision was written: the next tick closes the cards and the maps too', { skip: 'FINDING: the tick tells the person who tagged, and nobody else' }, async () => {
+test('the bot stops right after a decision was written: the next tick closes the cards and the maps too', async () => {
   await sendTag();
   await open(MUSA);
   await repo.reject(1, KRISHNA, 'Wrong position'); // written; the bot is replaced before anybody is told
@@ -661,7 +713,8 @@ test('⬅ Waiting tags: the card and its map go, the list is a new message, and 
   await sendTag();
   await open(KRISHNA);
   const opened = bot.screen(KRISHNA).at(-1).id;
-  await press(KRISHNA, '⬅ Waiting tags');
+  const back = button(KRISHNA, '⬅ Waiting tags');
+  await Promise.all([1, 2].map(() => tap(KRISHNA, back.data, back.from))); // a double tap draws one list
   const list = card('⏳ Shop tags waiting · 1', 'Oldest first. Tap one to open it.', '[T-0001 · Abdul · Bello Fabrics · 0 min]', '[⬅ Approvals] [🏠 Menu]');
   assert.deepEqual(see(KRISHNA).slice(1), [list], 'under the card he was sent: the list alone');
   assert.ok(bot.screen(KRISHNA).at(-1).id > opened);
@@ -673,14 +726,28 @@ test('⬅ Waiting tags: the card and its map go, the list is a new message, and 
   assert.equal(last(KRISHNA), card('⏳ Shop tags waiting · 0', 'Nothing waits.', '[⬅ Approvals] [🏠 Menu]'));
 });
 
+test('Telegram was not reached when another admin decided: the card that he then turned into the list is not written over', async (t) => {
+  await sendTag();
+  await open(KRISHNA);
+  const { editMessageText } = bot;
+  const cut = t.mock.method(bot, 'editMessageText', async (text, o) => { if (String(o.chat_id) === KRISHNA) throw new Error('read ECONNRESET'); return editMessageText(text, o); });
+  await approve(MUSA, 'Chinos');
+  cut.mock.restore();
+  await press(KRISHNA, '☐ TR', '⬅ Waiting tags'); // the old chip: who decided; then the list, in place
+  const list = last(KRISHNA);
+  clock(LATER);
+  await src('services/shopTagTick').tick(bot);
+  assert.deepEqual(see(KRISHNA), [byMusa, list]);
+});
+
 test('the waiting list: oldest first whatever the numbers, eight a page; a tag opened from it takes the list down', async () => {
   const waited = [[5 * MIN, '5 min'], [3 * DAY, '3d'], [59 * MIN, '59 min'], [47 * HOUR, '47h'], [49 * HOUR, '2d'], [60 * MIN, '1h'], [26 * HOUR, '26h'], [8 * DAY, '8d'], [0, '0 min'], [5 * DAY, '5d']];
   const tags = [];
   for (const [i, [ms, age]] of waited.entries()) {
-    const typed = i === 5; // one with no customer yet
-    const id = await sendTag(typed ? { shop: 'Blue gate' } : { name: KANO[i % 8] });
+    const whose = { 1: 'Danjuma Stores · Kwari shop', 5: '"Blue gate"' }[i] || KANO[i % 8]; // a place with a name · no customer yet
+    const id = await sendTag(i === 5 ? { shop: 'Blue gate' } : { name: KANO[i % 8], place: i === 1 ? 'Kwari shop' : '' });
     repo._internals.age(id, 'sent_at', ms);
-    tags.push({ id, ms, line: `[${T(id)} · Abdul · ${typed ? '"Blue gate"' : KANO[i % 8]} · ${age}]` });
+    tags.push({ id, ms, line: `[${T(id)} · Abdul · ${whose} · ${age}]` });
   }
   clock('2026-12-31T09:41:01Z');
   const lines = tags.slice().sort((a, b) => b.ms - a.ms).map((t) => t.line);
@@ -689,7 +756,11 @@ test('the waiting list: oldest first whatever the numbers, eight a page; a tag o
   assert.equal(last(KRISHNA), list(10, 'page 1 of 2', ...lines.slice(0, 8), '[Next ▶]'));
   const next = button(KRISHNA, 'Next ▶');
   await press(KRISHNA, 'Next ▶');
-  assert.equal(last(KRISHNA), list(10, 'page 2 of 2', ...lines.slice(8), '[◀ Back]'));
+  const page2 = list(10, 'page 2 of 2', ...lines.slice(8), '[◀ Back]');
+  assert.equal(last(KRISHNA), page2);
+  await press(KRISHNA, lines[8].slice(1, -1), '⬅ Waiting tags');
+  assert.equal(last(KRISHNA), page2, 'back on the page the tag was opened from');
+  next.from = bot.screen(KRISHNA).at(-1).id;
   await approve(MUSA, 'TR'); // the two tags he was sent last: waiting 5 days and 0 min
   await approve(MUSA, 'TR');
   await tap(KRISHNA, next.data, next.from); // a page that is no longer there
@@ -701,7 +772,7 @@ test('the waiting list: oldest first whatever the numbers, eight a page; a tag o
 
 /* ── who may not ───────────────────────────────────────────────────── */
 
-const everyVerb = (id, rev) => [`ao:${id}`, `av:${id}:1`, `ok:${id}:${rev}:1`, `oy:${id}:${rev}:1`, `ar:${id}`, `ax:${id}:0`, `an:${id}`, `an:${id}:0:x`, `ay:${id}:${rev}:c2`];
+const everyVerb = (id, rev) => [`ao:${id}`, `av:${id}:1:${rev}`, `ok:${id}:${rev}:1`, `oy:${id}:${rev}:1`, `ar:${id}`, `ax:${id}:0:${rev}`, `an:${id}`, `an:${id}:0:x`, `ay:${id}:${rev}:c2`];
 
 test('an admin never decides a tag of their own (sent before they were an admin); another admin does', async () => {
   await repo.openWait(KRISHNA);
@@ -731,6 +802,17 @@ test('an employee, a marketer and an admin of the Users sheet only get nothing f
   assert.equal(maps(), 0);
 });
 
+test('a tag that was saved and not sent is not there for an admin: no list names it, no map, no change', async () => {
+  const id = await sendTag({ keep: true });
+  await bot.sendMessage(KRISHNA, 'An earlier message', {});
+  const before = state();
+  for (const v of everyVerb(id, row().rev)) assert.equal(await forge(KRISHNA, v), 'This tag is no longer there.', v);
+  assert.deepEqual([see(KRISHNA), maps()], [['An earlier message'], 0]);
+  await forge(KRISHNA, 'wl');
+  assert.ok(last(KRISHNA).startsWith('⏳ Shop tags waiting · 0\nNothing waits.'));
+  unchanged(before);
+});
+
 test('a forged tap approves nothing: no category, one beyond the list, a word, another state of the tag, a number that is no tag', async () => {
   await sendTag();
   await open(KRISHNA, 'TR');
@@ -756,13 +838,14 @@ test('nothing is decided from a group, nor while 🏪 Tag a Shop is switched off
   unchanged(before);
 });
 
-test('looking at the tags leaves another flow alone: ➕ Add Contact still waits for the name it asked for', async () => {
+test('a decision leaves another open flow alone: ➕ Add Contact still waits for the name it asked for', async () => {
   await sendTag();
-  const live = () => (sessionStore.get(KRISHNA) || {}).type;
   sessionStore.set(KRISHNA, { type: 'add_customer_flow', step: 'name', flowMessageId: 1 });
   await open(KRISHNA);
-  await press(KRISHNA, '⬅ Waiting tags', /^T-0001/, '☐ TR', '✅ Approve under TR', '⬅ Waiting tags');
-  assert.deepEqual([row().status, live()], ['approved', 'add_customer_flow']);
+  await press(KRISHNA, '👤 Change customer');
+  assert.ok(last(KRISHNA).includes('\nTap the customer.\n'), 'no word of typing: a typed name is the other flow\'s');
+  await press(KRISHNA, 'Danjuma Stores', '⬅ Waiting tags', /^T-0001/, '☐ TR', '✅ Approve under TR', '⬅ Waiting tags');
+  assert.deepEqual([row().status, row().customer_id, (sessionStore.get(KRISHNA) || {}).type], ['approved', 'c2', 'add_customer_flow']);
 });
 
 /* ── the snapshot tab ──────────────────────────────────────────────── */

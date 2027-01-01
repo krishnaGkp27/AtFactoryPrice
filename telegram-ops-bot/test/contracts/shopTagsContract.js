@@ -249,7 +249,7 @@ it('available: there is a store, and it says so at once', async (repo, h) => {
 it('openWait: ONE open row a person; a second tap starts its time and its notes again', async (repo, h, k) => {
   const { assert } = h;
   const first = await repo.openWait(ABDUL);
-  assert.deepEqual(first, { id: first.id });
+  assert.deepEqual(first, { id: first.id, s1: [] });
   assert.ok(Number.isSafeInteger(first.id), 'the id is a number');
   const row = await repo.get(first.id);
   k.fresh(row.at, 'at');
@@ -267,6 +267,62 @@ it('openWait: ONE open row a person; a second tap starts its time and its notes 
   assert.notEqual(other.id, first.id, 'another person waits on a row of their own');
   assert.equal((await repo.get(first.id)).status, 'open');
   assert.deepEqual(await h.events(), [], 'a wait is not a tag yet: no trail row');
+
+  await k.saved(ABDUL);
+  const next = await repo.openWait(ABDUL);
+  assert.equal(next.id, other.id + 1, 'a look at the tile takes one number, and the same one until it is used');
+});
+
+it('openWait: it hands back the messages of the screen that was up before, once', async (repo, h, k) => {
+  const { assert } = h;
+  const { id } = await repo.openWait(ABDUL);
+  await repo.setUi(id, { s1: [31, 32], card: 11 });
+  assert.deepEqual(await repo.openWait(BALA), { id: id + 1, s1: [] }, 'nobody else\'s');
+  assert.deepEqual(await repo.openWait(ABDUL), { id, s1: [31, 32] });
+  assert.deepEqual(await repo.openWait(ABDUL), { id, s1: [] }, 'they were handed over');
+  for (const [s1, want] of [[['33', 34, 0, -1, 1.5, null, 'x', {}], [33, 34]], [Array.from({ length: 12 }, (_, i) => i + 1), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], ['33', []], [{ a: 33 }, []]]) {
+    await repo.setUi(id, { s1 });
+    assert.deepEqual((await repo.openWait(ABDUL)).s1, want, JSON.stringify(s1));
+  }
+  const saved = await k.saved(ABDUL);
+  await repo.setUi(saved, { s1: [41] });
+  assert.deepEqual((await repo.openWait(ABDUL)).s1, [], 'a saved tag is not that screen');
+});
+
+it('endWait: nothing of the person waits for a position any more, whoever else does', async (repo, h, k) => {
+  const { assert } = h;
+  await k.yes('nothing waited', repo.endWait(ABDUL));
+  assert.deepEqual(await repo.positionWait(ABDUL), { open: false, armedId: null, takenId: null, openedToday: false }, 'and no row was made');
+
+  const { id } = await repo.openWait(ABDUL);
+  await repo.setUi(id, { s1: [31, 32] });
+  const theirs = (await repo.openWait(BALA)).id;
+  const other = await k.all(theirs);
+  const before = await repo.get(id);
+  await k.yes('the tile was left', repo.endWait(Number(ABDUL)));
+  assert.deepEqual(await repo.positionWait(ABDUL), { open: false, armedId: null, takenId: null, openedToday: true });
+  assert.deepEqual(await k.take(ABDUL), { outcome: 'none', openedToday: true }, 'a position meant for something else makes no tag');
+  await k.only(id, before, { ui: (await repo.get(id)).ui }, 'the row stays, with the time it had');
+  assert.deepEqual(await repo.openWait(ABDUL), { id, s1: [] }, 'the tile opened again: the same row');
+  assert.deepEqual((await repo.get(id)).ui, {});
+  assert.equal((await repo.positionWait(ABDUL)).open, true, 'it waits again');
+  assert.deepEqual(await k.take(ABDUL), { outcome: 'saved', id, ui: {} });
+
+  const tag = await repo.get(id);
+  await repo.armPosition(id, ABDUL);
+  await k.yes('a saved tag that waits for a new position', repo.endWait(ABDUL));
+  await k.only(id, tag, {}, 'it is as it was');
+  assert.equal((await repo.positionWait(ABDUL)).armedId, null);
+  assert.equal((await k.take(ABDUL)).outcome, 'none');
+  for (const s of STATUSES.slice(2)) {
+    const sent = await k.inStatus(s);
+    const was = await k.all(sent);
+    await k.yes(s, repo.endWait(ABDUL));
+    assert.deepEqual(await k.all(sent), was, `${s}: nothing of it waits`);
+  }
+  assert.deepEqual(await k.all(theirs), other, 'another person\'s wait goes on');
+  assert.equal((await k.take(BALA)).outcome, 'saved');
+  assert.deepEqual(await k.trail(id), [['saved', ABDUL, {}]], 'no trail row: nothing happened to the tag');
 });
 
 it('openWait: the person\'s saved tags stop waiting for a new position, another person\'s do not', async (repo, h, k) => {
@@ -281,16 +337,41 @@ it('openWait: the person\'s saved tags stop waiting for a new position, another 
   assert.equal((await repo.get(theirs)).awaitingPosition, true);
 });
 
+it('endWait, screen: only when that message is one of the tile\'s own, and then all of them are handed back', async (repo, h, k) => {
+  const { assert } = h;
+  const left = (by, screen) => repo.endWait(by, { screen });
+  const armed = await k.saved(BALA);
+  await repo.armPosition(armed, BALA);
+  await k.refused('no tile is open', armed, () => left(BALA, 31));
+  const { id } = await repo.openWait(ABDUL);
+  await k.refused('the tile has no message on record', id, () => left(ABDUL, 31));
+  await repo.setUi(id, { s1: [31, 32], card: 33 });
+  const theirs = (await repo.openWait(MUSA)).id;
+  await repo.setUi(theirs, { s1: [41] });
+  for (const other of [30, 33, 41, 312]) await k.refused(`message ${other} is not the tile's`, [id, theirs], () => left(ABDUL, other));
+  assert.equal((await repo.positionWait(ABDUL)).open, true);
+  assert.deepEqual(await left(ABDUL, 32), [31, 32], 'one of its messages, also the second');
+  assert.equal((await repo.positionWait(ABDUL)).open, false);
+  assert.equal((await k.take(ABDUL)).outcome, 'none');
+  await k.refused('it was left: nothing of it is on screen', id, () => left(ABDUL, 32));
+  assert.equal((await repo.positionWait(MUSA)).open, true, 'another person\'s tile waits on');
+  for (const screen of [0, -1, 1.5, NaN, '', 'x', {}]) await k.bad(`screen = ${JSON.stringify(screen)}`, () => left(ABDUL, screen));
+  await k.yes('no message given: whatever is on screen', repo.endWait(MUSA, {}));
+  assert.equal((await repo.positionWait(MUSA)).open, false);
+});
+
 it('armPosition: a saved tag waits for a new position, and it is the ONLY thing of that person that waits', async (repo, h, k) => {
   const { assert } = h;
   const one = await k.saved();
   const two = await k.saved();
   const open = (await repo.openWait(ABDUL)).id;
+  const theirs = (await repo.openWait(BALA)).id;
   const before = await k.all(one);
   await k.yes('armed', repo.armPosition(one, ABDUL));
   await k.only(one, before.tag, { awaitingPosition: true });
   assert.deepEqual([await repo.positionOf(one), await k.trail(one)], [before.position, before.trail], 'the position it has stays until a new one comes');
   assert.equal(await repo.get(open), null, 'the open row is gone');
+  assert.equal((await repo.get(theirs)).status, 'open', 'another person\'s is not');
 
   await k.yes('armed', repo.armPosition(two, ABDUL));
   assert.equal((await repo.get(one)).awaitingPosition, false, 'the other tag stopped waiting');
@@ -379,6 +460,14 @@ it('positionWait · openedToday: any row of the person in the last 12 hours, and
   assert.equal(await today(), false, 'at the end');
   await repo.openWait(ABDUL);
   assert.equal(await today(), true, 'an open row counts');
+
+  const old = await k.saved(BALA, { at: new Date(Date.now() - 2 * DAY) });
+  assert.equal(await today(BALA), false, 'a saved tag of two days ago');
+  await repo.armPosition(old, BALA);
+  await h.age(old, 'await_position_at', 5 * HOUR);
+  assert.deepEqual(await repo.positionWait(BALA), { open: false, armedId: null, takenId: null, openedToday: true }, 'until it waits for a new position, also when its half hour is over');
+  await repo.endWait(BALA);
+  assert.equal(await today(BALA), false);
 });
 
 it('positionWait is a read: it takes nothing', async (repo, h, k) => {
@@ -514,7 +603,7 @@ it('takePosition: what is not a position, a message or a time is turned down bef
   const wrong = {
     lat: [90.000001, -90.000001, 181, NaN, Infinity, '12.5', null, undefined],
     lng: [180.000001, -180.000001, NaN, -Infinity, '8.5', null, undefined],
-    accuracy: [-0.1, NaN, Infinity, '12'],
+    accuracy: [-0.1, NaN, Infinity, 1e39, '12'],
     messageId: [0, -1, 1.5, NaN, '901', null, undefined],
     at: [new Date(NaN), 'yesterday', '', 1767225600, null, undefined],
   };
@@ -528,12 +617,15 @@ it('takePosition: what is not a position, a message or a time is turned down bef
 it('takePosition: the edges of the map, and an accuracy of nothing, zero, or many digits', async (repo, h, k) => {
   const { assert } = h;
   for (const [lat, lng, accuracy, kept] of [
-    [90, 180, 0, 0], [-90, -180, null, null], [0, 0, undefined, null], [-0.000001, 0.0000001, 12.3456789, 12.345679],
+    [90, 180, 0, 0], [-90, -180, null, null], [0, 0, undefined, null], [1, 1, 1, 1],
+    [-0.000001, 0.0000001, 12.3456789, 12.345679], [0.1, -0.1, 100.0123457, 100.012344], // what a REAL column keeps of it
   ]) {
     const id = await k.saved(ABDUL, { lat, lng, accuracy });
     assert.deepEqual(await repo.positionOf(id), { lat, lng, accuracy: kept }, `${kept}`);
     assert.equal((await repo.get(id)).accuracy, kept);
   }
+  const zero = await k.saved(ABDUL, { lat: -0, lng: -0, messageId: 1 });
+  assert.deepEqual(await repo.positionOf(zero), { lat: 0, lng: 0, accuracy: 17.5 }, 'a zero has no sign');
 });
 
 /* ── reads ─────────────────────────────────────────────────────────── */
@@ -679,6 +771,12 @@ it('the lists show eight at a time unless they are told otherwise', async (repo,
   for (const id of ids) await k.yes('approved', repo.approve(id, KRISHNA, { rev: await k.rev(id), categories: ['Chinos'] }));
   assert.deepEqual(page(await repo.placesList()), [8, 9]);
   assert.deepEqual((await repo.placesList({ offset: 8 })).rows.map((p) => p.id), [ids[8]]);
+
+  const lists = { mine: (o) => repo.mine(ABDUL, { statuses: ['approved'], ...o }), waiting: (o) => repo.waiting(o), placesList: (o) => repo.placesList(o) };
+  for (const [name, call] of Object.entries(lists)) {
+    for (const o of [{ limit: 0 }, { limit: 501 }, { limit: 1.5 }, { limit: '8' }, { offset: -1 }, { offset: 0.5 }]) await k.bad(`${name} ${JSON.stringify(o)}`, () => call(o));
+    assert.equal((await call({ limit: 500 })).rows.length, name === 'waiting' ? 0 : 9, `${name}: all of them on one page`);
+  }
 });
 
 it('counts: a person\'s tags by status; sendable = saved with a customer or a shop name', async (repo, h, k) => {
@@ -711,23 +809,35 @@ it('waiting, waitingCount: every waiting tag, the one sent first at the top', as
   assert.equal(await repo.waitingCount(), 3);
 });
 
+it('waiting, owed: tags that were sent together are in the order of their numbers, on every page', async (repo, h, k) => {
+  const { assert } = h;
+  const ids = [];
+  for (let i = 0; i < 4; i += 1) ids.push(await k.ready());
+  for (const id of [...ids].reverse()) await repo.setPlaceName(id, ABDUL, 'Main shop'); // the first is the one written last
+  assert.deepEqual((await repo.sendAll(ABDUL, OPTIONS)).map((t) => t.id), ids);
+  assert.deepEqual((await repo.waiting()).rows.map((t) => t.id), ids);
+  const pages = [];
+  for (const offset of [0, 1, 2, 3]) pages.push(...(await repo.waiting({ limit: 1, offset })).rows.map((t) => t.id));
+  assert.deepEqual(pages, ids, 'none twice, none left out');
+  assert.deepEqual((await repo.owed({ graceSec: 0 })).waiting.map((t) => t.id), ids);
+});
+
 it('savedCounts, unsentByPerson: who has unsent tags, how many, and since when', async (repo, h, k) => {
   const { assert } = h;
   assert.deepEqual([await repo.savedCounts(), await repo.unsentByPerson()], [[], []]);
   const ago = (hours) => new Date(Date.now() - hours * HOUR);
-  const young = await k.saved(ABDUL, { at: ago(3) });
-  const old = await k.ready(ABDUL, { at: ago(5) });
-  const one = await k.saved(BALA, { at: ago(4) });
-  for (const s of ['open', 'waiting', 'approved', 'rejected', 'removed']) await k.inStatus(s, BALA);
-  assert.deepEqual(await repo.savedCounts(), [{ by: ABDUL, n: 2 }, { by: BALA, n: 1 }], 'most first');
-  const people = (await repo.unsentByPerson()).sort((x, y) => x.by - y.by);
-  assert.deepEqual(people, [
-    { by: ABDUL, n: 2, oldestId: old, oldestAt: (await repo.get(old)).at },
-    { by: BALA, n: 1, oldestId: one, oldestAt: (await repo.get(one)).at },
-  ]);
-  await repo.del(old, ABDUL);
-  await repo.del(young, ABDUL);
-  assert.deepEqual(await repo.savedCounts(), [{ by: BALA, n: 1 }]);
+  const one = await k.saved(ABDUL, { at: ago(4) });
+  const admins = await k.saved(KRISHNA, { at: ago(1) });
+  const young = await k.saved(BALA, { at: ago(3) });
+  const old = await k.ready(BALA, { at: ago(5) });
+  const asOld = await k.saved(BALA, { at: (await repo.get(old)).at });
+  for (const s of ['open', 'waiting', 'approved', 'rejected', 'removed']) await k.inStatus(s, ABDUL);
+  await repo.setPlaceName(old, BALA, 'Main shop'); // written last, and still the older of the two
+  assert.deepEqual(await repo.savedCounts(), [{ by: BALA, n: 3 }, { by: KRISHNA, n: 1 }, { by: ABDUL, n: 1 }], 'most first, then by number: 777 before 4242');
+  const since = async (by, n, id) => ({ by, n, oldestId: id, oldestAt: (await repo.get(id)).at });
+  assert.deepEqual(await repo.unsentByPerson(), [await since(BALA, 3, old), await since(ABDUL, 1, one), await since(KRISHNA, 1, admins)], 'the one who waits longest first');
+  for (const id of [old, young, asOld]) await repo.del(id, BALA);
+  assert.deepEqual(await repo.savedCounts(), [{ by: KRISHNA, n: 1 }, { by: ABDUL, n: 1 }]);
 });
 
 it('placeCounts, placesOf: an approved tag is a place, and nothing else is', async (repo, h, k) => {
@@ -737,6 +847,7 @@ it('placeCounts, placesOf: an approved tag is a place, and nothing else is', asy
   const second = await k.own(KRISHNA);
   const other = await k.approved(BALA, { customer: DANJUMA });
   for (const s of ['saved', 'waiting', 'rejected', 'removed']) await k.inStatus(s, BALA);
+  await repo.claimTaggerTold(first); // written last, and still the older place
   assert.deepEqual(await repo.placeCounts(), { c1: 2, c2: 1 });
   const place = async (id) => {
     const t = await repo.get(id);
@@ -749,7 +860,7 @@ it('placeCounts, placesOf: an approved tag is a place, and nothing else is', asy
   assert.deepEqual((await repo.placesOf('c1')).map((p) => [p.decidedBy, p.ownAdmin, p.categories]),
     [[MUSA, false, ['Chinos', 'Senator']], [KRISHNA, true, ['Chinos']]]);
   assert.deepEqual((await repo.placesOf('c2')).map((p) => p.id), [other]);
-  assert.deepEqual(await repo.placesOf('c9'), [], 'a customer with no place');
+  for (const nobody of ['c9', '', ' ', null, undefined]) assert.deepEqual(await repo.placesOf(nobody), [], 'a customer with no place, or no customer');
 });
 
 it('placesList: each filter alone and together, by the customer\'s name, then the older place', async (repo, h, k) => {
@@ -760,16 +871,21 @@ it('placesList: each filter alone and together, by the customer\'s name, then th
   const bello2 = await k.approved(ABDUL, { categories: ['Senator'] });
   const zed = await k.approved(ABDUL, { customer: { customerId: 'c4', customerName: 'Zed_Tex' }, categories: ['Senator'] });
   const zedB = await k.approved(ABDUL, { customer: { customerId: 'c5', customerName: 'Zed Tex' }, categories: ['Senator'] });
+  const noName = await k.approved(ABDUL, { customer: { customerId: 'c6' }, categories: ['Lace'], options: ['Lace'] });
+  const noName2 = await k.approved(ABDUL, { customer: { customerId: 'c0', customerName: null }, categories: ['Lace'], options: ['Lace'] });
   for (const s of ['saved', 'waiting', 'rejected', 'removed']) await k.inStatus(s, BALA);
+  await repo.claimTaggerTold(bello); await repo.claimTaggerTold(noName); // written last
   const ids = async (o) => { const r = await repo.placesList(o); return [r.rows.map((p) => p.id), r.total]; };
-  assert.deepEqual(await ids(), [[small, bello, bello2, danjuma, zedB, zed], 6], 'capitals do not matter; the same on every server');
-  assert.deepEqual(await ids({ limit: 2, offset: 1 }), [[bello, bello2], 6]);
+  assert.deepEqual(await ids(), [[small, bello, bello2, danjuma, zedB, zed, noName, noName2], 8],
+    'capitals do not matter, a customer whose name is not known is last; the same on every server');
+  assert.deepEqual(await ids({ limit: 2, offset: 1 }), [[bello, bello2], 8]);
   assert.deepEqual(await ids({ customerId: 'c1' }), [[bello, bello2], 2]);
   assert.deepEqual(await ids({ category: 'Chinos' }), [[bello, danjuma], 2]);
   assert.deepEqual(await ids({ by: Number(BALA) }), [[small, bello], 2]);
   assert.deepEqual(await ids({ customerId: 'c1', category: 'Chinos', by: BALA }), [[bello], 1]);
   assert.deepEqual(await ids({ customerId: 'c1', category: 'Chinos', by: ABDUL }), [[], 0]);
   assert.deepEqual(await ids({ category: 'Chin' }), [[], 0], 'a whole name, not a part of one');
+  for (const nothing of ['', null, undefined]) assert.equal((await ids({ customerId: nothing, category: nothing, by: nothing }))[1], 8, 'an empty filter is none');
   const [row] = (await repo.placesList({ customerId: 'c2' })).rows;
   const [place] = await repo.placesOf('c2');
   assert.deepEqual(row, { ...place, ...DANJUMA }, 'a row of placesOf, plus the customer');
@@ -778,16 +894,22 @@ it('placesList: each filter alone and together, by the customer\'s name, then th
 it('placeSummary: the places in figures, each list most first, then by name', async (repo, h, k) => {
   const { assert } = h;
   assert.deepEqual(await repo.placeSummary(), { total: 0, byCustomer: [], byCategory: [], byPerson: [] });
-  await k.approved(ABDUL, { customer: DANJUMA, categories: ['Senator', 'Chinos'] });
-  await k.approved(ABDUL, { customer: { customerId: 'c3', customerName: 'Alhaji Sani' }, categories: ['Chinos'] });
-  await k.approved(BALA, { categories: ['Cashmere'] });
-  await k.approved(ABDUL, { categories: ['Chinos'] });
+  const options = [...OPTIONS, 'Lace', 'Atiku'];
+  const first = await k.approved(BALA, { categories: ['Senator', 'Lace'], options });
+  await k.approved(BALA, { customer: DANJUMA, categories: ['Senator', 'Chinos'] });
+  await k.approved(BALA, { customer: { customerId: 'c3', customerName: 'Alhaji Sani' }, categories: ['Atiku', 'Senator'], options });
+  await k.approved(ABDUL, { customer: { ...BELLO, customerName: 'Bello & Sons' }, categories: ['Cashmere', 'Lace'], options });
+  await k.own(KRISHNA, { customer: { customerId: 'c6' } });
   for (const s of ['saved', 'waiting', 'rejected', 'removed']) await k.inStatus(s, BALA);
+  await repo.claimTaggerTold(first); // written last
   assert.deepEqual(await repo.placeSummary(), {
-    total: 4,
-    byCustomer: [{ ...BELLO, n: 2 }, { customerId: 'c3', customerName: 'Alhaji Sani', n: 1 }, { ...DANJUMA, n: 1 }],
-    byCategory: [{ category: 'Chinos', n: 3 }, { category: 'Cashmere', n: 1 }, { category: 'Senator', n: 1 }],
-    byPerson: [{ by: ABDUL, n: 3 }, { by: BALA, n: 1 }],
+    total: 5,
+    byCustomer: [
+      { customerId: 'c1', customerName: 'Bello & Sons', n: 2 }, // as the newest of its places names it
+      { customerId: 'c3', customerName: 'Alhaji Sani', n: 1 }, { ...DANJUMA, n: 1 }, { customerId: 'c6', customerName: null, n: 1 },
+    ],
+    byCategory: [{ category: 'Senator', n: 3 }, { category: 'Chinos', n: 2 }, { category: 'Lace', n: 2 }, { category: 'Atiku', n: 1 }, { category: 'Cashmere', n: 1 }],
+    byPerson: [{ by: BALA, n: 3 }, { by: KRISHNA, n: 1 }, { by: ABDUL, n: 1 }],
   });
 });
 
@@ -795,7 +917,8 @@ it('owed: a card or a notice nobody was sent, after the grace, until it is claim
   const { assert } = h;
   const owed = async (o) => {
     const r = await repo.owed(o);
-    assert.deepEqual(Object.keys(r).sort(), ['decided', 'own', 'waiting']);
+    assert.deepEqual(Object.keys(r).sort(), ['cardsLeft', 'decided', 'own', 'waiting']);
+    assert.deepEqual(r.cardsLeft, [], 'no message of any of them is on record');
     return { waiting: r.waiting.map((t) => t.id), own: r.own.map((t) => t.id), decided: r.decided.map((t) => t.id) };
   };
   const sent = await k.waiting();
@@ -805,13 +928,16 @@ it('owed: a card or a notice nobody was sent, after the grace, until it is claim
   const no = await k.rejected();
   const yes = await k.approved(BALA);
   const gone = await k.removed();
+  const ownGone = await k.own(KRISHNA);
+  await repo.remove(ownGone, MUSA, 'Closed');
   await k.ready(); await repo.openWait(BALA);
   assert.deepEqual(await owed(), { waiting: [], own: [], decided: [] }, 'a moment ago: somebody is still sending them');
 
-  for (const [id, field] of [[sent, 'sent_at'], [own, 'decided_at'], [no, 'decided_at'], [gone, 'decided_at']]) await h.age(id, field, 120 * SECOND - INSIDE);
+  const aged = [[sent, 'sent_at'], ...[own, no, gone, ownGone].map((id) => [id, 'decided_at'])];
+  for (const [id, field] of aged) await h.age(id, field, 120 * SECOND - INSIDE);
   assert.deepEqual(await owed(), { waiting: [], own: [], decided: [] }, 'within the grace of two minutes');
   assert.deepEqual(await owed({ graceSec: 60 }), { waiting: [sent], own: [own], decided: [no] }, 'a shorter grace');
-  for (const [id, field] of [[sent, 'sent_at'], [own, 'decided_at'], [no, 'decided_at'], [gone, 'decided_at']]) await h.age(id, field, INSIDE);
+  for (const [id, field] of aged) await h.age(id, field, INSIDE);
   assert.deepEqual(await owed(), { waiting: [sent], own: [own], decided: [no] }, 'after it');
   for (const [id, field] of [[sentOld, 'sent_at'], [ownOld, 'decided_at'], [yes, 'decided_at']]) await h.age(id, field, HOUR);
   assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [ownOld, own], decided: [yes, no] }, 'the oldest first; a removed place is owed nothing');
@@ -825,6 +951,62 @@ it('owed: a card or a notice nobody was sent, after the grace, until it is claim
   assert.deepEqual(await owed(), { waiting: [sentOld, sent], own: [own], decided: [yes, no] }, 'given back, it is owed again');
 });
 
+it('owed · waiting: marked as told and no message of it on record after ten minutes: it is owed again', async (repo, h, k) => {
+  const { assert } = h;
+  const owed = async () => (await repo.owed()).waiting.map((t) => t.id);
+  const ids = {};
+  for (const kind of ['nothing', 'n', 'b', 'o', 'm']) {
+    ids[kind] = await k.waiting();
+    await h.age(ids[kind], 'sent_at', HOUR);
+  }
+  const all = Object.values(ids);
+  assert.deepEqual(await repo.claimAdminsTold(all), all);
+  for (const kind of ['n', 'b', 'o', 'm']) await repo.addAdminCard(ids[kind], { a: KRISHNA, m: 21, k: kind });
+  await repo.addAdminCard(ids.b, { a: MUSA, m: 22, k: 'o' });
+  assert.deepEqual(await owed(), [], 'a moment ago: somebody is still sending them');
+  for (const id of all) await h.age(id, 'admins_told_at', 10 * MINUTE - INSIDE);
+  assert.deepEqual(await owed(), [], 'within ten minutes');
+  for (const id of all) await h.age(id, 'admins_told_at', INSIDE);
+  assert.deepEqual(await owed(), [ids.nothing, ids.o, ids.m], 'a notice (n) or the one message about several tags (b) is what an admin was told by');
+  await repo.forgetAdminCards(ids.n, [{ a: KRISHNA, m: 21, k: 'n' }]);
+  assert.deepEqual(await owed(), [ids.nothing, ids.n, ids.o, ids.m]);
+  const sent = await k.waiting();
+  await repo.claimAdminsTold([sent]);
+  await h.age(sent, 'admins_told_at', HOUR);
+  assert.deepEqual(await owed(), [ids.nothing, ids.n, ids.o, ids.m], 'never within the grace of its sending');
+  for (const id of all) await k.yes('decided', repo.reject(id, MUSA, 'Not a shop'));
+  assert.deepEqual(await owed(), [], 'a decided tag waits for nobody');
+});
+
+it('owed · cardsLeft: a decided tag with messages on record that nobody closed', async (repo, h, k) => {
+  const { assert } = h;
+  const left = async (o) => (await repo.owed(o)).cardsLeft.map((t) => t.id);
+  const card = { a: KRISHNA, m: 21, k: 'm' };
+  const ids = {};
+  for (const s of STATUSES.slice(2)) {
+    ids[s] = await k.inStatus(s);
+    await k.yes(s, repo.addAdminCard(ids[s], card));
+  }
+  ids.own = await k.own(MUSA);
+  await k.yes('an own save', repo.addAdminCard(ids.own, card));
+  const bare = await k.approved();
+  const decided = [ids.approved, ids.rejected, ids.removed, ids.own];
+  assert.deepEqual(await left(), [], 'a moment ago: they are being closed');
+  assert.deepEqual(await left({ graceSec: 0 }), decided, 'whatever was decided; not a tag that waits, and not one with nothing on record');
+  for (const id of [...decided, bare]) await h.age(id, 'decided_at', 120 * SECOND - INSIDE);
+  assert.deepEqual(await left(), [], 'within the grace of two minutes');
+  for (const id of [...decided, bare]) await h.age(id, 'decided_at', INSIDE);
+  await h.age(ids.own, 'decided_at', HOUR);
+  assert.deepEqual(await left(), [ids.own, ids.approved, ids.rejected, ids.removed], 'the oldest decision first');
+  assert.deepEqual((await repo.owed()).cardsLeft[0], await repo.get(ids.own), 'tag views');
+  await repo.claimTaggerTold(ids.approved);
+  await repo.claimAdminsTold([ids.own]);
+  assert.equal((await left()).length, 4, 'whoever was told: it is the messages that count');
+  await repo.forgetAdminCards(ids.own, [card]);
+  await repo.forgetAdminCards(ids.removed, [card]);
+  assert.deepEqual(await left(), [ids.approved, ids.rejected]);
+});
+
 it('owed: at most fifty of each, the oldest', async (repo, h, k) => {
   const { assert } = h;
   const ids = [];
@@ -833,9 +1015,13 @@ it('owed: at most fifty of each, the oldest', async (repo, h, k) => {
   const r = await repo.owed({ graceSec: 0 });
   assert.equal(r.waiting.length, 50);
   assert.deepEqual(r.waiting.map((t) => t.id), [ids[51], ...ids.slice(0, 49)]);
-  for (const id of ids) await repo.reject(id, KRISHNA, 'Not a shop');
+  for (const id of ids) {
+    await repo.addAdminCard(id, { a: KRISHNA, m: 21, k: 'n' });
+    await repo.reject(id, KRISHNA, 'Not a shop');
+  }
   await h.age(ids[51], 'decided_at', HOUR);
-  assert.deepEqual((await repo.owed({ graceSec: 0 })).decided.map((t) => t.id), [ids[51], ...ids.slice(0, 49)]);
+  const after = await repo.owed({ graceSec: 0 });
+  for (const list of ['decided', 'cardsLeft']) assert.deepEqual(after[list].map((t) => t.id), [ids[51], ...ids.slice(0, 49)], list);
 });
 
 it('snapshotRows: every waiting and approved tag; a rejected or removed one for 30 days; never a position', async (repo, h, k) => {
@@ -875,6 +1061,9 @@ it('snapshotRows: every waiting and approved tag; a rejected or removed one for 
   assert.deepEqual(await ids({ decidedDays: 29 }), [waiting, place, alone], 'a shorter one');
   assert.deepEqual((await repo.snapshotRows({ nearM: 11 })).map((r) => [r.id, r.nearM, r.nearId]),
     [[waiting, null, null], [place, null, null], [alone, null, null], [noNow, null, null], [goneNow, 8, place]], 'a smaller circle');
+  assert.deepEqual((await repo.snapshotRows({ nearM: 12 })).map((r) => r.nearM), [12, 12, null, null, 8], 'exactly as far');
+  for (const [customerId, at, m] of [['c5', 2000, 50], ['c6', 3000, 51]]) for (const there of [at, at + m]) await k.approved(BALA, { customer: { customerId }, ...north(there) });
+  assert.deepEqual((await repo.snapshotRows()).slice(5).map((r) => r.nearM), [50, 50, null, null], 'fifty metres unless it is told otherwise');
 });
 
 it('snapshotRows: near = the nearest OTHER approved or waiting tag of the same customer', async (repo, h, k) => {
@@ -920,6 +1109,10 @@ it('setCustomer and setShop: one or the other, never both; each counts the tag u
   await k.only(id, empty, { shopName: 'x'.repeat(80), shopKind: 'later', rev: 4 });
   await k.yes('a customer again', repo.setCustomer(id, ABDUL, BELLO));
   await k.only(id, empty, { ...BELLO, rev: 5 }, 'the typed name is dropped');
+  for (const [i, customerName] of ['', null, undefined].entries()) {
+    await k.yes('a customer whose name is not known', repo.setCustomer(id, ABDUL, { customerId: 'c6', customerName }));
+    await k.only(id, empty, { customerId: 'c6', rev: 6 + i });
+  }
 
   const before = await k.all(id);
   for (const customerId of ['', '   ', null, undefined, {}]) await k.bad(`customerId = ${JSON.stringify(customerId)}`, () => repo.setCustomer(id, ABDUL, { customerId, customerName: 'x' }));
@@ -938,7 +1131,7 @@ it('setPlaceName: up to 60 characters; an empty one takes it off', async (repo, 
   await k.yes('sixty', repo.setPlaceName(id, ABDUL, 'y'.repeat(60)));
   await k.bad('sixty-one', () => repo.setPlaceName(id, ABDUL, 'y'.repeat(61)));
   await k.only(id, empty, { placeName: 'y'.repeat(60), rev: 2 });
-  for (const [i, nothing] of ['', '   ', null].entries()) {
+  for (const [i, nothing] of ['', '   ', null, undefined].entries()) {
     await repo.setPlaceName(id, ABDUL, 'Main shop');
     await k.yes('taken off', repo.setPlaceName(id, ABDUL, nothing));
     await k.only(id, empty, { placeName: null, rev: 4 + 2 * i });
@@ -1004,7 +1197,14 @@ it('setUi: message ids on a tag of any status; a key given as null is taken off;
   }
   assert.equal(await repo.setUi(999, { card: 1 }), false, 'no such tag');
   const id = await k.saved();
-  for (const ui of [null, 'x', [1], { lat: 1 }, { pos: { longitude: 1 } }]) await k.bad(`ui = ${JSON.stringify(ui)}`, () => repo.setUi(id, ui));
+  await k.yes('a null inside is taken off too, but not out of a list', repo.setUi(id, { a: { b: null, c: [null, 1, { d: null }] } }));
+  assert.deepEqual((await repo.get(id)).ui, { a: { c: [null, 1, {}] } });
+  await k.yes('a key is replaced whole', repo.setUi(id, { a: { e: 1 } }));
+  assert.deepEqual((await repo.get(id)).ui, { a: { e: 1 } });
+  const loop = {}; loop.self = loop;
+  const wrong = [null, 'x', [1], new Date(), { lat: 1 }, { pos: { longitude: 1 } }, { list: [{ lng: 1 }] }, { long: 'x'.repeat(3990) }, { big: 1n }, loop];
+  for (const [i, ui] of wrong.entries()) await k.bad(`ui number ${i}`, () => repo.setUi(id, ui));
+  await k.yes('just short enough', repo.setUi(id, { a: 'x'.repeat(3992) }));
 });
 
 /* ── the moves ─────────────────────────────────────────────────────── */
@@ -1055,6 +1255,9 @@ it('sendAll: every saved tag of the person that can be sent, and only those', as
   await k.bad('no list', () => repo.sendAll(ABDUL, []));
 });
 
+/** Ticks that are no list of names. */
+const NO_LIST = [undefined, null, 'Chinos', [7], ['Chinos', null], Array.from({ length: 25 }, (_, i) => `n${i}`)];
+
 it('ownSave: an admin\'s own tag is a place at once', async (repo, h, k) => {
   const { assert } = h;
   const id = await k.ready(KRISHNA);
@@ -1064,7 +1267,8 @@ it('ownSave: an admin\'s own tag is a place at once', async (repo, h, k) => {
   await k.refused('a category that was not offered', id, () => repo.ownSave(id, KRISHNA, ['Chinos', 'Lace']));
   await k.refused('an empty category', id, () => repo.ownSave(id, KRISHNA, ['']));
   await k.refused('somebody else\'s tag', id, () => repo.ownSave(id, MUSA, ['Chinos']));
-  await k.yes('saved', repo.ownSave(id, Number(KRISHNA), ['Senator', 'Chinos']));
+  for (const list of NO_LIST) await k.bad(`categories = ${JSON.stringify(list)}`, () => repo.ownSave(id, KRISHNA, list));
+  await k.yes('saved', repo.ownSave(id, Number(KRISHNA), ['Senator', 'Chinos', 'Senator']));
   await k.only(id, before, {
     status: 'approved', rev: before.rev + 1, ownAdmin: true, decidedBy: KRISHNA, decidedAt: k.NOW,
     categories: ['Senator', 'Chinos'], awaitingPosition: false,
@@ -1098,6 +1302,13 @@ it('name: the customer of a waiting tag, only while it is still the one on the n
     ['named', ABDUL, { customer_id: 'c1', was: null }], ['named', MUSA, { customer_id: 'c2', was: 'c1' }],
   ]);
   await k.bad('no customer', () => repo.name(id, MUSA, { customerId: '', customerName: 'x', was: 'c2' }));
+  for (const shown of [{ was: '' }, {}]) {
+    const bare = await k.saved();
+    await repo.setShop(bare, ABDUL, { shopName: 'Green gate', shopKind: 'later' });
+    await repo.send(bare, ABDUL, OPTIONS);
+    await k.yes('the screen showed no customer', repo.name(bare, MUSA, { ...BELLO, ...shown }));
+    await k.refused('and now it has one', bare, () => repo.name(bare, MUSA, { ...DANJUMA, ...shown }));
+  }
 });
 
 it('approve: another admin, the tag as the card showed it, and categories that were offered', async (repo, h, k) => {
@@ -1111,7 +1322,9 @@ it('approve: another admin, the tag as the card showed it, and categories that w
   await k.refused('no category', id, () => repo.approve(id, KRISHNA, { rev, categories: [] }));
   await k.refused('a category that was not offered', id, () => repo.approve(id, KRISHNA, { rev, categories: ['Chinos', 'Lace'] }));
   await k.refused('an empty category', id, () => repo.approve(id, KRISHNA, { rev, categories: [''] }));
-  await k.yes('approved', repo.approve(id, KRISHNA, { rev, categories: ['Senator', 'Cashmere'] }));
+  for (const list of NO_LIST) await k.bad(`categories = ${JSON.stringify(list)}`, () => repo.approve(id, KRISHNA, { rev, categories: list }));
+  for (const r of [-1, 1.5, '2', 2147483648, null, undefined]) await k.bad(`rev = ${r}`, () => repo.approve(id, KRISHNA, { rev: r, categories: ['Chinos'] }));
+  await k.yes('approved, a category that was given twice once', repo.approve(id, KRISHNA, { rev, categories: ['Senator', 'Cashmere', 'Senator'] }));
   await k.only(id, before, {
     status: 'approved', rev: rev + 1, decidedBy: KRISHNA, decidedAt: k.NOW, categories: ['Senator', 'Cashmere'],
   });
@@ -1201,6 +1414,7 @@ it('reassignCustomer: every tag of a merged customer follows, whatever its statu
   assert.equal(await repo.reassignCustomer('c1', 'c7', 'Bello & Sons'), 0, 'nobody is left');
   await k.bad('from nobody', () => repo.reassignCustomer('', 'c7', 'x'));
   await k.bad('to nobody', () => repo.reassignCustomer('c7', ' ', 'x'));
+  await k.bad('to itself', () => repo.reassignCustomer('c7', 'c7', 'x'));
 });
 
 /* ── one line, and nothing beside it ───────────────────────────────── */
@@ -1262,6 +1476,7 @@ it('no such tag: every answer and every move is refused, and no row appears', as
   assert.equal(await repo.remove(none, KRISHNA, 'Closed'), false);
   assert.equal(await repo.remind(none, ABDUL), false);
   assert.equal(await repo.addAdminCard(none, { a: KRISHNA, m: 1, k: 'n' }), false);
+  assert.equal(await repo.forgetAdminCards(none, [{ a: KRISHNA, m: 1, k: 'n' }]), false);
   assert.deepEqual([await repo.claimAdminsTold([none]), await repo.releaseAdminsTold([none])], [[], 0]);
   assert.deepEqual([await repo.claimTaggerTold(none), await repo.releaseTaggerTold(none)], [false, false]);
   assert.deepEqual([await k.all(id), (await h.events()).length, await repo.get(none)], [before, 1, null]);
@@ -1307,7 +1522,7 @@ it('addAdminCard: every admin\'s message is added, in order, on a tag of any sta
   const { assert } = h;
   const id = await k.waiting();
   const before = await repo.get(id);
-  const cards = [{ a: KRISHNA, m: 21, k: 'n' }, { a: MUSA, m: 22, k: 'n' }, { a: KRISHNA, m: 23, k: 'm' }, { a: KRISHNA, m: 24, k: 'o' }];
+  const cards = [{ a: KRISHNA, m: 21, k: 'n' }, { a: MUSA, m: 22, k: 'b' }, { a: KRISHNA, m: 23, k: 'm' }, { a: KRISHNA, m: 24, k: 'o' }];
   for (const c of cards) await k.yes('added', repo.addAdminCard(id, c));
   await k.only(id, before, { adminCards: cards });
   await repo.approve(id, KRISHNA, { rev: before.rev, categories: ['Chinos'] });
@@ -1318,15 +1533,48 @@ it('addAdminCard: every admin\'s message is added, in order, on a tag of any sta
   }
 });
 
+it('forgetAdminCards: these messages leave the record, and only these', async (repo, h, k) => {
+  const { assert } = h;
+  const id = await k.waiting();
+  const other = await k.waiting();
+  const before = await repo.get(id);
+  const [n, b, m, o] = [{ a: KRISHNA, m: 21, k: 'n' }, { a: MUSA, m: 22, k: 'b' }, { a: KRISHNA, m: 23, k: 'm' }, { a: KRISHNA, m: 24, k: 'o' }];
+  for (const c of [n, b, m, o]) await repo.addAdminCard(id, c);
+  await repo.addAdminCard(other, n);
+  const left = async () => (await repo.get(id)).adminCards;
+
+  await k.yes('nothing to forget', repo.forgetAdminCards(id, []));
+  await k.yes('another admin\'s, another message, another kind', repo.forgetAdminCards(id, [{ ...n, a: MUSA }, { ...n, m: 22 }, { ...n, k: 'o' }, { ...b, k: 'n' }]));
+  await k.only(id, before, { adminCards: [n, b, m, o] }, 'all three must be the same');
+  await repo.addAdminCard(id, { a: MUSA, m: 25, k: 'o' }); // an admin taps while the earlier messages are being closed
+  await k.yes('two of them, and one that is not there', repo.forgetAdminCards(id, [{ ...m, a: Number(KRISHNA) }, n, { a: MUSA, m: 99, k: 'o' }]));
+  await k.only(id, before, { adminCards: [b, o, { a: MUSA, m: 25, k: 'o' }] }, 'the others stay, in their order');
+  assert.deepEqual((await repo.get(other)).adminCards, [n], 'another tag\'s are not touched');
+
+  await k.yes('decided', repo.reject(id, KRISHNA, 'Not a shop'));
+  await k.yes('the rest, as the tag view gives them', repo.forgetAdminCards(id, await left()));
+  assert.deepEqual(await left(), []);
+  await k.yes('nothing is on record', repo.forgetAdminCards(id, [n]));
+  await k.yes('and a message can be recorded again', repo.addAdminCard(id, n));
+  assert.deepEqual(await left(), [n]);
+  assert.equal(await repo.forgetAdminCards(999, [n]), false, 'no such tag');
+  for (const list of [undefined, null, n, 'n', [null], [{ ...n, k: 'x' }], [{ a: KRISHNA, m: 21 }], [{ ...n, m: 0 }], [n, { ...n, m: '21' }], [{ ...n, a: 'Musa' }]]) {
+    await k.bad(JSON.stringify(list), () => repo.forgetAdminCards(id, list));
+  }
+  assert.deepEqual(await left(), [n]);
+});
+
 it('claimAdminsTold, releaseAdminsTold: each tag is claimed once, until it is given back', async (repo, h, k) => {
   const { assert } = h;
   const a = await k.waiting();
   const b = await k.waiting();
   const c = await k.waiting();
+  await repo.setUi(a, { card: 1 }); // the first is the one written last
   const before = await repo.get(a);
   assert.deepEqual(await repo.claimAdminsTold([b, a]), [a, b]);
   await k.only(a, before, { adminsToldAt: k.NOW });
   assert.equal((await repo.get(c)).adminsToldAt, null, 'only the tags that were asked for');
+  assert.equal(await repo.releaseAdminsTold([c]), 0, 'nobody holds it: there is nothing to give back');
   assert.deepEqual(await repo.claimAdminsTold([a, b, c, 999]), [c], 'the ones somebody holds are left out');
   assert.deepEqual(await repo.claimAdminsTold([a]), []);
   assert.deepEqual(await repo.claimAdminsTold([]), []);
@@ -1335,11 +1583,16 @@ it('claimAdminsTold, releaseAdminsTold: each tag is claimed once, until it is gi
   assert.equal(await repo.releaseAdminsTold([]), 0);
   assert.deepEqual(await repo.claimAdminsTold([a, b]), [a]);
   k.fresh((await repo.get(b)).adminsToldAt, 'adminsToldAt');
+  for (const list of [a, String(a), null, undefined, {}]) {
+    await k.bad(`claim ${JSON.stringify(list)}`, () => repo.claimAdminsTold(list));
+    await k.bad(`release ${JSON.stringify(list)}`, () => repo.releaseAdminsTold(list));
+  }
 });
 
 it('claimTaggerTold, releaseTaggerTold: once, until it is given back', async (repo, h, k) => {
   const id = await k.approved();
   const before = await repo.get(id);
+  await k.refused('nobody holds it: there is nothing to give back', id, () => repo.releaseTaggerTold(id));
   await k.yes('claimed', repo.claimTaggerTold(id));
   await k.only(id, before, { taggerToldAt: k.NOW });
   await k.refused('somebody holds it', id, () => repo.claimTaggerTold(id));
@@ -1416,7 +1669,7 @@ it('what is not an id is turned down before any statement, in every function tha
   const id = await k.waiting();
   const before = await k.all(id);
   const people = {
-    openWait: (x) => repo.openWait(x), armPosition: (x) => repo.armPosition(id, x), positionWait: (x) => repo.positionWait(x),
+    openWait: (x) => repo.openWait(x), endWait: (x) => repo.endWait(x), armPosition: (x) => repo.armPosition(id, x), positionWait: (x) => repo.positionWait(x),
     takePosition: (x) => k.take(x), mine: (x) => repo.mine(x, { statuses: ['saved'] }), counts: (x) => repo.counts(x),
     setCustomer: (x) => repo.setCustomer(id, x, BELLO), setShop: (x) => repo.setShop(id, x, { shopName: 'a', shopKind: 'new' }),
     setPlaceName: (x) => repo.setPlaceName(id, x, 'a'), setOptions: (x) => repo.setOptions(id, x, OPTIONS),
@@ -1424,7 +1677,7 @@ it('what is not an id is turned down before any statement, in every function tha
     sendAll: (x) => repo.sendAll(x, OPTIONS), ownSave: (x) => repo.ownSave(id, x, ['Chinos']),
     name: (x) => repo.name(id, x, { ...DANJUMA, was: 'c1' }), approve: (x) => repo.approve(id, x, { rev: 2, categories: ['Chinos'] }),
     reject: (x) => repo.reject(id, x, 'a'), remove: (x) => repo.remove(id, x, 'a'), remind: (x) => repo.remind(id, x),
-    addAdminCard: (x) => repo.addAdminCard(id, { a: x, m: 1, k: 'n' }),
+    addAdminCard: (x) => repo.addAdminCard(id, { a: x, m: 1, k: 'n' }), forgetAdminCards: (x) => repo.forgetAdminCards(id, [{ a: x, m: 1, k: 'n' }]),
   };
   for (const [name, call] of Object.entries(people)) {
     for (const x of ['', 'abc', '0', '0777', '-5', '7 7', '12345678901234567890', 0, -5, 1.5, NaN, null, undefined, {}]) {
@@ -1434,13 +1687,79 @@ it('what is not an id is turned down before any statement, in every function tha
   const tags = {
     get: (x) => repo.get(x), positionOf: (x) => repo.positionOf(x), near: (x) => repo.near(x, 50), setUi: (x) => repo.setUi(x, { a: 1 }),
     del: (x) => repo.del(x, ABDUL), approve: (x) => repo.approve(x, KRISHNA, { rev: 2, categories: ['Chinos'] }),
-    claimAdminsTold: (x) => repo.claimAdminsTold([x]), claimTaggerTold: (x) => repo.claimTaggerTold(x),
+    claimAdminsTold: (x) => repo.claimAdminsTold([x]), claimTaggerTold: (x) => repo.claimTaggerTold(x), forgetAdminCards: (x) => repo.forgetAdminCards(x, []),
   };
   for (const [name, call] of Object.entries(tags)) {
     for (const x of ['', 'abc', 0, -1, 1.5, NaN, null, undefined]) await k.bad(`${name}: the tag ${JSON.stringify(x)}`, () => call(x));
   }
   assert.deepEqual(await k.all(id), before);
   assert.equal((await h.events()).length, 2);
+});
+
+it('a window, a grace, a radius: a number from nothing up; anything else is turned down', async (repo, h, k) => {
+  const id = await k.waiting();
+  const takes = {
+    'positionWait, openMaxHours': (x) => repo.positionWait(ABDUL, { openMaxHours: x }),
+    'positionWait, replaceWindowMin': (x) => repo.positionWait(ABDUL, { replaceWindowMin: x }),
+    'takePosition, openMaxHours': (x) => k.take(ABDUL, { openMaxHours: x }),
+    'takePosition, replaceWindowMin': (x) => k.take(ABDUL, { replaceWindowMin: x }),
+    'near, withinM': (x) => repo.near(id, x), 'owed, graceSec': (x) => repo.owed({ graceSec: x }),
+    'snapshotRows, decidedDays': (x) => repo.snapshotRows({ decidedDays: x }), 'snapshotRows, nearM': (x) => repo.snapshotRows({ nearM: x }),
+    'remind, everyHours': (x) => repo.remind(id, ABDUL, { everyHours: x }),
+  };
+  for (const [what, call] of Object.entries(takes)) {
+    await call(0);
+    for (const x of [-1, NaN, Infinity, 1e12, '5']) await k.bad(`${what} = ${String(x)} (${typeof x})`, () => call(x));
+  }
+  for (const what of ['draftDays', 'openHours']) { // here nothing would be everything
+    for (const x of [0, -1, NaN, Infinity, 1e12, '5']) await k.bad(`sweep, ${what} = ${String(x)} (${typeof x})`, () => repo.sweep({ [what]: x }));
+  }
+});
+
+it('options that are given empty are the ones of a call without any', async (repo, h, k) => {
+  const { assert } = h;
+  const id = await k.waiting();
+  await k.rejected(ABDUL, north(3));
+  await k.saved(ABDUL, { at: new Date(Date.now() - 20 * DAY) });
+  for (const [name, args] of Object.entries({ positionWait: [ABDUL], owed: [], snapshotRows: [], waiting: [], placesList: [] })) {
+    const plain = await repo[name](...args);
+    for (const o of [{}, null]) assert.deepEqual(await repo[name](...args, o), plain, name);
+  }
+  assert.deepEqual(await repo.positionWait(ABDUL, { messageId: null }), await repo.positionWait(ABDUL), 'no message');
+  await k.yes('reminded', repo.remind(id, ABDUL, {}));
+  await k.refused('within twenty hours', id, () => repo.remind(id, ABDUL, null));
+  assert.equal((await repo.sweep({})).deleted.length, 1);
+});
+
+it('text and lists have an end: a long name of a customer is cut, the rest is turned down', async (repo, h, k) => {
+  const { assert } = h;
+  const id = await k.saved();
+  const long = (n) => 'z'.repeat(n);
+  await k.yes('200 characters', repo.setCustomer(id, ABDUL, { customerId: long(200), customerName: `${long(199)}🏪x` }));
+  const tag = await repo.get(id);
+  assert.deepEqual([tag.customerId, tag.customerName], [long(200), `${long(199)}🏪`], 'an emoji is one, and is not cut in half');
+  await k.bad('a longer id', () => repo.setCustomer(id, ABDUL, { customerId: long(201), customerName: 'x' }));
+  for (const customerName of [{}, [], true]) await k.bad(`customerName = ${JSON.stringify(customerName)}`, () => repo.setCustomer(id, ABDUL, { customerId: 'c1', customerName }));
+  await k.yes('sixty emoji', repo.setPlaceName(id, ABDUL, '🧵'.repeat(60)));
+  await k.yes('a shop that is called by a number', repo.setShop(id, ABDUL, { shopName: 37, shopKind: 'new' }));
+  assert.deepEqual([(await repo.get(id)).placeName, (await repo.get(id)).shopName], ['🧵'.repeat(60), '37']);
+
+  const ids = Array.from({ length: 1000 }, (_, i) => id + 1 + i);
+  assert.deepEqual([await repo.claimAdminsTold(ids), await repo.releaseAdminsTold(ids)], [[], 0]);
+  await k.bad('a thousand and one', () => repo.claimAdminsTold([id, ...ids]));
+  await k.bad('a thousand and one', () => repo.releaseAdminsTold([id, ...ids]));
+  assert.deepEqual(await repo.get(` ${id} `), await repo.get(id), 'a tag id may come as text: a button carries it so');
+});
+
+it('a call with arguments missing is turned down, or answered without them: it never breaks', async (repo, h) => {
+  const { assert } = h;
+  for (const [name, [, args]] of Object.entries(calls)) {
+    for (let n = 0; n < args.length; n += 1) {
+      const e = await repo[name](...args.slice(0, n)).then(() => null, (x) => x);
+      assert.ok(!e || (e.name === 'ShopTagError' && e.kind === 'bad_input'), `${name} with ${n} of ${args.length}: ${e && e.stack}`);
+    }
+  }
+  assert.deepEqual(await h.events(), []);
 });
 
 it('a name is a value, never a piece of SQL: quotes, signs, lines and emoji come back as they went in', async (repo, h, k) => {
@@ -1524,11 +1843,12 @@ const calls = {
   placesOf: ['read', ['c1'], 1],
   placesList: ['read', [], 2],
   placeSummary: ['read', [], 4],
-  owed: ['read', [], 3],
+  owed: ['read', [], 4],
   unsentByPerson: ['read', [], 1],
   snapshotRows: ['read', [], 1],
   everSent: ['read', [], 1],
   openWait: ['write', [ABDUL], 3],
+  endWait: ['write', [ABDUL], 3],
   armPosition: ['write', [1, ABDUL], 4],
   takePosition: ['write', [POSITION], null],
   setCustomer: ['write', [1, ABDUL, BELLO], 1],
@@ -1539,6 +1859,7 @@ const calls = {
   setUi: ['write', [1, { card: 11 }], 1],
   remind: ['write', [1, ABDUL], 1],
   addAdminCard: ['write', [1, { a: KRISHNA, m: 21, k: 'n' }], 1],
+  forgetAdminCards: ['write', [1, [{ a: KRISHNA, m: 21, k: 'n' }]], 1],
   claimAdminsTold: ['write', [[1, 2]], 1],
   releaseAdminsTold: ['write', [[1, 2]], 1],
   claimTaggerTold: ['write', [1], 1],
