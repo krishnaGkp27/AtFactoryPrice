@@ -56,6 +56,7 @@ const TYPED_STEPS = new Set(['who', 'shop_new', 'shop_later', 'place', 'an', 'tn
 const NAME_STEPS = new Set(['shop_new', 'shop_later', 'place']);
 const PER = cards.PER_PAGE;
 const FRESH_MS = 10 * 60 * 1000; // a position older than this is not "where you stand now"
+const TWICE_MS = 2 * 60 * 1000; // a second position this soon after a saved one is the same shop, shared twice
 /** How long the tile waits for a position, and a saved tag for a new one (both calls get these). */
 const WINDOWS = { openMaxHours: 12, replaceWindowMin: 30 };
 const CANCEL_RE = /^\/?cancel$/i;
@@ -81,7 +82,7 @@ const _screen1 = new Map();
 const _again = new Set();
 /** The receipt a person's last finished action left: a double tap is answered, never drawn over it. */
 const _ended = new Map();
-const ENDING = new Set(['s', 'os', 'sa', 'dy', 'wb']);
+const ENDING = new Set(['s', 'os', 'sa', 'sv', 'dy', 'wb']);
 /** What only an admin taps: a failure there is worded, and leads back, as an admin's. */
 const ADMIN_VERBS = new Set(['wl', 'wb', 'ao', 'av', 'ok', 'oy', 'ar', 'ax', 'an', 'ay']);
 /** One turn (a tap, a typed line, a position): `wrote` = the database took a write in it. */
@@ -200,7 +201,9 @@ async function guarded(bot, chatId, what, fn, { typed = false } = {}) {
   } catch (e) {
     logger.warn(`shopTagFlow ${what}: ${shopTags.reasonOf(e)}`);
     const admin = ADMIN_VERBS.has(String(what).replace(/^typed /, ''));
-    const line = cards.failed(failureLine(e, turn.wrote, typed, admin), { admin });
+    // the tile did not open: nothing of the person's was to be saved by that
+    const words = what === 'start' && isTagError(e) ? cards.NOT_AVAILABLE : failureLine(e, turn.wrote, typed, admin);
+    const line = cards.failed(words, { admin });
     await sayQuietly(bot, chatId, line.text, line.keyboard);
     return true;
   }
@@ -365,7 +368,9 @@ async function endWait(uid) {
  * waits for a position any more. Mark Attendance has a Share button with the same words: a position
  * meant for it must never become a shop tag. Costs nothing when no screen 1 is up; `sure` (Mark
  * Attendance) ends the wait in the database also when this process does not know of one (a
- * restart). Only Telegram is waited for, never the database, and never another turn.
+ * restart). Only Telegram is waited for, never the database, and never another turn. Screen 1 stands
+ * in the person's own chat only, wherever they tapped (a message number of it means another message
+ * in a group).
  */
 async function leaveTile(bot, chatId, userId, messageId = null, { sure = false } = {}) {
   const uid = String(userId);
@@ -375,23 +380,29 @@ async function leaveTile(bot, chatId, userId, messageId = null, { sure = false }
   endWait(uid);
   if (!up) return;
   try {
-    await takeScreen1Down(bot, chatId, uid, null, messageId);
-    await hideShareButton(bot, chatId);
+    await takeScreen1Down(bot, uid, uid, null, String(chatId) === uid ? messageId : null);
+    await hideShareButton(bot, uid);
   } catch (e) { logger.warn(`shopTagFlow: screen 1 could not be taken down: ${shopTags.reasonOf(e)}`); }
 }
 
 /**
- * A list opened from screen 1's own card: the Share line under it comes down and the button goes,
- * so the list is not followed by a button that belongs to the screen before it. (After a restart
- * the ids are not known here: the line then stays, and its button still starts a tag.)
+ * Screen 1's own card becomes something else (a list, a receipt, the menu): the Share line under it
+ * comes down, the button goes, and nothing waits for a position any more. After a restart only the
+ * row in the database knows the tile's messages; a card that is not the tile's changes nothing,
+ * unless the caller is `sure` (its own 🏠 Menu).
  */
-async function leaveScreen1(bot, chatId, uid, messageId) {
-  const ids = _screen1.get(uid) || [];
-  if (!messageId || !ids.includes(messageId)) return;
+async function leaveScreen1(bot, chatId, uid, messageId, { sure = false } = {}) {
+  let ids = _screen1.get(uid) || [];
+  let ended = false;
+  if (messageId && !ids.includes(messageId)) {
+    const kept = repo.available() ? await repo.endWait(uid, { screen: messageId }).catch(() => false) : false;
+    if (kept) { ids = kept; ended = true; }
+  }
+  if (!sure && (!messageId || !ids.includes(messageId))) return;
   _screen1.delete(uid);
   for (const m of ids) if (m !== messageId) await drop(bot, chatId, m);
   await hideShareButton(bot, chatId);
-  await endWait(uid); // its Share button is gone: a position that comes later is meant for something else
+  if (!ended) await endWait(uid); // its Share button is gone: a position that comes later is meant for something else
 }
 
 /** 📡 Share again was tapped and the person went on without it: its line and the Share button come down. */
@@ -506,7 +517,8 @@ async function handleLocation(bot, msg) {
 
 /**
  * A position nobody waited for, in one sentence. Shared twice on a slow network: the first one
- * counts. 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
+ * counts (a few minutes later it may be the NEXT shop, and the person must hear it was not taken).
+ * 📡 Share again was tapped more than half an hour ago: that tag keeps its position.
  */
 async function notUsedLine(uid) {
   const own = (await repo.mine(uid, { statuses: ['saved'], limit: 200 }).catch(() => ({ rows: [] }))).rows;
@@ -516,7 +528,7 @@ async function notUsedLine(uid) {
     return `📍 That came too late for ${cards.label(late.id)}: it keeps its first position. Open it under 🗂 My saved tags and tap 📡 Share again.`;
   }
   const last = own[0];
-  if (last && Date.now() - new Date(last.at).getTime() < FRESH_MS) return `📍 Your position is saved already (${cards.label(last.id)}).`;
+  if (last && Date.now() - new Date(last.at).getTime() < TWICE_MS) return `📍 Your position is saved already (${cards.label(last.id)}).`;
   return '📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.';
 }
 
@@ -658,12 +670,14 @@ async function afterSent(bot, chatId, p, tag, messageId) {
 /**
  * New shops were sent: 🆕 Add Prospect is offered to everyone who tags one (owner, 30-Dec-2026), not
  * only to those who hold the tile; the customer still needs an admin's approval. The names are looked
- * up first: one that is on the customer list is not "new", and nobody has to add it. Never throws.
+ * up first: one that is on the customer list is not "new", and nobody has to add it. A person with
+ * no customer list (a marketer, a salesman) is never asked whether the shop is new, so every name
+ * they type is looked up. Never throws.
  */
 async function offerProspects(bot, chatId, p, tags) {
-  const fresh = tags.filter((t) => !t.customerId && t.shopKind === 'new' && t.shopName);
-  if (!fresh.length) return;
   const canName = shopTags.hasCustomerList(p);
+  const fresh = tags.filter((t) => !t.customerId && t.shopName && (t.shopKind === 'new' || !canName));
+  if (!fresh.length) return;
   const { listed, unlisted } = await shopTags.splitListed(fresh);
   if (listed.length) {
     // a customer of another region is not on this person's list: an admin names it then (rule 19)
@@ -902,6 +916,9 @@ async function adminTag(bot, chatId, p, id, messageId, toast) {
     await dropMyMaps(bot, tag, p.id);
     const names = await shopTags.namesOfTag(tag, [], bot);
     await put(bot, chatId, { text: cards.decidedText(tag, names), keyboard: { inline_keyboard: [[backToList(p.id)]] } }, { messageId });
+    // it says who decided: nothing is left to close on it, and it may become the list next
+    const here = (tag.adminCards || []).filter((c) => c && String(c.a) === p.id && c.m === messageId);
+    if (here.length) await repo.forgetAdminCards(tag.id, here).catch(() => {});
     endStep(p.id);
     return null;
   }
@@ -1064,11 +1081,7 @@ async function handleCallback(bot, cq) {
         const tag = await repo.get(id).catch(() => null);
         if (tag && String(tag.by) === uid) await repo.setUi(id, { card: null }).catch(() => {});
       } else {
-        const ids = (_screen1.get(uid) || []).filter((m) => m !== messageId);
-        _screen1.delete(uid);
-        for (const m of ids) await drop(bot, chatId, m);
-        await hideShareButton(bot, chatId);
-        await endWait(uid);
+        await leaveScreen1(bot, chatId, uid, messageId, { sure: true });
       }
       endStep(uid);
     });
@@ -1163,6 +1176,7 @@ async function handleCallback(bot, cq) {
         await dropAck(bot, chatId, tag.ui && tag.ui.ack);
         await endShareAgain(bot, chatId, tag);
         await repo.setUi(id, { card: null, ack: null, kb: null, line: lineId }).catch(() => {});
+        _ended.set(uid, lineId); // a second tap opens no second tile
         thenHome = true;
         break;
       }

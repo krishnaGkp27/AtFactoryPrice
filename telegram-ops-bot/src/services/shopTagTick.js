@@ -159,8 +159,8 @@ async function tellDeleted(bot, draftDays) {
   for (const u of _untold) {
     const staff = await shopTags.stillStaff(u.tag.by);
     if (staff === false) continue; // the person left
+    if (staff === null) { again.push(u); continue; } // cannot be asked just now: no try is used up
     try {
-      if (staff === null) throw new Error('the staff list cannot be read');
       await bot.sendMessage(u.tag.by, cards.sweptNotice(u.tag, draftDays, { isAdmin: shopTags.isRailwayAdmin(u.tag.by) }), { reply_markup: { inline_keyboard: [] } });
     } catch (e) {
       logOnce(`a deleted tag's tagger was not told: ${shopTags.reasonOf(e)}`);

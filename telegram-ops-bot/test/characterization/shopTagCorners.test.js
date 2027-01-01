@@ -136,6 +136,21 @@ test('a marketer\'s waiting tag: no button that cannot work, and the card says w
   assert.deepEqual(card.rows.flat().map((b) => b.text), ['⬅ My sent tags']);
 });
 
+test('a tile tapped in a group: screen 1 goes in the person\'s own chat, and no message of the group is touched', async () => {
+  await tile(ABDUL);
+  const up = [...phones.get(ABDUL).keys()];
+  assert.equal(up.length, 2);
+  const before = bot.calls.length;
+  await controller.handleCallbackQuery(bot, { id: 'g1', data: 'act:my_requests', from: { id: Number(ABDUL) }, message: { chat: { id: -1001, type: 'supergroup' }, message_id: up[1] } });
+  const after = bot.calls.slice(before);
+  const gone = after.filter((c) => c.method === 'deleteMessage').map((c) => [String(c.args.chatId), c.args.messageId]);
+  assert.deepEqual(gone.slice(0, 2), up.map((m) => [ABDUL, m]));
+  assert.ok(!gone.some(([chat]) => chat === '-1001'), JSON.stringify(gone));
+  assert.deepEqual(reads(ABDUL), []);
+  await share(ABDUL);
+  assert.equal(repo._internals.rows().filter((r) => r.status === 'saved').length, 0, 'the tile was left');
+});
+
 test('the tagger looks for the customer while an admin names it: the tag is shown, not a list that only refuses', async () => {
   await tile(ABDUL); await share(ABDUL); await tap(ABDUL, '⏳ Add customer later'); await say(ABDUL, 'Blue gate'); await tap(ABDUL, '✅ Send for approval');
   await tile(ABDUL); await tap(ABDUL, '📨 My sent tags'); await tap(ABDUL, '👤 Name T-0001');
@@ -147,6 +162,27 @@ test('the tagger looks for the customer while an admin names it: the tag is show
   assert.ok(!card.rows.flat().some((b) => /Limited/.test(b.text)));
   await say(ABDUL, 'limited'); // the search is over: the line is the bot's own again
   assert.equal([...phones.get(ABDUL).values()].filter((m) => m.text.startsWith('⏳ Waiting for an admin')).length, 1);
+});
+
+test('a marketer types a shop nobody has on the list: 🆕 Add Prospect is offered; a name that is on it: an admin names it', async () => {
+  await tile(BALA); await share(BALA); await say(BALA, 'Blue gate, Kwari'); await tap(BALA, '✅ Send for approval');
+  assert.ok(reads(BALA).includes('🆕 "Blue gate, Kwari" is not on the customer list yet.\nAdd it as a prospect. Once an admin has approved that, an admin names the customer on T-0001.'));
+  const before = phones.get(BALA).size;
+  await tap(BALA, '🏪 Tag another shop'); await share(BALA); await say(BALA, 'bello fabrics'); await tap(BALA, '✅ Send for approval');
+  assert.ok(reads(BALA).includes('👤 "bello fabrics" is on the customer list already. An admin names it on T-0002.'));
+  assert.equal(reads(BALA).filter((x) => x.startsWith('🆕 "')).length, 1);
+  assert.ok(before > 0);
+});
+
+test('a second position: within two minutes it is the same shop, later it was not taken', async (t) => {
+  await tile(ABDUL); await share(ABDUL);
+  await share(ABDUL);
+  assert.ok(reads(ABDUL).includes('📍 Your position is saved already (T-0001).'));
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 3 * 60 * 1000);
+  await share(ABDUL);
+  assert.ok(reads(ABDUL).includes('📍 That position was not used. Open 🏪 Tag a Shop or 📍 Mark Attendance first, then share.'));
+  assert.equal(repo._internals.rows().length, 1);
 });
 
 test('an employee whose store has no customer yet is not told to tap one', async () => {
