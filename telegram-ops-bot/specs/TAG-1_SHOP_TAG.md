@@ -791,6 +791,10 @@ never called "did not go through": the removal may still arrive, and the tick th
   side by side; attendance on an older card in every combination; every Telegram call of step 2's
   screens cut, garbled or refused once (580 runs: no position outside its row and its map); random
   taps against the live bot; 64 random stories of five people. Nothing open was found there.
+- **The deploy** (02-Jan-2027, 01:02 Lagos): Railway reports success; the bot's log shows
+  `migrations: applied 009_shop_tags` and `creating sheet "ShopTags"`, then two rounds of the
+  five-minute job without a warning, and no error in the bot's or the database's log. Read from the
+  logs only: no tag had been made yet.
 - Every statement and the whole contract ran on a real PostgreSQL 18.7, and so did three simulated
   weeks of the morning job. The server itself was run with a stand-in for Telegram and for Google,
   from the shared position to the approval: the position was in its row and in the map message only.
