@@ -1,8 +1,8 @@
 # TAG-1 · Tag a customer's shop on the map
 
 **Status: SIGNED OFF by the owner on 01-Jan-2027 ("Go with your recommendation, build and deploy":
-the layout of sections 3 to 6, and choice A of section 8), and BUILT, both steps, on 02-Jan-2027
-(NOT LIVE until `main` carries it: branch `deploy/tag-1`). Step 1 is section 16, with the owner's live check in section 17; how both were checked is
+the layout of sections 3 to 6, and choice A of section 8), and DEPLOYED on 02-Jan-2027, both steps
+together. Step 1 is section 16, with the owner's live check in section 17; how both were checked is
 section 18.4.** Sections 1 to 15 are the proposal as he read it; what was decided
 while building, and the words that differ from the drawings, are in section 16. Step 2 (the places on
 👤 Customer Details and their map, 🗂 Tagged shops, 🗑 Remove a place, 🔔 Remind admins) is section 18.
